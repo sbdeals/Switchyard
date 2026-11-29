@@ -1,0 +1,174 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { defaultConfig, ensureHttpLogs, renderHttpLogsRotation, UserError } from "../dist/lib.js";
+
+const DEDICATED = "/etc/dokploy/traefik/dynamic/switchyard-access/access.log";
+const LEGACY = "/etc/dokploy/traefik/dynamic/access.log";
+const success = (stdout = "") => ({ code: 0, stdout, stderr: "" });
+const failure = { code: 1, stdout: "", stderr: "private-operator-secret" };
+
+function scenario(result = { enabled: true, changed: false, sourcePath: DEDICATED }, options = {}) {
+  const calls = [];
+  const messages = [];
+  const run = async (args, opts) => {
+    calls.push({ args, opts });
+    if (args[0] === "run" && args.includes("configure")) {
+      return options.configureFailure ? failure : success(options.raw ?? JSON.stringify(result));
+    }
+    if (args[0] === "run" && args.includes("acknowledge")) {
+      return options.acknowledgeFailure ? failure : success("{}");
+    }
+    if (args[0] === "inspect" && args[1] === "switchyard-http-logs") {
+      if (!options.existing) return failure;
+      const hash = options.stale ? "old-hash" : renderHttpLogsRotation(result.sourcePath, result.fileId).hash;
+      return success(`${hash}|${options.retentionStopped ? "false" : "true"}`);
+    }
+    if (args[0] === "rm" && args.at(-1) === "switchyard-http-logs") return options.removeFailure ? failure : success();
+    if (args[0] === "run" && args.includes("switchyard-http-logs")) return options.retentionFailure ? failure : success("container-id");
+    if (args[0] === "inspect" && ["dokploy-traefik", "switchyard-traefik"].includes(args[1])) {
+      const running = options.proxies?.[args[1]];
+      return running === undefined ? failure : success(String(running));
+    }
+    if (args[0] === "restart") return options.restartFailure === args[1] ? failure : success();
+    assert.fail(`Unexpected Docker operation: ${args.slice(0, 4).join(" ")}`);
+  };
+  return { calls, messages, run, log: (message) => messages.push(message) };
+}
+
+test("HTTP logs opt-out makes no Docker calls and preserves operator logging and retention", async () => {
+  const cfg = { ...defaultConfig(), httpLogs: false, httpLogsSource: LEGACY, httpLogsFileId: "1:2" };
+  const fake = scenario();
+  assert.deepEqual(await ensureHttpLogs(cfg, fake.log, fake.run), { enabled: false, changed: false });
+  assert.equal(fake.calls.length, 0);
+  assert.equal(cfg.httpLogsSource, "");
+  assert.equal(cfg.httpLogsFileId, "");
+  assert.match(fake.messages.join("\n"), /preserved/);
+});
+
+test("rotation companion is isolated and mounts only its log storage", () => {
+  const plan = renderHttpLogsRotation(DEDICATED);
+  const value = (flag) => plan.runArgs[plan.runArgs.indexOf(flag) + 1];
+  assert.equal(value("--network"), "none");
+  assert.equal(value("--cap-drop"), "ALL");
+  assert.equal(value("--security-opt"), "no-new-privileges");
+  assert.equal(value("--restart"), "unless-stopped");
+  assert.ok(plan.runArgs.includes("--read-only"));
+  assert.equal(value("--mount"), "type=bind,source=/etc/dokploy/traefik/dynamic/switchyard-access,target=/logs");
+  assert.ok(!plan.runArgs.some((arg) => arg.includes("source=/etc/dokploy/traefik/dynamic,")));
+  assert.ok(!plan.runArgs.some((arg) => arg.includes("docker.sock")));
+  assert.ok(plan.runArgs.includes("max-size=1m"));
+  assert.ok(plan.runArgs.includes("max-file=2"));
+  assert.equal(plan.hash, renderHttpLogsRotation(DEDICATED, "1:99").hash);
+  const source = value("-e");
+  assert.ok(Buffer.byteLength(source, "utf8") < 8 * 1024, "rotation source must fit Windows argv limits");
+  assert.ok(!source.includes("data:text/javascript;base64,"), "rotation must not embed the YAML parser");
+  const legacy = renderHttpLogsRotation(LEGACY, "1:2");
+  assert.equal(legacy.runArgs[legacy.runArgs.indexOf("--mount") + 1], "type=bind,source=/etc/dokploy/traefik/dynamic/access.log,target=/logs/access.log");
+  assert.deepEqual(legacy.runArgs.slice(-2), ["--archive", "false"]);
+  assert.notEqual(legacy.hash, renderHttpLogsRotation(LEGACY, "1:3").hash);
+  assert.notEqual(plan.hash, legacy.hash);
+  for (const source of ["/etc", "/etc/dokploy/traefik/dynamic", `${DEDICATED},readonly=false`]) {
+    assert.throws(() => renderHttpLogsRotation(source), UserError);
+  }
+});
+
+for (const platform of ["linux", "docker-desktop"]) {
+  for (const sourcePath of [DEDICATED, LEGACY]) {
+    test(`${platform} configures ${sourcePath === LEGACY ? "legacy" : "dedicated"} logs before enabling the dashboard reader`, async () => {
+      const cfg = defaultConfig(platform);
+      const result = { enabled: true, changed: false, sourcePath, ...(sourcePath === LEGACY ? { fileId: "1:22" } : {}) };
+      const fake = scenario(result);
+      assert.deepEqual(await ensureHttpLogs(cfg, fake.log, fake.run), result);
+      assert.equal(cfg.httpLogsSource, sourcePath);
+      assert.equal(cfg.httpLogsFileId, result.fileId || "");
+      assert.ok(fake.calls[0].args.includes("configure"));
+      assert.equal(typeof fake.calls[0].opts.input, "string");
+      assert.ok(fake.calls[0].opts.input.length > 0);
+      assert.equal(fake.calls.filter(({ args }) => args[0] === "run" && args.includes("switchyard-http-logs")).length, 1);
+      assert.equal(fake.calls.filter(({ args }) => args[0] === "restart").length, 0);
+    });
+  }
+}
+
+test("unchanged helper and running rotation leave containers untouched", async () => {
+  const cfg = defaultConfig();
+  const fake = scenario(undefined, { existing: true });
+  await ensureHttpLogs(cfg, fake.log, fake.run);
+  assert.equal(fake.calls.length, 2);
+  assert.equal(fake.calls[1].args[0], "inspect");
+  assert.ok(!fake.calls.some(({ args }) => ["rm", "restart"].includes(args[0])));
+});
+
+for (const state of [{ stale: true }, { retentionStopped: true }]) {
+  test(`rotation is replaced when ${state.stale ? "its spec changes" : "it stops"}`, async () => {
+    const cfg = defaultConfig();
+    const fake = scenario(undefined, { existing: true, ...state });
+    await ensureHttpLogs(cfg, fake.log, fake.run);
+    assert.deepEqual(fake.calls.slice(2).map(({ args }) => args[0]), ["rm", "run"]);
+    assert.equal(cfg.httpLogsSource, DEDICATED);
+  });
+}
+
+test("unsupported operator configuration remains intact and leaves reader access off", async () => {
+  const cfg = { ...defaultConfig(), httpLogsSource: DEDICATED };
+  const result = { enabled: false, changed: false, reason: "existing accessLog uses an unsupported path" };
+  const fake = scenario(result);
+  assert.deepEqual(await ensureHttpLogs(cfg, fake.log, fake.run), result);
+  assert.equal(fake.calls.length, 1);
+  assert.equal(cfg.httpLogsSource, "");
+  assert.match(fake.messages.join("\n"), /HTTP logs off/);
+});
+
+test("invalid helper responses cannot enable the reader or launch retention", async () => {
+  for (const raw of ["broken JSON", "null", "{}", "[]", JSON.stringify({ enabled: 1, changed: false }), JSON.stringify({ enabled: true, changed: "false", sourcePath: DEDICATED }), JSON.stringify({ enabled: true, changed: false, sourcePath: "/etc" }), JSON.stringify({ enabled: true, changed: false, sourcePath: LEGACY, fileId: "untrusted" }), JSON.stringify({ enabled: true, changed: false, sourcePath: DEDICATED, restartRequired: "false" })]) {
+    const cfg = { ...defaultConfig(), httpLogsSource: DEDICATED, httpLogsFileId: "1:2" };
+    const fake = scenario(undefined, { raw });
+    await assert.rejects(ensureHttpLogs(cfg, fake.log, fake.run), /Invalid HTTP log helper result/);
+    assert.equal(cfg.httpLogsSource, "");
+    assert.equal(cfg.httpLogsFileId, "");
+    assert.equal(fake.calls.length, 1);
+  }
+});
+
+for (const options of [{ configureFailure: true }, { retentionFailure: true }, { existing: true, stale: true, removeFailure: true }]) {
+  test(`HTTP log ${Object.keys(options).at(-1)} cannot enable reader access or reveal operator secrets`, async () => {
+    const cfg = { ...defaultConfig(), httpLogsSource: DEDICATED };
+    const fake = scenario(undefined, options);
+    await assert.rejects(ensureHttpLogs(cfg, fake.log, fake.run), (error) => {
+      assert.ok(error instanceof UserError);
+      assert.ok(!error.message.includes("private-operator-secret"));
+      return true;
+    });
+    assert.equal(cfg.httpLogsSource, "");
+    assert.ok(!fake.messages.join("\n").includes("private-operator-secret"));
+    assert.equal(fake.calls.filter(({ args }) => args[0] === "restart").length, 0);
+  });
+}
+
+for (const pending of [false, true]) {
+  test(`${pending ? "pending restart" : "changed config"} restarts only running proxies and acknowledges after success`, async () => {
+    const cfg = defaultConfig();
+    const fake = scenario({ enabled: true, changed: !pending, restartRequired: pending, sourcePath: DEDICATED }, { existing: true, proxies: { "dokploy-traefik": true, "switchyard-traefik": false } });
+    await ensureHttpLogs(cfg, fake.log, fake.run);
+    assert.deepEqual(fake.calls.filter(({ args }) => args[0] === "restart").map(({ args }) => args), [["restart", "dokploy-traefik"]]);
+    const acknowledged = fake.calls.findIndex(({ args }) => args.includes("acknowledge"));
+    assert.ok(acknowledged > fake.calls.findIndex(({ args }) => args[0] === "restart"));
+    assert.equal(cfg.httpLogsSource, DEDICATED);
+  });
+}
+
+test("failed proxy restart preserves the pending marker and keeps dashboard reader off", async () => {
+  const cfg = defaultConfig();
+  const fake = scenario({ enabled: true, changed: false, restartRequired: true, sourcePath: DEDICATED }, { existing: true, proxies: { "dokploy-traefik": true }, restartFailure: "dokploy-traefik" });
+  await assert.rejects(ensureHttpLogs(cfg, fake.log, fake.run), /could not restart/);
+  assert.equal(cfg.httpLogsSource, "");
+  assert.ok(!fake.calls.some(({ args }) => args.includes("acknowledge")));
+});
+
+test("failed restart acknowledgement does not enable the dashboard reader", async () => {
+  const cfg = defaultConfig();
+  const fake = scenario({ enabled: true, changed: true, restartRequired: true, sourcePath: DEDICATED }, { existing: true, proxies: { "dokploy-traefik": true }, acknowledgeFailure: true });
+  await assert.rejects(ensureHttpLogs(cfg, fake.log, fake.run), UserError);
+  assert.equal(cfg.httpLogsSource, "");
+});

@@ -52,3 +52,5 @@ export { generatePassword, isValidEmail, parsePort, randomSecret, sha256 } from 
 export { dockerDesktopPlatform } from "./platform/docker-desktop.js";
 export { linuxPlatform, runScript } from "./platform/linux.js";
 export { CLI_VERSION } from "./version.js";
+export { ensureHttpLogs, renderHttpLogsRotation } from "./core/http-logs.js";
+export { inspectHttpLogsEnabled, statusCommand } from "./commands/status.js";

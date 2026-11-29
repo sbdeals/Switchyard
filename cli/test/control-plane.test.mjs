@@ -4,7 +4,7 @@ import test from "node:test";
 import { downControlPlane, planControlPlaneDown } from "../dist/lib.js";
 
 const controlPlane = [
-  ...["switchyard", "switchyard-traefik", "dokploy-traefik"].map((name) => ({ kind: "container", name })),
+  ...["switchyard", "switchyard-traefik", "dokploy-traefik", "switchyard-http-logs"].map((name) => ({ kind: "container", name })),
   ...["dokploy", "dokploy-postgres", "dokploy-redis", "switchyard-metrics"].map((name) => ({ kind: "service", name })),
   { kind: "network", name: "dokploy-network" },
   ...["dokploy_postgres_password", "dokploy_auth_secret"].map((name) => ({ kind: "secret", name })),

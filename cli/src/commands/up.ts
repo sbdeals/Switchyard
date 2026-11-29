@@ -3,6 +3,7 @@ import { loadConfig, saveConfig } from "../core/config.js";
 import { docker, dockerOk, probeDocker, run, runInherit } from "../core/docker.js";
 import { signInProbe, signUp, waitHttpReady } from "../core/dokploy-api.js";
 import { UserError } from "../core/errors.js";
+import { ensureHttpLogs } from "../core/http-logs.js";
 import { nextFreePort, portFree } from "../core/ports.js";
 import { askConfirm, askPassword, askText, p, pc } from "../core/prompts.js";
 import { repairComposeStacks } from "../core/repair.js";
@@ -22,6 +23,7 @@ export interface UpFlags {
   dashboardPort?: number;
   expose?: boolean;
   skipTraefik?: boolean;
+  httpLogs?: boolean;
   tag?: string;
   email?: string;
   password?: string;
@@ -232,6 +234,7 @@ export async function upCommand(flags: UpFlags): Promise<void> {
       warn("Could not detect a host IP — app deploys won't get an automatic URL. Set one with `switchyard config set hostIp <ip>`.");
     }
   }
+  await ensureHttpLogs(cfg, info);
   saveConfig(cfg, loaded.path);
 
   // ---- Switchyard container ----------------------------------------------
@@ -308,6 +311,7 @@ function overlayFlags(cfg: SwitchyardConfig, flags: UpFlags): void {
   if (flags.dashboardPort !== undefined) cfg.dashboardPort = flags.dashboardPort;
   if (flags.expose) cfg.expose = true;
   if (flags.skipTraefik) cfg.skipTraefik = true;
+  if (flags.httpLogs !== undefined) cfg.httpLogs = flags.httpLogs;
   if (flags.tag !== undefined) cfg.imageTag = flags.tag;
   if (flags.adminName !== undefined) cfg.adminName = flags.adminName;
   if (flags.email !== undefined) cfg.adminEmail = flags.email;

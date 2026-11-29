@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test, { mock } from "node:test";
 
-import { coerceConfigValue, configPath, defaultConfig, loadConfig, saveConfig, UserError } from "../dist/lib.js";
+import { CONFIG_KEY_TYPES, coerceConfigValue, configPath, defaultConfig, loadConfig, saveConfig, UserError } from "../dist/lib.js";
 
 const PORT_KEYS = ["dokployPort", "dashboardPort", "localIngressHttpPort", "localIngressHttpsPort"];
 
@@ -73,6 +73,9 @@ test("configs written by older CLIs gain new defaults", () => {
     assert.equal(config.dokployPort, 3000); // default filled in
     assert.equal(config.image, "ghcr.io/sbdeals/switchyard");
     assert.equal(config.assumeHttps, false);
+    assert.equal(config.httpLogs, true);
+    assert.equal(config.httpLogsSource, "");
+    assert.equal(config.httpLogsFileId, "");
   });
 });
 
@@ -97,6 +100,51 @@ test("assumeHttps defaults off and accepts the CLI's boolean values", () => {
   for (const raw of ["true", "1"]) assert.equal(coerceConfigValue("assumeHttps", raw), true);
   for (const raw of ["false", "0"]) assert.equal(coerceConfigValue("assumeHttps", raw), false);
   for (const raw of ["maybe", "", "on"]) assert.throws(() => coerceConfigValue("assumeHttps", raw), /true or false/);
+});
+
+test("HTTP logs default on but require provisioning, and only the opt-out is user-editable", () => {
+  for (const platform of ["linux", "docker-desktop"]) {
+    assert.equal(defaultConfig(platform).httpLogs, true);
+    assert.equal(defaultConfig(platform).httpLogsSource, "");
+    assert.equal(defaultConfig(platform).httpLogsFileId, "");
+  }
+  assert.equal(CONFIG_KEY_TYPES.httpLogs, "boolean");
+  assert.equal("httpLogsSource" in CONFIG_KEY_TYPES, false);
+  assert.equal("httpLogsFileId" in CONFIG_KEY_TYPES, false);
+  for (const raw of ["true", "1"]) assert.equal(coerceConfigValue("httpLogs", raw), true);
+  for (const raw of ["false", "0"]) assert.equal(coerceConfigValue("httpLogs", raw), false);
+  assert.throws(() => coerceConfigValue("httpLogs", "on"), /true or false/);
+});
+
+test("persisted HTTP logs settings accept only the provisioned path allowlist", () => {
+  withTempConfig((file) => {
+    for (const httpLogsSource of ["", "/etc/dokploy/traefik/dynamic/switchyard-access/access.log", "/etc/dokploy/traefik/dynamic/access.log"]) {
+      for (const httpLogs of [true, false]) {
+        saveConfig({ ...defaultConfig(), httpLogs, httpLogsSource }, file);
+        assert.equal(loadConfig().config.httpLogsSource, httpLogsSource);
+        assert.equal(loadConfig().config.httpLogs, httpLogs);
+      }
+    }
+    for (const httpLogsSource of [null, true, [], {}, "/etc", "/etc/dokploy/traefik/dynamic", "/etc/dokploy/traefik/dynamic/switchyard-access/../acme.json", "/tmp/log,readonly=false", "/etc/dokploy/traefik/dynamic/switchyard-access/access.log\n"]) {
+      writeFileSync(file, JSON.stringify({ httpLogsSource }), "utf8");
+      assert.throws(() => loadConfig(), (error) => {
+        assert.ok(error instanceof UserError);
+        assert.ok(error.message.includes(file));
+        assert.match(error.message, /httpLogsSource/);
+        return true;
+      });
+    }
+    for (const httpLogs of [null, 1, "false", [], {}]) {
+      writeFileSync(file, JSON.stringify({ httpLogs }), "utf8");
+      assert.throws(() => loadConfig(), /httpLogs must be true or false/);
+    }
+    for (const httpLogsFileId of [null, 1, "1", "1:2:3", "1:2\n", "arbitrary", [], {}]) {
+      writeFileSync(file, JSON.stringify({ httpLogsFileId }), "utf8");
+      assert.throws(() => loadConfig(), /httpLogsFileId/);
+    }
+    saveConfig({ ...defaultConfig(), httpLogsFileId: "123:456" }, file);
+    assert.equal(loadConfig().config.httpLogsFileId, "123:456");
+  });
 });
 
 for (const key of PORT_KEYS) {

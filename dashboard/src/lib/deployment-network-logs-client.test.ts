@@ -13,11 +13,18 @@ describe("deployment HTTP log controls", () => {
     expect(html).toContain("previous deployment");
   });
 
-  it("makes configuration an explicit operator opt-in with no mutation button", () => {
+  it("explains automatic host setup and a dedicated read-only mount without a mutation button", () => {
     const html = renderToStaticMarkup(createElement(NetworkLogSetup));
-    expect(html).toContain("host operator opt-in");
+    expect(html).toContain("host operator setup");
+    expect(html).toContain("switchyard up");
+    expect(html).toContain("--no-http-logs");
+    expect(html).toContain("switchyard status");
     expect(html).toContain("read-only");
     expect(html).toContain("SWITCHYARD_NETWORK_LOGS=1");
+    expect(html).toContain("SWITCHYARD_NETWORK_LOGS_PATH=/var/log/switchyard-traefik-access/access.log");
+    expect(html).toContain("/etc/dokploy/traefik/dynamic/switchyard-access");
+    expect(html).not.toContain("<code>/etc/dokploy/traefik/dynamic</code>");
+    expect(html).toContain("Keep the parent directory containing certificate keys out of this mount");
     expect(html).toContain("does not change host configuration");
     expect(html).not.toContain("<button");
   });

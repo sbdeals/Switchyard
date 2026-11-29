@@ -1,63 +1,121 @@
 # Deployment HTTP request logs
 
-The deployment drawer shows a bounded, redacted view of Traefik JSON request logs. It does not enable logging, modify Traefik, connect over SSH, or read a path supplied by a browser. These instructions describe an operator opt-in; no host was contacted or changed during implementation.
+`switchyard up` enables HTTP logs by default for local Dokploy installations. It merges the required Traefik static configuration, adds bounded retention, and gives the dashboard a narrowly scoped read-only log mount. Existing installations converge on the next `up`; an unchanged configuration leaves Traefik and the dashboard running.
 
-## Dokploy API investigation
+The deployment drawer itself only reads logs. Opening **Network (HTTP) Logs** never changes host configuration, connects over SSH, or reads a browser-selected path. No real host was contacted during implementation.
 
-Verified against the official Dokploy **v0.30.10** source:
+## Automatic setup
 
-- The Requests screen reads `settings.readStatsLogs`; its OpenAPI metadata explicitly disables that endpoint. It is an internal tRPC query, so it is unavailable through this dashboard's existing authenticated OpenAPI client. `haveActivateRequests` checks for an `accessLog.filePath`, while `toggleRequests` writes JSON logging configuration. [Settings router](https://github.com/Dokploy/dokploy/blob/v0.30.10/apps/dokploy/server/api/routers/settings.ts).
-- The reader targets `/etc/dokploy/traefik/dynamic/access.log`. Its default mode streams the **first** 500 records; supplying a date range reads the entire file synchronously. This does not provide a bounded recent tail for deployment logs. [Traefik log reader](https://github.com/Dokploy/dokploy/blob/v0.30.10/packages/server/src/utils/traefik/application.ts).
-- Application routes use the app name and domain `uniqueConfigKey` in router/service names. [Application domain generation](https://github.com/Dokploy/dokploy/blob/v0.30.10/packages/server/src/utils/traefik/domain.ts).
-- Compose routes use the app name, domain `uniqueConfigKey`, and entrypoint in both names, with Docker or Swarm providers. [Compose domain generation](https://github.com/Dokploy/dokploy/blob/v0.30.10/packages/server/src/utils/docker/domain.ts).
+Run on the Dokploy host:
 
-Because the available API cannot provide this bounded view, Switchyard reads an explicitly mounted local file. It does not try guessed REST endpoints or call the unbounded tRPC reader. A future bounded, authorized Dokploy API can replace this adapter.
+```sh
+switchyard up
+switchyard status
+```
 
-## Explicit opt-in on a real host
+The default static configuration added to `/etc/dokploy/traefik/traefik.yml` is:
 
-1. Sign into Dokploy as an operator and enable request logging from **Requests**. Review the host configuration and any Traefik reload requested by the installed Dokploy version. Existing configuration must be merged, not overwritten. In `/etc/dokploy/traefik/traefik.yml`, the relevant static configuration is:
+```yaml
+accessLog:
+  filePath: /etc/dokploy/traefik/dynamic/switchyard-access/access.log
+  format: json
+  bufferingSize: 100
+  fields:
+    headers:
+      defaultMode: drop
+```
 
-   ```yaml
-   accessLog:
-     filePath: /etc/dokploy/traefik/dynamic/access.log
-     format: json
-     bufferingSize: 100
-   ```
+The merge preserves existing configuration, comments where possible, and compatible `accessLog` settings. It backs up the original static configuration to `traefik.yml.switchyard-http-logs.bak` before the first change, and restarts Traefik only when that configuration changes. A pending marker retries a failed restart on the next `up`. Repeating a successful `up` does not append another block, restart Traefik, or overwrite the backup. Existing incompatible custom paths or non-JSON formats are preserved; setup reports why it could not connect the reader instead of replacing the operator's choices.
 
-   Configure header logging conservatively and review retention. The dashboard discards headers and query strings, but the host file can still contain them.
+Before each change, a private `traefik.yml.switchyard-http-logs.pending` snapshot also captures the latest operator configuration. A failed write attempts to restore those bytes in place. If restoration fails, setup reports the recovery path; restore that snapshot before restarting Traefik. The first backup may predate later operator edits. Successful updates remove the temporary snapshot.
 
-2. On the **same host** as the local Dokploy services, give the dashboard a read-only directory bind mount and opt-in environment variable. Example additions to the dashboard's existing Compose service:
+For the dedicated default, the dashboard receives:
 
-   ```yaml
-   environment:
-     SWITCHYARD_NETWORK_LOGS: "1"
-   volumes:
-     - /etc/dokploy/traefik/dynamic:/var/log/switchyard-traefik:ro
-   ```
+```yaml
+environment:
+  SWITCHYARD_NETWORK_LOGS: "1"
+  SWITCHYARD_NETWORK_LOGS_PATH: /var/log/switchyard-traefik-access/access.log
+volumes:
+  - /etc/dokploy/traefik/dynamic/switchyard-access:/var/log/switchyard-traefik-access:ro
+```
 
-   Preserve all existing environment and mounts. A directory bind allows rotation to replace `access.log`; a single-file bind may stay attached to an old inode. Ensure the dashboard process can read the file without broadening permissions for unrelated users. Restart the dashboard using the operator's normal release procedure.
+This dedicated subdirectory is inside Dokploy's existing Traefik `dynamic` mount, so Traefik can write the file without replacing its container or changing its mounts. The dashboard sees only `switchyard-access`, never the parent directory or its `acme.json` private keys. New log directories use mode `0700` and log files use `0600`; the default Traefik and dashboard containers run as root. Custom non-root containers need operator-managed permissions on the dedicated logs.
 
-3. Configure retention under Dokploy's **Web Server → Request Logs Cleanup**. Dokploy documents a scheduled cleanup that retains the last 1,000 entries; old deployment traffic may therefore be unavailable. [Official cleanup documentation](https://docs.dokploy.com/docs/core/web-server).
+These environment variables and the mount participate in the dashboard's configuration hash. The first `up` that connects logs recreates the dashboard; subsequent unchanged runs do not. `switchyard status` reports **HTTP logs: on/off** from the running dashboard's environment and read-only mount. An **on** status confirms that connection, not that the file already contains requests or that the retention helper is healthy.
 
-4. To disable the dashboard reader, remove `SWITCHYARD_NETWORK_LOGS=1` and the mount. Disable host request logging separately in Dokploy if desired.
+On Docker Desktop, provisioning accesses the paths through the Docker daemon, not the macOS or Windows filesystem. HTTP request traffic needs Traefik: use the existing `switchyard local-ingress up` workflow for local routing. `switchyard up` can prepare logging before local ingress starts; there are no request rows until traffic reaches that proxy. Local ingress remains HTTP-only with its existing loopback ports and security settings.
+
+The standalone Linux `scripts/dokploy-up.sh` and `scripts/local-ingress.sh` also configure logging and retention. Pass `--no-http-logs` to `dokploy-up.sh`, or set `SWITCHYARD_HTTP_LOGS=0`, to skip that script's logging setup for the invocation. Use the CLI to persist the opt-out and converge the dashboard mount.
+
+### Opt out or re-enable
+
+```sh
+switchyard up --no-http-logs
+switchyard status
+```
+
+The opt-out is saved, so a later plain `switchyard up` keeps HTTP logs off. It removes the dashboard reader environment and log mount through normal container convergence. It leaves the operator's Traefik configuration and existing request logging intact. Any installed retention helper remains in place to bound logs that Traefik still writes.
+
+To connect the reader again:
+
+```sh
+switchyard up --http-logs
+```
+
+To stop recording requests on the host entirely, change Traefik's logging configuration separately through the operator's normal procedure. The dashboard opt-out alone does not stop disk logging.
+
+## Retention and isolation
+
+A `switchyard-http-logs` companion container uses `node:22-alpine` to check the log once per second. It has no network access or Docker socket. Its writable mount is limited to the dedicated access-log directory, or to the single legacy access-log file described below; it does not mount Traefik's whole configuration directory.
+
+The default size threshold is **10 MiB**. Dedicated logs keep at most one capped archive, so the active log and archive normally use roughly **20 MiB** in total. Rotation copies retained content and truncates the active file in place, keeping Traefik's open descriptor valid. Partial records at the copy/truncation boundary can be lost; this is a recent-traffic view, not an audit archive. The dashboard reads only the active file.
+
+This is a best-effort retention bound, **not a filesystem quota**. A traffic burst can exceed the threshold between checks, and logs can grow while the companion is stopped or unable to write. Operators should monitor the companion and disk space, and use host filesystem quotas when a strict disk limit is required. The Traefik buffer bounds queued records; it is not the disk retention limit.
+
+Headers and query strings are omitted from dashboard results, but the host's raw access log may still contain them. Review any existing Traefik logging fields and retention requirements before exporting or retaining raw files.
+
+## Existing Dokploy Requests logs
+
+Dokploy's Requests reader in v0.30.10 expects `/etc/dokploy/traefik/dynamic/access.log`. The dedicated default can therefore leave that page empty even while Switchyard shows requests. The safer default isolates access logs in the `dynamic/switchyard-access` subdirectory; its narrow dashboard mount excludes neighboring files such as `dynamic/acme.json` certificate private keys. Do not mount the entire `dynamic` directory into the dashboard to make the Requests page work.
+
+If an operator already enabled JSON logging to `/etc/dokploy/traefik/dynamic/access.log`, `switchyard up` preserves that path. It mounts **only that file** read-only at `/var/log/switchyard-traefik-access/access.log`. The retention companion also receives only that file, writable, and truncates it in place above 10 MiB without keeping an archive. This preserves the mounted inode and compatibility with the existing Requests file without exposing its neighboring files.
+
+External rotation that renames/replaces the legacy file can leave single-file mounts attached to the old inode. Rerun `switchyard up` after such a change; the file identity participates in convergence so the dashboard and companion remount the replacement. Prefer in-place truncation for legacy retention. The dedicated directory mount follows replacements when the dashboard reopens the log.
+
+Older manually configured dashboards using `/var/log/switchyard-traefik/access.log` remain supported. When `SWITCHYARD_NETWORK_LOGS_PATH` is unset, the reader first opens the dedicated default and falls back to the legacy mount only if the default is missing. Permission errors, symlink errors, and invalid file types fail closed. An explicit path accepts only the new or legacy fixed container path and never falls back. New installations should use the dedicated mount shown above.
+
+For manual installations, merge the static block, restart Traefik when changed, configure size-based retention, and add the dedicated mount and environment to the dashboard using the normal deployment procedure. Preserve existing settings and ensure the dashboard process can read the file without broadening access to unrelated files.
+
+## Why a mounted file
+
+The original adapter was checked against the official Dokploy **v0.30.10** source:
+
+- The Requests screen uses `settings.readStatsLogs`, an internal tRPC query whose OpenAPI metadata disables the endpoint. `haveActivateRequests` checks for an `accessLog.filePath`; `toggleRequests` writes JSON logging configuration. [Settings router](https://github.com/Dokploy/dokploy/blob/v0.30.10/apps/dokploy/server/api/routers/settings.ts).
+- The Requests reader targets the legacy `dynamic/access.log` path. Its default mode streams the first 500 records; a date range reads the entire file synchronously. This does not provide a bounded recent tail. [Traefik log reader](https://github.com/Dokploy/dokploy/blob/v0.30.10/packages/server/src/utils/traefik/application.ts).
+- Application routes encode the app name and domain `uniqueConfigKey` in router/service names. [Application domain generation](https://github.com/Dokploy/dokploy/blob/v0.30.10/packages/server/src/utils/traefik/domain.ts).
+- Compose routes encode the app name, domain `uniqueConfigKey`, and entrypoint, with Docker or Swarm providers. [Compose domain generation](https://github.com/Dokploy/dokploy/blob/v0.30.10/packages/server/src/utils/docker/domain.ts).
+
+Switchyard uses the bounded local-file adapter instead of guessed REST endpoints or the unbounded tRPC reader. A future bounded, authorized Dokploy API could replace this adapter.
 
 ## Scope and limits
 
-- Each read revalidates the current user's workspace and verifies that the deployment belongs to the requested service before opening the file. Responses are private and never cached.
-- Only a service with `serverId === null` is eligible. Remote servers and unknown server metadata show a clear unsupported state; their requests are never inferred from a local file. Configure a separate adapter before supporting remote host logs.
-- Every row must match an exact Dokploy-generated router/service identity **and** the current domain host and path prefix. Missing domain keys and custom manually managed Traefik identities fail closed. Docker Compose, Swarm stacks, and named entrypoints are supported when their metadata is known. Deleted or changed domains may prevent historical rows from being matched.
-- The window starts at deployment `startedAt`, falling back to `createdAt`, and ends at the next successful deployment's start. A failed or cancelled deployment is additionally capped at its recorded finish. Without a trustworthy start, or an end for a failed deployment, the file is not read. These are **service requests during a deployment window**, not proof that a specific image handled them: a previous healthy image may serve requests while a build runs or fails.
-- The fixed mount is opened read-only with no-follow/non-blocking flags and a regular-file check. No shell command, caller-selected path, symlink target or special device is read. Each refresh reads at most the final **2 MiB**, scans at most **10,000 lines**, rejects JSON lines longer than **64 KiB**, and returns up to **500 matching rows**. Partial first/last records are discarded; rotation is followed by reopening the file. Older rows can be absent even if they remain on disk.
-- Returned fields are time, method, redacted path, status, duration, and masked client IP. Query strings, fragments, raw headers, router/service details and the original JSON never reach the browser. Known service secrets are redacted from path text. IPv4 is reduced to a `/24` network; IPv6 is fully masked. Traefik duration nanoseconds are converted to milliseconds.
-- Live follow polls every five seconds while the time window remains open. Search and status-class filters apply to the bounded returned rows. Buffered Traefik logs can appear with a delay.
+- Each read revalidates the current user's workspace and verifies that the deployment belongs to the requested service before opening a file. Responses are private and never cached.
+- Only services with `serverId === null` are eligible. Remote servers and unknown server metadata show an unsupported state; their requests are never inferred from a local file.
+- Every row must match an exact Dokploy-generated router/service identity and the current domain host and path prefix. Missing domain keys and custom manually managed identities fail closed. Docker Compose, Swarm stacks, and named entrypoints are supported when their metadata is known. Deleted or changed domains may prevent historical matches.
+- The time window starts at deployment `startedAt`, falling back to `createdAt`, and ends at the next successful deployment's start. A failed or cancelled deployment is also capped at its recorded finish. Without a trustworthy start, or an end for a failed deployment, the file is not read. These are **service requests during a deployment window**, not proof that a specific image handled them: a previous healthy image can serve while a build runs or fails.
+- A known mounted file is opened read-only with no-follow/non-blocking flags and a regular-file check. No shell command, caller-selected path, symlink target or special device is read. Each refresh reads at most the final **2 MiB**, scans at most **10,000 lines**, rejects JSON lines over **64 KiB**, and returns up to **500 matching rows**. Partial first/last records are discarded. Older rows can be absent even if they remain on disk.
+- Returned fields are time, method, redacted path, status, duration, and masked client IP. Query strings, fragments, raw headers, router/service details and original JSON never reach the browser. Known service secrets are redacted from path text. IPv4 is reduced to a `/24` network; IPv6 is fully masked. Traefik duration nanoseconds are converted to milliseconds.
+- Live follow polls every five seconds while the window remains open. Search and status filters apply to returned rows. Buffered logs can appear with a delay.
 
-## End-to-end verification
+## End-to-end verification on a real Dokploy host
 
-Use a disposable test service/domain on an operator-controlled Dokploy host:
+Use an operator-controlled test host and disposable service/domain. These steps are a verification procedure; implementation and automated tests do not contact that host.
 
-1. With the opt-in absent, open a deployment's **Network (HTTP) Logs** tab. Verify the setup empty state and instructions, and confirm that no host configuration changes.
-2. Opt in as above. Generate successful, missing-route and application-error requests to the service, including a query string containing a recognizable test-only token. Allow Traefik's buffer to flush. Confirm method, path, status and millisecond duration appear; query tokens, raw headers and full client IPs must be absent in both the UI and the dashboard API response.
-3. Filter `2xx`, `4xx`, `5xx`, search a path, pause follow, refresh, and resume. Confirm new rows arrive only while following or after refresh.
-4. Deploy a successful revision and then a deliberately failed revision. Open each deployment and confirm the indicated time bounds. Keep the service-traffic caveat in mind when a previous image serves during the failure.
-5. Create another service sharing the host with a distinct path. Its traffic must not appear in the first service's drawer. Attempt to request a deployment ID belonging to another service or inaccessible workspace; expect `403` and no file read. An expired session must return `401`.
-6. Verify old logs disappear according to retention; rotate the file and confirm new rows are picked up. A missing/unreadable mount must show a safe empty state. Remote-server services must show the unsupported state.
+1. Record the current Traefik configuration and container start time. Run `switchyard up`. Confirm the original configuration backup exists, unrelated settings/comments remain, and exactly one `accessLog` block writes JSON to the dedicated path with a bounded buffer. If logging was already configured at the supported legacy path, confirm that path remains instead. Confirm any Traefik restart corresponds to an actual static configuration change.
+2. Check `switchyard status` reports **HTTP logs: on**. Inspect only the dashboard's two `SWITCHYARD_NETWORK_LOGS*` variables and mount metadata; avoid dumping all environment variables because they contain credentials. Confirm the mount is read-only and includes only the dedicated directory or legacy file. Confirm `switchyard-http-logs` is running with networking disabled and no Docker socket or broader Traefik mount.
+3. Record the dashboard ID/config-hash label, companion ID, Traefik start time and backup checksum. Run `switchyard up` again. They should remain unchanged, and the static configuration should remain identical. On Docker Desktop, start local ingress and send traffic through its configured local port.
+4. Generate successful, missing-route and application-error requests that reach the service's own router. Include a recognizable test-only token in a query string and header. Allow buffered records to flush, then open the deployment's **Network (HTTP) Logs** tab. Confirm method, path, status and millisecond duration appear. Query/header tokens and full client IPs must be absent from both the UI and its API response. For path redaction, use a disposable value present in the service's configured secrets.
+5. Filter `2xx`, `4xx`, `5xx`, search a path, pause follow, refresh, and resume. Confirm new rows arrive only while following or after refresh. Deploy a successful revision and then a deliberately failed revision; check the indicated time bounds and the caveat about an older image serving traffic.
+6. Create another service sharing the host with a distinct path. Its requests must not appear in the first service's drawer. Request a deployment belonging to another service or inaccessible workspace; expect `403`. An expired session must return `401`. A remote-server service must remain unsupported.
+7. On the disposable host, generate sufficient test traffic to cross 10 MiB. Confirm the companion truncates the active file in place and bounds the dedicated archive to 10 MiB (no archive for legacy mode), then confirm later requests still appear. Check companion logs for errors. For legacy mode, separately test external rename/replacement followed by `switchyard up` and confirm the new file is remounted. A missing/unreadable mount must produce a safe unavailable state.
+8. Run `switchyard up --no-http-logs`. Confirm status is **off**, the dashboard has neither reader environment nor log mount, and the tab shows setup guidance. Traefik configuration stays intact and retention remains available for ongoing host logging. Repeat plain `switchyard up` to verify the opt-out persists. Run `switchyard up --http-logs` to reconnect and verify new requests again.

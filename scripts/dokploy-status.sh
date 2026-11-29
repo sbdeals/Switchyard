@@ -34,3 +34,5 @@ else
 fi
 port="${DOKPLOY_PORT:-3000}"
 log "Dashboard: http://${addr:-<server-ip>}:${port}  (also http://localhost:${port} on this host)"
+http_logs="$(docker inspect switchyard --format '{{range .Config.Env}}{{if eq . "SWITCHYARD_NETWORK_LOGS=1"}}on{{end}}{{end}}' 2>/dev/null || true)"
+log "Switchyard HTTP logs: ${http_logs:-off}"
