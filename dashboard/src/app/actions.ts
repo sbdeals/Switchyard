@@ -138,6 +138,7 @@ import { parseAppPort } from "@/lib/app-port";
 import { validateMount } from "@/lib/mounts";
 import { preserveUrlCredentials } from "@/lib/url-credentials";
 import { redactErrorMessage } from "@/lib/error-redaction";
+import { ReferenceVariableError } from "@/lib/reference-environment";
 import { validateRedirect, validateBasicAuth } from "@/lib/app-security";
 
 type ActionFailure = { ok: false; error: string; code?: "unauthenticated" };
@@ -179,7 +180,8 @@ async function wrapSensitive(
     const expired = sessionExpiredResult(e);
     if (expired) return expired;
     unstable_rethrow(e);
-    return { ok: false, error: secrets === null ? error : redactErrorMessage(e, error, secrets) };
+    return { ok: false, error: e instanceof ReferenceVariableError ? e.message
+      : secrets === null ? error : redactErrorMessage(e, error, secrets) };
   }
 }
 
@@ -325,7 +327,7 @@ export async function saveEnvironmentAction(
 ): Promise<ActionResult> {
   const { error } = parseEnvironment(env);
   if (error) return { ok: false, error };
-  return wrap(() => saveEnvironment(engine, id, env));
+  return wrapSensitive(() => saveEnvironment(engine, id, env), "Could not save environment variables.", null);
 }
 
 /** Persist resource settings without deploying or reloading a container. */
@@ -351,7 +353,7 @@ export async function loadServiceEnvAction(
     const expired = sessionExpiredResult(e);
     if (expired) return expired;
     unstable_rethrow(e);
-    return { ok: false, error: "Could not load environment variables." };
+    return { ok: false, error: e instanceof ReferenceVariableError ? e.message : "Could not load environment variables." };
   }
 }
 
@@ -594,7 +596,7 @@ export async function updateApplicationAction(
 export async function saveApplicationEnvAction(id: string, env: string): Promise<ActionResult> {
   const { error } = parseEnvironment(env);
   if (error) return { ok: false, error };
-  return wrap(() => saveApplicationEnvironment(id, env));
+  return wrapSensitive(() => saveApplicationEnvironment(id, env), "Could not save environment variables.", null);
 }
 
 /** Set an application's build strategy (Nixpacks / Dockerfile / Railpack / …). */
@@ -1026,7 +1028,7 @@ export async function saveComposeFileAction(
 export async function saveComposeEnvAction(id: string, env: string): Promise<ActionResult> {
   const { error } = parseEnvironment(env);
   if (error) return { ok: false, error };
-  return wrap(() => saveComposeEnvironment(id, env));
+  return wrapSensitive(() => saveComposeEnvironment(id, env), "Could not save environment variables.", null);
 }
 
 // --- backups ----------------------------------------------------------------

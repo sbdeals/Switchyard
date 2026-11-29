@@ -1,0 +1,116 @@
+import { setVariable, variableValues } from "./shared-variables";
+import { ReferenceVariableError } from "./reference-environment";
+
+export interface ReferenceTarget {
+  id: string;
+  name: string;
+  appName: string;
+  /** Server-only values; generated database variables take precedence. */
+  variables: Record<string, string>;
+  database?: boolean;
+}
+
+export interface ReferenceContext {
+  services: ReferenceTarget[];
+  project: string;
+  environment: string;
+  /** Names Dokploy injects into this service at deployment, never their values. */
+  nativeSelfKeys?: readonly string[];
+}
+
+const tokens = /\$\{\{([^{}\r\n]*)\}\}/g;
+const list = (names: string[]) => names.length ? names.join(", ") : "(none)";
+
+/** Resolve only assignment values, never comments. Diagnostics contain names only. */
+export function resolveReferenceVariables(source: string, context: ReferenceContext): string {
+  const local = variableValues(source);
+  const shared = { project: variableValues(context.project), environment: variableValues(context.environment) };
+  const active = new Set<string>();
+  const scopes = new WeakMap<Record<string, string>, number>();
+  let scopeCount = 0;
+  let replacements = 0;
+  let crossService = false;
+  let cycle = false;
+
+  function lookup(values: Record<string, string>, key: string, scope: string, literal = false, own = values): string {
+    if (!Object.hasOwn(values, key)) {
+      throw new ReferenceVariableError(`Unknown variable "${scope}.${key}". Available variables: ${list(Object.keys(values))}. Update the reference in Variables.`);
+    }
+    if (!scopes.has(values)) scopes.set(values, scopeCount++);
+    if (!scopes.has(own)) scopes.set(own, scopeCount++);
+    const identity = `${scopes.get(values)}\0${scopes.get(own)}\0${key}`;
+    if (active.has(identity)) {
+      // Dokploy performs one native pass, so purely local cycles remain literal.
+      // A cycle involving a cross-service expansion is rejected below.
+      cycle = true;
+      return values[key];
+    }
+    if (active.size >= 32) {
+      throw new ReferenceVariableError(`Circular or excessively nested variable reference at "${scope}.${key}". Remove the reference cycle in Variables.`);
+    }
+    if (literal) {
+      // Dokploy will scan the materialized value again. Do not interpret a
+      // credential as a reference or expose its contents in a missing-key error.
+      if (values[key].includes("${{")) {
+        throw new ReferenceVariableError("A database value contains reference syntax that Dokploy cannot pass literally. Use the database's encoded connection URL instead.");
+      }
+      return values[key];
+    }
+    active.add(identity);
+    try { return expand(values[key], own); }
+    finally { active.delete(identity); }
+  }
+
+  function expand(value: string, own: Record<string, string>): string {
+    // Dokploy's broader matcher consumes malformed complete tokens too. Reject
+    // those here without putting their potentially sensitive contents in errors.
+    for (const match of value.matchAll(/\$\{\{(.*?)\}\}/g)) {
+      if (/[{}]/.test(match[1])) {
+        throw new ReferenceVariableError("Malformed variable reference. Use ${{Service.VARIABLE}} with a matching pair of braces.");
+      }
+    }
+    return value.replace(tokens, (token, expression: string) => {
+      if (++replacements > 1000) throw new ReferenceVariableError("Too many variable references. Simplify the variables before deploying.");
+      // Vaults are resolved by Dokploy with its own access controls.
+      if (expression.startsWith("vault.")) return token;
+      for (const scope of ["project", "environment"] as const) {
+        if (expression.startsWith(`${scope}.`)) {
+          return lookup(shared[scope], expression.slice(scope.length + 1), scope, false, own);
+        }
+      }
+      // Dokploy's native self-reference takes precedence, including dotted keys.
+      if (Object.hasOwn(own, expression)) return lookup(own, expression, "service");
+      if (own === local && context.nativeSelfKeys?.includes(expression)) return token;
+      const separator = expression.lastIndexOf(".");
+      if (separator < 1) return lookup(own, expression, "service");
+      const name = expression.slice(0, separator).trim();
+      const key = expression.slice(separator + 1).trim();
+      const candidates = context.services.filter((service) =>
+        [service.name, service.appName].some((alias) => alias.toLowerCase() === name.toLowerCase()));
+      if (candidates.length !== 1) {
+        const reason = candidates.length ? "Ambiguous" : "Unknown";
+        throw new ReferenceVariableError(`${reason} service "${name}" for variable "${key}" in this project/environment. Available services: ${list(context.services.map((s) => `${s.name} (${s.appName})`))}. Use a unique service appName in Variables and check service access.`);
+      }
+      const service = candidates[0];
+      crossService = true;
+      return lookup(service.variables, key, service.appName, service.database);
+    });
+  }
+
+  let resolved = source;
+  for (const [key, value] of Object.entries(local)) {
+    crossService = false;
+    cycle = false;
+    const result = expand(value, local);
+    if (crossService && cycle) {
+      throw new ReferenceVariableError(`Circular variable reference at "${key}". Remove the reference cycle in Variables.`);
+    }
+    // Keep native project/environment/self values live in Dokploy, including
+    // its one-pass behavior, unless this assignment depends on another service.
+    if (crossService && result !== value) {
+      try { resolved = setVariable(resolved, key, result); }
+      catch { throw new ReferenceVariableError(`Variable "${key}" cannot be represented safely in Dokploy's dotenv format. Use an encoded connection URL.`); }
+    }
+  }
+  return resolved;
+}

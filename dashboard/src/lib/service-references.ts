@@ -1,3 +1,5 @@
+import { variableValues } from "./shared-variables";
+
 export interface ServiceReference {
   serviceName: string;
   variable: string;
@@ -69,12 +71,15 @@ function assignmentValues(env: string): string[] {
 /** Only explicit ${{ServiceName.VAR}} references count; never expose env values. */
 export function parseServiceReferences(env: string | null): ServiceReference[] {
   const references = new Map<string, ServiceReference>();
+  const local = variableValues(env ?? "");
   for (const value of assignmentValues(env ?? "")) {
     // Display names may contain spaces or dots; the final dot separates VAR.
     const pattern = /\$\{\{([^{}\r\n]+)\.[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*\}\}/g;
     for (const match of value.matchAll(pattern)) {
       const reference = { serviceName: match[1].trim(), variable: match[2] };
       if (!reference.serviceName) continue;
+      if (/^(project|environment|vault)(?:\.|$)/.test(match[1])) continue;
+      if (Object.hasOwn(local, match[0].slice(3, -2))) continue;
       references.set(JSON.stringify([reference.serviceName, reference.variable]), reference);
     }
   }
@@ -112,19 +117,22 @@ export function inferEdges(services: readonly ReferenceService[]): ServiceEdge[]
 }
 
 /**
- * Explicit names resolve exactly within the source's project and environment.
+ * Display names and appNames resolve case-insensitively within the same scope.
  * Self references draw no loop; missing or ambiguous targets become warnings.
  * Merge legacy inferred hints only for pairs without an explicit reference.
  */
 export function buildServiceReferenceGraph(services: readonly ReferenceService[]): ServiceReferenceGraph {
   const scopeKey = (service: ReferenceService, name: string) =>
-    JSON.stringify([service.projectId, service.environmentId, name]);
+    JSON.stringify([service.projectId, service.environmentId, name.toLowerCase()]);
   const byName = new Map<string, ReferenceService[]>();
   for (const service of services) {
-    const key = scopeKey(service, service.name);
-    const candidates = byName.get(key) ?? [];
-    candidates.push(service);
-    byName.set(key, candidates);
+    const names = [service.name, service.appName].filter(Boolean).map((name) => name.toLowerCase());
+    for (const name of new Set(names)) {
+      const key = scopeKey(service, name);
+      const candidates = byName.get(key) ?? [];
+      candidates.push(service);
+      byName.set(key, candidates);
+    }
   }
 
   const edges: ServiceReferenceGraph["edges"] = [];

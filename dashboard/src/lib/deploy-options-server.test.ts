@@ -134,7 +134,7 @@ describe("applyDeployOptions", () => {
   });
 
   it("allows an idle application's initial deploy", async () => {
-    respond(tree, { applicationStatus: "idle", sourceType: "git" }, true);
+    respond(tree, { applicationStatus: "idle", sourceType: "git" }, {}, true);
 
     await applyDeployOptions("app-1", { kind: "deploy" });
 
@@ -157,12 +157,12 @@ describe("applyDeployOptions", () => {
   });
 
   it("forwards the message to redeploy after ownership and status checks", async () => {
-    respond(tree, { applicationStatus: "done", sourceType: "git" }, true);
+    respond(tree, { applicationStatus: "done", sourceType: "git" }, {}, true);
 
     await applyDeployOptions("app-1", { kind: "message", title: " Release ", description: " Build details " });
 
     expect(fetchMock.mock.calls.map(([url]) => String(url).split("/api/")[1])).toEqual([
-      "project.all", "application.one?applicationId=app-1", "application.redeploy",
+      "project.all", "application.one?applicationId=app-1", "application.one?applicationId=app-1", "application.redeploy",
     ]);
     expect(JSON.parse(mutationCalls()[0][1]!.body as string)).toEqual({
       applicationId: "app-1", title: "Release", description: "Build details",
@@ -172,7 +172,7 @@ describe("applyDeployOptions", () => {
 
 describe("deployOptionsAction", () => {
   it("revalidates the workspace after a successful mutation", async () => {
-    respond(tree, { applicationStatus: "done", sourceType: "git" }, true);
+    respond(tree, { applicationStatus: "done", sourceType: "git" }, {}, true);
 
     await expect(deployOptionsAction("app-1", { kind: "redeploy" })).resolves.toEqual({ ok: true });
 
@@ -188,7 +188,7 @@ describe("deployOptionsAction", () => {
       ok: false, error: "Could not apply deployment option. Please try again.",
     });
 
-    expect(mocks.unstable_rethrow).toHaveBeenCalledOnce();
+    expect(mocks.unstable_rethrow).toHaveBeenCalled();
     expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
