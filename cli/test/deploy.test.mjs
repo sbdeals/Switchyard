@@ -45,6 +45,7 @@ function clientFor(steps) {
 function startSteps(previous = [], buildType = "dockerfile") {
   return [
     { path: "project.all", value: [project] },
+    { path: detail, value: app },
     { path: deployments, value: previous },
     {
       path: "application.update", method: "POST",
@@ -65,11 +66,11 @@ test("deploy parses default path and all flags without changing up", async () =>
   await cmd.parseAsync([], { from: "user" });
   assert.deepEqual(parsed, { path: ".", flags: {} });
   const explicit = createDeployCommand(async (path, flags) => { parsed = { path, flags }; });
-  await explicit.parseAsync(["./hello", "--service", "web", "--project", "demo", "--detach", "--include-env"], { from: "user" });
-  assert.deepEqual(parsed, { path: "./hello", flags: { service: "web", project: "demo", detach: true, includeEnv: true } });
+  await explicit.parseAsync(["./hello", "--service", "web", "--project", "demo", "--detach", "--include-env", "--builder", "nixpacks"], { from: "user" });
+  assert.deepEqual(parsed, { path: "./hello", flags: { service: "web", project: "demo", detach: true, includeEnv: true, builder: "nixpacks" } });
 });
 
-for (const args of [["--service"], ["--project"], ["--unknown"], ["one", "two"]]) {
+for (const args of [["--service"], ["--project"], ["--builder"], ["--builder", "invalid"], ["--unknown"], ["one", "two"]]) {
   test(`deploy rejects invalid arguments: ${args.join(" ")}`, async () => {
     const cmd = createDeployCommand(async () => { assert.fail("Must not deploy"); })
       .exitOverride().configureOutput({ writeErr: () => {} });
@@ -93,6 +94,7 @@ test("reuse: configure, upload once, ignore old success, track new deploy, print
   assert.ok(output.includes("Deployment new: running"));
   assert.ok(output.includes("Deployment new: done"));
   assert.ok(output.includes("URL: https://web.localhost/hello"));
+  assert.ok(output.includes("Builder: dockerfile (auto-detected)."));
 });
 
 test("create project and application, default service basename, detach never polls", async (t) => {
@@ -102,8 +104,8 @@ test("create project and application, default service basename, detach never pol
     { path: "project.all", value: [] },
     { path: "project.create", method: "POST", body: { name: "Default" }, value: { project: { projectId: "p1" }, environment } },
     { path: "project.all", value: [{ ...project, environments: [{ ...environment, applications: [] }] }] },
-    { path: "application.create", method: "POST", body: { name, appName: name, environmentId: "env1", sourceType: "drop" }, value: { ...app, name } },
-    ...startSteps().slice(1),
+    { path: "application.create", method: "POST", body: { name, appName: name, environmentId: "env1", sourceType: "drop" }, value: { ...app, name, buildType: "nixpacks" } },
+    ...startSteps().slice(2),
     { path: detail, value: app },
   ]);
   const output = [];
@@ -133,6 +135,67 @@ for (const marker of ["package.json", "requirements.txt", "pyproject.toml", "Pip
     client.done();
   });
 }
+
+for (const buildType of ["nixpacks", "dockerfile", "railpack", "static", "heroku_buildpacks", "paketo_buildpacks"]) {
+  test(`preserves existing ${buildType} choice when the upload contains a root Dockerfile`, async (t) => {
+    const path = await fixture(t);
+    const client = clientFor([
+      // A stale summary must not override the current Build-tab choice.
+      { path: "project.all", value: [{ ...project, environments: [{ ...environment, applications: [{ ...app, buildType: "nixpacks" }] }] }] },
+      { path: detail, value: { ...app, buildType, dockerfile: "custom/Dockerfile", dockerContextPath: "custom", dockerBuildStage: "release" } },
+      { path: deployments, value: [] },
+      { path: "upload" },
+      { path: detail, value: app },
+    ]);
+    const output = [];
+    await deployDirectory(path, { service: "web", detach: true }, client, { ...quiet, log: (s) => output.push(s) });
+    client.done();
+    assert.ok(output.includes(`Builder: ${buildType} (preserved).`));
+  });
+}
+
+test("an explicit CLI builder takes precedence over Dockerfile detection and the stored builder", async (t) => {
+  const path = await fixture(t);
+  const steps = startSteps([], "nixpacks");
+  steps[1].value = { ...app, buildType: "dockerfile" };
+  const client = clientFor([...steps, { path: detail, value: app }]);
+  const output = [];
+  await deployDirectory(path, { service: "web", detach: true, builder: "nixpacks" }, client, { ...quiet, log: (s) => output.push(s) });
+  client.done();
+  assert.ok(output.includes("Builder: nixpacks (chosen)."));
+});
+
+test("explicit Dockerfile switches from Nixpacks with root Dockerfile settings", async (t) => {
+  const path = await fixture(t);
+  const steps = startSteps();
+  steps[1].value = { ...app, buildType: "nixpacks" };
+  const client = clientFor([...steps, { path: detail, value: app }]);
+  await deployDirectory(path, { service: "web", detach: true, builder: "dockerfile" }, client, quiet);
+  client.done();
+});
+
+test("reselecting Dockerfile preserves its saved custom paths and stage", async (t) => {
+  const path = await fixture(t);
+  const steps = startSteps();
+  steps[1].value = { ...app, buildType: "dockerfile", dockerfile: "custom/Dockerfile", dockerContextPath: "custom", dockerBuildStage: "release" };
+  steps[3].body = { applicationId: app.applicationId, buildType: "dockerfile" };
+  const client = clientFor([...steps, { path: detail, value: app }]);
+  await deployDirectory(path, { service: "web", detach: true, builder: "dockerfile" }, client, quiet);
+  client.done();
+});
+
+test("explicit builders can build without a Nixpacks manifest", async (t) => {
+  const path = await fixture(t, "index.html");
+  const client = clientFor([...startSteps([], "static"), { path: detail, value: app }]);
+  await deployDirectory(path, { service: "web", detach: true, builder: "static" }, client, quiet);
+  client.done();
+});
+
+test("invalid direct builder input fails before packing or API calls", async () => {
+  const client = clientFor([]);
+  await assert.rejects(deployDirectory("missing", { builder: "unrecognized" }, client, quiet), /Unknown builder/);
+  client.done();
+});
 
 test("no included Dockerfile or buildpack manifest fails before any API mutation", async (t) => {
   const path = await fixture(t);
@@ -167,7 +230,7 @@ test("selects production among environments instead of the first environment", a
 
 test("refuses upload while an earlier deployment is running", async (t) => {
   const path = await fixture(t);
-  const client = clientFor(startSteps([{ deploymentId: "old", status: "running" }]).slice(0, 2));
+  const client = clientFor(startSteps([{ deploymentId: "old", status: "running" }]).slice(0, 3));
   await assert.rejects(deployDirectory(path, { service: "web" }, client, quiet), /already has a running deployment/);
   client.done();
 });
@@ -284,7 +347,7 @@ test("missing --service override creates only in the linked environment", async 
       { ...environment, environmentId: "dev", name: "dev", applications: [{ ...app, name: "worker" }] }, environment,
     ] }] },
     { path: "application.create", method: "POST", body: { name: "worker", appName: "worker", environmentId: "env1", sourceType: "drop" }, value: { ...app, name: "worker" } },
-    ...startSteps().slice(1),
+    ...startSteps().slice(2),
     { path: detail, value: app },
   ]);
   await deployDirectory(path, { service: "worker", detach: true }, client, { ...quiet, directory: path });

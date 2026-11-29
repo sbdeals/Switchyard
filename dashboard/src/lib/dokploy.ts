@@ -28,6 +28,8 @@ import { SESSION_COOKIE, openSession, sessionFromRequest } from "./session";
 import { randomServiceName } from "./names";
 import { buildDeployOptionsPayload, getDeployOptionsState, type DeployOptionsRequest } from "./deploy-options";
 import { resolveAppPort } from "./app-port";
+import { isAutomaticBuilder, type BuilderSelection } from "./builder-selection";
+import { readBuilderSelection } from "./builder-selection-store";
 import { rewriteDataBindsToVolumes } from "./template-volumes";
 import { isGitSource, parseDeployTriggers, type DeployTriggerKind } from "./deploy-triggers";
 import { hasPublicLetsEncryptEmail } from "./domain-https";
@@ -254,6 +256,8 @@ export interface Application extends ServiceBase {
   kind: "application";
   sourceType: AppSource | null;
   buildType: BuildType | null;
+  /** Dashboard provenance; absent legacy settings are conservatively chosen. */
+  builderSelection?: BuilderSelection;
   /** Source repo/image reference for display (git URL or owner/repo). */
   repository: string | null;
   // Build configuration (used to prefill the Build settings tab).
@@ -1000,6 +1004,7 @@ interface RawApplicationDetail extends DeploymentSource {
   owner?: string | null;
   repository?: string | null;
   branch?: string | null;
+  buildPath?: string | null;
   dockerImage?: string | null;
   dockerfile?: string | null;
   dockerContextPath?: string | null;
@@ -1105,6 +1110,7 @@ async function listApplications(tree: RawProject[]): Promise<Application[]> {
       const d = await request<RawApplicationDetail>(
         `application.one?applicationId=${encodeURIComponent(id)}`
       );
+      const selection = await readBuilderSelection(id);
       return {
         ...scope,
         kind: "application",
@@ -1114,6 +1120,7 @@ async function listApplications(tree: RawProject[]): Promise<Application[]> {
         status: d.applicationStatus ?? "idle",
         sourceType: d.sourceType ?? null,
         buildType: d.buildType ?? null,
+        builderSelection: selection?.mode === "chosen" || isAutomaticBuilder(selection, d) ? selection : undefined,
         description: d.description ?? null,
         repository:
           d.customGitUrl ?? (d.owner && d.repository ? `${d.owner}/${d.repository}` : null),
@@ -1158,7 +1165,7 @@ async function listApplications(tree: RawProject[]): Promise<Application[]> {
         triggerType: d.triggerType ?? null,
         cleanCache: d.cleanCache ?? false,
         branch: d.branch ?? d.customGitBranch ?? null,
-        buildPath: d.customGitBuildPath ?? null,
+        buildPath: d.sourceType === "github" ? d.buildPath ?? null : d.customGitBuildPath ?? null,
         gitUrl: d.customGitUrl ?? null,
         watchPaths: d.watchPaths ?? [],
         webhookUrl: d.refreshToken
@@ -1588,6 +1595,12 @@ export async function applyDeployOptions(id: string, input: DeployOptionsRequest
   if (disabled) {
     throw new Error("Application is not ready.");
   }
+  if (input.kind !== "clean-cache") {
+    // Also notice source/build-root edits made in Dokploy before a manual build.
+    // The helper only touches apps with known automatic builder provenance.
+    const { autoDetectAppBuilder } = await import("./builder-auto");
+    await autoDetectAppBuilder(id);
+  }
   // cleanCache is persistent in Dokploy 0.30.10. Saving never queues a build;
   // temporarily toggling it around an asynchronous deploy would race the worker.
   await request(procedure, { method: "POST", body });
@@ -1847,7 +1860,7 @@ async function createDomainRecord(
  * dev). Idempotent: if the app already carries an auto-domain the existing host
  * is returned without creating a second one.
  */
-export async function ensureAutoDomain(applicationId: string, explicitPort?: number): Promise<string | null> {
+export async function ensureAutoDomain(applicationId: string, explicitPort?: number, dockerfilePort?: number): Promise<string | null> {
   const hostIp = process.env.SWITCHYARD_HOST_IP?.trim();
   if (!hostIp) return null; // Docker Desktop / dev: Traefik unmanaged, no-op.
 
@@ -1863,10 +1876,10 @@ export async function ensureAutoDomain(applicationId: string, explicitPort?: num
 
   // Deploys are queued: inspect only if the image has already been pulled locally.
   const port = resolveAppPort({
-    port: explicitPort,
+    port: explicitPort ?? detail.domains?.find((domain) => domain.port)?.port,
     image: detail.dockerImage,
     env: detail.env,
-    exposedPorts: explicitPort === undefined && detail.dockerImage
+    exposedPorts: dockerfilePort !== undefined ? [`${dockerfilePort}/tcp`] : explicitPort === undefined && detail.dockerImage
       ? await readImageExposedPorts(detail.dockerImage)
       : [],
   });
