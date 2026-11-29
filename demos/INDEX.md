@@ -124,3 +124,4 @@ All demos were recorded against a live bridge-mode Dokploy + Switchyard dashboar
 | [#197](https://github.com/sbdeals/Switchyard/pull/197) | codex/ref-vars (main) | ${{Service.VAR}} to databases | [197-ref-vars](197-ref-vars/) | video+screens on GCP VM | deploy fails -> /db 200 |
 | [#198](https://github.com/sbdeals/Switchyard/pull/198) | codex/deploy-drawer (main) | deployment drawer + HTTP logs | [198-deploy-drawer](198-deploy-drawer/) | video+screens on GCP VM | 4 tabs populated |
 | [#199](https://github.com/sbdeals/Switchyard/pull/199) | codex/live-status (main) | live status | [199-live-status](199-live-status/) | video on GCP VM | no-reload status |
+| [#200](https://github.com/sbdeals/Switchyard/pull/200) | codex/env-apply (#197) | Deploy changes prompt | [200-env-apply](200-env-apply/) | video on GCP VM | banner -> new value live |
