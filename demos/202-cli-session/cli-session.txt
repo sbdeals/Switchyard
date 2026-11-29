@@ -1,0 +1,116 @@
+
+# PR #202 demo on the GCP test VM, running as non-root user switchyard-box (no sudo)
+
+# switchyard up without sudo gives a clear error
+┌  switchyard v0.2.0
+✗ Run with sudo: needs to write /etc/switchyard. Your per-user client config is separate; root credentials are never copied automatically.
+
+# status uses the per-user client config (mode 0600) and the Dokploy API
+total 4
+-rw------- 1 switchyard-box switchyard-box 587 Nov 29 23:01 config.json
+Dokploy
+  Connected and authenticated (1 project).
+  URL: http://localhost:3000
+
+# 8 quick variables runs reuse the cached session (0.2.0 showed Not logged in from run 4)
+run 1: No variables configured.
+run 2: No variables configured.
+run 3: No variables configured.
+run 4: No variables configured.
+run 5: No variables configured.
+run 6: No variables configured.
+run 7: No variables configured.
+run 8: No variables configured.
+
+# deploy streams the build log and prints the URL
+Packed 2 files (569 bytes); build: nixpacks.
+Deploying usertest/production/cli-stream (wBr5pexyzjeyfAhTLPLh4).
+Upload accepted; deployment queued.
+Deployment Gz9VZPuEdpNXW4xmdb7eI: running
+Initializing deployment
+Starting nixpacks build...
+
+╔════════ Nixpacks v1.41.0 ═══════╗
+║ setup      │ nodejs_24, npm-9_x ║
+║─────────────────────────────────║
+║ install    │ npm i              ║
+║─────────────────────────────────║
+║ start      │ npm run start      ║
+╚═════════════════════════════════╝
+
+#0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 884B 0.0s done
+#1 DONE 0.1s
+
+#2 [internal] load metadata for ghcr.io/railwayapp/nixpacks:ubuntu-1745885067
+#2 DONE 0.4s
+
+#3 [internal] load .dockerignore
+#3 transferring context: 2B done
+#3 DONE 0.0s
+
+#4 [internal] load build context
+#4 transferring context: 2.44kB done
+#4 DONE 0.1s
+
+#5 [stage-0 1/8] FROM ghcr.io/railwayapp/nixpacks:ubuntu-1745885067@sha256:d45c89d80e13d7ad0fd555b5130f22a866d9dd10e861f589932303ef2314c7de
+#5 DONE 0.1s
+
+#6 [stage-0 2/8] WORKDIR /app/
+#6 CACHED
+
+#7 [stage-0 3/8] COPY .nixpacks/nixpkgs-23f9169c4ccce521379e602cc82ed873a1f1b52b.nix .nixpacks/nixpkgs-23f9169c4ccce521379e602cc82ed873a1f1b52b.nix
+#7 CACHED
+
+#8 [stage-0 4/8] RUN nix-env -if .nixpacks/nixpkgs-23f9169c4ccce521379e602cc82ed873a1f1b52b.nix && nix-collect-garbage -d
+#8 CACHED
+
+#9 [stage-0 5/8] COPY . /app/.
+#9 DONE 0.1s
+
+#10 [stage-0 6/8] RUN --mount=type=cache,id=Q7JQYP1eFAU-/root/npm,target=/root/.npm npm i
+#10 1.018 npm warn config production Use `--omit=dev` instead.
+#10 5.661 
+#10 5.661 added 68 packages, and audited 69 packages in 5s
+#10 5.661 
+#10 5.661 18 packages are looking for funding
+#10 5.661   run `npm fund` for details
+#10 5.688 
+#10 5.688 found 0 vulnerabilities
+#10 DONE 6.0s
+
+#11 [stage-0 7/8] RUN printf '\nPATH=/app/node_modules/.bin:$PATH' >> /root/.profile
+#11 DONE 0.8s
+
+#12 [stage-0 8/8] COPY . /app
+#12 DONE 0.4s
+
+#13 exporting to image
+#13 exporting layers
+#13 exporting layers 2.8s done
+#13 exporting manifest sha256:a9d0f6e1574036e9c24c8cfadf5eb514239a470bbf536b82c1ca1b63dfd95442
+#13 exporting manifest sha256:a9d0f6e1574036e9c24c8cfadf5eb514239a470bbf536b82c1ca1b63dfd95442 0.1s done
+#13 exporting config sha256:e0c1c3229d923ecb29b859ec05e8af032dd148532f817d3b21fcfa988b85f691
+#13 exporting config sha256:e0c1c3229d923ecb29b859ec05e8af032dd148532f817d3b21fcfa988b85f691 0.0s done
+#13 exporting attestation manifest sha256:317c1601a8f4890f7bada6d36e4949915220e3d494f352f523fd1326cccca1f6 0.1s done
+#13 exporting manifest list sha256:a606bfa4daf7c84549a573dc3a04453e79384802a01b0cad6d39edef7b5bfeba
+#13 exporting manifest list sha256:a606bfa4daf7c84549a573dc3a04453e79384802a01b0cad6d39edef7b5bfeba 0.1s done
+#13 naming to docker.io/library/cli-stream-w9naiy:latest 0.0s done
+#13 unpacking to docker.io/library/cli-stream-w9naiy:latest
+#13 unpacking to docker.io/library/cli-stream-w9naiy:latest 2.4s done
+#13 DONE 5.9s
+Deployment Gz9VZPuEdpNXW4xmdb7eI: done
+
+ 1 warning found (use docker --debug to expand):
+ - UndefinedVar: Usage of undefined variable '$NIXPACKS_PATH' (line 18)
+=== Successfully Built! ===
+
+Run:
+  docker run -it cli-stream-w9naiy
+✅ Nixpacks build completed.
+URL: https://cli-stream-w9naiy-2a7308-34-24-115-174.sslip.io/
+
+# the URL serves the new build
+cli-stream | route:3000 | 200 | {"app":"node-express","version":"demo-2303","msg":"hello"} | log: Listening on 3000

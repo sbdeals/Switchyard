@@ -1,0 +1,75 @@
+--- status before config (non-root):
+switchyard status
+  config: /home/switchyard-box/.config/switchyard/config.json (not created yet — use `switchyard config set` for client access or `sudo switchyard up` for host setup)
+
+Docker socket access denied. Add yourself to the docker group: sudo usermod -aG docker $USER, then log in again.
+total 12
+drwx------ 2 switchyard-box switchyard-box 4096 Nov 29 23:01 .
+drwx------ 3 switchyard-box switchyard-box 4096 Nov 29 23:01 ..
+-rw------- 1 switchyard-box switchyard-box  587 Nov 29 23:01 config.json
+--- status:
+switchyard status
+  config: /home/switchyard-box/.config/switchyard/config.json
+
+Dokploy
+  Connected and authenticated (1 project).
+  URL: http://localhost:3000
+Linked usertest/production/express-cli (0WGGRPVmQkF20jON8hFds).
+Saved .switchyard/link.json. Add .switchyard/ to your .gitignore.
+variables run 1: No variables configured.
+variables run 2: No variables configured.
+variables run 3: No variables configured.
+variables run 4: No variables configured.
+variables run 5: No variables configured.
+variables run 6: No variables configured.
+variables run 7: No variables configured.
+variables run 8: No variables configured.
+total 16
+drwx------ 2 switchyard-box switchyard-box 4096 Nov 29 23:01 .
+drwx------ 3 switchyard-box switchyard-box 4096 Nov 29 23:01 ..
+-rw------- 1 switchyard-box switchyard-box  587 Nov 29 23:01 config.json
+-rw------- 1 switchyard-box switchyard-box  227 Nov 29 23:01 config.json.session.json
+switchyard-box adm dialout cdrom floppy audio dip video plugdev lxd netdev ubuntu google-sudoers
+Packed 2 files (567 bytes); build: nixpacks.
+Deploying usertest/production/cli-stream (wBr5pexyzjeyfAhTLPLh4).
+Upload accepted; deployment queued.
+Deployment rQ_skz43B3U_PXTs2sreC: running
+Initializing deployment
+Starting nixpacks build...
+
+╔════════ Nixpacks v1.41.0 ═══════╗
+║ setup      │ nodejs_24, npm-9_x ║
+║─────────────────────────────────║
+║ install    │ npm i              ║
+║─────────────────────────────────║
+║ start      │ npm run start      ║
+╚═════════════════════════════════╝
+
+...
+#13 unpacking to docker.io/library/cli-stream-w9naiy:latest 0.7s done
+#13 DONE 2.0s
+Deployment rQ_skz43B3U_PXTs2sreC: done
+
+ 1 warning found (use docker --debug to expand):
+ - UndefinedVar: Usage of undefined variable '$NIXPACKS_PATH' (line 18)
+=== Successfully Built! ===
+
+Run:
+  docker run -it cli-stream-w9naiy
+✅ Nixpacks build completed.
+URL: https://cli-stream-w9naiy-2a7308-34-24-115-174.sslip.io/
+cli-stream | route:3000 | 200 | {"app":"node-express","version":"cli-stream","msg":"hello"} | log: Listening on 3000
+--- up as non-root:
+
+✗ Run with sudo: needs to write /etc/switchyard. Your per-user client config is separate; root credentials are never copied automatically.
+--- 0.2.0 baseline, 6 quick variables runs (sudo, linked dir):
+run 1: No variables configured.
+run 2: No variables configured.
+run 3: No variables configured.
+run 4: 
+run 5: 
+run 6: 
+--- branch CLI with cached session while Dokploy rate-limits sign-ins:
+No variables configured.
+--- branch CLI with no cached session (forced fresh sign-in):
+✗ Dokploy is rate limiting sign-ins; retry in 60 s
