@@ -36,6 +36,7 @@ export {
   type ControlPlaneResource,
 } from "./core/control-plane.js";
 export { UserError } from "./core/errors.js";
+export { refreshHostIp, setHostIp } from "./core/host-ip.js";
 export { agentKeyMigrationPath, migrateAgentKey } from "./core/agent-key-migration.js";
 export { LOCAL_INGRESS_CONTAINER, renderLocalIngress } from "./core/local-ingress.js";
 export { nextFreePort, portFree } from "./core/ports.js";

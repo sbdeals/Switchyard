@@ -86,6 +86,7 @@ import { validateCron, validatePort } from "@/lib/validation";
 import { ResourceSettings } from "@/components/service/ResourceSettings";
 import { ImageTagPicker } from "@/components/service/ImageTagPicker";
 import { DomainStatus } from "@/components/service/DomainStatus";
+import { AutoDomainNotice } from "@/components/service/AutoDomainNotice";
 import { ComposeExportButton } from "@/components/service/ComposeExportDialog";
 import type { DiagnosisTab } from "@/lib/deploy-diagnosis";
 import { DiagnosisCard } from "@/components/service/DiagnosisCard";
@@ -113,6 +114,7 @@ const CERT_TYPES: CertificateType[] = ["none", "letsencrypt", "custom"];
 export function AppOverviewTab({ app }: { app: Application }) {
   return (
     <div className="space-y-5">
+      <AutoDomainNotice key={app.id} />
       <PublicUrlBar domains={app.domains} status={app.status} runtime={app.runtime} />
 
       <AppDeployControls app={app} />
@@ -366,6 +368,7 @@ export function DomainsTab({ app }: { app: Application }) {
 
   return (
     <div className="space-y-4">
+      <AutoDomainNotice key={app.id} />
       <p className="text-xs text-[var(--color-fg-muted)]">
         Attach a domain and point its DNS at this server. Choose HTTPS and a certificate
         for encrypted connections.

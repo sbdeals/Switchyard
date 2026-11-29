@@ -76,6 +76,30 @@ test("configs written by older CLIs gain new defaults", () => {
   });
 });
 
+test("old cached host IPs migrate to automatic detection and explicit overrides round trip", () => {
+  withTempConfig((file) => {
+    writeFileSync(file, JSON.stringify({ hostIp: "203.0.113.10" }));
+    const { config } = loadConfig();
+    assert.equal(config.hostIpSource, "auto");
+    config.hostIpSource = "explicit";
+    saveConfig(config, file);
+    assert.equal(loadConfig().config.hostIpSource, "explicit");
+    assert.equal(loadConfig().config.hostIp, "203.0.113.10");
+  });
+});
+
+test("persisted host IP and source reject malformed input", () => {
+  withTempConfig((file) => {
+    for (const value of [
+      { hostIp: "not-an-ip" }, { hostIp: 123 }, { hostIp: "999.1.2.3" },
+      { hostIpSource: false }, { hostIpSource: "cached" },
+    ]) {
+      writeFileSync(file, JSON.stringify(value));
+      assert.throws(() => loadConfig(), /hostIp/);
+    }
+  });
+});
+
 test("invalid JSON is a user error, not a crash", () => {
   withTempConfig((file) => {
     writeFileSync(file, "{ not json", "utf8");

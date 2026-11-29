@@ -3,6 +3,7 @@ import { loadConfig, saveConfig } from "../core/config.js";
 import { docker, dockerOk, probeDocker, run, runInherit } from "../core/docker.js";
 import { signInProbe, signUp, waitHttpReady } from "../core/dokploy-api.js";
 import { UserError } from "../core/errors.js";
+import { refreshHostIp, setHostIp } from "../core/host-ip.js";
 import { nextFreePort, portFree } from "../core/ports.js";
 import { askConfirm, askPassword, askText, p, pc } from "../core/prompts.js";
 import { repairComposeStacks } from "../core/repair.js";
@@ -20,6 +21,7 @@ import { CLI_VERSION } from "../version.js";
 export interface UpFlags {
   dokployPort?: number;
   dashboardPort?: number;
+  hostIp?: string;
   expose?: boolean;
   skipTraefik?: boolean;
   tag?: string;
@@ -220,17 +222,17 @@ export async function upCommand(flags: UpFlags): Promise<void> {
   }
 
   // ---- auto-URL: detect the host IP so app deploys get a public URL --------
-  // Linux only (Traefik is managed there); Docker Desktop leaves hostIp unset,
-  // which makes auto-URL a no-op in the dashboard. Detect only when unset so
-  // re-runs stay idempotent and a manual `config set hostIp` override sticks.
-  if (cfg.platform === "linux" && !cfg.hostIp) {
-    const ip = await detectHostIp();
-    if (ip) {
-      cfg.hostIp = ip;
-      info(`Auto-URL enabled — app deploys get a URL on ${ip} (Dokploy *.traefik.me / *.${ip}.sslip.io).`);
-    } else {
-      warn("Could not detect a host IP — app deploys won't get an automatic URL. Set one with `switchyard config set hostIp <ip>`.");
-    }
+  // Refresh automatic values every run (ephemeral cloud IPs change on boot).
+  // The container hash includes only the resulting IP, not detection metadata.
+  const hostIp = await refreshHostIp(cfg, detectHostIp);
+  if (hostIp.changed) {
+    info(hostIp.previousIp
+      ? `Server IP changed (${hostIp.previousIp} -> ${hostIp.currentIp}). Update existing auto URLs in the dashboard's Networking or Overview tab.`
+      : `Auto-URL enabled — app deploys get a URL on ${hostIp.currentIp}.`);
+  } else if (hostIp.detectionFailed) {
+    warn(cfg.hostIp
+      ? `Could not detect a host IP — keeping the last detected address ${cfg.hostIp}. Re-run \`switchyard up\` once networking is ready.`
+      : "Could not detect a host IP — app deploys won't get an automatic URL. Set one with `switchyard config set hostIp <ip>`.");
   }
   saveConfig(cfg, loaded.path);
 
@@ -304,6 +306,7 @@ export async function upCommand(flags: UpFlags): Promise<void> {
 }
 
 function overlayFlags(cfg: SwitchyardConfig, flags: UpFlags): void {
+  if (flags.hostIp !== undefined) setHostIp(cfg, flags.hostIp);
   if (flags.dokployPort !== undefined) cfg.dokployPort = flags.dokployPort;
   if (flags.dashboardPort !== undefined) cfg.dashboardPort = flags.dashboardPort;
   if (flags.expose) cfg.expose = true;

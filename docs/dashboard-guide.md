@@ -192,9 +192,20 @@ For custom public hostnames:
 
 Attached domains appear as clickable rows above the form; Overview uses the first HTTPS domain as the Public URL, falling back to the first domain if none use HTTPS.
 
-**Auto-URL.** When `SWITCHYARD_HOST_IP` is set (the CLI detects it on Linux), quick-deploying an app attempts to mint a public URL automatically (a Dokploy `*.traefik.me` host, or `<app-name>.<server-ip>.sslip.io` — both resolve to the server with no DNS to configure) and it shows up as the Public URL on the Overview tab. Docker image quick deploy accepts an optional **Port**; leave it blank to use the app's `PORT` environment variable, then the lowest exposed TCP port when the image is already available locally, then the known image default (`nginx`/`httpd`: `80`), then `3000`. If the inferred port is wrong, edit the domain's port here.
+**Auto-URL.** When `SWITCHYARD_HOST_IP` is set (the CLI detects it on Linux), quick-deploying an app attempts to mint a public URL automatically (a Dokploy sslip.io/traefik.me host, or a `<name>-<hex>-<dashed-IP>.sslip.io` fallback — these resolve to the server with no DNS to configure) and it shows up as the Public URL on the Overview tab. Docker image quick deploy accepts an optional **Port**; leave it blank to use the app's `PORT` environment variable, then the lowest exposed TCP port when the image is already available locally, then the known image default (`nginx`/`httpd`: `80`), then `3000`. If the inferred port is wrong, edit the domain's port here.
 
 Without `SWITCHYARD_HOST_IP` (Docker Desktop and a default manual/dev setup), deploy-time auto-URL is disabled. **Generate URL** in Networking can still attach an HTTP `.localhost` domain on the form's selected port. Routing requires a proxy: CLI/desktop installs support opt-in local ingress (`switchyard local-ingress up`, default HTTP port `8080`; open `http://<generated-host>:8080`). A manually run dashboard needs a separately configured proxy or that same local ingress.
+
+**Server IP changes.** After an ephemeral-IP host restarts, run `switchyard up`
+to refresh its detected address. Overview and Networking compare that address
+with the IPs embedded in generated domains and offer **Update N auto URLs**.
+Review the old and new addresses before clicking. The bulk action repairs
+recognized automatic domains on this host and updates Dokploy's saved server
+IP for future generated URLs. It preserves HTTPS, certificate, port, and path
+settings; custom domains and services on remote servers are excluded. Application
+routing updates immediately. Redeploy the Compose stacks listed after repair
+to apply their updated routing labels. See the
+[boot-time setup](cli.md#ephemeral-ip-hosts) for hosts with changing addresses.
 
 ### Deployment history
 

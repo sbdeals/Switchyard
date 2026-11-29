@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from "react";
 import * as serverActions from "@/app/actions";
 import { getDatabaseConnectionAction as serverGetDatabaseConnectionAction } from "@/app/db-connect-actions";
+import { getAutoDomainStatusAction as serverGetAutoDomainStatusAction, repairAutoDomainsAction as serverRepairAutoDomainsAction } from "@/app/auto-domain-actions";
 import { logoutAction as serverLogoutAction } from "@/app/login/actions";
 import { callAction, SESSION_EXPIRED_MESSAGE, signInHref } from "@/lib/action-call";
 import { useDialogFocus } from "@/components/use-focus-trap";
@@ -122,6 +123,8 @@ export const loadServiceCommandsAction = guardAction(serverActions.loadServiceCo
 export const updateRedirectAction = guardAction(serverActions.updateRedirectAction);
 export const updateSecurityAction = guardAction(serverActions.updateSecurityAction);
 export const getDatabaseConnectionAction = guardAction(serverGetDatabaseConnectionAction);
+export const getAutoDomainStatusAction = guardAction(serverGetAutoDomainStatusAction);
+export const repairAutoDomainsAction = guardAction(serverRepairAutoDomainsAction);
 
 /** Sign-out always leaves the workspace, even if the session is already gone. */
 export async function logoutAction(): Promise<void> {

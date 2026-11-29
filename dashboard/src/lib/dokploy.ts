@@ -20,7 +20,7 @@
  */
 import "server-only";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { cookies } from "next/headers";
 import { redirect, unstable_rethrow } from "next/navigation";
 
@@ -28,6 +28,7 @@ import { SESSION_COOKIE, openSession, sessionFromRequest } from "./session";
 import { randomServiceName } from "./names";
 import { buildDeployOptionsPayload, getDeployOptionsState, type DeployOptionsRequest } from "./deploy-options";
 import { resolveAppPort } from "./app-port";
+import { isHostIpv4, parseAutoDomainHost, replaceAutoDomainIp } from "./auto-domains";
 import { rewriteDataBindsToVolumes } from "./template-volumes";
 import { isGitSource, parseDeployTriggers, type DeployTriggerKind } from "./deploy-triggers";
 import { hasPublicLetsEncryptEmail } from "./domain-https";
@@ -1778,12 +1779,12 @@ export async function deleteSecurity(securityId: string): Promise<void> {
 //
 // On the Linux path Dokploy runs Traefik on 80/443 and can route a wildcard
 // host that resolves to the host IP with no DNS setup. We prefer Dokploy's
-// built-in `domain.generateDomain`, which returns a `*.traefik.me` host
-// (`<appName>-<rand>.<hostIP>.traefik.me`). traefik.me domains are served over
+// built-in `domain.generateDomain`, which returns a `*.sslip.io` host on newer
+// Dokploy versions, or `*.traefik.me` on older versions. traefik.me domains use
 // a shared cert, so they are created with certificateType "none" (a Let's
 // Encrypt request for traefik.me just hits rate limits and fails). When Dokploy
 // can't produce a usable host (e.g. it couldn't detect the server IP) we fall
-// back to `<appName>.<SWITCHYARD_HOST_IP>.sslip.io` — the CLI hands us the
+// back to `<appName>-<hex>-<dashed-IP>.sslip.io` — the CLI hands us the
 // host's advertise IP — and request a real Let's Encrypt cert for it.
 //
 // The whole feature is gated on SWITCHYARD_HOST_IP, which the CLI sets only on
@@ -1792,25 +1793,17 @@ export async function deleteSecurity(securityId: string): Promise<void> {
 // without a domain.
 
 /** True for hosts we mint automatically (traefik.me / sslip.io wildcards). */
-export function isAutoDomainHost(host: string): boolean {
-  return /\.traefik\.me$|\.sslip\.io$/i.test(host.trim());
-}
-
-/** A generated host is usable only if it carries a real, routable IP. */
-function usableGeneratedHost(host: string): boolean {
-  const h = host.trim();
-  if (!h || !h.includes(".") || h.includes("..")) return false;
-  // Reject a loopback/empty IP segment — Dokploy failed to detect the server IP.
-  return !/\.(127\.0\.0\.1|0\.0\.0\.0|localhost)\./i.test(h);
+export function isAutoDomainHost(host: string, appName?: string): boolean {
+  return parseAutoDomainHost(host, appName) !== null;
 }
 
 /**
- * Ask Dokploy for a generated `*.traefik.me` host for `appName`. Returns the
+ * Ask Dokploy for a generated wildcard host for `appName`. Returns the
  * bare hostname, or null when the procedure is unavailable / returns nothing
  * usable. `domain.generateDomain` only computes a host string — it does not
  * persist a domain, so the caller still creates one.
  */
-async function generateTraefikMeHost(appName: string): Promise<string | null> {
+async function generateDokployHost(appName: string, hostIp: string): Promise<string | null> {
   try {
     const res = await request<unknown>("domain.generateDomain", {
       method: "POST",
@@ -1822,7 +1815,9 @@ async function generateTraefikMeHost(appName: string): Promise<string | null> {
         : ((res as { domain?: string; host?: string } | null)?.domain ??
           (res as { host?: string } | null)?.host ??
           null);
-    return host && usableGeneratedHost(host) ? host.trim() : null;
+    // A saved Dokploy IP can lag behind the CLI's refreshed address. This is
+    // only a newly generated candidate; existing URLs change via explicit repair.
+    return typeof host === "string" ? replaceAutoDomainIp(host.trim(), hostIp, appName) : null;
   } catch {
     return null;
   }
@@ -1849,7 +1844,7 @@ async function createDomainRecord(
  */
 export async function ensureAutoDomain(applicationId: string, explicitPort?: number): Promise<string | null> {
   const hostIp = process.env.SWITCHYARD_HOST_IP?.trim();
-  if (!hostIp) return null; // Docker Desktop / dev: Traefik unmanaged, no-op.
+  if (!hostIp || !isHostIpv4(hostIp)) return null; // Docker Desktop / dev: no-op.
 
   // One call gives us both the appName (for the generator / sslip.io host) and
   // the current domains (so redeploys don't stack duplicate auto-domains).
@@ -1858,7 +1853,7 @@ export async function ensureAutoDomain(applicationId: string, explicitPort?: num
   );
   const appName = detail.appName ?? "";
   if (!appName) return null;
-  const existing = (detail.domains ?? []).find((d) => isAutoDomainHost(d.host));
+  const existing = (detail.domains ?? []).find((d) => isAutoDomainHost(d.host, appName));
   if (existing) return existing.host;
 
   // Deploys are queued: inspect only if the image has already been pulled locally.
@@ -1870,12 +1865,12 @@ export async function ensureAutoDomain(applicationId: string, explicitPort?: num
       ? await readImageExposedPorts(detail.dockerImage)
       : [],
   });
-  const generated = await generateTraefikMeHost(appName);
+  const generated = await generateDokployHost(appName, hostIp);
   if (generated) {
-    await createDomainRecord(applicationId, generated, port, "none");
+    await createDomainRecord(applicationId, generated, port, generatedCertificateType(generated));
     return generated;
   }
-  const host = `${appName}.${hostIp}.sslip.io`;
+  const host = fallbackAutoHost(appName, hostIp);
   await createDomainRecord(applicationId, host, port, "letsencrypt");
   return host;
 }
@@ -1896,6 +1891,16 @@ function domainSlug(name: string): string {
   return s || "app";
 }
 
+/** Keep new fallback URLs recognizable for later IP repair and DNS-label safe. */
+function fallbackAutoHost(name: string, hostIp: string): string {
+  const prefix = domainSlug(name).slice(0, 40).replace(/-+$/, "");
+  return `${prefix}-${randomBytes(3).toString("hex")}-${hostIp.replaceAll(".", "-")}.sslip.io`;
+}
+
+function generatedCertificateType(host: string): "none" | "letsencrypt" {
+  return /\.traefik\.me$/i.test(host) ? "none" : "letsencrypt";
+}
+
 /**
  * Compute (but do NOT persist) a host for the "Generate URL" button. The caller
  * attaches it with the form's own port/service selection. Two modes, matching
@@ -1904,9 +1909,9 @@ function domainSlug(name: string): string {
  *  - Docker Desktop / dev (no SWITCHYARD_HOST_IP): `<slug>-<rand>.localhost`,
  *    which the local Traefik ingress routes over plain HTTP — so https:false and
  *    certificateType "none" (Let's Encrypt can't issue for `.localhost`).
- *  - Linux / hostIp: reuse Dokploy's `domain.generateDomain` for a routable
- *    `*.traefik.me` host (shared cert → "none"); if that's unavailable fall back
- *    to `<slug>.<hostIp>.sslip.io` with a real Let's Encrypt cert.
+ *  - Linux / hostIp: reuse Dokploy's `domain.generateDomain` with the current
+ *    host IP; use Let's Encrypt for sslip.io and the shared cert for traefik.me.
+ *    If unavailable, mint a recognizable sslip.io fallback.
  */
 export async function generateHostFor(name: string): Promise<GeneratedHost> {
   const slug = domainSlug(name);
@@ -1915,9 +1920,10 @@ export async function generateHostFor(name: string): Promise<GeneratedHost> {
     // randomServiceName(slug) → "<slug>-<4 chars>"; append the routable suffix.
     return { host: `${randomServiceName(slug)}.localhost`, https: false, certificateType: "none" };
   }
-  const generated = await generateTraefikMeHost(slug);
-  if (generated) return { host: generated, https: true, certificateType: "none" };
-  return { host: `${slug}.${hostIp}.sslip.io`, https: true, certificateType: "letsencrypt" };
+  if (!isHostIpv4(hostIp)) throw new Error("Host IP must be a valid IPv4 address.");
+  const generated = await generateDokployHost(slug, hostIp);
+  if (generated) return { host: generated, https: true, certificateType: generatedCertificateType(generated) };
+  return { host: fallbackAutoHost(slug, hostIp), https: true, certificateType: "letsencrypt" };
 }
 
 // --- schedules --------------------------------------------------------------
