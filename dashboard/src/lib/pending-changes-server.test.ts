@@ -1,0 +1,133 @@
+import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readPendingChanges, withPendingChangeTracking } from "./pending-changes-server";
+
+vi.mock("server-only", () => ({}));
+const mocks = vi.hoisted(() => ({ redirect: new Error("NEXT_REDIRECT") }));
+vi.mock("next/navigation", () => ({
+  unstable_rethrow: (error: unknown) => { if (error === mocks.redirect) throw error; },
+}));
+let directory: string;
+beforeEach(async () => {
+  directory = await mkdtemp(path.join(process.cwd(), ".pending-changes-test-"));
+  vi.stubEnv("SWITCHYARD_PENDING_CHANGES_DIR", directory);
+  vi.stubEnv("DOKPLOY_URL", "http://dokploy.test:3000");
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(100);
+});
+afterEach(async () => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  await rm(directory, { recursive: true, force: true });
+});
+
+describe("durable pending changes", () => {
+  it("persists across module reloads without storing IDs, env names, values or host credentials", async () => {
+    await readPendingChanges("application", "private-service-id", { env: "PRIVATE_NAME=old-value" });
+    vi.setSystemTime(200);
+    const saved = await readPendingChanges("application", "private-service-id", { env: "PRIVATE_NAME=secret-value" });
+    expect(saved.count).toBe(1);
+    vi.resetModules();
+    const reloaded = await import("./pending-changes-server");
+    expect(await reloaded.readPendingChanges("application", "private-service-id", { env: "PRIVATE_NAME=secret-value" })).toEqual(saved);
+    const [file] = await readdir(directory);
+    expect(file).toMatch(/^pending-[a-f0-9]{64}\.json$/);
+    const contents = await readFile(path.join(directory, file), "utf8");
+    for (const privateText of ["PRIVATE_NAME", "secret-value", "old-value", "private-service-id", "dokploy.test"]) {
+      expect(contents).not.toContain(privateText);
+      expect(file).not.toContain(privateText);
+    }
+    expect((await stat(path.join(directory, file))).mode & 0o777).toBe(0o600);
+  });
+
+  it("tracks a first save before any workspace read, returns its result and recognizes no-ops/reverts", async () => {
+    let detail = { env: "A=one" };
+    const read = async () => detail;
+    const mutate = async () => { vi.setSystemTime(200); detail = { env: "A=two" }; return "saved"; };
+    expect(await withPendingChangeTracking("application", "app", read, mutate)).toBe("saved");
+    expect((await readPendingChanges("application", "app", detail)).count).toBe(1);
+    await withPendingChangeTracking("application", "app", read, async () => undefined);
+    expect((await readPendingChanges("application", "app", detail)).count).toBe(1);
+    await withPendingChangeTracking("application", "app", read, async () => { detail = { env: "A=one" }; });
+    expect((await readPendingChanges("application", "app", detail)).count).toBe(0);
+  });
+
+  it("keeps the old baseline when mutation fails, without inventing a successful change", async () => {
+    const detail = { env: "A=one" };
+    const failure = new Error("mutation failed");
+    await expect(withPendingChangeTracking("application", "app", async () => detail, async () => { throw failure; })).rejects.toBe(failure);
+    expect((await readPendingChanges("application", "app", detail)).count).toBe(0);
+  });
+
+  it("redacts backend read errors while preserving session redirects", async () => {
+    const mutate = vi.fn(async () => undefined);
+    await expect(withPendingChangeTracking("application", "app", async () => { throw new Error("env=private-backend-secret"); }, mutate))
+      .rejects.toThrow("Could not read deployment settings. Check your session and service access.");
+    expect(mutate).not.toHaveBeenCalled();
+    await expect(withPendingChangeTracking("application", "app", async () => { throw mocks.redirect; }, mutate))
+      .rejects.toBe(mocks.redirect);
+    expect(mutate).not.toHaveBeenCalled();
+  });
+
+  it("serializes simultaneous mutations to the same service", async () => {
+    let detail = { env: "A=one\nB=one" };
+    let release!: () => void;
+    let entered!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    const firstEntered = new Promise<void>((resolve) => { entered = resolve; });
+    const order: string[] = [];
+    const first = withPendingChangeTracking("application", "app", async () => detail, async () => {
+      order.push("first"); entered(); await held; vi.setSystemTime(200); detail = { env: "A=two\nB=one" };
+    });
+    await firstEntered;
+    const second = withPendingChangeTracking("application", "app", async () => detail, async () => {
+      order.push("second"); vi.setSystemTime(300); detail = { env: "A=two\nB=two" };
+    });
+    expect(order).toEqual(["first"]);
+    release();
+    await Promise.all([first, second]);
+    expect(order).toEqual(["first", "second"]);
+    expect((await readPendingChanges("application", "app", detail)).count).toBe(2);
+  });
+
+  it("ignores a stale workspace response fetched before the latest mutation", async () => {
+    const initial = { env: "A=one" };
+    await readPendingChanges("application", "app", initial);
+    vi.setSystemTime(200);
+    const changed = await readPendingChanges("application", "app", { env: "A=two" });
+    vi.setSystemTime(300);
+    expect(await readPendingChanges("application", "app", initial, 150)).toEqual(changed);
+    expect((await readPendingChanges("application", "app", { env: "A=two" }, 250)).count).toBe(1);
+  });
+
+  it("isolates identical service IDs across service types and Dokploy hosts", async () => {
+    await readPendingChanges("application", "same-id", { env: "A=one" });
+    expect((await readPendingChanges("application", "same-id", { env: "A=two" })).count).toBe(1);
+    expect((await readPendingChanges("compose", "same-id", { env: "A=two" })).count).toBe(0);
+    vi.stubEnv("DOKPLOY_URL", "http://another-dokploy.test:3000");
+    expect((await readPendingChanges("application", "same-id", { env: "A=two" })).count).toBe(0);
+    expect(await readdir(directory)).toHaveLength(3);
+  });
+
+  it("fails before mutation when metadata is corrupted, using value-free diagnostics", async () => {
+    await readPendingChanges("application", "app", { env: "A=one" });
+    const [file] = await readdir(directory);
+    await writeFile(path.join(directory, file), "private-corrupted-secret");
+    const mutate = vi.fn(async () => undefined);
+    await expect(withPendingChangeTracking("application", "app", async () => ({ env: "A=one" }), mutate))
+      .rejects.toThrow("Could not record deployment changes.");
+    expect(mutate).not.toHaveBeenCalled();
+    await expect(readPendingChanges("application", "app", { env: "A=one" })).rejects.not.toThrow("private-corrupted-secret");
+  });
+
+  it("fails before mutation when the configured storage path cannot be written", async () => {
+    const file = path.join(directory, "private-path-sentinel");
+    await writeFile(file, "not a directory");
+    vi.stubEnv("SWITCHYARD_PENDING_CHANGES_DIR", file);
+    const mutate = vi.fn(async () => undefined);
+    await expect(withPendingChangeTracking("application", "app", async () => ({ env: "A=one" }), mutate))
+      .rejects.toThrow("Could not record deployment changes.");
+    expect(mutate).not.toHaveBeenCalled();
+  });
+});

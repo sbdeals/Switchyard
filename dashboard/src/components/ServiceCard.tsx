@@ -9,6 +9,7 @@ import { resolveServiceAction, serviceAccent, serviceSubtitle } from "@/lib/serv
 import { resolveServiceLogo, useTemplateLogos } from "@/lib/service-logo";
 import { ServiceLogo } from "@/components/canvas/ServiceNode";
 import { StatusBadge } from "@/components/StatusBadge";
+import { PendingChangesBanner } from "@/components/service/PendingChangesBanner";
 
 /**
  * Compact card: identity + status at a glance, click to open the drawer where
@@ -120,6 +121,8 @@ export function ServiceCard({
           <ChevronRight className="size-4 shrink-0 text-[var(--color-fg-subtle)] transition-transform group-hover:translate-x-0.5" />
         )}
       </div>
+
+      <PendingChangesBanner service={service} compact className="mt-3" />
 
       {error && (
         <p role="alert" className="mt-2 text-xs text-[var(--color-danger)]">

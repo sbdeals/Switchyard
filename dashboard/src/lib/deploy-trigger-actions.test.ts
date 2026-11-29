@@ -6,6 +6,12 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("server-only", () => ({}));
+// Persistence and its extra detail reads are covered by pending-change-actions.test.ts.
+// Keep these fixtures focused on trigger authorization and API payloads.
+vi.mock("./pending-changes-server", () => ({
+  readPendingChanges: async () => ({ count: 0, revision: "test" }),
+  withPendingChangeTracking: (_type: string, _id: string, _readDetail: unknown, mutate: () => Promise<unknown>) => mutate(),
+}));
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("next/headers", () => ({
   cookies: async () => ({ get: () => ({ value: "test-session" }) }),

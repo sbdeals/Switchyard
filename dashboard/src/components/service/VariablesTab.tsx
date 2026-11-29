@@ -175,7 +175,7 @@ export function VariablesTab({ service }: { service: Service }) {
       {exported && <p role="status" className="text-xs text-[var(--color-ok)]">{exported}</p>}
       <p className="text-xs text-[var(--color-fg-muted)]">
         {reviewing ? "Review these changes, then confirm to save. Values are masked." : "Edit variables, then review before saving. Comments and formatting are preserved."}
-        {" "}Redeploy the service for changes to take effect.
+        {" "}Saving does not deploy. Use Deploy changes to apply saved variables when you are ready.
       </p>
       <p className="text-xs text-[var(--color-fg-muted)]">
         Reference a managed database in this project and environment with <code>{"${{Postgres.DATABASE_URL}}"}</code> or its app name, such as <code>{"${{postgres-zd9k.DATABASE_URL}}"}</code>.
