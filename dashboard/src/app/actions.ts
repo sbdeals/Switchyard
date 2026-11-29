@@ -38,7 +38,6 @@ import {
   type GithubBranch,
   applicationAction,
   updateApplication,
-  saveAppBuildType,
   saveApplicationEnvironment,
   createDomain,
   createComposeDomain,
@@ -117,6 +116,7 @@ import {
 import { ENGINE_META } from "@/lib/engines";
 import { randomPassword, randomServiceName } from "@/lib/names";
 import { sessionExpiredResult } from "@/lib/session-action-error";
+import { autoDetectAppBuilder, saveChosenAppBuilder } from "@/lib/builder-auto";
 import {
   getProjectSettings,
   updateProjectSettings,
@@ -466,11 +466,12 @@ export async function quickDeployImageAction(
   });
 }
 
-/** Deploy an application from a public Git repository (Nixpacks build). */
+/** Deploy a public Git repository, preferring a Dockerfile at its build root. */
 export async function quickDeployRepoAction(
   repoUrl: string,
   branch?: string,
-  environmentId?: string
+  environmentId?: string,
+  buildPath = "/"
 ): Promise<QuickDeployResult> {
   return wrapId(async () => {
     const url = repoUrl.trim();
@@ -481,9 +482,10 @@ export async function quickDeployRepoAction(
       randomServiceName(derived),
       await resolveTargetEnv(environmentId)
     );
-    await setAppGitSource(id, url, branch?.trim() || "main");
+    await setAppGitSource(id, url, branch?.trim() || "main", buildPath);
+    const dockerfilePort = await autoDetectAppBuilder(id, true);
     await applicationAction(id, "deploy");
-    await mintAutoDomain(id);
+    await mintAutoDomain(id, undefined, dockerfilePort);
     return id;
   });
 }
@@ -493,9 +495,9 @@ export async function quickDeployRepoAction(
  * Linux/Traefik path — see `ensureAutoDomain`). Never fails the deploy over
  * domain creation; the user can always add one in the Domains tab.
  */
-async function mintAutoDomain(applicationId: string, port?: number): Promise<void> {
+async function mintAutoDomain(applicationId: string, port?: number, dockerfilePort?: number): Promise<void> {
   try {
-    await ensureAutoDomain(applicationId, port);
+    await ensureAutoDomain(applicationId, port, dockerfilePort);
   } catch {
     /* leave the app domain-less rather than failing the deploy */
   }
@@ -553,6 +555,7 @@ export async function quickDeployGithubAction(input: {
   repository: string;
   branch: string;
   environmentId?: string;
+  buildPath?: string;
 }): Promise<QuickDeployResult> {
   return wrapId(async () => {
     const { githubId, owner, repository, branch } = input;
@@ -562,9 +565,10 @@ export async function quickDeployGithubAction(input: {
       randomServiceName(repository),
       await resolveTargetEnv(input.environmentId)
     );
-    await setAppGithubSource(id, { githubId, owner, repository, branch });
+    await setAppGithubSource(id, { githubId, owner, repository, branch, buildPath: input.buildPath });
+    const dockerfilePort = await autoDetectAppBuilder(id, true);
     await applicationAction(id, "deploy");
-    await mintAutoDomain(id);
+    await mintAutoDomain(id, undefined, dockerfilePort);
     return id;
   });
 }
@@ -572,6 +576,10 @@ export async function quickDeployGithubAction(input: {
 export async function appLifecycleAction(id: string, action: Action): Promise<ActionResult> {
   return wrap(async () => {
     if (action === "remove") await requireServiceOwnership("application", id);
+    if (action === "deploy") {
+      await requireServiceOwnership("application", id);
+      await autoDetectAppBuilder(id);
+    }
     await applicationAction(id, action);
   });
 }
@@ -604,7 +612,7 @@ export async function saveAppBuildTypeAction(
   redeploy = false
 ): Promise<ActionResult> {
   return wrap(async () => {
-    await saveAppBuildType(id, patch);
+    await saveChosenAppBuilder(id, patch);
     if (redeploy) await applicationAction(id, "deploy");
   });
 }
@@ -859,7 +867,10 @@ export async function updateAppGitBranchAction(
   branch: string
 ): Promise<ActionResult> {
   return wrapSensitive(
-    () => updateAppGitBranch(applicationId, branch),
+    async () => {
+      await updateAppGitBranch(applicationId, branch);
+      await autoDetectAppBuilder(applicationId);
+    },
     "Could not save Git branch.",
     null,
   );
@@ -894,6 +905,7 @@ export async function updateGitDeployAction(
         config.buildPath?.trim() || "/",
         (config.watchPaths ?? []).map((p) => p.trim()).filter(Boolean)
       );
+      await autoDetectAppBuilder(applicationId);
     }
     await setAppAutoDeploy(applicationId, config.autoDeploy);
   }, "Could not save Git deploy settings.", secrets);

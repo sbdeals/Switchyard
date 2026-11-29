@@ -93,16 +93,7 @@ import { ConfigAsCodePanel } from "@/components/service/ConfigAsCodePanel";
 import { useDirtyGuard } from "@/components/DirtyGuard";
 import { hasDirtyFields } from "@/lib/dirty-guard";
 import { loadClientSecret } from "@/lib/client-secret-loader";
-
-/** Human labels for Dokploy's build strategies. */
-const BUILD_TYPE_LABELS: Record<BuildType, string> = {
-  nixpacks: "Nixpacks (auto-detect)",
-  dockerfile: "Dockerfile",
-  railpack: "Railpack",
-  static: "Static site",
-  heroku_buildpacks: "Heroku buildpacks",
-  paketo_buildpacks: "Paketo buildpacks",
-};
+import { BUILD_TYPE_LABELS, getBuilderLabel, hasAutomaticBuilder } from "@/lib/builder-display";
 
 // Client-safe list of build types (dokploy.ts is server-only, so we can't import
 // its BUILD_TYPES value into this client component — derive it from the labels).
@@ -132,7 +123,7 @@ export function AppOverviewTab({ app }: { app: Application }) {
         {app.sourceType !== "docker" && app.sourceType && (
           <Info label="Auto-deploy" value={app.autoDeploy ? "on push" : "off"} />
         )}
-        <Info label="Build" value={app.buildType ?? "—"} />
+        <Info label="Builder" value={getBuilderLabel(app)} />
         <Info label="Replicas" value={String(app.replicas ?? 1)} />
       </div>
       <ComposeExportButton key={app.id} id={app.id} name={app.name} />
@@ -767,6 +758,7 @@ export function AppBuildTab({ app }: { app: Application }) {
 
 function BuildStrategyForm({ app }: { app: Application }) {
   const [buildType, setBuildType] = useState<BuildType>(app.buildType ?? "nixpacks");
+  const [builderTouched, setBuilderTouched] = useState(false);
   const [dockerfile, setDockerfile] = useState(app.dockerfile ?? "Dockerfile");
   const [contextPath, setContextPath] = useState(app.dockerContextPath ?? "");
   const [buildStage, setBuildStage] = useState(app.dockerBuildStage ?? "");
@@ -776,6 +768,7 @@ function BuildStrategyForm({ app }: { app: Application }) {
   const [error, setError] = useState<string | null>(null);
 
   const dirty =
+    builderTouched ||
     buildType !== (app.buildType ?? "nixpacks") ||
     (buildType === "dockerfile" &&
       (dockerfile !== (app.dockerfile ?? "Dockerfile") ||
@@ -793,7 +786,10 @@ function BuildStrategyForm({ app }: { app: Application }) {
     }
     startSave(async () => {
       const res = await saveAppBuildTypeAction(app.id, patch, redeploy);
-      if (res.ok) flashSaved();
+      if (res.ok) {
+        setBuilderTouched(false);
+        flashSaved();
+      }
       else setError(res.error);
     });
   }
@@ -801,10 +797,34 @@ function BuildStrategyForm({ app }: { app: Application }) {
   return (
     <div className="space-y-3">
       <h3 className="text-sm font-semibold text-[var(--color-fg)]">Build strategy</h3>
+      <p className="break-words text-xs text-[var(--color-fg-muted)]" role="status">
+        Builder: {getBuilderLabel(app)}
+      </p>
+      {hasAutomaticBuilder(app) && (
+        <div className="space-y-2">
+          <p className="text-xs text-[var(--color-fg-subtle)]">
+            The builder is detected again when the repository, branch, or build path changes.
+            Save a choice to keep using that builder.
+          </p>
+          {!dirty && (
+            <button
+              type="button"
+              onClick={save}
+              disabled={saving}
+              className="rounded-lg border border-[var(--color-border-strong)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--color-surface-hover)] disabled:opacity-40"
+            >
+              Keep this builder
+            </button>
+          )}
+        </div>
+      )}
       <Field label="Build type" hint="applies on next deploy">
         <select
           value={buildType}
-          onChange={(e) => setBuildType(e.target.value as BuildType)}
+          onChange={(e) => {
+            setBuildType(e.target.value as BuildType);
+            setBuilderTouched(true);
+          }}
           className={inputCls}
         >
           {BUILD_TYPES.map((bt) => (

@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { AppBuildTab, AppDeployTab, DeploymentsTab } from "../components/service/AppTabs";
+import { AppBuildTab, AppDeployTab, AppOverviewTab, DeploymentsTab } from "../components/service/AppTabs";
 import { DirtyGuardProvider } from "../components/DirtyGuard";
 import { loadServiceCommandsAction, loadServiceWebhookAction } from "@/lib/client-actions";
 import type { Application } from "./dokploy";
@@ -104,5 +104,41 @@ describe("application secret editors", () => {
     expect(html).not.toContain("sentinel-health");
     expect(html).not.toContain(field);
     expect(loadServiceCommandsAction).not.toHaveBeenCalled();
+  });
+});
+
+describe("application builder labels", () => {
+  it.each([AppBuildTab, AppOverviewTab])("shows automatic Dockerfile provenance", (tab) => {
+    const html = renderToStaticMarkup(createElement(DirtyGuardProvider, null,
+      createElement(tab, { app: {
+        ...app, buildType: "dockerfile",
+        builderSelection: { mode: "auto", buildType: "dockerfile", status: "found" },
+      } }),
+    ));
+    expect(html).toContain("Builder");
+    expect(html).toContain("Dockerfile (auto-detected)");
+  });
+
+  it("shows detection failures and lets the current automatic builder become an explicit choice", () => {
+    const html = renderToStaticMarkup(createElement(DirtyGuardProvider, null,
+      createElement(AppBuildTab, { app: {
+        ...app,
+        builderSelection: { mode: "auto", buildType: "nixpacks", status: "failed", reason: "Repository request timed out" },
+      } }),
+    ));
+    expect(html).toContain("Builder: Nixpacks (auto) - Dockerfile detection failed: Repository request timed out");
+    const keepButton = html.match(/<button[^>]*>Keep this builder<\/button>/)?.[0];
+    expect(keepButton).toBeDefined();
+    expect(keepButton).not.toContain('disabled=""');
+  });
+
+  it.each([AppBuildTab, AppOverviewTab])("shows an explicit choice without offering to pin it again", (tab) => {
+    const html = renderToStaticMarkup(createElement(DirtyGuardProvider, null,
+      createElement(tab, { app: {
+        ...app, builderSelection: { mode: "chosen", buildType: "nixpacks" },
+      } }),
+    ));
+    expect(html).toContain("Nixpacks (chosen)");
+    expect(html).not.toContain("Keep this builder");
   });
 });

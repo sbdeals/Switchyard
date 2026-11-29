@@ -4,6 +4,8 @@ const mocks = vi.hoisted(() => ({
   fetch: vi.fn(), cookies: vi.fn(), sampleStatsOnce: vi.fn(), readRecentLogs: vi.fn(),
 }));
 vi.mock("server-only", () => ({}));
+// Collector auth/timer tests do not depend on local builder provenance files.
+vi.mock("./builder-selection-store", () => ({ readBuilderSelection: async () => undefined }));
 vi.mock("next/headers", () => ({ cookies: mocks.cookies }));
 vi.mock("./docker", () => ({
   listRuntimeStates: vi.fn(async () => ({ compose: new Map(), swarm: new Map() })),

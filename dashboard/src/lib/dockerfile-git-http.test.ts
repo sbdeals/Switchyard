@@ -1,0 +1,133 @@
+import { EventEmitter } from "node:events";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({ http: vi.fn(), https: vi.fn(), resolve4: vi.fn(), resolve6: vi.fn(), cancel: vi.fn() }));
+vi.mock("node:http", () => ({ request: mocks.http }));
+vi.mock("node:https", () => ({ request: mocks.https }));
+vi.mock("node:dns/promises", () => ({ Resolver: class {
+  resolve4 = mocks.resolve4;
+  resolve6 = mocks.resolve6;
+  cancel = mocks.cancel;
+} }));
+
+import { publicGitRequest } from "./dockerfile-git-http";
+
+function respond(statusCode: number, body = "okay", headers: Record<string, string> = {}) {
+  return (_options: unknown, callback: (incoming: EventEmitter & { statusCode: number; headers: Record<string, string>; destroy: () => void }) => void) => {
+    const incoming = Object.assign(new EventEmitter(), { statusCode, headers, destroy: vi.fn() });
+    const req = Object.assign(new EventEmitter(), {
+      end: vi.fn(() => queueMicrotask(() => {
+        callback(incoming);
+        if (!incoming.destroy.mock.calls.length) {
+          incoming.emit("data", Buffer.from(body));
+          incoming.emit("end");
+        }
+      })),
+    });
+    return req;
+  };
+}
+
+const options = () => ({ signal: new AbortController().signal, maxBytes: 1024 });
+
+beforeEach(() => {
+  vi.resetAllMocks();
+  mocks.resolve4.mockResolvedValue(["8.8.8.8"]);
+  mocks.resolve6.mockResolvedValue([]);
+  mocks.https.mockImplementation(respond(200));
+  mocks.http.mockImplementation(respond(200));
+});
+afterEach(() => vi.useRealTimers());
+
+describe("public-only Git transport", () => {
+  it("pins DNS while retaining the requested TLS identity and enabling certificate validation", async () => {
+    const result = await publicGitRequest(new URL("https://code.example.org:8443/repo/info/refs?service=git-upload-pack"), options());
+    expect(result.body.toString()).toBe("okay");
+    const request = mocks.https.mock.calls[0][0];
+    expect(request).toMatchObject({ hostname: "code.example.org", port: "8443", family: 4, rejectUnauthorized: true, agent: false, path: "/repo/info/refs?service=git-upload-pack" });
+    const callback = vi.fn();
+    request.lookup("attacker-changed-DNS", {}, callback);
+    expect(callback).toHaveBeenCalledWith(null, "8.8.8.8", 4);
+    expect(mocks.resolve4).toHaveBeenCalledOnce();
+    expect(request.headers).not.toHaveProperty("Authorization");
+    expect(request.headers).not.toHaveProperty("Cookie");
+  });
+
+  it.each([
+    ["127.0.0.1"], ["169.254.169.254"], ["172.17.0.1"], ["10.0.0.1"], ["192.168.0.1"],
+    ["::1"], ["fc00::1"], ["::ffff:127.0.0.1"], ["8.8.8.8", "127.0.0.1"], [],
+  ])("blocks private, mixed and empty DNS answers: %j", async (...addresses) => {
+    mocks.resolve4.mockResolvedValue(addresses);
+    await expect(publicGitRequest(new URL("https://code.example.org/repo"), options())).rejects.toThrow(/not public|DNS lookup failed/);
+    expect(mocks.https).not.toHaveBeenCalled();
+    expect(mocks.http).not.toHaveBeenCalled();
+  });
+
+  it("does not permit the dashboard's configured host IP as a private destination", async () => {
+    const saved = process.env.SWITCHYARD_HOST_IP;
+    process.env.SWITCHYARD_HOST_IP = "172.17.0.1";
+    try {
+      mocks.resolve4.mockResolvedValue(["172.17.0.1"]);
+      await expect(publicGitRequest(new URL("https://code.example.org/repo"), options())).rejects.toThrow("not public");
+    } finally {
+      if (saved === undefined) delete process.env.SWITCHYARD_HOST_IP;
+      else process.env.SWITCHYARD_HOST_IP = saved;
+    }
+  });
+
+  it("revalidates DNS at every redirect and blocks redirection into a private network", async () => {
+    mocks.https.mockImplementationOnce(respond(302, "", { location: "https://internal.example.org/repo" }));
+    mocks.resolve4.mockResolvedValueOnce(["8.8.8.8"]).mockResolvedValueOnce(["10.0.0.4"]);
+    await expect(publicGitRequest(new URL("https://code.example.org/repo"), options())).rejects.toThrow("not public");
+    expect(mocks.https).toHaveBeenCalledOnce();
+  });
+
+  it.each(["http://public.example.org/repo", "https://user:password@public.example.org/repo", "http://127.0.0.1/repo", "file:///etc/passwd"])("rejects unsafe redirect %s", async (location) => {
+    mocks.https.mockImplementationOnce(respond(302, "", { location }));
+    await expect(publicGitRequest(new URL("https://code.example.org/repo"), options())).rejects.toThrow();
+    expect(mocks.https).toHaveBeenCalledOnce();
+    expect(mocks.http).not.toHaveBeenCalled();
+  });
+
+  it("follows bounded public redirects and retains the canonical URL", async () => {
+    mocks.https.mockImplementationOnce(respond(301, "", { location: "/canonical/repo/info/refs?service=git-upload-pack" }));
+    const result = await publicGitRequest(new URL("https://code.example.org/repo/info/refs?service=git-upload-pack"), options());
+    expect(result.url.pathname).toBe("/canonical/repo/info/refs");
+    expect(mocks.resolve4).toHaveBeenCalledTimes(2);
+    mocks.https.mockImplementation(respond(302, "", { location: "/loop" }));
+    await expect(publicGitRequest(new URL("https://code.example.org/repo"), options())).rejects.toThrow("redirect");
+    expect(mocks.https).toHaveBeenCalledTimes(6);
+  });
+
+  it("allows method-preserving RPC redirects but never rewrites POST as GET", async () => {
+    mocks.https.mockImplementationOnce(respond(307, "", { location: "/canonical/git-upload-pack" }));
+    const body = Buffer.from("request");
+    await publicGitRequest(new URL("https://code.example.org/git-upload-pack"), { ...options(), body });
+    expect(mocks.https.mock.calls[1][0].method).toBe("POST");
+    mocks.https.mockImplementationOnce(respond(302, "", { location: "/elsewhere" }));
+    await expect(publicGitRequest(new URL("https://code.example.org/git-upload-pack"), { ...options(), body })).rejects.toThrow("redirect");
+  });
+
+  it.each([
+    { body: "x".repeat(1025), headers: {} },
+    { body: "", headers: { "content-length": "1025" } },
+    { body: "gzip", headers: { "content-encoding": "gzip" } },
+  ])("rejects oversized or unexpectedly compressed responses", async ({ body, headers }) => {
+    mocks.https.mockImplementationOnce(respond(200, body, headers));
+    await expect(publicGitRequest(new URL("https://code.example.org/repo"), options())).rejects.toThrow("size limit");
+  });
+
+  it("cancels pending DNS when the shared detection deadline expires", async () => {
+    let reject4!: (error: Error) => void;
+    let reject6!: (error: Error) => void;
+    mocks.resolve4.mockImplementation(() => new Promise((_, reject) => { reject4 = reject; }));
+    mocks.resolve6.mockImplementation(() => new Promise((_, reject) => { reject6 = reject; }));
+    mocks.cancel.mockImplementation(() => { reject4(new Error("cancelled")); reject6(new Error("cancelled")); });
+    const controller = new AbortController();
+    const result = publicGitRequest(new URL("https://code.example.org/repo"), { ...options(), signal: controller.signal });
+    controller.abort();
+    await expect(result).rejects.toThrow();
+    expect(mocks.cancel).toHaveBeenCalledOnce();
+    expect(mocks.https).not.toHaveBeenCalled();
+  });
+});
