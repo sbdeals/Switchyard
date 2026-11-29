@@ -1,0 +1,72 @@
+/home/switchyard-box/cli-httplogs/cli/dist/cli.js
+0
+--- up:
+│
+◇  Pulling ghcr.io/sbdeals/switchyard:r2-httplogs ...
+Error response from daemon: failed to resolve reference "ghcr.io/sbdeals/switchyard:r2-httplogs": ghcr.io/sbdeals/switchyard:r2-httplogs: not found
+│
+◇  Pull failed; using the local ghcr.io/sbdeals/switchyard:r2-httplogs image.
+│
+◆  Switchyard container recreated.
+│
+│
+◇  Ready ───────────────────────────────────────────────────────╮
+│                                                               │
+│  Dokploy     http://localhost:3000                            │
+│  Switchyard  http://127.0.0.1:3001                            │
+│  Admin       tester@example.com                               │
+│  Config      /etc/switchyard/config.json                      │
+│                                                               │
+│  Change a setting   switchyard config set dashboardPort 3101  │
+│  Upgrade            npx switchyard-cli@latest up              │
+│  Claude Code        switchyard claude                         │
+│                                                               │
+├───────────────────────────────────────────────────────────────╯
+│
+└  Dashboard bound to 127.0.0.1. Sign in at /login with your Dokploy account (tester@example.com). Remote access: ssh -L 3001:127.0.0.1:3001 <user>@<server>
+
+--- traefik.yml accessLog:
+1:accessLog:
+2-  filePath: "/etc/dokploy/traefik/dynamic/switchyard-access/access.log"
+3-  format: "json"
+4-  bufferingSize: 100
+5-  fields:
+6-    headers:
+7-      defaultMode: "drop"
+8-global:
+9-  sendAnonymousUsage: false
+--- traefik mounts:
+/etc/dokploy/traefik/traefik.yml -> /etc/traefik/traefik.yml rw=true
+/var/run/docker.sock -> /var/run/docker.sock rw=false
+/etc/dokploy/traefik/dynamic -> /etc/dokploy/traefik/dynamic rw=true
+
+--- switchyard mounts:
+/var/lib/docker/volumes/switchyard-data/_data -> /app/data rw=true
+/etc/dokploy/traefik/dynamic/switchyard-access -> /var/log/switchyard-traefik-access rw=false
+/var/run/docker.sock -> /var/run/docker.sock rw=true
+
+--- folder:
+total 8
+drwx------ 2 root root 4096 Nov 29 23:27 .
+drwxr-xr-x 4 root root 4096 Nov 29 23:27 ..
+-rw------- 1 root root    0 Nov 29 23:27 access.log
+--- acme visible in container?
+ls: /etc/dokploy/traefik: No such file or directory
+total 8
+drwx------    2 root     root          4096 Nov 29 23:27 .
+drwxr-xr-x    1 root     root          4096 Nov 29 23:27 ..
+-rw-------    1 root     root             0 Nov 29 23:27 access.log
+find-done
+--- status:
+NAME               REPLICAS   IMAGE                    PORTS
+dokploy            1/1        dokploy/dokploy:latest   
+dokploy-postgres   1/1        postgres:16
+
+Switchyard container
+NAMES        STATUS                    IMAGE                                    PORTS
+switchyard   Up 17 seconds (healthy)   ghcr.io/sbdeals/switchyard:r2-httplogs   127.0.0.1:3001->3001/tcp
+  HTTP logs: on
+
+URLs
+  Dokploy     http://localhost:3000
+  Switchyard  http://127.0.0.1:3001
