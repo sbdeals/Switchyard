@@ -24,6 +24,21 @@ describe("redactErrorMessage", () => {
       .toBe("Invalid https://host and /api/deploy/***");
   });
 
+  it.each([
+    ["HTTPS://user:secret@host/path", "HTTPS://host/path"],
+    ["custom+scheme.42://user:secret@host/path", "custom+scheme.42://host/path"],
+    ["https:/user:secret@host/path", "https:/host/path"],
+    ["//user:secret@host/path", "//host/path"],
+  ])("retains credential scrubbing for every URL introducer (%s)", (message, expected) => {
+    expect(redactErrorMessage(message, fallback)).toBe(expected);
+  });
+
+  it("preserves large plain build-log lines without unbounded scheme scanning", () => {
+    const message = "x".repeat(256_000);
+    expect(redactErrorMessage(message, fallback)).toBe(message);
+    expect(redactErrorMessage(`${message}@example.test`, fallback)).toBe(`${message}@example.test`);
+  });
+
   it("preserves scp Git syntax and noncredential URL path text", () => {
     const message = "Invalid git@host:repo.git; https://host/team/foo:bar@baz.git";
     expect(redactErrorMessage(message, fallback)).toBe(message);

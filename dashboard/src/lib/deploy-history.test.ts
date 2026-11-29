@@ -59,10 +59,10 @@ const deployment = (patch: Partial<AppDeployment> = {}): AppDeployment => ({
   ...patch,
 });
 
-function render(deployments: AppDeployment[]) {
+function render(deployments: AppDeployment[], onOpenDeployment?: (id: string) => void) {
   lifecycle.seedClock = true;
   lifecycle.effects = [];
-  return renderToStaticMarkup(createElement(DeploymentHistory, { deployments, serviceKind: "application", onNavigate: () => {} }));
+  return renderToStaticMarkup(createElement(DeploymentHistory, { deployments, serviceKind: "application", onNavigate: () => {}, onOpenDeployment }));
 }
 
 beforeEach(() => {
@@ -77,6 +77,13 @@ afterEach(() => {
 });
 
 describe("deployment history presentation", () => {
+  it.each(["done", "error"])("offers a keyboard-accessible drawer entry for a %s deployment", (status) => {
+    const html = render([deployment({ status, rollbackId: "rollback-one" })], vi.fn());
+    expect(html).toContain(`<button type="button" aria-label="Open deployment: Deploy one (${status})"`);
+    expect(html).toContain("View deployment →");
+    expect(html).toContain("Roll back</button>");
+  });
+
   it("keeps the empty history clear without fabricated summary metrics", () => {
     const html = render([]);
     expect(html).toContain("No deployments yet.");

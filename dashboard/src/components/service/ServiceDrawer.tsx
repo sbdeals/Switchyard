@@ -38,7 +38,7 @@ import { BackupsTab } from "@/components/service/BackupsTab";
 import { VolumesTab } from "@/components/service/VolumesTab";
 import { MetricsTab } from "@/components/service/MetricsTab";
 import { LogsTab } from "@/components/service/LogsTab";
-import { DeploymentLogs } from "@/components/service/DeploymentLogs";
+import { DeploymentDrawer } from "@/components/service/DeploymentDrawer";
 import { ConsoleTab } from "@/components/service/ConsoleTab";
 import { DataTab } from "@/components/service/DataTab";
 import { DeploymentCommitInfo } from "@/components/service/DeploymentCommitInfo";
@@ -289,15 +289,14 @@ export function ServiceDrawer({ service, services, onSelectService, tab, session
   onDuplicate: (service: Service) => void;
 }) {
   const titleId = useId();
-  const dialogRef = useDialogFocus<HTMLDivElement>(onClose);
   const { width, apply: applyWidth, reset: resetWidth } = useDrawerWidth();
   const tabs = service ? getServiceTabs(service) : [];
-  const [showDeploymentLogs, setShowDeploymentLogs] = useState(Boolean(deploymentId));
+  const [selectedDeploymentId, setSelectedDeploymentId] = useState<string | null>(deploymentId ?? null);
   const target = service ? JSON.stringify([service.id, deploymentId, sessionKey]) : null;
   const [shownTarget, setShownTarget] = useState(target);
   if (target !== shownTarget) {
     setShownTarget(target);
-    setShowDeploymentLogs(Boolean(deploymentId));
+    setSelectedDeploymentId(deploymentId ?? null);
   }
   const latestDeployment = service && service.kind !== "database"
     ? [...service.deployments].sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
@@ -318,8 +317,8 @@ export function ServiceDrawer({ service, services, onSelectService, tab, session
             exit={{ opacity: 0 }}
             onClick={onClose}
           />
-          <motion.div
-            ref={dialogRef}
+          <ServiceFocusPanel
+            onClose={onClose}
             role="dialog"
             aria-modal="true"
             aria-labelledby={titleId}
@@ -420,10 +419,10 @@ export function ServiceDrawer({ service, services, onSelectService, tab, session
                 <ComposeDomainsTab compose={service} />
               )}
               {tab === "deployments" && service.kind === "application" && (
-                <DeploymentsTab key={service.id} app={service} onNavigate={openDiagnosisTab} />
+                <DeploymentsTab key={service.id} app={service} onNavigate={openDiagnosisTab} onOpenDeployment={setSelectedDeploymentId} />
               )}
               {tab === "deployments" && service.kind === "compose" && (
-                <DeploymentHistory deployments={service.deployments} serviceKind="compose" onNavigate={openDiagnosisTab} />
+                <DeploymentHistory deployments={service.deployments} serviceKind="compose" onNavigate={openDiagnosisTab} onOpenDeployment={setSelectedDeploymentId} />
               )}
               {tab === "schedules" && service.kind === "application" && (
                 <SchedulesTab app={service} />
@@ -433,14 +432,7 @@ export function ServiceDrawer({ service, services, onSelectService, tab, session
               )}
               {tab === "volumes" && <VolumesTab key={service.id} service={service} />}
               {tab === "metrics" && <MetricsTab key={service.appName} appName={service.appName} active />}
-              {tab === "logs" && (deploymentId && showDeploymentLogs ? (
-                <DeploymentLogs
-                  key={deploymentId}
-                  service={service}
-                  deploymentId={deploymentId}
-                  onRuntimeLogs={() => setShowDeploymentLogs(false)}
-                />
-              ) : <LogsTab key={service.appName} appName={service.appName} active />)}
+              {tab === "logs" && <LogsTab key={service.appName} appName={service.appName} active={!selectedDeploymentId} />}
               {tab === "console" && <ConsoleTab key={service.appName} appName={service.appName} />}
               {tab === "backups" && service.kind === "database" && <BackupsTab db={service} />}
               {tab === "settings" &&
@@ -456,11 +448,26 @@ export function ServiceDrawer({ service, services, onSelectService, tab, session
                 ))}
             </PanelErrorBoundary>
             </DirtyGuardScope>
-          </motion.div>
+          </ServiceFocusPanel>
+          {selectedDeploymentId && (
+            <DeploymentDrawer
+              key={`${service.id}:${selectedDeploymentId}`}
+              service={service}
+              deploymentId={selectedDeploymentId}
+              initialTab={selectedDeploymentId === deploymentId ? 1 : 0}
+              onClose={() => setSelectedDeploymentId(null)}
+            />
+          )}
         </>
       )}
     </AnimatePresence>
   );
+}
+
+/** Keep the focus trap mounted for exactly the animated panel's lifetime. */
+function ServiceFocusPanel({ onClose, ...props }: { onClose: () => void } & React.ComponentProps<typeof motion.div>) {
+  const ref = useDialogFocus<HTMLDivElement>(onClose);
+  return <motion.div {...props} ref={ref} />;
 }
 
 function Header({

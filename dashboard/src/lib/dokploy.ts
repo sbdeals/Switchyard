@@ -24,6 +24,7 @@ import { createHash } from "node:crypto";
 import { cookies } from "next/headers";
 import { redirect, unstable_rethrow } from "next/navigation";
 
+import { normalizeDeploymentMetadata, type DeploymentMetadata } from "./deployment-metadata";
 import { SESSION_COOKIE, openSession, sessionFromRequest } from "./session";
 import { randomServiceName } from "./names";
 import { buildDeployOptionsPayload, getDeployOptionsState, type DeployOptionsRequest } from "./deploy-options";
@@ -102,6 +103,8 @@ export type ServiceKind = "database" | "application" | "compose";
 
 /** Fields common to every service kind — what the canvas/grid/drawer render. */
 export interface ServiceBase {
+  /** null is Dokploy’s local server; undefined means an older unknown response. */
+  serverId?: string | null;
   kind: ServiceKind;
   id: string;
   name: string;
@@ -168,6 +171,8 @@ export type BuildType = (typeof BUILD_TYPES)[number];
 export type CertificateType = "none" | "letsencrypt" | "custom";
 
 export interface AppDomain {
+  uniqueConfigKey?: number;
+  customEntrypoint?: string | null;
   domainId: string;
   host: string;
   https: boolean;
@@ -179,6 +184,7 @@ export interface AppDomain {
 }
 
 export interface AppDeployment {
+  metadata?: DeploymentMetadata;
   deploymentId: string;
   status: string;
   title: string;
@@ -983,6 +989,7 @@ export async function reloadDatabase(engine: Engine, id: string, appName: string
 // --- applications -----------------------------------------------------------
 
 interface RawApplicationDetail extends DeploymentSource {
+  serverId?: string | null;
   name?: string;
   appName?: string;
   applicationStatus?: ServiceStatus;
@@ -1041,6 +1048,8 @@ interface RawApplicationDetail extends DeploymentSource {
 
 /** Domain shape returned nested under `application.one` / `compose.one`. */
 interface RawDomain {
+  uniqueConfigKey?: number;
+  customEntrypoint?: string | null;
   domainId: string;
   host: string;
   https?: boolean;
@@ -1052,6 +1061,7 @@ interface RawDomain {
 
 /** Deployment shape returned nested under `application.one` / `compose.one`. */
 interface RawDeployment extends DeploymentCommitFields {
+  [key: string]: unknown;
   deploymentId: string;
   status?: string;
   title?: string;
@@ -1066,6 +1076,8 @@ interface RawDeployment extends DeploymentCommitFields {
 function mapDomains(domains: RawDomain[] | undefined): AppDomain[] {
   return (domains ?? []).map((dm) => ({
     domainId: dm.domainId,
+    uniqueConfigKey: dm.uniqueConfigKey,
+    customEntrypoint: dm.customEntrypoint ?? null,
     host: dm.host,
     https: dm.https ?? false,
     port: dm.port ?? null,
@@ -1077,17 +1089,21 @@ function mapDomains(domains: RawDomain[] | undefined): AppDomain[] {
 
 /** Normalize a nested deployments array (shared by applications and compose). */
 function mapDeployments(deployments: RawDeployment[] | undefined, source: DeploymentSource): AppDeployment[] {
-  return (deployments ?? []).map((dp) => ({
-    deploymentId: dp.deploymentId,
-    status: dp.status ?? "idle",
-    title: dp.title ?? dp.description ?? "Deployment",
-    createdAt: dp.createdAt ?? "",
-    commit: normalizeDeploymentCommit(dp, source),
-    description: dp.description ?? null,
-    startedAt: dp.startedAt ?? null,
-    finishedAt: dp.finishedAt ?? null,
-    rollbackId: dp.rollbackId ?? null,
-  }));
+  return (deployments ?? []).map((dp) => {
+    const metadata = normalizeDeploymentMetadata(dp);
+    return {
+      deploymentId: dp.deploymentId,
+      ...(Object.values(metadata).some((value) => value !== null) ? { metadata } : {}),
+      status: dp.status ?? "idle",
+      title: dp.title ?? dp.description ?? "Deployment",
+      createdAt: dp.createdAt ?? "",
+      commit: normalizeDeploymentCommit(dp, source),
+      description: dp.description ?? null,
+      startedAt: dp.startedAt ?? null,
+      finishedAt: dp.finishedAt ?? null,
+      rollbackId: dp.rollbackId ?? null,
+    };
+  });
 }
 
 /** Exact build/deploy log, authorized by Dokploy with the current user's session. */
@@ -1108,6 +1124,7 @@ async function listApplications(tree: RawProject[]): Promise<Application[]> {
       return {
         ...scope,
         kind: "application",
+        serverId: d.serverId,
         id,
         name: d.name ?? id,
         appName: d.appName ?? "",
@@ -2155,6 +2172,7 @@ export async function removeMount(mountId: string): Promise<void> {
 // --- compose ----------------------------------------------------------------
 
 interface RawComposeDetail extends DeploymentSource {
+  serverId?: string | null;
   name?: string;
   description?: string | null;
   appName?: string;
@@ -2190,6 +2208,7 @@ async function listCompose(tree: RawProject[]): Promise<ComposeService[]> {
       return {
         ...scope,
         kind: "compose",
+        serverId: d.serverId,
         id,
         name: d.name ?? id,
         description: d.description ?? null,
