@@ -89,11 +89,69 @@ describe("resolveReferenceVariables", () => {
 
   it("reports unknown services with the requested name, key, and available aliases only", () => {
     const message = diagnostic(`URL=${secret}-\${{missing.DATABASE_URL}}`);
-    expect(message).toContain('Unknown service "missing" for variable "DATABASE_URL"');
+    expect(message).toContain('Variable "URL": Unknown service "missing" for reference "missing.DATABASE_URL"');
     expect(message).toContain("in this project/environment");
     expect(message).toContain("Available services: Postgres (postgres-zd9k)");
     expect(message).toContain("Variables");
     expect(message).not.toContain("postgresql://");
+  });
+
+  it("attributes a new invalid reference to BAD_REF after a valid DATABASE_URL assignment", () => {
+    const source = "DATABASE_URL=${{postgres-zd9k.DATABASE_URL}}\nBAD_REF=${{postgress.DATABASE_URL}}";
+    const message = diagnostic(source);
+
+    expect(message).toContain('Variable "BAD_REF": Unknown service "postgress"');
+    expect(message).toContain('reference "postgress.DATABASE_URL"');
+    expect(message).not.toContain('Variable "DATABASE_URL"');
+    expect(message).not.toContain("postgresql://");
+  });
+
+  it("retains the consuming assignment name through nested shared and service references", () => {
+    const scope = context({
+      project: "URL=${{API.URL}}",
+      services: [target({ name: "API", database: false, variables: { URL: "${{postgress.DATABASE_URL}}" } })],
+    });
+    const message = diagnostic("BAD_REF=${{project.URL}}", scope);
+
+    expect(message).toContain('Variable "BAD_REF": Unknown service "postgress"');
+    expect(message).not.toContain('Variable "URL"');
+  });
+
+  it("suggests databases first and omits services without variables", () => {
+    const scope = context({ services: [
+      target({ id: "empty", name: "Empty", appName: "empty-app", database: false, variables: {} }),
+      target({ id: "api", name: "API", appName: "api-app", database: false, variables: { OPTIONAL: "" } }),
+      target(),
+    ] });
+    const message = diagnostic("BAD_REF=${{postgress.DATABASE_URL}}", scope);
+
+    expect(message).toContain("Available services: Postgres (postgres-zd9k), API (api-app).");
+    expect(message).not.toContain("empty-app");
+  });
+
+  it("caps eligible service suggestions at eight with the remaining count", () => {
+    const scope = context({ services: [
+      target({ id: "api", name: "API", appName: "api-app", database: false, variables: { KEY: secret } }),
+      ...Array.from({ length: 10 }, (_, i) => target({ id: `db-${i}`, name: `DB${i}`, appName: `db-${i}` })),
+      target({ id: "empty", name: "Empty", appName: "empty-app", database: false, variables: {} }),
+    ] });
+    const message = diagnostic("BAD_REF=${{postgress.DATABASE_URL}}", scope);
+
+    expect(message).toContain(`Available services: ${Array.from({ length: 8 }, (_, i) => `DB${i} (db-${i})`).join(", ")}, and 3 more.`);
+    for (const omitted of ["db-8", "db-9", "api-app", "empty-app"]) expect(message).not.toContain(omitted);
+  });
+
+  it.each([new ReferenceVariableError(secret), new Error(secret)])("omits unavailable suggestions without replacing the original error: %s", (failure) => {
+    const unavailable = target({ id: "unavailable", name: "Unavailable", appName: "unavailable-db" });
+    Object.defineProperty(unavailable, "variables", { get: () => { throw failure; } });
+    const scope = context({ services: [unavailable, target()] });
+    const message = diagnostic("BAD_REF=${{postgress.DATABASE_URL}}", scope);
+
+    expect(message).toContain('Variable "BAD_REF": Unknown service "postgress"');
+    expect(message).toContain("Available services: Postgres (postgres-zd9k).");
+    expect(message).not.toContain("unavailable-db");
+    expect(variableValues(resolveReferenceVariables("URL=${{postgres-zd9k.DATABASE_URL}}", scope)).URL)
+      .toBe(target().variables.DATABASE_URL);
   });
 
   it("rejects malformed complete references before Dokploy without echoing their contents", () => {

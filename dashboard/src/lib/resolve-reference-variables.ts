@@ -21,6 +21,17 @@ export interface ReferenceContext {
 const tokens = /\$\{\{([^{}\r\n]*)\}\}/g;
 const list = (names: string[]) => names.length ? names.join(", ") : "(none)";
 
+function availableServices(services: ReferenceTarget[]): string {
+  const available = services.filter((service) => {
+    // Suggestions must not replace the original error if an unrelated target's
+    // lazy variables are unavailable. Never include values or backend errors.
+    try { return Object.keys(service.variables).length > 0; }
+    catch { return false; }
+  }).sort((a, b) => Number(Boolean(b.database)) - Number(Boolean(a.database)));
+  const names = available.slice(0, 8).map((service) => `${service.name} (${service.appName})`);
+  return list(names) + (available.length > 8 ? `, and ${available.length - 8} more` : "");
+}
+
 /** Resolve only assignment values, never comments. Diagnostics contain names only. */
 export function resolveReferenceVariables(source: string, context: ReferenceContext): string {
   const local = variableValues(source);
@@ -89,7 +100,7 @@ export function resolveReferenceVariables(source: string, context: ReferenceCont
         [service.name, service.appName].some((alias) => alias.toLowerCase() === name.toLowerCase()));
       if (candidates.length !== 1) {
         const reason = candidates.length ? "Ambiguous" : "Unknown";
-        throw new ReferenceVariableError(`${reason} service "${name}" for variable "${key}" in this project/environment. Available services: ${list(context.services.map((s) => `${s.name} (${s.appName})`))}. Use a unique service appName in Variables and check service access.`);
+        throw new ReferenceVariableError(`${reason} service "${name}" for reference "${name}.${key}" in this project/environment. Available services: ${availableServices(context.services)}. Use a unique service appName in Variables and check service access.`);
       }
       const service = candidates[0];
       crossService = true;
@@ -101,7 +112,14 @@ export function resolveReferenceVariables(source: string, context: ReferenceCont
   for (const [key, value] of Object.entries(local)) {
     crossService = false;
     cycle = false;
-    const result = expand(value, local);
+    let result: string;
+    try { result = expand(value, local); }
+    catch (error) {
+      if (error instanceof ReferenceVariableError) {
+        throw new ReferenceVariableError(`Variable "${key}": ${error.message}`);
+      }
+      throw error;
+    }
     if (crossService && cycle) {
       throw new ReferenceVariableError(`Circular variable reference at "${key}". Remove the reference cycle in Variables.`);
     }
