@@ -143,7 +143,7 @@ export function FlowCanvas({
         }
         const x = col * COL_W;
         svcs.forEach((service, row) => {
-          const status = resolveServiceDisplay(service.status, service.runtime);
+          const status = resolveServiceDisplay(service.status, service.runtime, service);
           nodes.push({
             id: service.id,
             type: "service",

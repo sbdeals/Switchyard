@@ -62,7 +62,7 @@ const deployment = (patch: Partial<AppDeployment> = {}): AppDeployment => ({
 function render(deployments: AppDeployment[]) {
   lifecycle.seedClock = true;
   lifecycle.effects = [];
-  return renderToStaticMarkup(createElement(DeploymentHistory, { deployments, serviceKind: "application", onNavigate: () => {} }));
+  return renderToStaticMarkup(createElement(DeploymentHistory, { deployments, serviceId: "app-1", serviceKind: "application", onNavigate: () => {} }));
 }
 
 beforeEach(() => {
@@ -158,22 +158,22 @@ describe("deployment history timer lifecycle", () => {
     return { html, cleanup };
   }
 
-  it("ticks measurable running deployments, refreshes completion and cleans up on unmount", () => {
+  it("ticks measurable running deployments without duplicating shared status polling", () => {
     lifecycle.now = startMs + 34_000;
     const { html, cleanup } = mountClock([deployment({ status: "running", finishedAt: null })]);
     expect(html).toContain('aria-label="running 34s"');
     vi.advanceTimersByTime(1000);
     expect(lifecycle.updateClock).toHaveBeenLastCalledWith(startMs + 35_000);
     vi.advanceTimersByTime(4000);
-    expect(lifecycle.refresh).toHaveBeenCalledTimes(1);
+    expect(lifecycle.refresh).not.toHaveBeenCalled();
     cleanup();
     expect(vi.getTimerCount()).toBe(0);
     vi.advanceTimersByTime(5000);
-    expect(lifecycle.refresh).toHaveBeenCalledTimes(1);
+    expect(lifecycle.refresh).not.toHaveBeenCalled();
     expect(lifecycle.updateClock).toHaveBeenCalledTimes(5);
   });
 
-  it("stops ticking and refreshing when refreshed history reports completion", () => {
+  it("stops ticking when shared history reports completion", () => {
     const running = mountClock([deployment({ status: "running", finishedAt: null })]);
     vi.advanceTimersByTime(1000);
     running.cleanup();
@@ -188,12 +188,12 @@ describe("deployment history timer lifecycle", () => {
     cleanup?.();
   });
 
-  it("refreshes a running deployment without timing without starting an elapsed timer", () => {
+  it("does not start a network or elapsed timer for a deployment without timing", () => {
     const { html, cleanup } = mountClock([deployment({ status: "running", startedAt: null, finishedAt: null })]);
     expect(html).toContain('aria-label="duration unavailable"');
     vi.advanceTimersByTime(5000);
     expect(lifecycle.updateClock).not.toHaveBeenCalled();
-    expect(lifecycle.refresh).toHaveBeenCalledTimes(1);
+    expect(lifecycle.refresh).not.toHaveBeenCalled();
     cleanup();
   });
 });

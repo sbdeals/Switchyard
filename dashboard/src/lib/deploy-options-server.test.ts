@@ -123,6 +123,57 @@ describe("applyDeployOptions", () => {
   });
 
   it.each<DeployOptionsRequest>([
+    { kind: "deploy" },
+    { kind: "redeploy" },
+    { kind: "message", title: "Release", description: "Details" },
+    { kind: "clean-cache", enabled: true },
+  ])("allows $kind when the newest deployment completed but applicationStatus remains running", async (input) => {
+    respond(tree, {
+      applicationStatus: "running", sourceType: "git",
+      deployments: [
+        { deploymentId: "old", status: "running", createdAt: "2026-01-01" },
+        { deploymentId: "new", status: "done", createdAt: "2026-01-02" },
+      ],
+    }, true);
+
+    await expect(applyDeployOptions("app-1", input)).resolves.toBeUndefined();
+
+    expect(mutationCalls()).toHaveLength(1);
+    for (const [, init] of fetchMock.mock.calls) expect(init?.headers).toMatchObject({ Cookie: "test-user-session" });
+  });
+
+  it.each(["running", "queued"])("rejects a newest %s deployment even when applicationStatus is done", async (status) => {
+    respond(tree, {
+      applicationStatus: "done", sourceType: "git",
+      deployments: [
+        { deploymentId: "new", status, createdAt: "2026-01-02" },
+        { deploymentId: "old", status: "done", createdAt: "2026-01-01" },
+      ],
+    });
+
+    await expect(applyDeployOptions("app-1", { kind: "redeploy" })).rejects.toThrow("Application is not ready");
+    expect(mutationCalls()).toHaveLength(0);
+  });
+
+  it.each(["error", "cancelled", "canceled"])("allows retry after a newest %s deployment with stale running applicationStatus", async (status) => {
+    respond(tree, {
+      applicationStatus: "running", sourceType: "git",
+      deployments: [{ deploymentId: "new", status, createdAt: "2026-01-02" }],
+    }, true);
+    await expect(applyDeployOptions("app-1", { kind: "redeploy" })).resolves.toBeUndefined();
+    expect(mutationCalls()).toHaveLength(1);
+  });
+
+  it("preserves the idle source-readiness gate after an older successful deployment", async () => {
+    respond(tree, {
+      applicationStatus: "idle", sourceType: "git",
+      deployments: [{ deploymentId: "old", status: "done", createdAt: "2026-01-01" }],
+    });
+    await expect(applyDeployOptions("app-1", { kind: "redeploy" })).rejects.toThrow("Application is not ready");
+    expect(mutationCalls()).toHaveLength(0);
+  });
+
+  it.each<DeployOptionsRequest>([
     { kind: "redeploy" },
     { kind: "message", title: "Release", description: "Details" },
   ])("rejects an idle application's $kind option before source has been deployed", async (input) => {

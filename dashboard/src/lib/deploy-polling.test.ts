@@ -1,70 +1,41 @@
 import { describe, expect, it } from "vitest";
-import { pollingInterval } from "./deploy-polling";
-
-const idle = {
-  projectId: "project-1",
-  deployments: [{ status: "done" }, { status: "error" }, { status: "cancelled" }],
-};
-const running = { projectId: "project-2", deployments: [{ status: "running" }] };
+import { pollingInterval, serviceNeedsFastRefresh } from "./deploy-polling";
+const idle = { projectId: "one", status: "done", deployments: [{ status: "done", createdAt: "2026-01-02" }] };
+const active = { projectId: "two", status: "running", deployments: [{ status: "running", createdAt: "2026-01-02" }] };
 const defaults = { hidden: false, services: [idle], projectId: null, failures: 0 };
 
-describe("pollingInterval", () => {
-  it("pauses hidden tabs even with active deployments or failed refreshes", () => {
-    expect(pollingInterval({ ...defaults, hidden: true })).toBeNull();
-    expect(pollingInterval({ ...defaults, hidden: true, services: [running], failures: 3 })).toBeNull();
+describe("workspace polling cadence", () => {
+  it("pauses hidden tabs even during actions and errors", () => {
+    expect(pollingInterval({ ...defaults, hidden: true, services: [active], failures: 2 })).toBeNull();
   });
-
-  it("uses ten seconds without an active deployment", () => {
-    expect(pollingInterval(defaults)).toBe(10_000);
-    expect(pollingInterval({ ...defaults, services: [] })).toBe(10_000);
-    expect(pollingInterval({ ...defaults, services: [{ projectId: "project-1" }] })).toBe(10_000);
+  it("refreshes settled and empty workspaces every 20 seconds", () => {
+    expect(pollingInterval(defaults)).toBe(20_000);
+    expect(pollingInterval({ ...defaults, services: [] })).toBe(20_000);
   });
-
-  it.each(["running", "queued"])("uses five seconds when any visible service has a %s deployment", (status) => {
-    expect(pollingInterval({ ...defaults, services: [idle, {
-      projectId: "project-2", deployments: [{ status: "done" }, { status }],
-    }] })).toBe(5_000);
+  it.each(["running", "queued"])("starts fast for latest %s deployments", (status) => {
+    expect(pollingInterval({ ...defaults, services: [{ ...active, deployments: [{ status }] }] })).toBe(2500);
   });
-
-  it("only accelerates for services in the selected project, or all projects by default", () => {
-    const services = [idle, running];
-    expect(pollingInterval({ ...defaults, services })).toBe(5_000);
-    expect(pollingInterval({ ...defaults, services, projectId: "project-1" })).toBe(10_000);
-    expect(pollingInterval({ ...defaults, services, projectId: "project-2" })).toBe(5_000);
-    expect(pollingInterval({ ...defaults, services, projectId: "missing" })).toBe(10_000);
+  it("includes coarse status before a deployment row appears and lifecycle actions", () => {
+    expect(serviceNeedsFastRefresh({ projectId: "one", status: "running" })).toBe(true);
+    expect(serviceNeedsFastRefresh({ ...idle, pendingAction: "stop" })).toBe(true);
   });
-
-  it.each(["done", "error", "cancelled", "canceled", "idle", "unknown"])("does not accelerate for %s", (status) => {
-    expect(pollingInterval({ ...defaults, services: [{
-      projectId: "project-1", deployments: [{ status }],
-    }] })).toBe(10_000);
+  it("ignores stale running rows and coarse status after the latest deployment finishes", () => {
+    expect(serviceNeedsFastRefresh({ ...active, deployments: [
+      { status: "running", createdAt: "2026-01-01" }, ...idle.deployments,
+    ] })).toBe(false);
   });
-
-  it.each([
-    [0, 10_000, 5_000],
-    [1, 20_000, 10_000],
-    [2, 40_000, 20_000],
-    [3, 60_000, 40_000],
-    [4, 60_000, 60_000],
-    [100, 60_000, 60_000],
-  ])("backs off after %s failures, including active deployments", (failures, normal, active) => {
+  it("accelerates only the selected project's services", () => {
+    expect(pollingInterval({ ...defaults, services: [idle, active], projectId: "one" })).toBe(20_000);
+    expect(pollingInterval({ ...defaults, services: [idle, active], projectId: "two" })).toBe(2500);
+  });
+  it.each([[0, 2500], [2, 2500], [3, 5000], [6, 10_000], [100, 10_000]])("backs off unchanged active polls (%s)", (attempts, expected) => {
+    expect(pollingInterval({ ...defaults, services: [active], attempts })).toBe(expected);
+  });
+  it.each([[0, 20_000, 2500], [1, 40_000, 5000], [2, 60_000, 10_000], [100, 60_000, 10_000]])("backs off failures (%s)", (failures, normal, fast) => {
     expect(pollingInterval({ ...defaults, failures })).toBe(normal);
-    expect(pollingInterval({ ...defaults, services: [running], failures })).toBe(active);
+    expect(pollingInterval({ ...defaults, services: [active], failures })).toBe(fast);
   });
-
-  it("returns to the base interval when a successful refresh resets failures", () => {
-    expect(pollingInterval({ ...defaults, failures: 3 })).toBe(60_000);
-    expect(pollingInterval({ ...defaults, failures: 0 })).toBe(10_000);
-  });
-
-  it.each([
-    [-1, 10_000],
-    [-Infinity, 10_000],
-    [NaN, 10_000],
-    [0.9, 10_000],
-    [1.9, 20_000],
-    [Infinity, 60_000],
-  ])("bounds invalid or fractional failure counts: %s", (failures, expected) => {
-    expect(pollingInterval({ ...defaults, failures })).toBe(expected);
+  it.each([-1, -Infinity, NaN, 0.9])("bounds invalid failure counters: %s", (failures) => {
+    expect(pollingInterval({ ...defaults, failures })).toBe(20_000);
   });
 });

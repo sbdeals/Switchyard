@@ -34,6 +34,7 @@ import { hasPublicLetsEncryptEmail } from "./domain-https";
 import { variableValues, type SharedScope, type SharedVariables, type SharedVariableKeys } from "./shared-variables";
 import { formatBackupError, validateS3Endpoint } from "./backup-errors";
 import {
+  newestDeployment,
   normalizeDeploymentCommit,
   type DeploymentCommit,
   type DeploymentCommitFields,
@@ -107,7 +108,11 @@ export interface ServiceBase {
   name: string;
   description: string | null;
   appName: string;
+  /** External deployment server; the local Docker socket cannot observe it. */
+  serverId?: string | null;
   status: ServiceStatus;
+  /** Client-only optimistic lifecycle state; never sent to Dokploy. */
+  pendingAction?: "deploy" | "redeploy" | "stop" | "start" | "restart" | "rollback" | "delete";
   projectId: string;
   projectName: string;
   environmentId: string;
@@ -860,11 +865,11 @@ function databaseExternalHost(detail: RawDatabaseDetail): string | null {
 }
 
 /** List every database in the tree, enriched with detail. */
-async function listDatabases(tree: RawProject[]): Promise<Database[]> {
+async function listDatabases(tree: RawProject[], serviceIds?: ReadonlySet<string>): Promise<Database[]> {
   const summaries = ENGINES.flatMap((engine) =>
     collectIds(tree, (env) =>
       ((env[engine] ?? []) as Record<string, string>[]).map((item) => item[idKey(engine)])
-    ).map((ref) => ({ ...ref, engine }))
+    ).filter((ref) => !serviceIds || serviceIds.has(ref.id)).map((ref) => ({ ...ref, engine }))
   );
   const detailed = await Promise.all(
     summaries.map(async (s) => {
@@ -875,6 +880,7 @@ async function listDatabases(tree: RawProject[]): Promise<Database[]> {
         name: d.name ?? s.id,
         description: d.description ?? null,
         appName: d.appName ?? "",
+        serverId: d.serverId ?? null,
         status: d.applicationStatus ?? "idle",
         dockerImage: d.dockerImage ?? null,
         databaseName: d.databaseName ?? null,
@@ -985,6 +991,7 @@ export async function reloadDatabase(engine: Engine, id: string, appName: string
 interface RawApplicationDetail extends DeploymentSource {
   name?: string;
   appName?: string;
+  serverId?: string | null;
   applicationStatus?: ServiceStatus;
   sourceType?: AppSource | null;
   buildType?: BuildType | null;
@@ -1098,8 +1105,9 @@ export async function readDeploymentLogs(deploymentId: string): Promise<string> 
 }
 
 /** List every application in the tree, enriched with detail. */
-async function listApplications(tree: RawProject[]): Promise<Application[]> {
-  const refs = collectIds(tree, (env) => (env.applications ?? []).map((a) => a.applicationId));
+async function listApplications(tree: RawProject[], serviceIds?: ReadonlySet<string>): Promise<Application[]> {
+  const refs = collectIds(tree, (env) => (env.applications ?? []).map((a) => a.applicationId))
+    .filter((ref) => !serviceIds || serviceIds.has(ref.id));
   return Promise.all(
     refs.map(async ({ id, ...scope }) => {
       const d = await request<RawApplicationDetail>(
@@ -1111,6 +1119,7 @@ async function listApplications(tree: RawProject[]): Promise<Application[]> {
         id,
         name: d.name ?? id,
         appName: d.appName ?? "",
+        serverId: d.serverId ?? null,
         status: d.applicationStatus ?? "idle",
         sourceType: d.sourceType ?? null,
         buildType: d.buildType ?? null,
@@ -1578,9 +1587,19 @@ export async function applyDeployOptions(id: string, input: DeployOptionsRequest
   const app = await request<RawApplicationDetail>(
     `application.one?applicationId=${encodeURIComponent(id)}`
   );
+  const latest = newestDeployment(mapDeployments(app.deployments, app));
+  let status = app.applicationStatus ?? "idle";
+  if (latest?.status === "running" || latest?.status === "queued") {
+    status = "running";
+  } else if (status === "running" && latest && ["done", "error", "cancelled", "canceled"].includes(latest.status)) {
+    // Dokploy can retain applicationStatus=running after the deployment has
+    // finished. Keep idle/source-readiness checks, but use the actual terminal
+    // result when removing this stale busy gate.
+    status = latest.status === "done" ? "done" : "error";
+  }
   const state = getDeployOptionsState({
     pending: false,
-    status: app.applicationStatus ?? "idle",
+    status,
     sourceType: app.sourceType ?? null,
   });
   const disabled = input.kind === "clean-cache" ? state.cacheDisabled
@@ -2158,6 +2177,7 @@ interface RawComposeDetail extends DeploymentSource {
   name?: string;
   description?: string | null;
   appName?: string;
+  serverId?: string | null;
   composeStatus?: ServiceStatus;
   sourceType?: AppSource | "raw" | null;
   autoDeploy?: boolean | null;
@@ -2180,8 +2200,9 @@ export const STARTER_COMPOSE = `services:
 `;
 
 /** List every compose stack in the tree, enriched with detail. */
-async function listCompose(tree: RawProject[]): Promise<ComposeService[]> {
-  const refs = collectIds(tree, (env) => (env.compose ?? []).map((c) => c.composeId));
+async function listCompose(tree: RawProject[], serviceIds?: ReadonlySet<string>): Promise<ComposeService[]> {
+  const refs = collectIds(tree, (env) => (env.compose ?? []).map((c) => c.composeId))
+    .filter((ref) => !serviceIds || serviceIds.has(ref.id));
   return Promise.all(
     refs.map(async ({ id, ...scope }) => {
       const d = await request<RawComposeDetail>(
@@ -2194,6 +2215,7 @@ async function listCompose(tree: RawProject[]): Promise<ComposeService[]> {
         name: d.name ?? id,
         description: d.description ?? null,
         appName: d.appName ?? "",
+        serverId: d.serverId ?? null,
         status: d.composeStatus ?? "idle",
         sourceType: d.sourceType ?? null,
         autoDeploy: d.autoDeploy ?? false,
@@ -2683,31 +2705,44 @@ export async function updateServiceNotes(
  * services of all kinds (enriched with per-service detail) plus the
  * project/environment tree.
  */
-export async function loadWorkspace({ includeRuntime = true }: { includeRuntime?: boolean } = {}): Promise<{
+export async function loadWorkspace({ includeRuntime = true, serviceIds }: {
+  includeRuntime?: boolean;
+  serviceIds?: readonly string[];
+} = {}): Promise<{
   services: Service[];
   projects: ProjectNode[];
 }> {
   const tree = await rawTree();
+  const selected = serviceIds ? new Set(serviceIds) : undefined;
   const [databases, applications, compose] = await Promise.all([
-    listDatabases(tree),
-    listApplications(tree),
-    listCompose(tree),
+    listDatabases(tree, selected),
+    listApplications(tree, selected),
+    listCompose(tree, selected),
   ]);
   const services = [...databases, ...applications, ...compose].sort((a, b) =>
     a.name.localeCompare(b.name)
   );
-  // Attach engine truth: one `docker ps -a` sweep, grouped by the labels that
-  // tie containers to services (compose project / swarm service name — both
-  // equal the service's appName). Best-effort: with no reachable Docker
-  // socket every badge falls back to the deploy status alone.
-  if (!includeRuntime) return { services, projects: projectsFromTree(tree) };
+  // Compose uses local containers; Swarm uses manager-wide replica summaries.
+  // Runtime lookup is best-effort and never substitutes for user authorization.
+  if (!includeRuntime || services.length === 0) return { services, projects: projectsFromTree(tree) };
   try {
     const runtime = await listRuntimeStates();
     for (const s of services) {
-      s.runtime =
-        s.kind === "compose"
-          ? deriveComposeRuntime(runtime.compose.get(s.appName) ?? [])
-          : deriveSwarmRuntime(runtime.swarm.get(s.appName) ?? []);
+      if (s.serverId || !s.appName) continue;
+      const stack = s.kind === "compose" && s.composeType === "stack";
+      if (s.kind === "compose" && !stack) {
+        s.runtime = deriveComposeRuntime(runtime.compose.get(s.appName) ?? []);
+      } else {
+        const states = (stack ? runtime.compose : runtime.swarm).get(s.appName) ?? [];
+        const summaries = stack ? runtime.stackReplicas : runtime.swarmReplicas;
+        const replicas = summaries?.get(s.appName);
+        const absent = summaries && !summaries.has(s.appName);
+        // A worker's local absence cannot prove that the service is stopped.
+        // Keep the deploy fallback when manager truth is unavailable.
+        if (replicas || absent || states.includes("running")) {
+          s.runtime = deriveSwarmRuntime(absent ? [] : states, replicas);
+        }
+      }
     }
   } catch {
     // dockerode unavailable in this deployment — leave runtime undefined.

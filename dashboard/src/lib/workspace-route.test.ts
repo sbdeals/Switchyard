@@ -94,3 +94,29 @@ describe("workspace polling endpoint", () => {
     expect(inferEdges).not.toHaveBeenCalled();
   });
 });
+
+describe("scoped status snapshots", () => {
+  it("deduplicates and scopes detail reads while preserving redaction", async () => {
+    const response = await GET(new Request("http://localhost/api/workspace?serviceId=app&serviceId=app&serviceId=db"));
+    expect(loadWorkspace).toHaveBeenCalledWith({ serviceIds: ["app", "db"] });
+    const data = await response.json();
+    expect(data.serviceIds).toEqual(["app", "db"]);
+    expect(data.services).toEqual(redactedServices);
+    expect(JSON.stringify(data)).not.toContain("POLL_SENTINEL");
+    expect(data).not.toHaveProperty("graph");
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+  });
+
+  it.each(["", " ", "a".repeat(257), "bad\u0000id"])("rejects an invalid scoped id before loading details", async (id) => {
+    const response = await GET(new Request(`http://localhost/api/workspace?serviceId=${encodeURIComponent(id)}`));
+    expect(response.status).toBe(400);
+    expect(loadWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("bounds batch size", async () => {
+    const query = new URLSearchParams();
+    for (let i = 0; i < 101; i++) query.append("serviceId", `app-${i}`);
+    expect((await GET(new Request(`http://localhost/api/workspace?${query}`))).status).toBe(400);
+    expect(loadWorkspace).not.toHaveBeenCalled();
+  });
+});

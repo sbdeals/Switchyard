@@ -3,10 +3,12 @@
 import { useSyncExternalStore } from "react";
 import * as serverActions from "@/app/actions";
 import { getDatabaseConnectionAction as serverGetDatabaseConnectionAction } from "@/app/db-connect-actions";
+import { deployOptionsAction as serverDeployOptionsAction } from "@/app/deploy-actions";
 import { logoutAction as serverLogoutAction } from "@/app/login/actions";
 import { callAction, SESSION_EXPIRED_MESSAGE, signInHref } from "@/lib/action-call";
 import { useDialogFocus } from "@/components/use-focus-trap";
 import { isSessionExpired, setSessionExpired, subscribeSessionExpiry } from "./session-expiry";
+import { runServiceLifecycle, type ServiceLifecycleAction } from "./service-lifecycle";
 
 export type { ActionResult, MountsResult, ScheduleExecution } from "@/app/actions";
 
@@ -16,6 +18,18 @@ function guardAction<Args extends unknown[], Result>(action: (...args: Args) => 
     const result = await callAction(() => action(...args), () => setSessionExpired(true));
     if (result && typeof result === "object" && "ok" in result && result.ok) setSessionExpired(false);
     return result;
+  };
+}
+
+function guardLifecycleAction<Args extends unknown[], Result extends { ok: boolean }>(
+  action: (...args: Args) => Promise<Result>,
+  target: (...args: NoInfer<Args>) => { serviceId: string; action: ServiceLifecycleAction } | null,
+) {
+  const guarded = guardAction(action);
+  return (...args: Args) => {
+    const lifecycle = target(...args);
+    const request = () => guarded(...args);
+    return lifecycle ? runServiceLifecycle(lifecycle.serviceId, lifecycle.action, request) : request();
   };
 }
 
@@ -49,8 +63,13 @@ export function SessionExpiredBanner() {
 // Keep callers' argument and result types while routing all calls through the
 // same recovery path. Import workspace actions from this module on the client.
 export const quickDeployDatabaseAction = guardAction(serverActions.quickDeployDatabaseAction);
-export const lifecycleAction = guardAction(serverActions.lifecycleAction);
-export const updateDatabaseAction = guardAction(serverActions.updateDatabaseAction);
+export const lifecycleAction = guardLifecycleAction(serverActions.lifecycleAction, (_engine, serviceId, action) => ({
+  serviceId, action: action === "remove" ? "delete" : action,
+}));
+export const updateDatabaseAction = guardLifecycleAction(serverActions.updateDatabaseAction, (_engine, serviceId, _appName, patch) => (
+  patch.dockerImage !== undefined || patch.cpuLimit !== undefined || patch.memoryLimit !== undefined || patch.externalPort !== undefined
+    ? { serviceId, action: "restart" } : null
+));
 export const updateResourcesAction = guardAction(serverActions.updateResourcesAction);
 export const saveEnvironmentAction = guardAction(serverActions.saveEnvironmentAction);
 export const createProjectAction = guardAction(serverActions.createProjectAction);
@@ -65,12 +84,23 @@ export const githubConnectionsAction = guardAction(serverActions.githubConnectio
 export const githubRepositoriesAction = guardAction(serverActions.githubRepositoriesAction);
 export const githubBranchesAction = guardAction(serverActions.githubBranchesAction);
 export const quickDeployGithubAction = guardAction(serverActions.quickDeployGithubAction);
-export const appLifecycleAction = guardAction(serverActions.appLifecycleAction);
+export const appLifecycleAction = guardLifecycleAction(serverActions.appLifecycleAction, (serviceId, action) => ({
+  serviceId, action: action === "remove" ? "delete" : action,
+}));
 export const duplicateServiceAction = guardAction(serverActions.duplicateServiceAction);
-export const updateApplicationAction = guardAction(serverActions.updateApplicationAction);
+export const updateApplicationAction = guardLifecycleAction(serverActions.updateApplicationAction, (serviceId, _patch, redeploy = false) => (
+  redeploy ? { serviceId, action: "redeploy" } : null
+));
 export const saveApplicationEnvAction = guardAction(serverActions.saveApplicationEnvAction);
-export const saveAppBuildTypeAction = guardAction(serverActions.saveAppBuildTypeAction);
-export const setAppDockerSourceAction = guardAction(serverActions.setAppDockerSourceAction);
+export const saveAppBuildTypeAction = guardLifecycleAction(serverActions.saveAppBuildTypeAction, (serviceId, _patch, redeploy = false) => (
+  redeploy ? { serviceId, action: "redeploy" } : null
+));
+export const setAppDockerSourceAction = guardLifecycleAction(serverActions.setAppDockerSourceAction, (...args) => (
+  args[3] ? { serviceId: args[0], action: "redeploy" } : null
+));
+export const deployOptionsAction = guardLifecycleAction(serverDeployOptionsAction, (serviceId, input) => (
+  input.kind === "clean-cache" ? null : { serviceId, action: input.kind === "deploy" ? "deploy" : "redeploy" }
+));
 export const updateAppGitBranchAction = guardAction(serverActions.updateAppGitBranchAction);
 export const createDomainAction = guardAction(serverActions.createDomainAction);
 export const updateDomainAction = guardAction(serverActions.updateDomainAction);
@@ -85,7 +115,10 @@ export const deletePortAction = guardAction(serverActions.deletePortAction);
 export const createSecurityAction = guardAction(serverActions.createSecurityAction);
 export const deleteSecurityAction = guardAction(serverActions.deleteSecurityAction);
 export const updateGitDeployAction = guardAction(serverActions.updateGitDeployAction);
-export const rollbackDeploymentAction = guardAction(serverActions.rollbackDeploymentAction);
+const guardedRollback = guardAction(serverActions.rollbackDeploymentAction);
+export function rollbackDeploymentAction(rollbackId: string, serviceId: string) {
+  return runServiceLifecycle(serviceId, "rollback", () => guardedRollback(rollbackId));
+}
 export const listSchedulesAction = guardAction(serverActions.listSchedulesAction);
 export const createScheduleAction = guardAction(serverActions.createScheduleAction);
 export const updateScheduleAction = guardAction(serverActions.updateScheduleAction);
@@ -94,8 +127,12 @@ export const runScheduleAction = guardAction(serverActions.runScheduleAction);
 export const saveServiceNotesAction = guardAction(serverActions.saveServiceNotesAction);
 export const listScheduleExecutionsAction = guardAction(serverActions.listScheduleExecutionsAction);
 export const createComposeAction = guardAction(serverActions.createComposeAction);
-export const composeLifecycleAction = guardAction(serverActions.composeLifecycleAction);
-export const saveComposeFileAction = guardAction(serverActions.saveComposeFileAction);
+export const composeLifecycleAction = guardLifecycleAction(serverActions.composeLifecycleAction, (serviceId, action) => ({
+  serviceId, action: action === "remove" ? "delete" : action,
+}));
+export const saveComposeFileAction = guardLifecycleAction(serverActions.saveComposeFileAction, (serviceId, _file, redeploy = false) => (
+  redeploy ? { serviceId, action: "redeploy" } : null
+));
 export const saveComposeEnvAction = guardAction(serverActions.saveComposeEnvAction);
 export const listDestinationsAction = guardAction(serverActions.listDestinationsAction);
 export const testDestinationAction = guardAction(serverActions.testDestinationAction);

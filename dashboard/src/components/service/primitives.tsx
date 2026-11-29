@@ -34,7 +34,7 @@ import { appLifecycleAction, composeLifecycleAction, lifecycleAction } from "@/l
 import { DeleteConfirmDialog } from "@/components/DeleteConfirmDialog";
 import { serviceDeleteImpact } from "@/lib/delete-impact";
 import { StatusBadge } from "@/components/StatusBadge";
-import { resolveServiceAction } from "@/lib/service-meta";
+import { isServiceTransitioning, resolveServiceAction, type ServiceStatusContext } from "@/lib/service-meta";
 import { cn } from "@/lib/utils";
 import { preferredPublicDomain } from "@/lib/domain-https";
 
@@ -243,10 +243,12 @@ export function PublicUrlBar({
   domains,
   status,
   runtime,
+  service,
 }: {
   domains: AppDomain[];
   status: ServiceStatus;
   runtime?: ServiceRuntime;
+  service?: ServiceStatusContext;
 }) {
   const primary = preferredPublicDomain(domains);
   const url = primary ? `${primary.https ? "https" : "http"}://${primary.host}` : null;
@@ -274,7 +276,7 @@ export function PublicUrlBar({
         )}
       </div>
       <div className="shrink-0">
-        <StatusBadge status={status} runtime={runtime} />
+        <StatusBadge status={status} runtime={runtime} service={service} />
       </div>
     </div>
   );
@@ -308,6 +310,7 @@ export function PrivateNetwork({ host }: { host: string }) {
 export function LifecycleButtons({
   status,
   runtime,
+  service,
   pending,
   error,
   run,
@@ -315,12 +318,13 @@ export function LifecycleButtons({
 }: {
   status: ServiceStatus;
   runtime?: ServiceRuntime;
+  service?: ServiceStatusContext;
   pending: boolean;
   error: string | null;
   run: (action: Action) => void;
   deployControl?: React.ReactNode;
 }) {
-  const action = resolveServiceAction(status, runtime);
+  const action = resolveServiceAction(status, runtime, service);
   return (
     <>
       <div className="flex flex-wrap gap-2">
@@ -418,6 +422,7 @@ export function DangerZone({
       <button
         type="button"
         onClick={() => setOpen(true)}
+        disabled={isServiceTransitioning(service.status, service.runtime, service)}
         className="mt-3 inline-flex max-w-full items-center gap-1.5 rounded-lg border border-[var(--color-danger)]/50 px-3 py-2 text-xs font-medium text-[var(--color-danger)] [overflow-wrap:anywhere] hover:bg-[var(--color-danger-soft)] disabled:opacity-50"
       >
         <Trash2 className="size-3.5" /> Destroy {service.name}

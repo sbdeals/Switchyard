@@ -21,7 +21,7 @@ export interface ServiceNodeData extends Record<string, unknown> {
 function ServiceNodeBase({ data, selected }: NodeProps & { data: ServiceNodeData }) {
   const { service, logo, referenceWarnings = [] } = data;
   const accent = serviceAccent(service);
-  const status = resolveServiceDisplay(service.status, service.runtime);
+  const status = resolveServiceDisplay(service.status, service.runtime, service);
   const warningLabel = referenceWarnings.length > 0
     ? `${referenceWarnings.length} broken ref${referenceWarnings.length === 1 ? "" : "s"}`
     : null;

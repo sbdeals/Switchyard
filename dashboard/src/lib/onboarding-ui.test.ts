@@ -19,6 +19,7 @@ vi.mock("@/app/actions", () => new Proxy({} as Record<string, unknown>, {
   },
 }));
 vi.mock("@/app/db-connect-actions", () => ({ getDatabaseConnectionAction: vi.fn() }));
+vi.mock("@/app/deploy-actions", () => ({ deployOptionsAction: vi.fn() }));
 vi.mock("@/app/login/actions", () => ({ logoutAction: vi.fn() }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ refresh: vi.fn() }),
