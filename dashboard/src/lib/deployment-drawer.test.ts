@@ -9,10 +9,11 @@ vi.mock("@/components/service/DeploymentLogs", () => ({ DeploymentLogs: ({ deplo
 vi.mock("@/components/service/DeploymentRuntimeLogs", () => ({ DeploymentRuntimeLogs: () => "Runtime output" }));
 vi.mock("@/components/service/DeploymentNetworkLogs", () => ({ DeploymentNetworkLogs: () => "HTTP output" }));
 
-import { DeploymentDrawer } from "../components/service/DeploymentDrawer";
+import { DeploymentDrawer, DeploymentDetailsContent } from "../components/service/DeploymentDrawer";
+import { formatLocalDeploymentTime } from "./deploy-stats";
 
 const service = {
-  kind: "application", id: "app", name: "Demo", sourceType: "git", buildType: "railpack",
+  kind: "application", id: "app", appName: "demo", name: "Demo", sourceType: "git", buildType: "railpack",
   dockerImage: "demo:current", replicas: 3, domains: [], serverId: null,
   deployments: [{ deploymentId: "selected", title: "Selected deployment", status: "done", createdAt: "2026-01-01T12:00:00Z", startedAt: "2026-01-01T12:00:01Z", finishedAt: "2026-01-01T12:01:01Z", commit: null, metadata: { image: "demo:historical", replicas: 1 } }],
 } as unknown as Application;
@@ -27,7 +28,7 @@ describe("deployment drawer", () => {
     expect(html).toContain('role="tabpanel"');
     expect(html).toContain("1m 0s");
     expect(html.indexOf("demo:historical")).toBeLessThan(html.indexOf("Current service configuration"));
-    expect(html.indexOf("demo:current")).toBeGreaterThan(html.indexOf("Current service configuration"));
+    expect(html.indexOf("demo:latest")).toBeGreaterThan(html.indexOf("Current service configuration"));
   });
 
   it.each(["done", "error"])("opens exact %s build logs from a deployment link", (status) => {
@@ -41,5 +42,45 @@ describe("deployment drawer", () => {
     const html = renderToStaticMarkup(createElement(DeploymentDrawer, { service, deploymentId: "foreign", initialTab: 1, onClose: () => {} }));
     expect(html).toContain("no longer available");
     expect(html).not.toContain("Build output for");
+  });
+
+  it("shows detected runtime, inferred trigger/image and current Swarm settings without unknown rows", () => {
+    const selected = { ...service.deployments[0], title: "Manual deployment", metadata: undefined, finishedAt: null };
+    const html = renderToStaticMarkup(createElement(DeploymentDetailsContent, {
+      service, deployment: selected, build: { builder: "Nixpacks", runtimes: ["Node 24", "npm 9"] },
+      currentSwarm: { replicas: 0, restartPolicy: "on-failure" }, now: null, isHydrated: true, logState: null,
+    }));
+    expect(html).toContain("Node 24, npm 9");
+    expect(html).toMatch(/Manual/);
+    expect(html).toContain("demo:latest");
+    expect(html).toContain(">Image (inferred)</dt>");
+    expect(html).toContain(">0</dd>");
+    expect(html).toContain("on-failure");
+    expect(html).toContain("current Docker Swarm service");
+    expect(html).not.toContain("Not recorded");
+    expect(html).not.toContain("Not available");
+    for (const field of ["Author", "Region / server", "Finished", "Duration"]) expect(html).not.toContain(`>${field}</dt>`);
+    expect(html).toContain(formatLocalDeploymentTime(selected.createdAt));
+    expect(html).not.toContain("2026-01-01 12:00:00.000 UTC");
+  });
+
+  it("keeps initial timestamps stable until the viewer's locale is available", () => {
+    const html = renderToStaticMarkup(createElement(DeploymentDetailsContent, {
+      service, deployment: service.deployments[0], build: { builder: null, runtimes: [] },
+      currentSwarm: null, now: null, isHydrated: false, logState: null,
+    }));
+    expect(html).toContain('<time dateTime="2026-01-01T12:00:00Z">…</time>');
+    expect(html).not.toContain(">Detected runtime / versions</dt>");
+    expect(html).not.toContain("UTC");
+  });
+
+  it("does not replace an unknown current Swarm setting with stale Dokploy values", () => {
+    const html = renderToStaticMarkup(createElement(DeploymentDetailsContent, {
+      service: { ...service, replicas: 5, restartPolicySwarm: { Condition: "any" } },
+      deployment: { ...service.deployments[0], metadata: undefined }, build: { builder: null, runtimes: [] },
+      currentSwarm: { replicas: null, restartPolicy: null }, now: null, isHydrated: true, logState: null,
+    }));
+    expect(html).not.toContain(">Replicas</dt>");
+    expect(html).not.toContain(">Restart policy</dt>");
   });
 });

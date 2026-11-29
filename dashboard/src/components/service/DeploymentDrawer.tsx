@@ -1,13 +1,14 @@
 "use client";
 
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { X } from "lucide-react";
 import type { AppDeployment, Service } from "@/lib/dokploy";
 import { useDialogFocus } from "@/components/use-focus-trap";
 import { deploymentForService } from "@/lib/deployment-selection";
-import { deploymentBuilder, parseBuildMetadata } from "@/lib/deployment-metadata";
-import { formatAbsoluteTime, formatDuration, getDeploymentDuration } from "@/lib/deploy-stats";
+import { deploymentBuilder, deploymentImage, deploymentTrigger, parseBuildMetadata, type BuildMetadata } from "@/lib/deployment-metadata";
+import { formatLocalDeploymentTime, formatDuration, getDeploymentDuration } from "@/lib/deploy-stats";
+import type { CurrentSwarmConfiguration } from "@/lib/deployment-runtime-config";
 import { apiFetch } from "@/lib/api-client";
 import { isBuildInProgress, pollBuildLogs } from "@/lib/deployment-build-logs";
 import { nextTabIndex } from "@/lib/tab-navigation";
@@ -17,6 +18,9 @@ import { DeploymentRuntimeLogs } from "./DeploymentRuntimeLogs";
 import { DeploymentNetworkLogs } from "./DeploymentNetworkLogs";
 
 const tabs = ["Details", "Build Logs", "Deploy Logs", "Network (HTTP) Logs"] as const;
+const subscribeToHydration = () => () => {};
+const hydrated = () => true;
+const serverHydrated = () => false;
 
 export function DeploymentDrawer({ service, deploymentId, onClose, initialTab = 0 }: {
   service: Service;
@@ -73,10 +77,30 @@ export function DeploymentDrawer({ service, deploymentId, onClose, initialTab = 
 
 function DeploymentDetails({ service, deployment }: { service: Service; deployment: AppDeployment }) {
   const [buildLogs, setBuildLogs] = useState("");
-  const [logState, setLogState] = useState("Reading build metadata…");
+  const [logState, setLogState] = useState<string | null>("Reading build metadata…");
+  const [currentSwarm, setCurrentSwarm] = useState<CurrentSwarmConfiguration | null>(null);
   const [now, setNow] = useState<number | null>(null);
+  const isHydrated = useSyncExternalStore(subscribeToHydration, hydrated, serverHydrated);
   const building = isBuildInProgress(deployment.status);
   const build = useMemo(() => parseBuildMetadata(buildLogs), [buildLogs]);
+  useEffect(() => {
+    const tick = window.setTimeout(() => setNow(Date.now()), 0);
+    const timer = building ? window.setInterval(() => setNow(Date.now()), 1000) : undefined;
+    return () => { window.clearTimeout(tick); window.clearInterval(timer); };
+  }, [building]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const params = new URLSearchParams({ serviceId: service.id, deploymentId: deployment.deploymentId });
+    void apiFetch(`/api/services/deployment-runtime-config?${params}`, { signal: controller.signal, cache: "no-store" })
+      .then((response) => response.json())
+      .then((result: { configuration: CurrentSwarmConfiguration | null }) => {
+        if (!controller.signal.aborted) setCurrentSwarm(result.configuration);
+      })
+      .catch(() => { if (!controller.signal.aborted) setCurrentSwarm(null); });
+    return () => controller.abort();
+  }, [service.id, deployment.deploymentId, building]);
+
   useEffect(() => {
     return pollBuildLogs({
       follow: building,
@@ -89,44 +113,66 @@ function DeploymentDetails({ service, deployment }: { service: Service; deployme
       },
       onLogs: (logs) => {
         setBuildLogs(logs);
-        setLogState("Not recorded in available build logs");
-        setNow(Date.now());
+        setLogState(null);
       },
-      onError: () => { setNow(Date.now()); setLogState("Build metadata unavailable; try Build Logs for details."); },
+      onError: () => setLogState("Build metadata unavailable; try Build Logs for details."),
     });
   }, [service.id, deployment.deploymentId, building]);
 
+  return <DeploymentDetailsContent service={service} deployment={deployment} build={build} currentSwarm={currentSwarm} now={now} isHydrated={isHydrated} logState={logState} />;
+}
+
+export function DeploymentDetailsContent({ service, deployment, build, currentSwarm, now, isHydrated, logState }: {
+  service: Service;
+  deployment: AppDeployment;
+  build: BuildMetadata;
+  currentSwarm: CurrentSwarmConfiguration | null;
+  now: number | null;
+  isHydrated: boolean;
+  logState: string | null;
+}) {
   const metadata = deployment.metadata;
   const currentBuilder = service.kind === "application" ? deploymentBuilder(service.sourceType === "docker" ? "image" : service.buildType) : null;
-  const fields: [string, string | number | null | undefined][] = [
+  const duration = getDeploymentDuration(deployment, now ?? NaN);
+  const localTime = (value: string | null | undefined) => value && Number.isFinite(Date.parse(value))
+    ? <time dateTime={value}>{isHydrated ? formatLocalDeploymentTime(value) : "…"}</time> : null;
+  const fields: [string, ReactNode][] = [
     ["Status", deployment.status],
     ["Author", metadata?.author],
-    ["Trigger", metadata?.trigger],
+    ["Trigger", deploymentTrigger(deployment)],
     ["Builder", metadata?.builder ?? build.builder],
-    ["Detected runtime / versions", build.runtimes.join(", ") || logState],
+    ["Detected runtime / versions", build.runtimes.join(", ")],
     ["Image", metadata?.image],
     ["Region / server", [metadata?.region, metadata?.server].filter(Boolean).join(" / ") || null],
     ["Replicas", metadata?.replicas],
     ["Restart policy", metadata?.restartPolicy],
-    ["Created", formatAbsoluteTime(deployment.createdAt)],
-    ["Started", formatAbsoluteTime(deployment.startedAt)],
-    ["Finished", formatAbsoluteTime(deployment.finishedAt)],
-    ["Duration", formatDuration(getDeploymentDuration(deployment, now ?? NaN))],
+    ["Created", localTime(deployment.createdAt)],
+    ["Started", localTime(deployment.startedAt)],
+    ["Finished", localTime(deployment.finishedAt)],
+    ["Duration", duration === null ? null : formatDuration(duration)],
   ];
   return <div className="space-y-5">
     <DeploymentCommitInfo commit={deployment.commit} />
     {deployment.commit?.sha && <p className="break-all font-mono text-xs">{deployment.commit.sha}</p>}
-    <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2">{fields.map(([label, value]) => <div key={label}><dt className="text-xs text-[var(--color-fg-muted)]">{label}</dt><dd className="mt-1 whitespace-pre-wrap break-words text-sm">{value ?? "Not recorded"}</dd></div>)}</dl>
+    <DetailFields fields={fields} />
+    {logState && <p role="status" className="text-xs text-[var(--color-fg-muted)]">{logState}</p>}
     <section className="space-y-3 rounded-lg border border-[var(--color-border)] p-4">
       <h3 className="text-sm font-semibold">Current service configuration</h3>
       <p className="text-xs text-[var(--color-fg-muted)]">Dokploy may not retain these settings with each deployment. These values describe the service now.</p>
-      <dl className="grid grid-cols-1 gap-3 text-sm sm:grid-cols-2">{([
-        ["Builder", currentBuilder], ["Image", service.dockerImage],
+      <DetailFields fields={[
+        ["Builder", currentBuilder], [service.kind === "application" && service.sourceType === "docker" ? "Image" : "Image (inferred)", deploymentImage(service)],
         ["Server", service.serverId === null ? "Dokploy local server" : service.serverId],
-        ["Replicas", service.replicas],
-        ["Restart policy", service.kind === "application" ? service.restartPolicySwarm?.Condition : null],
-      ] as const).map(([label, value]) => <div key={label}><dt className="text-xs text-[var(--color-fg-muted)]">{label}</dt><dd className="mt-1 break-all">{value ?? "Not available"}</dd></div>)}</dl>
+        ["Replicas", currentSwarm ? currentSwarm.replicas : service.replicas],
+        ["Restart policy", currentSwarm ? currentSwarm.restartPolicy : (service.kind === "application" ? service.restartPolicySwarm?.Condition : null)],
+      ]} />
+      {currentSwarm && <p className="text-xs text-[var(--color-fg-muted)]">Replicas and restart policy are read from the current Docker Swarm service.</p>}
       <div><h4 className="text-xs text-[var(--color-fg-muted)]">Domains</h4>{service.kind !== "database" && service.domains.length ? <ul className="mt-1 space-y-1 text-sm">{service.domains.map((domain) => <li key={domain.domainId} className="break-all">{domain.https ? "https" : "http"}://{domain.host}{domain.path ?? ""}</li>)}</ul> : <p className="mt-1 text-sm">No domains configured.</p>}</div>
     </section>
   </div>;
+}
+
+function DetailFields({ fields }: { fields: [string, ReactNode][] }) {
+  return <dl className="grid grid-cols-1 gap-4 sm:grid-cols-2">{fields
+    .filter(([, value]) => value !== null && value !== undefined && value !== "")
+    .map(([label, value]) => <div key={label}><dt className="text-xs text-[var(--color-fg-muted)]">{label}</dt><dd className="mt-1 whitespace-pre-wrap break-words text-sm">{value}</dd></div>)}</dl>;
 }

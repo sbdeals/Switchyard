@@ -79,10 +79,12 @@ describe("readDeploymentRuntimeLogs", () => {
   it("retains the selected task's resolved and historical env solely as server-side redaction inputs", async () => {
     docker.inspect.mockResolvedValue({ ...info, Config: {
       Labels: owned.Labels,
-      Env: ["TOKEN=historical-secret", "SHARED_SECRET=resolved=shared-value", "MULTILINE=first-line\nsecond-line", "EMPTY=", "UNSET"],
+      Env: ["TOKEN=historical-secret", "SHARED_SECRET=resolved=shared-value", "PRIVATE_MULTILINE=first-line\nsecond-line", "EMPTY=", "UNSET",
+        "NODE_ENV=production", "PORT=8080", "APP_NAME=node-express", "START_COMMAND=node server.js", "AUTH_MODE=production",
+        "DATABASE_URL=postgres://postgres:historical-db-password@database:5432/app"],
     } });
     expect((await readDeploymentRuntimeLogs("owned", window, allowed)).secrets).toEqual([
-      "historical-secret", "resolved=shared-value", "first-line\nsecond-line", "first-line", "second-line",
+      "historical-secret", "resolved=shared-value", "first-line\nsecond-line", "first-line", "second-line", "historical-db-password",
     ]);
   });
 

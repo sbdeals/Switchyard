@@ -4,6 +4,7 @@ import {
   durationBarHeight,
   formatAbsoluteTime,
   formatDuration,
+  formatLocalDeploymentTime,
   formatRelativeTime,
   getDeploymentDuration,
   getDeployStats,
@@ -176,6 +177,13 @@ describe("deployment summary", () => {
 });
 
 describe("deployment time", () => {
+  it("formats local deployment times with timezone and daylight-saving offsets", () => {
+    expect(formatLocalDeploymentTime("2026-01-01T12:00:00Z", "en-US", "America/New_York")).toBe("Jan 1, 2026, 7:00:00 AM EST");
+    expect(formatLocalDeploymentTime("2026-07-01T12:00:00Z", "en-US", "America/New_York")).toBe("Jul 1, 2026, 8:00:00 AM EDT");
+    expect(formatLocalDeploymentTime("2026-01-01T12:00:00Z", "en-GB", "Asia/Kolkata")).toContain("17:30:00");
+    for (const value of [null, undefined, "", "invalid"]) expect(formatLocalDeploymentTime(value)).toBeNull();
+  });
+
   it.each([
     [0, "just now"], [34_000, "34s ago"], [72_000, "1m ago"],
     [3_600_000, "1h ago"], [86_400_000, "1d ago"], [-60_000, "in 1m"],

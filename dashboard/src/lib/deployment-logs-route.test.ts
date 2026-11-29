@@ -53,7 +53,7 @@ describe("deployment logs endpoint", () => {
 
   it("keeps failed Compose build output readable when its YAML is invalid", async () => {
     loadWorkspace.mockResolvedValue({ services: [{ ...visibleServices[0], kind: "compose", env: null,
-      composeFile: "services:\n  app:\n    environment: { CUSTOM: malformed-private\n" }] });
+      composeFile: "services:\n  app:\n    environment: { PASSWORD: malformed-private\n" }] });
     readDeploymentLogs.mockResolvedValue("Cannot parse YAML at line 3: malformed-private");
     const response = await GET(request());
     expect(response.status).toBe(200);

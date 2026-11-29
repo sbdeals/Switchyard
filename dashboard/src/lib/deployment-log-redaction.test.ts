@@ -25,11 +25,11 @@ describe("deployment log redaction", () => {
 
   it("collects server env and URL credentials including multiline fragments", () => {
     const service = {
-      kind: "application", env: 'TOKEN=fixture-token\nCERT="first\\nsecond"',
+      kind: "application", env: 'TOKEN=fixture-token\nPRIVATE_CERT="first-line\\nsecond-line"',
       gitUrl: "https://git-user:git-password@localhost/repo", webhookUrl: "https://localhost/api/deploy/webhook-secret",
     } as Service;
     expect(serviceLogSecrets(service)).toEqual(expect.arrayContaining([
-      "fixture-token", "first\nsecond", "first", "second", "git-user", "git-password", "webhook-secret",
+      "fixture-token", "first-line\nsecond-line", "first-line", "second-line", "git-user", "git-password", "webhook-secret",
     ]));
   });
 
@@ -48,9 +48,9 @@ describe("deployment log redaction", () => {
   });
 
   it.each([
-    ["services:\n  app:\n    environment:\n      - CUSTOM=first-private\n      - NOTE=\"private phrase\"\n    broken: [\n", ["first-private", "private phrase"]],
-    ["services:\n  app:\n    environment: { CUSTOM: flow-private, NOTE: 'second private'\n", ["flow-private", "second private"]],
-    ['services:\n  app:\n    environment:\n      CUSTOM: "\\u0073entinel escaped\n', ["sentinel escaped", "sentinel"]],
+    ["services:\n  app:\n    environment:\n      - PASSWORD=first-private\n      - PRIVATE_NOTE=\"private phrase\"\n    broken: [\n", ["first-private", "private phrase"]],
+    ["services:\n  app:\n    environment: { PASSWORD: flow-private, PRIVATE_NOTE: 'second private'\n", ["flow-private", "second private"]],
+    ['services:\n  app:\n    environment:\n      PASSWORD: "\\u0073entinel escaped\n', ["sentinel escaped", "sentinel"]],
   ])("keeps failed Compose diagnostics safe when YAML cannot be parsed", (composeFile, secrets) => {
     const service = { kind: "compose", env: null, composeFile } as Service;
     const collected = serviceLogSecrets(service);

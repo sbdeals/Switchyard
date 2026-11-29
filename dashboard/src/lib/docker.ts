@@ -12,8 +12,10 @@ import Docker from "dockerode";
 import type { Duplex } from "node:stream";
 import type { DockerVolumeUsage } from "./volume-usage";
 import { parseDockerLogLines, type LogStream } from "./log-export";
+import { environmentLogSecrets } from "./log-secret-policy";
 import type { ImageServiceKind, RunningServiceImage } from "./image-update";
 import { sumContainerSamples, toContainerSample, type ContainerSample } from "./container-stats";
+import { normalizeCurrentSwarmConfiguration, type CurrentSwarmConfiguration } from "./deployment-runtime-config";
 import {
   completeDockerLogFrames,
   containerInDeploymentWindow,
@@ -680,6 +682,34 @@ export async function containerHealth(appName: string): Promise<ContainerHealth>
   }
 }
 
+/** Inspect only the exact authorized local Swarm service; no mutation or env output. */
+export async function readCurrentSwarmConfiguration(
+  appName: string,
+  allowed: Set<string>,
+  signal?: AbortSignal,
+): Promise<CurrentSwarmConfiguration | null> {
+  if (!allowed.has(appName) || appName.length > 256 || !/^[a-zA-Z0-9][\w.-]*$/.test(appName)) return null;
+  if (signal?.aborted) throw new Error("Configuration read cancelled.");
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    const inspection: unknown = await withTimeout(
+      docker.getService(appName).inspect({ abortSignal: controller.signal }),
+      DOCKER_OP_TIMEOUT_MS,
+      "Reading current Swarm configuration",
+    );
+    return normalizeCurrentSwarmConfiguration(inspection, appName);
+  } catch (error) {
+    // A service may not exist before its first successful rollout.
+    if (error && typeof error === "object" && "statusCode" in error && error.statusCode === 404) return null;
+    throw error;
+  } finally {
+    controller.abort();
+    signal?.removeEventListener("abort", cancel);
+  }
+}
+
 /** Read the last `tail` log lines (non-following), demuxed and timestamp-split. */
 export async function readRecentLogs(appName: string, tail = 200, allowed?: Set<string>): Promise<LogLine[]> {
   const id = await findContainerId(appName, allowed);
@@ -742,14 +772,7 @@ export async function readDeploymentRuntimeLogs(
         // A historical deployment can have different variables from today's
         // service, and shared references are resolved only in the task env.
         // These values stay server-side and are used solely for redaction.
-        for (const assignment of info.Config?.Env ?? []) {
-          const separator = assignment.indexOf("=");
-          if (separator < 0) continue;
-          const value = assignment.slice(separator + 1);
-          if (!value) continue;
-          secrets.add(value);
-          for (const fragment of value.split(/\r?\n/)) if (fragment) secrets.add(fragment);
-        }
+        for (const value of environmentLogSecrets(info.Config?.Env ?? [])) secrets.add(value);
         containers++;
         const raw = await new Promise<Duplex>((resolve, reject) => {
           // Keep the finite read as a stream so a single enormous log line can

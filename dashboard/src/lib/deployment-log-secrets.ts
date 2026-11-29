@@ -1,19 +1,33 @@
 import { DEFAULT_SCHEMA, load } from "js-yaml";
 import type { Service } from "./dokploy";
 import { parseEnvironment } from "./validation";
+import { entryLogSecrets, isSecretLogKey, urlLogSecrets } from "./log-secret-policy";
 
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown> : {};
 }
 
-/** Invalid YAML is a common deployment failure; retain diagnostics but over-redact
- * candidate inline values instead of relying on a successfully parsed document. */
+/** Recover secret-bearing scalar candidates from failed Compose input without
+ * promoting ordinary configuration words into literal log masks. */
 function collectMalformedComposeValues(file: string, add: (value: unknown) => void) {
+  let secretBlockIndent: number | null = null;
   for (const line of file.split(/\r?\n/)) {
+    for (const url of line.matchAll(/[a-z][a-z\d+.-]*:\/\/[^\s"'<>\]}]+/gi)) {
+      for (const credential of urlLogSecrets(url[0])) add(credential);
+    }
+    const indent = line.length - line.trimStart().length;
+    if (line.trim() && secretBlockIndent !== null && indent <= secretBlockIndent) secretBlockIndent = null;
+    const values: string[] = secretBlockIndent !== null ? [line] : [];
+    for (const assignment of line.matchAll(/["']?([\w.-]+)["']?\s*[:=]\s*("(?:\\.|[^"\\])*"?|'(?:''|[^'])*'?|[^,\[\]{}]*)/g)) {
+      if (!isSecretLogKey(assignment[1])) continue;
+      const value = assignment[2].trim();
+      if (!value || /^[|>][-+\d]*$/.test(value)) secretBlockIndent = indent;
+      else values.push(value);
+    }
     // Keep complete scalar tails and individual lexical fragments. This covers
     // flow maps/lists, assignments, folded blocks and incomplete quoted values.
-    const candidates = [line, ...line.split(/[:,=\[\]{}]/), ...line.split(/[\s:,=\[\]{}]+/)];
+    const candidates = values.flatMap((value) => [value, ...value.split(/[:,=\[\]{}]/), ...value.split(/[\s:,=\[\]{}]+/)]);
     for (const raw of candidates) {
       const candidate = raw.trim().replace(/^-\s+/, "");
       if (!candidate) continue;
@@ -29,7 +43,7 @@ function collectMalformedComposeValues(file: string, add: (value: unknown) => vo
         } catch { /* The literal and lexical fragments above remain protected. */ }
       }
     }
-    for (const match of line.matchAll(/"(?:\\.|[^"\\])*"|'(?:''|[^'])*'/g)) {
+    for (const match of values.join("\n").matchAll(/"(?:\\.|[^"\\])*"|'(?:''|[^'])*'/g)) {
       try {
         const value: unknown = load(match[0], { schema: DEFAULT_SCHEMA });
         if (typeof value === "string") add(value);
@@ -42,26 +56,12 @@ function collectMalformedComposeValues(file: string, add: (value: unknown) => vo
 export function serviceLogSecrets(service: Service): string[] {
   const values = new Set<string>();
   const add = (value: unknown) => {
-    if (typeof value !== "string" || !value) return;
-    values.add(value);
-    // Runtime records arrive one line at a time; scrub multiline credentials too.
-    for (const line of value.split(/\r?\n/)) if (line) values.add(line);
+    for (const secret of entryLogSecrets([["SECRET", value]])) values.add(secret);
   };
   const credentials = (value: string | null | undefined) => {
-    if (!value) return;
-    try {
-      const url = new URL(value);
-      for (const credential of [url.username, url.password]) {
-        if (credential) { add(credential); add(decodeURIComponent(credential)); }
-      }
-      for (const [key, secret] of url.searchParams) {
-        if (/token|secret|password|key|auth/i.test(key)) add(secret);
-      }
-      const webhook = url.pathname.match(/\/api\/deploy\/([^/]+)/)?.[1];
-      if (webhook) add(webhook);
-    } catch { /* Invalid URLs are still covered by structural log redaction. */ }
+    for (const secret of urlLogSecrets(value)) values.add(secret);
   };
-  for (const value of parseEnvironment(service.env ?? "").variables.values()) add(value);
+  for (const value of entryLogSecrets(parseEnvironment(service.env ?? "").variables)) values.add(value);
   credentials(service.dockerImage);
   if (service.kind === "application") {
     for (const url of [service.gitUrl, service.repository, service.registryUrl, service.webhookUrl]) credentials(url);
@@ -78,12 +78,12 @@ export function serviceLogSecrets(service: Service): string[] {
     const assignments = (value: unknown) => {
       if (Array.isArray(value)) {
         for (const assignment of value) {
-          if (typeof assignment === "string" && assignment.includes("=")) add(assignment.slice(assignment.indexOf("=") + 1));
+          if (typeof assignment !== "string" || !assignment.includes("=")) continue;
+          const separator = assignment.indexOf("=");
+          for (const secret of entryLogSecrets([[assignment.slice(0, separator), assignment.slice(separator + 1)]])) values.add(secret);
         }
       } else {
-        for (const item of Object.values(record(value))) {
-          if (typeof item === "string" || typeof item === "number" || typeof item === "boolean") add(String(item));
-        }
+        for (const secret of entryLogSecrets(Object.entries(record(value)))) values.add(secret);
       }
     };
     for (const entry of Object.values(record(document.services))) {

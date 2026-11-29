@@ -576,6 +576,10 @@ export function DeploymentHistory({ deployments: history, serviceKind, onNavigat
     duration: getDeploymentDuration(deployment, now ?? NaN),
   }));
   const maxDuration = Math.max(0, ...bars.map(({ duration }) => duration ?? 0));
+  const missingTimingCount = stats.recent.filter((deployment) =>
+    (["done", "error", "cancelled"].includes(deployment.status) || isDeploymentRunning(deployment)) &&
+    getDeploymentDuration(deployment, Date.parse(deployment.startedAt ?? "")) === null
+  ).length;
   const color = (s: string) =>
     s === "done" ? "var(--color-ok)" : s === "error" ? "var(--color-danger)" : s === "running" ? "var(--color-warn)" : "var(--color-idle)";
 
@@ -600,7 +604,7 @@ export function DeploymentHistory({ deployments: history, serviceKind, onNavigat
       {stats.recent.length > 0 && (
         <section aria-label="Deployment insights" className="space-y-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h3 className="text-sm font-semibold">Last {stats.recent.length} deployments</h3>
+            <h3 className="text-sm font-semibold">Last {stats.recent.length} {stats.recent.length === 1 ? "deployment" : "deployments"}</h3>
             <svg
               width={bars.length * 10}
               height={36}
@@ -645,7 +649,8 @@ export function DeploymentHistory({ deployments: history, serviceKind, onNavigat
             </div>
           </dl>
           <p className="text-[10px] text-[var(--color-fg-subtle)]">
-            {stats.durationCount} completed duration {stats.durationCount === 1 ? "sample" : "samples"}. Missing timestamps: duration unavailable (—).
+            {stats.durationCount} completed duration {stats.durationCount === 1 ? "sample" : "samples"}.
+            {missingTimingCount > 0 && <> {missingTimingCount} {missingTimingCount === 1 ? "deployment is" : "deployments are"} missing timing data.</>}
           </p>
         </section>
       )}
