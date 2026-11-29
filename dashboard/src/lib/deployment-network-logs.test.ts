@@ -6,7 +6,7 @@ const { openFile } = vi.hoisted(() => ({ openFile: vi.fn() }));
 vi.mock("server-only", () => ({}));
 vi.mock("node:fs/promises", () => ({ open: openFile }));
 
-import { ACCESS_LOG_MAX_BYTES, ACCESS_LOG_MOUNT, readDeploymentNetworkLogs } from "./deployment-network-logs";
+import { ACCESS_LOG_MAX_BYTES, ACCESS_LOG_MOUNT, LEGACY_ACCESS_LOG_MOUNT, readDeploymentNetworkLogs } from "./deployment-network-logs";
 
 const service = (overrides: Record<string, unknown> = {}) => ({
   id: "app", kind: "application", appName: "owned", serverId: null, env: "TOKEN=private-env-secret", gitUrl: null, repository: null, registryUrl: null, webhookUrl: null,
@@ -21,7 +21,11 @@ function mockFile(text: string, size = Buffer.byteLength(text)) {
   return read;
 }
 
-beforeEach(() => { vi.clearAllMocks(); vi.stubEnv("SWITCHYARD_NETWORK_LOGS", "1"); });
+beforeEach(() => {
+  vi.resetAllMocks();
+  vi.stubEnv("SWITCHYARD_NETWORK_LOGS", "1");
+  vi.stubEnv("SWITCHYARD_NETWORK_LOGS_PATH", undefined);
+});
 afterEach(() => vi.unstubAllEnvs());
 
 describe("bounded deployment HTTP log reader", () => {
@@ -48,7 +52,7 @@ describe("bounded deployment HTTP log reader", () => {
     expect(openFile).not.toHaveBeenCalled();
   });
 
-  it("opens only the fixed mount read-only, rejects symlinks/FIFOs, and closes the descriptor", async () => {
+  it("opens only the dedicated mount read-only, rejects symlinks/FIFOs, and closes the descriptor", async () => {
     mockFile(`${line("/private-env-secret?token=query-secret")}\n`);
     const result = await readDeploymentNetworkLogs(service(), "deploy");
     expect(openFile).toHaveBeenCalledWith(ACCESS_LOG_MOUNT, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -60,6 +64,40 @@ describe("bounded deployment HTTP log reader", () => {
     openFile.mockResolvedValue({ stat: async () => ({ isFile: () => false }), close });
     expect((await readDeploymentNetworkLogs(service(), "deploy")).state).toBe("unavailable");
     expect(close).toHaveBeenCalledTimes(2);
+  });
+
+  it("falls back to the legacy mount only when the dedicated default does not exist", async () => {
+    mockFile(`${line()}\n`);
+    openFile.mockRejectedValueOnce(Object.assign(new Error("missing"), { code: "ENOENT" }));
+    expect((await readDeploymentNetworkLogs(service(), "deploy")).state).toBe("ready");
+    expect(openFile.mock.calls.map(([path]) => path)).toEqual([ACCESS_LOG_MOUNT, LEGACY_ACCESS_LOG_MOUNT]);
+    expect(openFile).toHaveBeenLastCalledWith(LEGACY_ACCESS_LOG_MOUNT, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  });
+
+  it.each([ACCESS_LOG_MOUNT, LEGACY_ACCESS_LOG_MOUNT])("honors an explicit known mount: %s", async (path) => {
+    vi.stubEnv("SWITCHYARD_NETWORK_LOGS_PATH", path);
+    mockFile(`${line()}\n`);
+    expect((await readDeploymentNetworkLogs(service(), "deploy")).state).toBe("ready");
+    expect(openFile.mock.calls.map(([opened]) => opened)).toEqual([path]);
+  });
+
+  it.each(["EACCES", "ELOOP", "ENOTDIR"])("does not hide dedicated mount errors with legacy logs: %s", async (code) => {
+    openFile.mockRejectedValue(Object.assign(new Error("unavailable"), { code }));
+    expect((await readDeploymentNetworkLogs(service(), "deploy")).state).toBe("unavailable");
+    expect(openFile.mock.calls.map(([path]) => path)).toEqual([ACCESS_LOG_MOUNT]);
+  });
+
+  it("does not fall back when an explicit path is missing", async () => {
+    vi.stubEnv("SWITCHYARD_NETWORK_LOGS_PATH", ACCESS_LOG_MOUNT);
+    openFile.mockRejectedValue(Object.assign(new Error("missing"), { code: "ENOENT" }));
+    expect((await readDeploymentNetworkLogs(service(), "deploy")).state).toBe("unavailable");
+    expect(openFile).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["/etc/passwd", "/var/log/switchyard-traefik-access/../acme.json", "/var/log/switchyard-traefik-access/access.log\n", "access.log", " "])("rejects paths outside the known mounts before reading: %s", async (path) => {
+    vi.stubEnv("SWITCHYARD_NETWORK_LOGS_PATH", path);
+    expect((await readDeploymentNetworkLogs(service(), "deploy")).state).toBe("unavailable");
+    expect(openFile).not.toHaveBeenCalled();
   });
 
   it("limits bytes and drops incomplete first/last lines", async () => {

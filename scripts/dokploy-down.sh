@@ -18,6 +18,7 @@ PURGE=0
 log "Removing Dokploy services and Traefik..."
 docker service rm dokploy dokploy-postgres dokploy-redis 2>/dev/null || true
 docker rm -f dokploy-traefik 2>/dev/null || true
+docker rm -f switchyard-http-logs 2>/dev/null || true
 
 # The Switchyard metrics store (its data volume survives unless --purge).
 log "Removing the Switchyard metrics store..."

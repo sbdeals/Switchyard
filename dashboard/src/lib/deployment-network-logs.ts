@@ -7,12 +7,30 @@ import { accessLogRoutes, selectAccessLogs, type DeploymentNetworkLogResult } fr
 import { deploymentRuntimeWindow } from "./deployment-runtime-logs";
 import { serviceLogSecrets } from "./deployment-log-secrets";
 
-export const ACCESS_LOG_MOUNT = "/var/log/switchyard-traefik/access.log";
+export const ACCESS_LOG_MOUNT = "/var/log/switchyard-traefik-access/access.log";
+export const LEGACY_ACCESS_LOG_MOUNT = "/var/log/switchyard-traefik/access.log";
 export const ACCESS_LOG_MAX_BYTES = 2 * 1024 * 1024;
 
-/** Fixed operator-mounted file only: no request-selected path and no shell/SSH. */
+/** Only known operator-mounted files: an env typo must not allow arbitrary reads. */
+async function openAccessLog() {
+  const configured = process.env.SWITCHYARD_NETWORK_LOGS_PATH;
+  if (configured && configured !== ACCESS_LOG_MOUNT && configured !== LEGACY_ACCESS_LOG_MOUNT) {
+    throw new Error("Unsupported HTTP access log mount.");
+  }
+  const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+  try {
+    return await open(configured || ACCESS_LOG_MOUNT, flags);
+  } catch (error) {
+    // Preserve older installs only when the new mount is absent. Permission,
+    // symlink and explicit-path errors must fail closed rather than use stale logs.
+    if (configured || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return open(LEGACY_ACCESS_LOG_MOUNT, flags);
+  }
+}
+
+/** No request-selected path and no shell/SSH. */
 async function readAccessLogTail(): Promise<{ lines: string[]; truncated: boolean }> {
-  const file = await open(ACCESS_LOG_MOUNT, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const file = await openAccessLog();
   try {
     const stat = await file.stat();
     if (!stat.isFile()) throw new Error("Access log is not a regular file.");
@@ -48,7 +66,7 @@ export async function readDeploymentNetworkLogs(service: Service, deploymentId: 
   if (process.env.SWITCHYARD_NETWORK_LOGS !== "1") return { ...empty, state: "disabled", message: "HTTP request logging has not been connected to this dashboard." };
   let tail;
   try { tail = await readAccessLogTail(); } catch {
-    return { ...empty, state: "unavailable", message: "The read-only HTTP access log is unavailable. Check the opt-in configuration, file permissions and JSON log format." };
+    return { ...empty, state: "unavailable", message: "The read-only HTTP access log is unavailable. Check the host configuration, file permissions and JSON log format." };
   }
   const selected = selectAccessLogs(tail.lines, routes, window, serviceLogSecrets(service));
   return { ...empty, ...selected, state: "ready", truncated: tail.truncated || selected.truncated };

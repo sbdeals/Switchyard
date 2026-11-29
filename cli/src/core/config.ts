@@ -37,6 +37,12 @@ export interface SwitchyardConfig {
   assumeHttps: boolean;
   /** Skip the Traefik proxy (defaults true on Docker Desktop, false on Linux). */
   skipTraefik: boolean;
+  /** Enable HTTP access logs when Traefik has been safely provisioned. */
+  httpLogs: boolean;
+  /** Provisioned Traefik log path; only the managed allowlist may be mounted. */
+  httpLogsSource: string;
+  /** Legacy file-bind identity; replacing the file requires recreating the bind. */
+  httpLogsFileId: string;
   /**
    * Opt-in local ingress: run a demo Traefik on alternate host ports (Docker
    * Desktop, where skipTraefik is on). HTTP-only routing — NOT real TLS.
@@ -100,6 +106,9 @@ export function defaultConfig(platform: Platform = detectPlatform()): Switchyard
     expose: false,
     assumeHttps: false,
     skipTraefik: platform !== "linux",
+    httpLogs: true,
+    httpLogsSource: "",
+    httpLogsFileId: "",
     localIngress: false,
     localIngressHttpPort: 8080,
     localIngressHttpsPort: 8443,
@@ -123,6 +132,7 @@ export const CONFIG_KEY_TYPES = {
   expose: "boolean",
   assumeHttps: "boolean",
   skipTraefik: "boolean",
+  httpLogs: "boolean",
   localIngress: "boolean",
   localIngressHttpPort: "number",
   localIngressHttpsPort: "number",
@@ -139,6 +149,24 @@ export const CONFIG_KEY_TYPES = {
 } as const satisfies Partial<Record<keyof SwitchyardConfig, "number" | "boolean" | "string">>;
 
 export type ConfigKey = keyof typeof CONFIG_KEY_TYPES;
+
+export const HTTP_LOGS_SOURCE = "/etc/dokploy/traefik/dynamic/switchyard-access/access.log";
+export const LEGACY_HTTP_LOGS_SOURCE = "/etc/dokploy/traefik/dynamic/access.log";
+export const HTTP_LOGS_CONTAINER_DIR = "/var/log/switchyard-traefik-access";
+export const HTTP_LOGS_CONTAINER_PATH = `${HTTP_LOGS_CONTAINER_DIR}/access.log`;
+
+/** Never allow a hand-edited config to turn the logs mount into arbitrary host access. */
+export function validateConfigHttpLogs(config: SwitchyardConfig): void {
+  if (typeof config.httpLogs !== "boolean") {
+    throw new UserError("httpLogs must be true or false.");
+  }
+  if (!["", HTTP_LOGS_SOURCE, LEGACY_HTTP_LOGS_SOURCE].includes(config.httpLogsSource)) {
+    throw new UserError("httpLogsSource must be a supported Traefik access log path provisioned by `switchyard up`.");
+  }
+  if (typeof config.httpLogsFileId !== "string" || (config.httpLogsFileId !== "" && (!/^\d+:\d+$/.test(config.httpLogsFileId) || config.httpLogsFileId.trim() !== config.httpLogsFileId))) {
+    throw new UserError("httpLogsFileId must be a file identity provisioned by `switchyard up`.");
+  }
+}
 
 /** Keys redacted in config list/set output unless --show-secrets is passed. */
 export const SECRET_KEYS = new Set<ConfigKey>(["adminPassword", "sessionSecret", "storePassword"]);
@@ -220,6 +248,7 @@ export function loadConfig(): LoadedConfig {
   const config = { ...defaultConfig(), ...(parsed as Partial<SwitchyardConfig>), schemaVersion: 1 as const };
   try {
     validateConfigPorts(config);
+    validateConfigHttpLogs(config);
   } catch (e) {
     throw new UserError(`Invalid config file ${path}: ${e instanceof Error ? e.message : e}`);
   }

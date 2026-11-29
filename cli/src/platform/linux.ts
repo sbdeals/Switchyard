@@ -93,7 +93,9 @@ export const linuxPlatform: PlatformModule = {
     // NB: no DOKPLOY_PORT here — the upstream installer always lands on 3000
     // and the script's own health wait must poll 3000; we re-publish onto the
     // configured port right after (and the CLI polls the final port itself).
-    const envPairs: string[] = [];
+    // The CLI configures logs after Dokploy is ready and persists the selected
+    // source for the dashboard; standalone scripts still converge by default.
+    const envPairs: string[] = ["SWITCHYARD_HTTP_LOGS=0"];
     if (opts.force) envPairs.push("FORCE=1");
     // Documented knobs pass straight through when set in the environment.
     for (const key of ["ADVERTISE_ADDR", "DOKPLOY_VERSION"]) {
@@ -147,7 +149,7 @@ export const linuxPlatform: PlatformModule = {
     if (action === "up") {
       // Honor the exposure model: 127.0.0.1 by default, all interfaces only
       // when the stack is explicitly exposed. TRAEFIK_IMAGE passes through.
-      const envPairs = [`BIND_ADDR=${cfg.expose ? "0.0.0.0" : "127.0.0.1"}`];
+      const envPairs = [`BIND_ADDR=${cfg.expose ? "0.0.0.0" : "127.0.0.1"}`, "SWITCHYARD_HTTP_LOGS=0"];
       if (process.env.TRAEFIK_IMAGE) envPairs.push(`TRAEFIK_IMAGE=${process.env.TRAEFIK_IMAGE}`);
       log(`Starting local ingress via ${script} ...`);
       const code = await runScript(script, envPairs, [

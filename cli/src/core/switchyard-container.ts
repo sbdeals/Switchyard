@@ -1,5 +1,13 @@
 import type { SwitchyardConfig } from "./config.js";
-import { metricsStoreUrl, validateConfigPorts } from "./config.js";
+import {
+  HTTP_LOGS_CONTAINER_DIR,
+  HTTP_LOGS_CONTAINER_PATH,
+  HTTP_LOGS_SOURCE,
+  LEGACY_HTTP_LOGS_SOURCE,
+  metricsStoreUrl,
+  validateConfigHttpLogs,
+  validateConfigPorts,
+} from "./config.js";
 import { agentKeyMigrationPath, migrateAgentKey, type AgentKeyContainer } from "./agent-key-migration.js";
 import { docker, dockerInherit, dockerOk } from "./docker.js";
 import { UserError } from "./errors.js";
@@ -28,6 +36,7 @@ export interface ContainerPlan {
  * which is what makes `up` idempotent and `config set` a targeted recreate.
  */
 export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): ContainerPlan {
+  validateConfigHttpLogs(cfg);
   const tag = cfg.imageTag || cliVersion;
   const image = `${cfg.image}:${tag}`;
   const bindHost = cfg.expose ? "0.0.0.0" : "127.0.0.1";
@@ -58,6 +67,17 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
   if (cfg.hostIp) env.SWITCHYARD_HOST_IP = cfg.hostIp;
   // Only add the TLS opt-in when enabled, preserving existing default hashes.
   if (cfg.assumeHttps) env.SWITCHYARD_ASSUME_HTTPS = "1";
+  // --mount fails if the provisioned source is missing, avoiding Docker's -v
+  // behaviour of silently creating a directory in place of a missing file.
+  const httpLogsMount = cfg.httpLogs && cfg.httpLogsSource
+    ? cfg.httpLogsSource === HTTP_LOGS_SOURCE
+      ? `type=bind,source=/etc/dokploy/traefik/dynamic/switchyard-access,target=${HTTP_LOGS_CONTAINER_DIR},readonly`
+      : `type=bind,source=${cfg.httpLogsSource},target=${HTTP_LOGS_CONTAINER_PATH},readonly`
+    : "";
+  if (httpLogsMount) {
+    env.SWITCHYARD_NETWORK_LOGS = "1";
+    env.SWITCHYARD_NETWORK_LOGS_PATH = HTTP_LOGS_CONTAINER_PATH;
+  }
   const runEnv: Record<string, string> = {
     DOKPLOY_PASSWORD: cfg.adminPassword,
     SWITCHYARD_SESSION_SECRET: cfg.sessionSecret,
@@ -71,6 +91,9 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
     data: `${DATA_VOLUME_NAME}:/app/data`,
     env,
     restart: "unless-stopped",
+    // Preserve the existing fingerprint until logs are actually provisioned.
+    ...(httpLogsMount ? { httpLogsMount } : {}),
+    ...(httpLogsMount && cfg.httpLogsSource === LEGACY_HTTP_LOGS_SOURCE ? { httpLogsFileId: cfg.httpLogsFileId } : {}),
   };
   const hash = sha256(JSON.stringify(spec));
   const runArgs = [
@@ -88,6 +111,7 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
     spec.socket,
     "-v",
     spec.data,
+    ...(httpLogsMount ? ["--mount", httpLogsMount] : []),
     ...Object.entries(env).flatMap(([k, v]) => ["-e", k in runEnv ? k : `${k}=${v}`]),
     "-l",
     "switchyard.managed=true",

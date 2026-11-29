@@ -81,6 +81,9 @@ export async function configCommand(
       if (k === "dokployPort") {
         p.log.info("Changing the Dokploy port also needs the service re-published — run `switchyard up` to converge.");
       }
+      if (k === "httpLogs" && coerced === true) {
+        p.log.info("Run `switchyard up` to configure Traefik logging, retention, and its read-only dashboard mount.");
+      }
       if (k === "localIngress" && coerced === true) {
         p.log.info("Start the demo proxy with `switchyard local-ingress up` (or it converges on the next `switchyard up`).");
       }

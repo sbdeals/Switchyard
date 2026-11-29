@@ -1,6 +1,8 @@
 import { loadConfig, saveConfig } from "../core/config.js";
-import { probeDocker } from "../core/docker.js";
+import { dockerOk, probeDocker } from "../core/docker.js";
 import { UserError } from "../core/errors.js";
+import { ensureHttpLogs } from "../core/http-logs.js";
+import { CONTAINER_NAME, ensureSwitchyard } from "../core/switchyard-container.js";
 import { p, pc } from "../core/prompts.js";
 import { platformFor } from "../platform/index.js";
 import { CLI_VERSION } from "../version.js";
@@ -39,6 +41,11 @@ export async function localIngressCommand(action: string): Promise<void> {
   await platform.localIngress(action, cfg, (m) => p.log.step(m));
 
   if (action === "up") {
+    await ensureHttpLogs(cfg, (m) => p.log.step(m));
+    saveConfig(cfg, path);
+    if (await dockerOk(["container", "inspect", CONTAINER_NAME])) {
+      await ensureSwitchyard(cfg, CLI_VERSION, (m) => p.log.step(m));
+    }
     p.log.warn(
       "HTTP only — this is NOT real TLS. Real HTTPS custom domains need a Linux host on 80/443 or a tunnel (cloudflared).",
     );

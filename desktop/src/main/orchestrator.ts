@@ -16,6 +16,7 @@ import { docker, dockerAvailability, dockerOk } from "../../../cli/src/core/dock
 import { signInProbe, signUp, waitHttpReady } from "../../../cli/src/core/dokploy-api.js";
 import { repairComposeStacks } from "../../../cli/src/core/repair.js";
 import { UserError } from "../../../cli/src/core/errors.js";
+import { ensureHttpLogs } from "../../../cli/src/core/http-logs.js";
 import { nextFreePort, portFree } from "../../../cli/src/core/ports.js";
 import { serviceExists, servicePublishedPort } from "../../../cli/src/core/swarm.js";
 import {
@@ -274,6 +275,8 @@ export class Orchestrator extends EventEmitter {
       }
 
       this.setStep("dashboard", "active");
+      await ensureHttpLogs(cfg, (m) => log(m));
+      saveConfig(cfg, loaded.path);
       const result = await ensureSwitchyard(cfg, CLI_VERSION, (m) => log(m));
       log(
         result === "unchanged"
