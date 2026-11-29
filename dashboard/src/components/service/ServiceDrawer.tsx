@@ -27,7 +27,7 @@ import {
 import type { Database, DatabasePatch, Service } from "@/lib/dokploy";
 import { ENGINE_META } from "@/lib/engines";
 import { newestDeployment } from "@/lib/deployment-commit";
-import { LAST_DEPLOY_LABEL, resolveServiceState, serviceAccent, serviceLabel } from "@/lib/service-meta";
+import { isServiceTransitioning, resolveLastDeployLabel, serviceAccent, serviceLabel } from "@/lib/service-meta";
 import { resolveServiceLogo, useTemplateLogos } from "@/lib/service-logo";
 import { ServiceLogo } from "@/components/canvas/ServiceNode";
 import { lifecycleAction, updateDatabaseAction } from "@/lib/client-actions";
@@ -300,7 +300,7 @@ export function ServiceDrawer({ service, services, onSelectService, tab, session
     setShowDeploymentLogs(Boolean(deploymentId));
   }
   const latestDeployment = service && service.kind !== "database"
-    ? [...service.deployments].sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0]
+    ? newestDeployment(service.deployments)
     : undefined;
   function openDiagnosisTab(target: DiagnosisTab) {
     onTabChange(target);
@@ -423,7 +423,7 @@ export function ServiceDrawer({ service, services, onSelectService, tab, session
                 <DeploymentsTab key={service.id} app={service} onNavigate={openDiagnosisTab} />
               )}
               {tab === "deployments" && service.kind === "compose" && (
-                <DeploymentHistory deployments={service.deployments} serviceKind="compose" onNavigate={openDiagnosisTab} />
+                <DeploymentHistory deployments={service.deployments} serviceId={service.id} busy={isServiceTransitioning(service.status, service.runtime, service)} serviceKind="compose" onNavigate={openDiagnosisTab} />
               )}
               {tab === "schedules" && service.kind === "application" && (
                 <SchedulesTab app={service} />
@@ -476,7 +476,7 @@ function Header({
 }) {
   const accent = serviceAccent(service);
   const logos = useTemplateLogos();
-  const latest = service.kind === "database" ? null : newestDeployment(service.deployments);
+  const latest = newestDeployment(service.deployments ?? []);
   return (
     <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--color-border)] p-4 pt-[max(1rem,env(safe-area-inset-top))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))]">
       <div className="flex min-w-0 flex-1 items-start gap-3">
@@ -492,15 +492,13 @@ function Header({
             <h2 id={titleId} className="min-w-0 truncate font-semibold" title={service.name}>
               {service.name}
             </h2>
-            <StatusBadge status={service.status} runtime={service.runtime} />
+            <StatusBadge status={service.status} runtime={service.runtime} service={service} />
           </div>
           <div className="break-words text-xs text-[var(--color-fg-muted)]">
             {serviceLabel(service)} · {service.projectName} / {service.environmentName}
           </div>
           <div className="text-[11px] text-[var(--color-fg-subtle)]">
-            {resolveServiceState(service.status, service.runtime) === "stopped"
-              ? "Stopped"
-              : `Last deploy: ${LAST_DEPLOY_LABEL[service.status] ?? service.status}`}
+            {`Last deploy: ${resolveLastDeployLabel(service.status, service)}`}
           </div>
           <DeploymentCommitInfo commit={latest?.commit ?? null} />
           <ServiceNotes key={service.id} id={service.id} description={service.description} />
@@ -540,7 +538,7 @@ function OverviewTab({ db }: { db: Database }) {
 
   return (
     <div className="space-y-5">
-      <LifecycleButtons status={db.status} runtime={db.runtime} pending={pending} error={error} run={run} />
+      <LifecycleButtons status={db.status} runtime={db.runtime} service={db} pending={pending} error={error} run={run} />
 
       <div className="grid grid-cols-2 gap-3">
         <Info label="Image" value={db.dockerImage ?? "—"} mono />

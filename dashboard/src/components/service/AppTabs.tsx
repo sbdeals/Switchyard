@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useId, useRef, useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
 import {
   Globe,
   ExternalLink,
@@ -93,6 +92,7 @@ import { ConfigAsCodePanel } from "@/components/service/ConfigAsCodePanel";
 import { useDirtyGuard } from "@/components/DirtyGuard";
 import { hasDirtyFields } from "@/lib/dirty-guard";
 import { loadClientSecret } from "@/lib/client-secret-loader";
+import { isServiceTransitioning } from "@/lib/service-meta";
 
 /** Human labels for Dokploy's build strategies. */
 const BUILD_TYPE_LABELS: Record<BuildType, string> = {
@@ -113,7 +113,7 @@ const CERT_TYPES: CertificateType[] = ["none", "letsencrypt", "custom"];
 export function AppOverviewTab({ app }: { app: Application }) {
   return (
     <div className="space-y-5">
-      <PublicUrlBar domains={app.domains} status={app.status} runtime={app.runtime} />
+      <PublicUrlBar domains={app.domains} status={app.status} runtime={app.runtime} service={app} />
 
       <AppDeployControls app={app} />
 
@@ -417,7 +417,7 @@ export function DeploymentsTab({ app, onNavigate }: { app: Application; onNaviga
   return (
     <div className="space-y-6">
       {app.sourceType === "git" && <AutoDeployPanel app={app} />}
-      <DeploymentHistory deployments={app.deployments} serviceKind="application" onNavigate={onNavigate} />
+      <DeploymentHistory deployments={app.deployments} serviceId={app.id} busy={isServiceTransitioning(app.status, app.runtime, app)} serviceKind="application" onNavigate={onNavigate} />
     </div>
   );
 }
@@ -558,12 +558,13 @@ function AutoDeployPanel({ app }: { app: Application }) {
   );
 }
 
-export function DeploymentHistory({ deployments: history, serviceKind, onNavigate }: {
+export function DeploymentHistory({ deployments: history, serviceId, busy = false, serviceKind, onNavigate }: {
   deployments: AppDeployment[];
+  serviceId?: string;
+  busy?: boolean;
   serviceKind: "application" | "compose";
   onNavigate: (tab: DiagnosisTab) => void;
 }) {
-  const router = useRouter();
   const [now, setNow] = useState<number | null>(null);
   const deployments = sortDeployments(history);
   const stats = getDeployStats(history);
@@ -584,15 +585,11 @@ export function DeploymentHistory({ deployments: history, serviceKind, onNavigat
     const tick = running.some((deployment) => getDeploymentDuration(deployment, Date.now()) !== null)
       ? window.setInterval(() => setNow(Date.now()), 1000)
       : undefined;
-    const refresh = running.length > 0
-      ? window.setInterval(() => router.refresh(), 5000)
-      : undefined;
     return () => {
       window.clearTimeout(initialTick);
       window.clearInterval(tick);
-      window.clearInterval(refresh);
     };
-  }, [history, router]);
+  }, [history]);
 
   return (
     <div className="space-y-2">
@@ -681,8 +678,8 @@ export function DeploymentHistory({ deployments: history, serviceKind, onNavigat
                   </span>
                 </div>
               </div>
-              {d.rollbackId ? (
-                <RollbackButton rollbackId={d.rollbackId} title={d.title} />
+              {d.rollbackId && serviceId ? (
+                <RollbackButton rollbackId={d.rollbackId} serviceId={serviceId} disabled={busy} title={d.title} />
               ) : (
                 <span className="text-xs capitalize text-[var(--color-fg-muted)]">{d.status}</span>
               )}
@@ -699,14 +696,15 @@ export function DeploymentHistory({ deployments: history, serviceKind, onNavigat
 }
 
 /** Restore a past deployment's image snapshot (Dokploy image-based rollback). */
-function RollbackButton({ rollbackId, title }: { rollbackId: string; title: string }) {
+function RollbackButton({ rollbackId, serviceId, disabled, title }: { rollbackId: string; serviceId: string; disabled: boolean; title: string }) {
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
   function rollback() {
+    if (pending || disabled) return;
     if (!confirm(`Roll back to "${title}"? This redeploys the recorded image.`)) return;
     setError(null);
     start(async () => {
-      const res = await rollbackDeploymentAction(rollbackId);
+      const res = await rollbackDeploymentAction(rollbackId, serviceId);
       if (!res.ok) setError(res.error);
     });
   }
@@ -714,7 +712,7 @@ function RollbackButton({ rollbackId, title }: { rollbackId: string; title: stri
     <div className="flex flex-col items-end gap-1">
       <button
         onClick={rollback}
-        disabled={pending}
+        disabled={pending || disabled}
         title="Roll back to this deployment"
         className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-strong)] px-2.5 py-1.5 text-xs font-medium text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-fg)] disabled:opacity-40"
       >
@@ -784,6 +782,7 @@ function BuildStrategyForm({ app }: { app: Application }) {
   useDirtyGuard("Build", dirty);
 
   function save() {
+    if (redeploy && isServiceTransitioning(app.status, app.runtime, app)) return;
     setError(null);
     const patch: BuildTypePatch = { buildType };
     if (buildType === "dockerfile") {
@@ -848,7 +847,7 @@ function BuildStrategyForm({ app }: { app: Application }) {
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <RedeployToggle checked={redeploy} onChange={setRedeploy} />
-        <SaveRow saving={saving} saved={saved} error={error} disabled={!dirty} onSave={save} />
+        <SaveRow saving={saving} saved={saved} error={error} disabled={!dirty || (redeploy && isServiceTransitioning(app.status, app.runtime, app))} onSave={save} />
       </div>
     </div>
   );
@@ -876,6 +875,7 @@ function DockerSourceForm({ app }: { app: Application }) {
   useDirtyGuard("Build", dirty);
 
   function save() {
+    if (redeploy && isServiceTransitioning(app.status, app.runtime, app)) return;
     setError(null);
     startSave(async () => {
       const res = await setAppDockerSourceAction(
@@ -961,7 +961,7 @@ function DockerSourceForm({ app }: { app: Application }) {
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <RedeployToggle checked={redeploy} onChange={setRedeploy} />
-        <SaveRow saving={saving} saved={saved} error={error} disabled={!dirty} onSave={save} />
+        <SaveRow saving={saving} saved={saved} error={error} disabled={!dirty || (redeploy && isServiceTransitioning(app.status, app.runtime, app))} onSave={save} />
       </div>
     </div>
   );
@@ -1007,6 +1007,7 @@ function StartCommandForm({ app, onSaved }: { app: Application; onSaved: (comman
   useDirtyGuard("Build", dirty);
 
   function save() {
+    if (redeploy && isServiceTransitioning(app.status, app.runtime, app)) return;
     setError(null);
     startSave(async () => {
       const res = await updateApplicationAction(
@@ -1035,7 +1036,7 @@ function StartCommandForm({ app, onSaved }: { app: Application; onSaved: (comman
       </Field>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <RedeployToggle checked={redeploy} onChange={setRedeploy} />
-        <SaveRow saving={saving} saved={saved} error={error} disabled={!dirty} onSave={save} />
+        <SaveRow saving={saving} saved={saved} error={error} disabled={!dirty || (redeploy && isServiceTransitioning(app.status, app.runtime, app))} onSave={save} />
       </div>
     </div>
   );
@@ -1085,6 +1086,7 @@ function useDeploySave(app: Application) {
   const [saved, flashSaved] = useSavedFlash();
   const [error, setError] = useState<string | null>(null);
   const save = (patch: ApplicationPatch, onSaved?: () => void) => {
+    if (redeploy && isServiceTransitioning(app.status, app.runtime, app)) return;
     setError(null);
     startSave(async () => {
       const res = await updateApplicationAction(app.id, patch, redeploy);
@@ -1127,7 +1129,7 @@ function ReplicasForm({ app }: { app: Application }) {
           saving={saving}
           saved={saved}
           error={error}
-          disabled={!dirty}
+          disabled={!dirty || (redeploy && isServiceTransitioning(app.status, app.runtime, app))}
           onSave={() => save({ replicas: Number(replicas) })}
         />
       </div>
@@ -1192,7 +1194,7 @@ function RestartPolicyForm({ app }: { app: Application }) {
           saving={saving}
           saved={saved}
           error={error}
-          disabled={!dirty}
+          disabled={!dirty || (redeploy && isServiceTransitioning(app.status, app.runtime, app))}
           onSave={onSave}
         />
       </div>
@@ -1292,7 +1294,7 @@ function HealthCheckForm({ app, onSaved }: { app: Application; onSaved: (healthC
           saving={saving}
           saved={saved}
           error={error}
-          disabled={!dirty}
+          disabled={!dirty || (redeploy && isServiceTransitioning(app.status, app.runtime, app))}
           onSave={onSave}
         />
       </div>

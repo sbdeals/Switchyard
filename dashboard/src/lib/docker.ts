@@ -137,30 +137,51 @@ export interface ServiceRuntime {
   health: RuntimeHealth;
   /** Containers currently in the "running" state. */
   running: number;
-  /** Containers that exist for the service (any state). */
+  /** Compose containers (any state), or the desired Swarm replica count. */
   total: number;
+  /** Desired Swarm replicas; present even for an existing service scaled to zero. */
+  desired?: number;
+}
+
+export interface SwarmReplicas {
+  running: number;
+  desired: number;
 }
 
 /** Container states grouped by owner, from one engine sweep. */
 export interface RuntimeStates {
-  /** com.docker.compose.project label -> container states. */
+  /** Compose project or Swarm stack namespace -> local container states. */
   compose: Map<string, string[]>;
   /** com.docker.swarm.service.name label -> container states. */
   swarm: Map<string, string[]>;
+  /** Manager-wide counts; undefined values mean the service omitted its summary. */
+  swarmReplicas?: Map<string, SwarmReplicas | undefined>;
+  /** Manager-wide counts summed across every service in a Swarm stack. */
+  stackReplicas?: Map<string, SwarmReplicas | undefined>;
 }
 
+let runtimeRequest: Promise<RuntimeStates> | null = null;
+
 /**
- * One `docker ps -a` over the API, grouped by the labels that tie containers
- * to Dokploy services: compose stacks carry the compose project label
- * (project name = the stack's appName), Swarm tasks carry the service-name
- * label (= the service's appName).
+ * Share concurrent sweeps without retaining stale lifecycle data. Local
+ * containers identify compose projects; manager summaries include Swarm
+ * replicas on every worker and ignore historical task containers.
  */
-export async function listRuntimeStates(): Promise<RuntimeStates> {
-  const containers = await withTimeout(
-    docker.listContainers({ all: true }),
-    DOCKER_OP_TIMEOUT_MS,
-    "runtime sweep",
-  );
+export function listRuntimeStates(): Promise<RuntimeStates> {
+  if (!runtimeRequest) {
+    runtimeRequest = readRuntimeStates().finally(() => { runtimeRequest = null; });
+  }
+  return runtimeRequest;
+}
+
+async function readRuntimeStates(): Promise<RuntimeStates> {
+  const controller = new AbortController();
+  const [containersResult, servicesResult] = await Promise.allSettled([
+    withTimeout(docker.listContainers({ all: true, abortSignal: controller.signal }), DOCKER_OP_TIMEOUT_MS, "runtime sweep"),
+    withTimeout(docker.listServices({ status: true, abortSignal: controller.signal }), DOCKER_OP_TIMEOUT_MS, "Swarm runtime sweep"),
+  ]);
+  controller.abort();
+  if (containersResult.status === "rejected") throw containersResult.reason;
   const compose = new Map<string, string[]>();
   const swarm = new Map<string, string[]>();
   const push = (map: Map<string, string[]>, key: string, state: string) => {
@@ -168,15 +189,45 @@ export async function listRuntimeStates(): Promise<RuntimeStates> {
     if (list) list.push(state);
     else map.set(key, [state]);
   };
-  for (const c of containers) {
+  for (const c of containersResult.value) {
     const labels = c.Labels ?? {};
     const state = (c.State ?? "").toLowerCase();
     const project = labels["com.docker.compose.project"];
     if (project) push(compose, project, state);
+    const stack = labels["com.docker.stack.namespace"];
+    if (stack && stack !== project) push(compose, stack, state);
     const swarmService = labels["com.docker.swarm.service.name"];
     if (swarmService) push(swarm, swarmService, state);
   }
-  return { compose, swarm };
+  let swarmReplicas: RuntimeStates["swarmReplicas"];
+  let stackReplicas: RuntimeStates["stackReplicas"];
+  if (servicesResult.status === "fulfilled") {
+    swarmReplicas = new Map();
+    stackReplicas = new Map();
+    for (const service of servicesResult.value) {
+      const name = service.Spec?.Name;
+      if (!name) continue;
+      const summary = service.ServiceStatus;
+      const valid = summary && Number.isSafeInteger(summary.RunningTasks) && summary.RunningTasks >= 0
+        && Number.isSafeInteger(summary.DesiredTasks) && summary.DesiredTasks >= 0;
+      const replicas = valid ? { running: summary.RunningTasks, desired: summary.DesiredTasks } : undefined;
+      swarmReplicas.set(name, replicas);
+      const stack = service.Spec?.Labels?.["com.docker.stack.namespace"];
+      if (!stack) continue;
+      if (!stackReplicas.has(stack)) {
+        stackReplicas.set(stack, replicas);
+      } else {
+        const previous = stackReplicas.get(stack);
+        // One unavailable summary makes the aggregate unknown, never a
+        // misleading partial count that could mark a stack as stopped.
+        stackReplicas.set(stack, previous && replicas ? {
+          running: previous.running + replicas.running,
+          desired: previous.desired + replicas.desired,
+        } : undefined);
+      }
+    }
+  }
+  return { compose, swarm, swarmReplicas, stackReplicas };
 }
 
 /**
@@ -198,7 +249,12 @@ export function deriveComposeRuntime(states: string[]): ServiceRuntime {
  * Swarm keeps exited task containers around after restarts/updates, so for
  * Swarm services only running tasks count; leftovers are not "degraded".
  */
-export function deriveSwarmRuntime(states: string[]): ServiceRuntime {
+export function deriveSwarmRuntime(states: string[], replicas?: SwarmReplicas): ServiceRuntime {
+  if (replicas) {
+    const { running, desired } = replicas;
+    const health = running === 0 ? "not-running" : running < desired ? "degraded" : "running";
+    return { health, running, total: desired, desired };
+  }
   const running = states.filter((s) => s === "running").length;
   if (running > 0) return { health: "running", running, total: running };
   return { health: "not-running", running: 0, total: states.length };

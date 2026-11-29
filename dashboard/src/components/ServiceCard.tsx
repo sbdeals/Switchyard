@@ -29,7 +29,7 @@ export function ServiceCard({
   selectionDisabled?: boolean;
 }) {
   const accent = serviceAccent(service);
-  const action = resolveServiceAction(service.status, service.runtime);
+  const action = resolveServiceAction(service.status, service.runtime, service);
   const logos = useTemplateLogos();
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -99,7 +99,7 @@ export function ServiceCard({
             {serviceSubtitle(service)}
           </div>
         </div>
-        <StatusBadge status={service.status} runtime={service.runtime} />
+        <StatusBadge status={service.status} runtime={service.runtime} service={service} />
       </div>
 
       <div className="mt-3 flex items-center justify-between gap-2">

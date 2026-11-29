@@ -1,12 +1,12 @@
 import type { ServiceRuntime } from "@/lib/dokploy";
-import { resolveServiceDisplay } from "@/lib/service-meta";
+import { resolveServiceDisplay, type ServiceStatusContext } from "@/lib/service-meta";
 
 /**
  * Status pill: engine truth when `runtime` is provided (what's actually
  * running), deploy lifecycle otherwise. Text + dot, never color alone.
  */
-export function StatusBadge({ status, runtime }: { status: string; runtime?: ServiceRuntime }) {
-  const meta = resolveServiceDisplay(status, runtime);
+export function StatusBadge({ status, runtime, service }: { status: string; runtime?: ServiceRuntime; service?: ServiceStatusContext }) {
+  const meta = resolveServiceDisplay(status, runtime, service);
   return (
     <span
       className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium"

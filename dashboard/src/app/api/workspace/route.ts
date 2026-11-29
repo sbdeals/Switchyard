@@ -8,11 +8,18 @@ import { buildServiceReferenceGraph } from "@/lib/service-references";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(request?: Request) {
   const headers = { "Cache-Control": "private, no-store" };
   try {
-    // Recheck the signed-in user's workspace on every poll.
-    const { services, projects } = await loadWorkspace();
+    const requested = request ? new URL(request.url).searchParams.getAll("serviceId") : [];
+    if (requested.length > 100 || requested.some((id) => !id.trim() || id.length > 256 || /[\u0000-\u001f\u007f]/.test(id))) {
+      return Response.json({ error: "Invalid service IDs." }, { status: 400, headers });
+    }
+    const serviceIds = requested.length ? [...new Set(requested)] : undefined;
+    // Recheck ownership with the current user's project tree BEFORE fetching
+    // details. Fast polls enrich only the requested services, never arbitrary IDs.
+    const { services, projects } = await loadWorkspace(serviceIds ? { serviceIds } : undefined);
+    if (serviceIds) return Response.json({ services: services.map(redactServiceForClient), serviceIds }, { headers });
     return Response.json({ services: services.map(redactServiceForClient), projects, edges: inferEdges(services), graph: buildServiceReferenceGraph(services) }, { headers });
   } catch (error) {
     const denied = apiSessionFailure(error);
