@@ -158,14 +158,26 @@ describe("buildServiceReferenceGraph", () => {
     });
   });
 
-  it("uses exact case-sensitive names for explicit references", () => {
+  it("uses case-insensitive display names and appNames for explicit references", () => {
     expect(buildServiceReferenceGraph([
-      service("api", { env: "URL=${{DB.HOST}}" }),
-      service("db"),
+      service("api", { env: "URL=${{DB.HOST}}\nPORT=${{POSTGRES-ZD9K.PORT}}" }),
+      service("db", { appName: "postgres-zd9k" }),
     ])).toEqual({
-      edges: [],
-      warnings: { api: [{ serviceName: "DB", variable: "HOST", reason: "missing" }] },
+      edges: [{ source: "api", target: "db", kind: "reference", variables: ["HOST", "PORT"] }],
+      warnings: {},
     });
+  });
+
+  it("does not draw service warnings for native shared and vault references", () => {
+    expect(buildServiceReferenceGraph([
+      service("api", { env: "A=${{project.KEY}}\nB=${{environment.KEY}}\nC=${{vault.KEY}}\nD=${{vault.production.API_KEY}}\nE=${{project.NESTED.KEY}}" }),
+    ])).toEqual({ edges: [], warnings: {} });
+  });
+
+  it("does not draw an edge or warning for a native dotted self-reference", () => {
+    const api = service("api", { env: "db.PGHOST=literal\nHOST=${{db.PGHOST}}" });
+    expect(buildServiceReferenceGraph([api])).toEqual({ edges: [], warnings: {} });
+    expect(buildServiceReferenceGraph([api, service("db")])).toEqual({ edges: [], warnings: {} });
   });
 
   it("resolves display names with spaces and dots exactly", () => {

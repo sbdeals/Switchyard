@@ -1,0 +1,383 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { prepareReferenceDeployment, prepareReferenceEnvironment } from "./reference-variables-server";
+import { readReferenceEnvironment, ReferenceVariableError, storeReferenceEnvironment } from "./reference-environment";
+import { variableValues } from "./shared-variables";
+
+const mocks = vi.hoisted(() => ({ redirect: new Error("NEXT_REDIRECT") }));
+vi.mock("server-only", () => ({}));
+vi.mock("next/navigation", () => ({
+  unstable_rethrow: (error: unknown) => {
+    if (error === mocks.redirect) throw error;
+  },
+}));
+
+type Request = Parameters<typeof prepareReferenceDeployment>[0];
+type RequestInit = NonNullable<Parameters<Request>[1]>;
+interface Call { path: string; init?: RequestInit }
+
+const raw = "# keep original source\r\nURL='${{Postgres.DATABASE_URL}}' # connection\r\nPGPASSWORD=${{postgres-zd9k.PGPASSWORD}}\r\n";
+const appPath = "application.one?applicationId=app-1";
+const databasePath = "postgres.one?postgresId=db-1";
+
+function fixture(source = raw, password = "fresh:@/# password") {
+  const tree = [{
+    projectId: "project-owned",
+    env: "PROJECT_NAME=owned",
+    environments: [{
+      environmentId: "env-owned",
+      applications: [{ applicationId: "app-1" }],
+      postgres: [{ postgresId: "db-1" }],
+    }, {
+      environmentId: "env-other",
+      applications: [{ applicationId: "other-env-app" }],
+      postgres: [{ postgresId: "other-env-db" }],
+    }],
+  }, {
+    projectId: "project-other",
+    env: "PROJECT_NAME=other",
+    environments: [{
+      environmentId: "env-other-project",
+      applications: [{ applicationId: "other-project-app" }],
+      postgres: [{ postgresId: "other-project-db" }],
+    }],
+  }];
+  const app: Record<string, unknown> = {
+    name: "Web", appName: "web-1234", env: source,
+    buildArgs: "NODE_VERSION=22", buildSecrets: "PRIVATE_BUILD_TOKEN=build-secret", createEnvFile: true,
+  };
+  const database: Record<string, unknown> = {
+    name: "Postgres", appName: "postgres-zd9k", env: null,
+    databaseUser: "dbuser", databaseName: "appdb", databasePassword: password, externalPort: null,
+  };
+  const responses = new Map<string, unknown>([
+    ["project.all", tree],
+    ["environment.one?environmentId=env-owned", { env: "APP_MODE=production" }],
+    [appPath, app],
+    [databasePath, database],
+  ]);
+  const failures = new Map<string, unknown>();
+  const calls: Call[] = [];
+  const queuedEnvironments: string[] = [];
+  const request: Request = async <T>(path: string, init?: RequestInit): Promise<T> => {
+    calls.push({ path, init });
+    if (failures.has(path)) throw failures.get(path);
+    if (path === "application.saveEnvironment") {
+      app.env = (init?.body as { env: string }).env;
+      return true as T;
+    }
+    if (path === "application.deploy" || path === "application.redeploy") {
+      queuedEnvironments.push(app.env as string);
+      return true as T;
+    }
+    if (!responses.has(path)) throw new Error(`Unexpected fixture request: ${path}`);
+    return responses.get(path) as T;
+  };
+  const mutations = () => calls.filter(({ init }) => init?.method === "POST");
+  return { request, app, database, tree, responses, failures, calls, queuedEnvironments, mutations };
+}
+
+beforeEach(() => {
+  vi.stubEnv("SWITCHYARD_HOST_IP", "192.0.2.10");
+  vi.stubEnv("DOKPLOY_ORIGIN", "http://dokploy.invalid");
+});
+afterEach(() => vi.unstubAllEnvs());
+
+describe("prepareReferenceDeployment", () => {
+  it.each(["application.deploy", "application.redeploy"])("persists fresh database credentials before the caller queues %s", async (procedure) => {
+    const previous = raw.replace("${{Postgres.DATABASE_URL}}", "postgresql://old-user:old-password@old-host/app")
+      .replace("${{postgres-zd9k.PGPASSWORD}}", "old-password");
+    const state = fixture(storeReferenceEnvironment(raw, previous));
+
+    await prepareReferenceDeployment(state.request, "application", "app-1");
+    await state.request(procedure, { method: "POST", body: { applicationId: "app-1" } });
+
+    expect(state.mutations().map(({ path }) => path)).toEqual(["application.saveEnvironment", procedure]);
+    expect(state.queuedEnvironments).toHaveLength(1);
+    const queued = state.queuedEnvironments[0];
+    expect(variableValues(queued)).toMatchObject({
+      URL: "postgresql://dbuser:fresh%3A%40%2F%23%20password@postgres-zd9k:5432/appdb",
+      PGPASSWORD: "fresh:@/# password",
+    });
+    expect(queued).not.toContain("old-password");
+    expect(readReferenceEnvironment(queued)).toBe(raw);
+  });
+
+  it("only prepares and saves, leaving deployment queuing to its caller", async () => {
+    const state = fixture();
+
+    await prepareReferenceDeployment(state.request, "application", "app-1");
+
+    expect(state.mutations().map(({ path }) => path)).toEqual(["application.saveEnvironment"]);
+    expect(state.queuedEnvironments).toEqual([]);
+    expect(state.calls.some(({ path }) => /\.(?:deploy|redeploy)$/.test(path))).toBe(false);
+  });
+
+  it("preserves application build arguments, build secrets, and the env-file setting", async () => {
+    const state = fixture();
+
+    await prepareReferenceDeployment(state.request, "application", "app-1");
+
+    expect(state.mutations()[0].init?.body).toMatchObject({
+      applicationId: "app-1", buildArgs: "NODE_VERSION=22",
+      buildSecrets: "PRIVATE_BUILD_TOKEN=build-secret", createEnvFile: true,
+    });
+  });
+
+  it("preserves explicit empty build settings and a disabled env-file setting", async () => {
+    const state = fixture();
+    Object.assign(state.app, { buildArgs: "", buildSecrets: "", createEnvFile: false });
+
+    await prepareReferenceDeployment(state.request, "application", "app-1");
+
+    expect(state.mutations()[0].init?.body).toMatchObject({ buildArgs: "", buildSecrets: "", createEnvFile: false });
+  });
+
+  it("performs no mutation or scope lookup for ordinary variables", async () => {
+    const source = "# ordinary variables\nA='keep this'\nB=literal-value\n";
+    const state = fixture(source);
+
+    await prepareReferenceDeployment(state.request, "application", "app-1");
+
+    expect(state.calls.map(({ path }) => path)).toEqual([appPath]);
+    expect(state.mutations()).toEqual([]);
+    expect(state.app.env).toBe(source);
+  });
+
+  it("refreshes credentials on each preparation without overwriting raw reference expressions", async () => {
+    const state = fixture(raw, "first-password");
+    await prepareReferenceDeployment(state.request, "application", "app-1");
+    state.database.databasePassword = "rotated-password";
+
+    await prepareReferenceDeployment(state.request, "application", "app-1");
+
+    expect(state.mutations()).toHaveLength(2);
+    expect(variableValues(state.app.env as string).PGPASSWORD).toBe("rotated-password");
+    expect(readReferenceEnvironment(state.app.env as string)).toBe(raw);
+  });
+
+  it("does not rewrite an unchanged materialized snapshot", async () => {
+    const state = fixture();
+    await prepareReferenceDeployment(state.request, "application", "app-1");
+    state.calls.length = 0;
+
+    await prepareReferenceDeployment(state.request, "application", "app-1");
+
+    expect(state.calls.some(({ path }) => path === databasePath)).toBe(true);
+    expect(state.mutations()).toEqual([]);
+  });
+
+  it("does not overwrite runtime variables edited outside Switchyard", async () => {
+    const stored = storeReferenceEnvironment(raw, "URL=previous-value");
+    const state = fixture(stored.replace("URL=previous-value", "URL=external-edit"));
+
+    await expect(prepareReferenceDeployment(state.request, "application", "app-1"))
+      .rejects.toThrow("changed outside Switchyard");
+
+    expect(state.calls.map(({ path }) => path)).toEqual([appPath]);
+    expect(state.mutations()).toEqual([]);
+  });
+
+  it.each([appPath, "project.all", databasePath, "application.saveEnvironment"])("redacts backend errors from %s", async (path) => {
+    const state = fixture();
+    const secret = "private-backend-password-sentinel";
+    state.failures.set(path, new Error(`Rejected input containing ${secret}`));
+
+    const error = await prepareReferenceDeployment(state.request, "application", "app-1")
+      .then(() => null, (failure: unknown) => failure);
+
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe("Could not prepare deployment variables. Check your session and service access, then retry.");
+    expect((error as Error).message).not.toContain(secret);
+    expect((error as Error).cause).toBeUndefined();
+    expect(state.queuedEnvironments).toEqual([]);
+  });
+
+  it.each([appPath, "project.all", databasePath, "application.saveEnvironment"])("preserves the session redirect from %s", async (path) => {
+    const state = fixture();
+    state.failures.set(path, mocks.redirect);
+
+    await expect(prepareReferenceDeployment(state.request, "application", "app-1")).rejects.toBe(mocks.redirect);
+    expect(state.queuedEnvironments).toEqual([]);
+  });
+});
+
+describe("prepareReferenceEnvironment", () => {
+  it("returns ordinary source without fetching other services", async () => {
+    const state = fixture();
+    const source = "# Example: URL=${{Postgres.DATABASE_URL}}\nTOKEN=plain-value\n";
+
+    expect(await prepareReferenceEnvironment(state.request, "application", "app-1", source)).toBe(source);
+    expect(state.calls).toEqual([]);
+  });
+
+  it("validates and materializes on save without mutating or queuing anything", async () => {
+    const state = fixture();
+
+    const prepared = await prepareReferenceEnvironment(state.request, "application", "app-1", raw);
+
+    expect(readReferenceEnvironment(prepared)).toBe(raw);
+    expect(variableValues(prepared).PGPASSWORD).toBe("fresh:@/# password");
+    expect(state.mutations()).toEqual([]);
+    expect(state.queuedEnvironments).toEqual([]);
+  });
+
+  it.each([
+    ["URL=${{Missing.DATABASE_URL}}", "Missing", "Postgres (postgres-zd9k)"],
+    ["URL=${{Postgres.NOT_EXPORTED}}", "NOT_EXPORTED", "DATABASE_URL"],
+  ])("rejects unknown references before any mutation: %s", async (source, missing, available) => {
+    const state = fixture(source);
+
+    const error = await prepareReferenceDeployment(state.request, "application", "app-1")
+      .then(() => null, (failure: unknown) => failure);
+
+    expect(error).toBeInstanceOf(ReferenceVariableError);
+    expect((error as Error).message).toContain(missing);
+    expect((error as Error).message).toContain(available);
+    expect((error as Error).message).not.toContain("fresh:@/# password");
+    expect(state.mutations()).toEqual([]);
+  });
+
+  it("only fetches services and shared variables from the consuming app's project/environment", async () => {
+    const state = fixture();
+
+    await prepareReferenceEnvironment(state.request, "application", "app-1", raw);
+
+    expect(new Set(state.calls.map(({ path }) => path))).toEqual(new Set([
+      "project.all", "environment.one?environmentId=env-owned", appPath, databasePath,
+    ]));
+    expect(state.calls.some(({ path }) => path.includes("other-env") || path.includes("other-project"))).toBe(false);
+  });
+
+  it("validates and preserves native project/environment references without reading unrelated service secrets", async () => {
+    const state = fixture();
+    const source = "PROJECT=${{project.PROJECT_NAME}}\nMODE=${{environment.APP_MODE}}";
+
+    const prepared = await prepareReferenceEnvironment(state.request, "application", "app-1", source);
+
+    expect(prepared).toBe(source);
+    expect(readReferenceEnvironment(prepared)).toBe(source);
+    expect(state.calls.map(({ path }) => path)).toEqual(["project.all", "environment.one?environmentId=env-owned"]);
+  });
+
+  it.each([
+    ["application", "app-1", "DOKPLOY_DEPLOY_URL"],
+    ["postgres", "db-1", "POSTGRES_PASSWORD"],
+    ["mysql", "db-native", "MYSQL_ROOT_PASSWORD"],
+    ["mariadb", "db-native", "MARIADB_PASSWORD"],
+    ["mongo", "db-native", "MONGO_INITDB_DATABASE"],
+    ["redis", "db-native", "REDIS_PASSWORD"],
+  ] as const)("preserves %s's native injected %s variable without reading its value", async (type, id, key) => {
+    const state = fixture();
+    Object.assign(state.tree[0].environments[0], {
+      [type === "application" ? "applications" : type]: [{ [`${type}Id`]: id }],
+    });
+    const source = `COPY=\${{${key}}}`;
+
+    expect(await prepareReferenceEnvironment(state.request, type, id, source)).toBe(source);
+    expect(state.calls.map(({ path }) => path)).toEqual(["project.all", "environment.one?environmentId=env-owned"]);
+  });
+
+  it("does not accept another engine's native injected keys", async () => {
+    const state = fixture();
+    await expect(prepareReferenceEnvironment(state.request, "postgres", "db-1", "COPY=${{MYSQL_PASSWORD}}"))
+      .rejects.toThrow('Unknown variable "service.MYSQL_PASSWORD"');
+  });
+
+  it.each(["mysql", "mariadb"] as const)("uses the managed root password for %s root connections", async (type) => {
+    const source = "URL=${{SQL.MYSQL_URL}}\nPASSWORD=${{SQL.MYSQLPASSWORD}}";
+    const state = fixture(source);
+    Object.assign(state.tree[0].environments[0], { [type]: [{ [`${type}Id`]: "sql-root" }] });
+    const detail = {
+      name: "SQL", appName: "sql-private", databaseUser: "root", databaseName: "appdb",
+      databasePassword: "unused-user-password", databaseRootPassword: "root@/password",
+    };
+    state.responses.set(`${type}.one?${type}Id=sql-root`, detail);
+
+    const prepared = await prepareReferenceEnvironment(state.request, "application", "app-1", source);
+
+    expect(variableValues(prepared)).toMatchObject({
+      URL: "mysql://root:root%40%2Fpassword@sql-private:3306/appdb", PASSWORD: "root@/password",
+    });
+    expect(prepared).not.toContain("unused-user-password");
+    state.responses.set(`${type}.one?${type}Id=sql-root`, { ...detail, databaseRootPassword: null });
+    await expect(prepareReferenceEnvironment(state.request, "application", "app-1", source))
+      .rejects.toThrow("credentials are unavailable");
+  });
+
+  it("rejects a consumer absent from the user's project tree before reading target secrets", async () => {
+    const state = fixture();
+
+    await expect(prepareReferenceEnvironment(state.request, "application", "unowned-app", raw))
+      .rejects.toThrow("Service not found or access denied");
+
+    expect(state.calls.map(({ path }) => path)).toEqual(["project.all"]);
+    expect(state.mutations()).toEqual([]);
+  });
+
+  it("rejects the right ID under the wrong service type before reading target secrets", async () => {
+    const state = fixture();
+
+    await expect(prepareReferenceEnvironment(state.request, "compose", "app-1", raw))
+      .rejects.toThrow("Service not found or access denied");
+
+    expect(state.calls.map(({ path }) => path)).toEqual(["project.all"]);
+  });
+
+  it("does not turn unavailable database credentials into a passwordless URL", async () => {
+    const state = fixture();
+    state.database.databasePassword = null;
+
+    await expect(prepareReferenceEnvironment(state.request, "application", "app-1", raw))
+      .rejects.toThrow("credentials are unavailable");
+
+    expect(state.mutations()).toEqual([]);
+  });
+
+  it("does not require credentials from an unrelated database", async () => {
+    const state = fixture();
+    state.tree[0].environments[0].postgres.push({ postgresId: "unrelated-db" });
+    state.responses.set("postgres.one?postgresId=unrelated-db", {
+      name: "Unrelated", appName: "unrelated-5678", databasePassword: null,
+    });
+
+    const prepared = await prepareReferenceEnvironment(state.request, "application", "app-1", raw);
+
+    expect(variableValues(prepared).PGPASSWORD).toBe("fresh:@/# password");
+    expect(state.mutations()).toEqual([]);
+  });
+
+  it("does not require access to an unrelated sibling", async () => {
+    const state = fixture();
+    state.tree[0].environments[0].postgres.push({ postgresId: "restricted-db" });
+    state.failures.set("postgres.one?postgresId=restricted-db", Object.assign(new Error("private backend body"), { status: 403 }));
+
+    const prepared = await prepareReferenceEnvironment(state.request, "application", "app-1", raw);
+
+    expect(variableValues(prepared).PGPASSWORD).toBe("fresh:@/# password");
+  });
+
+  it("rejects a reference to an inaccessible target without exposing the backend error", async () => {
+    const state = fixture();
+    state.failures.set(databasePath, Object.assign(new Error("private backend body"), { status: 403 }));
+
+    await expect(prepareReferenceEnvironment(state.request, "application", "app-1", raw))
+      .rejects.toThrow('Unknown service "Postgres"');
+    expect(state.mutations()).toEqual([]);
+  });
+
+  it("redacts backend errors during save validation", async () => {
+    const state = fixture();
+    state.failures.set(databasePath, new Error("password=do-not-return-this"));
+
+    await expect(prepareReferenceEnvironment(state.request, "application", "app-1", raw))
+      .rejects.toThrow("Could not prepare variable references. Check your session and access to the services in this environment.");
+    expect(state.mutations()).toEqual([]);
+  });
+
+  it("preserves session redirects during save validation", async () => {
+    const state = fixture();
+    state.failures.set("project.all", mocks.redirect);
+
+    await expect(prepareReferenceEnvironment(state.request, "application", "app-1", raw)).rejects.toBe(mocks.redirect);
+  });
+});

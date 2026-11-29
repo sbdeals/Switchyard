@@ -12,6 +12,7 @@ import {
   type DuplicateEvent,
 } from "./environment-duplicate-server";
 import type { DuplicateOptions } from "./environment-duplicate";
+import { storeReferenceEnvironment } from "./reference-environment";
 
 const options: DuplicateOptions = { projectId: "project", sourceEnvironmentId: "source", name: "staging" };
 const call = vi.mocked(request);
@@ -56,6 +57,21 @@ function mutations() {
   return call.mock.calls.filter(([, init]) => init?.method === "POST");
 }
 
+function referencedDatabase() {
+  sourceEnv.compose = [];
+  sourceEnv.applications = [{ applicationId: "web" }];
+  sourceEnv.postgres = [{ postgresId: "db" }];
+  const source = "# retain ${{POSTGRES-OLD.PGHOST}}\nDATABASE_URL=${{POSTGRES-OLD.DATABASE_URL}}\n";
+  details.web = {
+    name: "web", appName: "web-old", sourceType: "docker", dockerImage: "nginx:alpine",
+    env: storeReferenceEnvironment(source, "DATABASE_URL=postgresql://user:runtime-secret-sentinel@postgres-old:5432/db\n"),
+  };
+  details.db = {
+    name: "Postgres", appName: "postgres-old", dockerImage: "postgres:17",
+    databaseName: "app", databaseUser: "app", databasePassword: "test-only",
+  };
+}
+
 describe("environment duplicate orchestration", () => {
   it("reads through the user's project and returns a preflight without values", async () => {
     const { summary, fingerprint } = await prepareEnvironmentDuplicate(options);
@@ -81,6 +97,75 @@ describe("environment duplicate orchestration", () => {
 
   it("omits shared and service variables when copy variables is off", async () => {
     await execute({ ...options, copyVariables: false });
+    expect(mutations().some(([path]) => /saveEnvironment|environment.update/.test(path))).toBe(false);
+  });
+
+  it("copies reference source and retargets appName aliases to preserved display names", async () => {
+    referencedDatabase();
+    sourceEnv.env = "SHARED_URL=${{postgres-old.DATABASE_URL}}";
+    const { plan, summary } = await prepareEnvironmentDuplicate(options);
+    expect(plan.services[0].env).toBe("# retain ${{POSTGRES-OLD.PGHOST}}\nDATABASE_URL=${{Postgres.DATABASE_URL}}\n");
+    expect(plan.environment?.env).toBe("SHARED_URL=${{Postgres.DATABASE_URL}}");
+    expect(JSON.stringify(plan)).not.toContain("runtime-secret-sentinel");
+    expect(JSON.stringify(plan)).not.toContain("switchyard:reference-source");
+    expect(JSON.stringify(summary)).not.toContain("DATABASE_URL");
+    expect(mutations()).toEqual([]);
+  });
+
+  it("creates database targets before saving an application's copied references", async () => {
+    referencedDatabase();
+    const { events } = await execute({ ...options, deploy: true });
+    const paths = mutations().map(([path]) => path);
+    expect(paths.indexOf("application.saveEnvironment")).toBeGreaterThan(paths.indexOf("postgres.create"));
+    expect(paths.indexOf("application.saveEnvironment")).toBeGreaterThan(paths.indexOf("postgres.saveEnvironment"));
+    expect(paths.indexOf("application.deploy")).toBeGreaterThan(paths.indexOf("application.saveEnvironment"));
+    expect(call).toHaveBeenCalledWith("application.saveEnvironment", {
+      method: "POST", body: {
+        applicationId: "new-web",
+        env: "# retain ${{POSTGRES-OLD.PGHOST}}\nDATABASE_URL=${{Postgres.DATABASE_URL}}\n",
+        buildArgs: "", buildSecrets: "", createEnvFile: true,
+      },
+    });
+    expect(events).toContainEqual({ type: "service", sourceId: "web", status: "copied", id: "new-web" });
+    expect(events.at(-1)).toEqual({ type: "done", failed: 0, environmentId: "target" });
+  });
+
+  it("retains a failed deferred reference save and skips every deployment", async () => {
+    referencedDatabase();
+    failPath = "application.saveEnvironment";
+    const { events } = await execute({ ...options, deploy: true });
+    expect(events).toContainEqual(expect.objectContaining({ type: "service", sourceId: "web", status: "failed", id: "new-web" }));
+    expect(events).toContainEqual(expect.objectContaining({ type: "service", sourceId: "db", status: "deploy-skipped", id: "new-Postgres" }));
+    expect(events.at(-1)).toEqual({ type: "done", failed: 1, environmentId: "target" });
+    expect(JSON.stringify(events)).not.toContain("SECRET");
+    expect(mutations().some(([path]) => /deploy|delete|remove/.test(path))).toBe(false);
+  });
+
+  it("preserves native shared, self, and vault references when retargeting", async () => {
+    referencedDatabase();
+    const source = "postgres-old.PGHOST=local\nSELF=${{postgres-old.PGHOST}}\nPROJECT=${{project.KEY}}\nENV=${{environment.KEY}}\nVAULT=${{vault.KEY}}";
+    details.web.env = source;
+    const { plan } = await prepareEnvironmentDuplicate(options);
+    expect(plan.services[0].env).toBe(source);
+  });
+
+  it("avoids shared-scope and local-key collisions in a rewritten display name", async () => {
+    referencedDatabase();
+    details.db.name = "project";
+    details.web.env = "URL=${{postgres-old.DATABASE_URL}}";
+    expect((await prepareEnvironmentDuplicate(options)).plan.services[0].env)
+      .toBe("URL=${{ project.DATABASE_URL }}");
+    details.db.name = "Postgres";
+    details.web.env = "Postgres.DATABASE_URL=local\nURL=${{postgres-old.DATABASE_URL}}";
+    expect((await prepareEnvironmentDuplicate(options)).plan.services[0].env)
+      .toBe("Postgres.DATABASE_URL=local\nURL=${{ Postgres.DATABASE_URL }}");
+  });
+
+  it("does not inspect reference metadata when variables are excluded", async () => {
+    referencedDatabase();
+    details.web.env = "BROKEN=external-edit\n# switchyard:reference-source:v1:invalid";
+    const { preflight } = await execute({ ...options, copyVariables: false });
+    expect(preflight.plan.services[0].env).toBeUndefined();
     expect(mutations().some(([path]) => /saveEnvironment|environment.update/.test(path))).toBe(false);
   });
 

@@ -32,6 +32,8 @@ import { rewriteDataBindsToVolumes } from "./template-volumes";
 import { isGitSource, parseDeployTriggers, type DeployTriggerKind } from "./deploy-triggers";
 import { hasPublicLetsEncryptEmail } from "./domain-https";
 import { variableValues, type SharedScope, type SharedVariables, type SharedVariableKeys } from "./shared-variables";
+import { readReferenceEnvironment, ReferenceVariableError } from "./reference-environment";
+import { prepareReferenceDeployment, prepareReferenceEnvironment } from "./reference-variables-server";
 import { formatBackupError, validateS3Endpoint } from "./backup-errors";
 import {
   normalizeDeploymentCommit,
@@ -439,6 +441,31 @@ type ReqInit = { method?: "GET" | "POST"; body?: unknown; signal?: AbortSignal }
  * logic. Prefer the typed helpers where they exist.
  */
 export async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
+  const variables = /^(application|compose|postgres|mysql|mariadb|mongo|redis)\.(saveEnvironment|deploy|redeploy)$/.exec(path);
+  if (variables && init.method === "POST") {
+    const type = variables[1] as MountServiceType;
+    const body = init.body as Record<string, unknown> | undefined;
+    const id = body?.[`${type}Id`];
+    if (typeof id !== "string" || !id.trim()) throw new Error("Invalid service.");
+    try {
+      if (variables[2] === "saveEnvironment") {
+        if (typeof body?.env !== "string") throw new ReferenceVariableError("Variables must be text.");
+        const current = await requestDokploy<{ env?: string | null }>(`${type}.one?${type}Id=${encodeURIComponent(id)}`);
+        readReferenceEnvironment(current.env ?? "");
+        const env = await prepareReferenceEnvironment(requestDokploy, type, id, body.env);
+        return await requestDokploy<T>(path, { ...init, body: { ...body, env } });
+      }
+      await prepareReferenceDeployment(requestDokploy, type, id);
+      return await requestDokploy<T>(path, init);
+    } catch (error) {
+      unstable_rethrow(error);
+      if (error instanceof ReferenceVariableError) throw error;
+      // Saved and generated env values can appear in upstream error bodies.
+      throw new Error(variables[2] === "saveEnvironment"
+        ? "Could not save environment variables. Check your session and service access."
+        : "Could not deploy the service. Check your session, service access and deployment variables.");
+    }
+  }
   if (!/^(destination|backup)\./.test(path)) return requestDokploy<T>(path, init);
   const input = init.body && typeof init.body === "object" ? init.body : {};
   if (/^destination\.(testConnection|create|update)(?:\?|$)/.test(path)) {
@@ -464,7 +491,7 @@ async function withBackupErrors<T>(
   }
 }
 
-async function requestDokploy<T>(path: string, init: ReqInit): Promise<T> {
+async function requestDokploy<T>(path: string, init: ReqInit = {}): Promise<T> {
   const cookie = await userCookie();
   try {
     return await fetchDokploy<T>(cookie, path, init);
@@ -719,7 +746,14 @@ export async function getServiceEnvironment(type: MountServiceType, id: string):
   const detail = await request<{ env?: string | null }>(
     `${type}.one?${type}Id=${encodeURIComponent(id)}`
   );
-  return detail.env ?? "";
+  return readReferenceEnvironment(detail.env ?? "");
+}
+
+/** Keep graph/onboarding reads available when an external edit needs recovery. */
+function workspaceEnvironment(env: string | null | undefined): string | null {
+  if (env == null) return null;
+  try { return readReferenceEnvironment(env); }
+  catch { return env; }
 }
 
 export async function getServiceWebhook(id: string): Promise<string | null> {
@@ -883,7 +917,7 @@ async function listDatabases(tree: RawProject[]): Promise<Database[]> {
         externalPort: d.externalPort ?? null,
         externalHost: databaseExternalHost(d),
         createdAt: d.createdAt ?? null,
-        env: d.env ?? null,
+        env: workspaceEnvironment(d.env),
         cpuLimit: d.cpuLimit ?? null,
         memoryLimit: d.memoryLimit ?? null,
         cpuReservation: d.cpuReservation ?? null,
@@ -1125,7 +1159,7 @@ async function listApplications(tree: RawProject[]): Promise<Application[]> {
         registryUrl: d.registryUrl ?? null,
         registryUsername: d.username ?? null,
         hasRegistryPassword: Boolean(d.password),
-        env: d.env ?? null,
+        env: workspaceEnvironment(d.env),
         createdAt: d.createdAt ?? null,
         cpuLimit: d.cpuLimit ?? null,
         memoryLimit: d.memoryLimit ?? null,
@@ -2200,7 +2234,7 @@ async function listCompose(tree: RawProject[]): Promise<ComposeService[]> {
         watchPaths: d.watchPaths ?? [],
         triggerType: d.triggerType ?? null,
         dockerImage: null,
-        env: d.env ?? null,
+        env: workspaceEnvironment(d.env),
         createdAt: d.createdAt ?? null,
         cpuLimit: null,
         memoryLimit: null,

@@ -1,0 +1,209 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { loadServiceEnvAction, saveApplicationEnvAction } from "../app/actions";
+import { deployOptionsAction } from "../app/deploy-actions";
+import { applicationAction, request } from "./dokploy";
+import { readReferenceEnvironment, storeReferenceEnvironment } from "./reference-environment";
+import { variableValues } from "./shared-variables";
+
+const mocks = vi.hoisted(() => ({
+  fetch: vi.fn(), openSession: vi.fn(), revalidatePath: vi.fn(),
+  redirect: new Error("NEXT_REDIRECT"),
+}));
+vi.mock("server-only", () => ({}));
+vi.mock("./docker", () => ({}));
+vi.mock("./session", () => ({
+  SESSION_COOKIE: "reference-test-session", openSession: mocks.openSession,
+}));
+vi.mock("next/headers", () => ({
+  cookies: async () => ({ get: () => ({ value: "sealed-user-session" }) }),
+}));
+vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
+vi.mock("next/navigation", () => ({
+  redirect: () => { throw mocks.redirect; },
+  unstable_rethrow: (error: unknown) => { if (error === mocks.redirect) throw error; },
+}));
+
+const source = "# retain my source\r\nDATABASE_URL='${{Postgres.DATABASE_URL}}' # private database\r\n";
+const password = "reference-test-db-password";
+
+interface ApiCall { path: string; method: string; body?: Record<string, unknown>; headers: Headers }
+
+function installApi(env = source) {
+  const app = {
+    applicationId: "app-1", name: "Web", appName: "web-1234", env,
+    applicationStatus: "done", sourceType: "git", buildArgs: "NODE_VERSION=22",
+    buildSecrets: "TOKEN=private-build-secret", createEnvFile: true,
+  };
+  const database = {
+    postgresId: "db-1", name: "Postgres", appName: "postgres-zd9k",
+    databaseUser: "appuser", databaseName: "appdb", databasePassword: password,
+    externalPort: null, env: null,
+  };
+  const tree = [{
+    projectId: "project-1", name: "Owned project", env: "",
+    environments: [{
+      environmentId: "env-1", name: "production",
+      applications: [{ applicationId: "app-1" }], postgres: [{ postgresId: "db-1" }],
+      mysql: [], mariadb: [], mongo: [], redis: [], compose: [],
+    }],
+  }];
+  const failures = new Map<string, { status: number; body: string }>();
+  const calls: ApiCall[] = [];
+  const queuedEnvironments: string[] = [];
+  mocks.fetch.mockImplementation(async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const path = url.pathname.replace(/^\/api\//, "") + url.search;
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : undefined;
+    calls.push({ path, method: init?.method ?? "GET", body, headers: new Headers(init?.headers) });
+    const failure = failures.get(path);
+    if (failure) return new Response(failure.body, { status: failure.status });
+    if (path === "project.all") return Response.json(tree);
+    if (path === "application.one?applicationId=app-1") return Response.json(app);
+    if (path === "postgres.one?postgresId=db-1") return Response.json(database);
+    if (path === "environment.one?environmentId=env-1") return Response.json({ env: "" });
+    if (path === "application.saveEnvironment") {
+      app.env = body?.env as string;
+      return Response.json(true);
+    }
+    if (path === "application.deploy" || path === "application.redeploy") {
+      queuedEnvironments.push(app.env);
+      return Response.json(true);
+    }
+    throw new Error(`Unexpected mocked API request: ${path}`);
+  });
+  return { app, database, failures, calls, queuedEnvironments, mutations: () => calls.filter((call) => call.method === "POST") };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.fetch.mockReset();
+  mocks.openSession.mockReturnValue({ dokployCookie: "current-user-cookie" });
+  vi.stubGlobal("fetch", mocks.fetch);
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe("reference variable actions and request interception", () => {
+  it("saves materialized variables and reopens the exact raw source using the current user's cookie", async () => {
+    const state = installApi("");
+
+    expect(await saveApplicationEnvAction("app-1", source)).toEqual({ ok: true });
+    expect(variableValues(state.app.env).DATABASE_URL).toBe(`postgresql://appuser:${password}@postgres-zd9k:5432/appdb`);
+    expect(readReferenceEnvironment(state.app.env)).toBe(source);
+    expect(await loadServiceEnvAction("application", "app-1")).toEqual({ ok: true, env: source });
+    expect(state.mutations()).toHaveLength(1);
+    expect(state.mutations()[0].body).toMatchObject({
+      applicationId: "app-1", buildArgs: "NODE_VERSION=22",
+      buildSecrets: "TOKEN=private-build-secret", createEnvFile: true,
+    });
+    for (const call of state.calls) expect(call.headers.get("Cookie")).toBe("current-user-cookie");
+    expect(mocks.revalidatePath).toHaveBeenCalledWith("/");
+  });
+
+  it.each([
+    ["DATABASE_URL=${{Missing.DATABASE_URL}}", "Missing", "Postgres (postgres-zd9k)"],
+    ["DATABASE_URL=${{Postgres.MISSING_VARIABLE}}", "MISSING_VARIABLE", "DATABASE_URL"],
+  ])("returns actionable save warnings and sends no mutations for %s", async (raw, missing, available) => {
+    const state = installApi("");
+
+    const result = await saveApplicationEnvAction("app-1", raw);
+
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining(missing) });
+    expect(result).toMatchObject({ error: expect.stringContaining(available) });
+    expect(JSON.stringify(result)).not.toContain(password);
+    expect(state.mutations()).toEqual([]);
+    expect(mocks.revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it.each(["deploy", "redeploy"] as const)("returns an actionable %s error before any upstream mutation", async (kind) => {
+    const state = installApi("DATABASE_URL=${{Postgres.MISSING_VARIABLE}}");
+
+    const result = await deployOptionsAction("app-1", { kind });
+
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining("MISSING_VARIABLE") });
+    expect(result).toMatchObject({ error: expect.stringContaining("DATABASE_URL") });
+    expect(JSON.stringify(result)).not.toContain(password);
+    expect(state.mutations()).toEqual([]);
+    expect(state.queuedEnvironments).toEqual([]);
+  });
+
+  it.each(["deploy", "redeploy"] as const)("materializes current credentials before the %s API call", async (kind) => {
+    const state = installApi();
+    state.app.applicationStatus = kind === "deploy" ? "idle" : "done";
+    state.database.databasePassword = "fresh-password-before-deployment";
+
+    expect(await deployOptionsAction("app-1", { kind })).toEqual({ ok: true });
+
+    expect(state.mutations().map(({ path }) => path)).toEqual(["application.saveEnvironment", `application.${kind}`]);
+    expect(state.queuedEnvironments).toHaveLength(1);
+    expect(variableValues(state.queuedEnvironments[0]).DATABASE_URL)
+      .toBe("postgresql://appuser:fresh-password-before-deployment@postgres-zd9k:5432/appdb");
+    expect(readReferenceEnvironment(state.app.env)).toBe(source);
+    for (const call of state.calls) expect(call.headers.get("Cookie")).toBe("current-user-cookie");
+  });
+
+  it("also intercepts the lifecycle application deploy wrapper", async () => {
+    const state = installApi();
+
+    await applicationAction("app-1", "deploy");
+
+    expect(state.mutations().map(({ path }) => path)).toEqual(["application.saveEnvironment", "application.deploy"]);
+    expect(readReferenceEnvironment(state.queuedEnvironments[0])).toBe(source);
+  });
+
+  it("rejects a stale save after external edits without overwriting the current runtime env", async () => {
+    const stored = storeReferenceEnvironment(source, "DATABASE_URL=old-runtime-value");
+    const external = stored.replace("DATABASE_URL=old-runtime-value", "DATABASE_URL=externally-edited");
+    const state = installApi(external);
+
+    const result = await saveApplicationEnvAction("app-1", source);
+
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining("changed outside Switchyard") });
+    expect(result).toMatchObject({ error: expect.stringContaining("remove the trailing") });
+    expect(state.mutations()).toEqual([]);
+    expect(state.app.env).toBe(external);
+  });
+
+  it("shows metadata recovery guidance when reopening externally changed variables", async () => {
+    const stored = storeReferenceEnvironment(source, "DATABASE_URL=old-runtime-value");
+    installApi(stored.replace("old-runtime-value", "changed-runtime-value"));
+
+    const result = await loadServiceEnvAction("application", "app-1");
+
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining("changed outside Switchyard") });
+    expect(JSON.stringify(result)).not.toContain("changed-runtime-value");
+  });
+
+  it.each(["postgres.one?postgresId=db-1", "application.saveEnvironment"])("redacts echoed backend credentials during save at %s", async (path) => {
+    const state = installApi("");
+    state.failures.set(path, { status: 500, body: `Rejected password=${password}` });
+
+    expect(await saveApplicationEnvAction("app-1", source)).toEqual({ ok: false, error: "Could not save environment variables." });
+    expect(state.queuedEnvironments).toEqual([]);
+  });
+
+  it.each(["postgres.one?postgresId=db-1", "application.saveEnvironment", "application.redeploy"])("redacts echoed backend credentials during deployment at %s", async (path) => {
+    const state = installApi();
+    state.failures.set(path, { status: 500, body: `Rejected password=${password}` });
+
+    expect(await deployOptionsAction("app-1", { kind: "redeploy" }))
+      .toEqual({ ok: false, error: "Could not apply deployment option. Please try again." });
+  });
+
+  it("preserves the session redirect in intercepted requests before contacting Dokploy", async () => {
+    const state = installApi();
+    mocks.openSession.mockReturnValue(null);
+
+    await expect(request("application.deploy", { method: "POST", body: { applicationId: "app-1" } }))
+      .rejects.toBe(mocks.redirect);
+    expect(state.calls).toEqual([]);
+  });
+
+  it("preserves an expired-session redirect while refreshing a referenced database", async () => {
+    const state = installApi();
+    state.failures.set("postgres.one?postgresId=db-1", { status: 401, body: "Expired" });
+
+    await expect(request("application.redeploy", { method: "POST", body: { applicationId: "app-1" } }))
+      .rejects.toBe(mocks.redirect);
+    expect(state.mutations()).toEqual([]);
+  });
+});

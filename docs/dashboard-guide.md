@@ -173,7 +173,35 @@ The copy button at the end of the field copies the full string.
 
 ### Environment variables
 
-The **Variables** tab (applications, databases, and compose stacks) is a plain-text editor: one `KEY=value` per line, with `#` lines treated as comments. The counter under the editor tallies the real variables, and **Save variables** stays disabled until you change something. As the hint says, redeploy the service for changes to take effect.
+The **Variables** tab (applications, databases, and compose stacks) supports row and raw editors. Raw syntax is one `KEY=value` per line, with `#` lines treated as comments. Comments and formatting are preserved. Choose **Review changes**, then **Confirm changes** to save; the review masks values. Redeploy the service for changes to take effect.
+
+#### Managed database references
+
+Use a reference to keep database credentials out of the variable you author:
+
+```dotenv
+DATABASE_URL=${{Postgres.DATABASE_URL}}
+REDIS_URL=${{redis-cache.REDIS_URL}}
+```
+
+The service name can be its Switchyard display name or Dokploy app name, matched **case-insensitively within the same project and environment**. For example, `${{Postgres.DATABASE_URL}}` and `${{postgres-zd9k.DATABASE_URL}}` can address the same database. Variable names are case-sensitive. If names are ambiguous, use the unique app name.
+
+Managed databases expose these variables without requiring you to add them to the database's Variables tab:
+
+| Engine | Reference variables |
+|---|---|
+| PostgreSQL | `DATABASE_URL`, `PGHOST`, `PGPORT`, `PGUSER`, `PGPASSWORD`, `PGDATABASE`; `DATABASE_PUBLIC_URL` when an external port and public host are known |
+| MySQL / MariaDB | `MYSQL_URL`, `MYSQLHOST`, `MYSQLPORT`, `MYSQLUSER`, `MYSQLPASSWORD`, `MYSQLDATABASE` |
+| MongoDB | `MONGO_URL`, `MONGOHOST`, `MONGOPORT`, `MONGOUSER`, `MONGOPASSWORD`, `MONGODATABASE` |
+| Redis | `REDIS_URL`, `REDISHOST`, `REDISPORT`, `REDISPASSWORD` |
+
+URLs use the private app name and default database port; credentials and database names are URI-encoded. Mongo uses `authSource=admin` and defaults to the `admin` database when none is configured. Redis uses the `default` user and database `0`. Setting an external port does not change the internal URL or host/port variables. The consuming service must share the database's private network.
+
+Switchyard validates references on save and refreshes their values on the server before a **Switchyard deploy or redeploy**. A missing service or variable blocks the operation and reports the missing name and available choices, without showing passwords. The editor retains your changes after a failed save. Closing and reopening Variables still shows your `${{…}}` text.
+
+Manage project and environment shared values in **Projects → the project's “Shared variables” button** (the sliders icon beside the project name). **Add shared reference** inserts `${{project.KEY}}` or `${{environment.KEY}}`. These shared references remain supported.
+
+Deployments triggered directly through Dokploy or a Git webhook reuse the values from the last Switchyard save/deploy; they do not refresh database references. After rotating database credentials, redeploy the consumer through Switchyard. Direct edits to an environment materialized by Switchyard are detected: to adopt such edits, remove the comment beginning `# switchyard:reference-source:v1:` in Dokploy, then reopen Variables. See [the storage decision](architecture.md#server-side-variable-references) for the source/runtime distinction.
 
 ![ogs-web Compose Variables: Running and Last deploy: Succeeded, saved REDIS_URL=redis://ogs-redis:6379, the 1 variable counter, and disabled Save variables button](images/app-variables.png)
 
@@ -254,11 +282,24 @@ Switchyard shows two types of connections from the consumer to its dependency. A
 
 Practical consequences:
 
-- Explicit names match exactly, including case, within the consumer's **project and environment**. Inferred edges also stay within this scope. Neither edge type draws self loops.
+- Explicit names match either the display name or app name, ignoring case, within the consumer's **project and environment**. Inferred edges also stay within this scope. Neither edge type draws self loops.
 - A missing or ambiguous explicit target produces a **broken ref** badge on the consumer, never an edge from that token. Hover the badge for details. Explicit targets in other projects or environments do not resolve.
 - An explicit edge wins over an inferred edge for the same consumer/target pair. Removing the explicit reference can reveal the inferred edge if a plain connection-string mention remains. Comments and explicit reference tokens are excluded from inference.
 - **Inferred edges can be false positives.** Substring matching can mistake an incidental name mention for a connection, within the same project and environment. Treat dashed lines as hints.
-- Saving or removing references updates the graph on refresh. `${{…}}` values are **not currently resolved at deployment time**; this visualization does not substitute values, validate target variables, or prove runtime connectivity.
+- Saving or removing references updates the graph on refresh. [Managed database references](#managed-database-references) are validated and resolved separately when saving or deploying through Switchyard. The graph itself does not prove that a target variable exists or that a network connection succeeds.
+
+### Verify database references on a Dokploy host
+
+The following checks are for an operator using an isolated test project on their own Dokploy host; they are not performed by unit tests:
+
+1. Create a test application and one managed database of each engine in the same environment. Use disposable credentials, including a password with URI-reserved characters such as `@:/?#%`. Start the databases and ensure the consumer joins their private network.
+2. Add each engine's URL reference and a few component references from the table above. Save, close Variables, and reopen it: the authored references should remain intact. Restart Switchyard and check again to confirm the source survives restarts.
+3. Deploy and then redeploy the application through Switchyard. Verify database connections using the application's clients, with a success/failure assertion that does not log URLs or passwords. There should be no immediate `Invalid service environment variable` error. Test both display-name and app-name aliases and mixed-case service names.
+4. Try an unknown service, an unknown variable, an ambiguous name, and a service in another environment. Saving should show an actionable message and preserve the editor text. After a valid save, delete the referenced test service or rename a service addressed by display name; the next deploy must fail validation before a new Dokploy deployment is created. An app-name reference should survive a display-name rename. Restore the reference and verify deployment succeeds.
+5. For Postgres, confirm `DATABASE_PUBLIC_URL` is unavailable without an external port or known host. Configure a test external port and confirm the public URL uses it while `DATABASE_URL` and `PGPORT` retain the private endpoint. No public domain or connection is needed to check the values privately.
+6. Rotate a disposable database's password in Dokploy and apply the matching password change to that database engine. Redeploy the consumer through Switchyard and confirm it connects with the new credentials while Variables still displays the original reference.
+7. Add project and environment shared variables through the project's sliders button, then use the shared-reference picker. Verify `${{project.KEY}}` and `${{environment.KEY}}` still work alongside managed database references and ordinary literal variables.
+8. Trigger a direct Dokploy or webhook deployment and confirm the last materialized values remain usable. Edit the stored env directly in Dokploy and confirm Switchyard reports the external edit instead of silently overwriting it. Remove the Switchyard source comment to adopt the external values, then re-enter references if desired. Avoid copying credential-bearing runtime env into test reports.
 
 ## Lifecycle reference
 
