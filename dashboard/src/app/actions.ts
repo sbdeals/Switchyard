@@ -460,8 +460,8 @@ export async function quickDeployImageAction(
       await resolveTargetEnv(environmentId)
     );
     await setAppDockerSource(id, trimmed);
-    await applicationAction(id, "deploy");
     await mintAutoDomain(id, explicitPort);
+    await applicationAction(id, "deploy");
     return id;
   });
 }
@@ -482,14 +482,14 @@ export async function quickDeployRepoAction(
       await resolveTargetEnv(environmentId)
     );
     await setAppGitSource(id, url, branch?.trim() || "main");
-    await applicationAction(id, "deploy");
     await mintAutoDomain(id);
+    await applicationAction(id, "deploy");
     return id;
   });
 }
 
 /**
- * Best-effort: give a freshly-deployed app a public URL (no-op off the
+ * Best-effort: prepare a new app's public URL before deploying (no-op off the
  * Linux/Traefik path — see `ensureAutoDomain`). Never fails the deploy over
  * domain creation; the user can always add one in the Domains tab.
  */
@@ -563,8 +563,8 @@ export async function quickDeployGithubAction(input: {
       await resolveTargetEnv(input.environmentId)
     );
     await setAppGithubSource(id, { githubId, owner, repository, branch });
-    await applicationAction(id, "deploy");
     await mintAutoDomain(id);
+    await applicationAction(id, "deploy");
     return id;
   });
 }
@@ -591,10 +591,14 @@ export async function updateApplicationAction(
   }, "Could not save application settings.", hasFreeText ? null : []);
 }
 
-export async function saveApplicationEnvAction(id: string, env: string): Promise<ActionResult> {
+export async function saveApplicationEnvAction(id: string, env: string): Promise<{ ok: true; env: string } | ActionFailure> {
   const { error } = parseEnvironment(env);
   if (error) return { ok: false, error };
-  return wrap(() => saveApplicationEnvironment(id, env));
+  let savedEnv = env;
+  const result = await wrapSensitive(async () => {
+    savedEnv = await saveApplicationEnvironment(id, env);
+  }, "Could not save application variables.", null);
+  return result.ok ? { ok: true, env: savedEnv } : result;
 }
 
 /** Set an application's build strategy (Nixpacks / Dockerfile / Railpack / …). */

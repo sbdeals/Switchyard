@@ -3,6 +3,7 @@ import { Command } from "commander";
 
 import { loadConfig, type SwitchyardConfig } from "../core/config.js";
 import { packDirectory } from "../core/deploy-pack.js";
+import { uploadPortEnvironment } from "../core/app-port-env.js";
 import { apiRequest, httpReady, signInCookie, uploadApplication } from "../core/dokploy-api.js";
 import { UserError } from "../core/errors.js";
 import { defaultEnvironment, linkedApplication, linkedEnvironment, readLink, type Application, type Project } from "../core/link.js";
@@ -136,14 +137,23 @@ export async function deployDirectory(
   }
   const previousIds = new Set(previous.map((d) => d.deploymentId));
   log(`Deploying ${project.name}/${environment.name}/${name} (${applicationId}).`);
-  await client.request("application.update", {
-    method: "POST",
-    body: {
-      applicationId,
-      buildType,
-      ...(packed.hasDockerfile ? { dockerfile: "Dockerfile", dockerContextPath: ".", dockerBuildStage: null } : {}),
-    },
-  });
+  try {
+    const current = await client.request<Application>(`application.one?applicationId=${encodeURIComponent(applicationId)}`);
+    const env = uploadPortEnvironment(current);
+    await client.request("application.update", {
+      method: "POST",
+      body: {
+        applicationId,
+        buildType,
+        ...(packed.hasDockerfile ? { dockerfile: "Dockerfile", dockerContextPath: ".", dockerBuildStage: null } : {}),
+        // Updating only env leaves build secrets and unrelated settings intact.
+        ...(env !== (current.env ?? "") ? { env } : {}),
+      },
+    });
+  } catch {
+    // Both responses can contain environment values. Do not echo their bodies.
+    throw new UserError("Could not prepare application variables and build settings. Check the dashboard before retrying the upload.");
+  }
   // v0.30.10 dropDeployment switches the source to drop AND queues the deploy.
   await client.upload(applicationId, packed.archive);
   log("Upload accepted; deployment queued.");

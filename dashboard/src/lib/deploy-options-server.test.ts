@@ -134,13 +134,15 @@ describe("applyDeployOptions", () => {
   });
 
   it("allows an idle application's initial deploy", async () => {
-    respond(tree, { applicationStatus: "idle", sourceType: "git" }, true);
+    respond(tree, { applicationStatus: "idle", sourceType: "git" }, true, true);
 
     await applyDeployOptions("app-1", { kind: "deploy" });
 
-    expect(mutationCalls()).toHaveLength(1);
-    expect(mutationCalls()[0][0]).toMatch(/\/api\/application\.deploy$/);
-    expect(JSON.parse(mutationCalls()[0][1]!.body as string)).toEqual({ applicationId: "app-1" });
+    expect(mutationCalls()).toHaveLength(2);
+    expect(mutationCalls()[0][0]).toMatch(/\/api\/application\.saveEnvironment$/);
+    expect(JSON.parse(mutationCalls()[0][1]!.body as string).env).toContain("PORT=3000 # Switchyard-provided");
+    expect(mutationCalls()[1][0]).toMatch(/\/api\/application\.deploy$/);
+    expect(JSON.parse(mutationCalls()[1][1]!.body as string)).toEqual({ applicationId: "app-1" });
   });
 
   it.each([true, false])("only saves cleanCache=%s without deploying", async (enabled) => {
@@ -157,7 +159,7 @@ describe("applyDeployOptions", () => {
   });
 
   it("forwards the message to redeploy after ownership and status checks", async () => {
-    respond(tree, { applicationStatus: "done", sourceType: "git" }, true);
+    respond(tree, { applicationStatus: "done", sourceType: "git", env: "PORT=3000" }, true);
 
     await applyDeployOptions("app-1", { kind: "message", title: " Release ", description: " Build details " });
 
@@ -172,7 +174,7 @@ describe("applyDeployOptions", () => {
 
 describe("deployOptionsAction", () => {
   it("revalidates the workspace after a successful mutation", async () => {
-    respond(tree, { applicationStatus: "done", sourceType: "git" }, true);
+    respond(tree, { applicationStatus: "done", sourceType: "git", env: "PORT=3000" }, true);
 
     await expect(deployOptionsAction("app-1", { kind: "redeploy" })).resolves.toEqual({ ok: true });
 
@@ -181,7 +183,7 @@ describe("deployOptionsAction", () => {
   });
 
   it("returns a generic error without exposing backend details", async () => {
-    respond(tree, { applicationStatus: "done", sourceType: "git" });
+    respond(tree, { applicationStatus: "done", sourceType: "git", env: "PORT=3000" });
     fetchMock.mockResolvedValueOnce(new Response("private backend detail", { status: 500 }));
 
     await expect(deployOptionsAction("app-1", { kind: "redeploy" })).resolves.toEqual({

@@ -11,6 +11,7 @@ const environment = { environmentId: "env1", name: "production", applications: [
 const project = { projectId: "p1", name: "demo", environments: [environment] };
 const deployments = "deployment.all?applicationId=app%2F1";
 const detail = "application.one?applicationId=app%2F1";
+const providedPort = (port) => `PORT=${port} # Switchyard-provided PORT (managed:${port})`;
 
 async function fixture(t, filename = "Dockerfile") {
   const path = await mkdtemp(join(tmpdir(), "cli-deploy-"));
@@ -42,15 +43,17 @@ function clientFor(steps) {
   };
 }
 
-function startSteps(previous = [], buildType = "dockerfile") {
+function startSteps(previous = [], buildType = "dockerfile", current = app, env = providedPort(3000)) {
   return [
     { path: "project.all", value: [project] },
     { path: deployments, value: previous },
+    { path: detail, value: current },
     {
       path: "application.update", method: "POST",
       body: {
         applicationId: app.applicationId, buildType,
         ...(buildType === "dockerfile" ? { dockerfile: "Dockerfile", dockerContextPath: ".", dockerBuildStage: null } : {}),
+        ...(env !== undefined ? { env } : {}),
       },
     },
     { path: "upload" },
@@ -171,6 +174,56 @@ test("refuses upload while an earlier deployment is running", async (t) => {
   await assert.rejects(deployDirectory(path, { service: "web" }, client, quiet), /already has a running deployment/);
   client.done();
 });
+
+test("prepares PORT from the generated URL before upload without changing secondary domains", async (t) => {
+  const path = await fixture(t);
+  const current = { ...app, env: "TOKEN=keep-private\r\n", domains: [
+    { host: "metrics.example.test", port: 9090 },
+    { host: "web.203.0.113.10.traefik.me", port: 8000 },
+  ] };
+  const saved = `${current.env}${providedPort(8000)}\r\n`;
+  const client = clientFor([...startSteps([], "dockerfile", current, saved), { path: detail, value: current }]);
+  const output = [];
+  await deployDirectory(path, { service: "web", detach: true }, client, { ...quiet, log: (line) => output.push(line) });
+  client.done();
+  assert.ok(output.every((line) => !line.includes("keep-private")));
+});
+
+test("synchronizes the dashboard-provided PORT to the existing route before a Nixpacks upload", async (t) => {
+  const path = await fixture(t, "package.json");
+  const current = { ...app, env: providedPort(3000), domains: [{ host: "web.example.test", port: 5006 }] };
+  const client = clientFor([...startSteps([], "nixpacks", current, providedPort(5006)), { path: detail, value: current }]);
+  await deployDirectory(path, { service: "web", detach: true }, client, quiet);
+  client.done();
+});
+
+for (const env of ["PORT=5006", "export PORT='5006'", "PORT=", "PORT=invalid", "PORT=${{project.PORT}}", "PORT=5006\nPORT=8000"]) {
+  test(`upload preserves a user-owned ${env}`, async (t) => {
+    const path = await fixture(t);
+    const current = { ...app, env, domains: [{ host: "web.example.test", port: 8080 }] };
+    const steps = startSteps([], "dockerfile", current);
+    delete steps.find((step) => step.path === "application.update").body.env;
+    const client = clientFor([...steps, { path: detail, value: current }]);
+    await deployDirectory(path, { service: "web", detach: true }, client, quiet);
+    client.done();
+  });
+}
+
+for (const stage of ["read", "save"]) {
+  test(`does not upload or leak env when port preparation ${stage} fails`, async (t) => {
+    const path = await fixture(t);
+    const steps = startSteps();
+    const failed = steps.findIndex((step) => step.path === (stage === "read" ? detail : "application.update"));
+    steps[failed].error = new Error("TOKEN=do-not-leak");
+    const client = clientFor(steps.slice(0, failed + 1));
+    await assert.rejects(deployDirectory(path, { service: "web", detach: true }, client, quiet), (error) => {
+      assert.match(error.message, /Could not prepare application variables and build settings/);
+      assert.doesNotMatch(error.message, /do-not-leak/);
+      return true;
+    });
+    client.done();
+  });
+}
 
 for (const status of ["error", "cancelled"]) {
   test(`reports ${status} from the new deployment`, async (t) => {

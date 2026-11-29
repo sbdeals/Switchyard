@@ -1,3 +1,5 @@
+import { parseVariables } from "./shared-variables";
+
 /** Parse an optional container port, rejecting invalid explicit overrides. */
 export function parseAppPort(value?: string | number | null): number | undefined {
   const text = String(value ?? "").trim();
@@ -21,15 +23,12 @@ export function resolveAppPort(input: {
   env?: string | null;
 }): number {
   // Precedence: explicit port > env PORT > lowest exposed TCP port > known image
-  // default > 3000. Sorting EXPOSE ports makes multiple-port images deterministic.
+  // default > HTTP (images) / 3000 (repo builds). Sort EXPOSE for determinism.
   const explicit = parseAppPort(input.port);
   if (explicit !== undefined) return explicit;
 
-  let envPort: number | undefined;
-  for (const line of (input.env ?? "").split(/\r?\n/)) {
-    const match = line.match(/^\s*(?:export\s+)?PORT\s*=\s*(?:"([^"]*)"|'([^']*)'|([^#]*?))\s*(?:#.*)?$/);
-    if (match) envPort = validPort((match[1] ?? match[2] ?? match[3]).trim());
-  }
+  const portValue = parseVariables(input.env ?? "").findLast((entry) => entry.key === "PORT")?.value;
+  const envPort = portValue === undefined ? undefined : validPort(portValue.trim());
   if (envPort !== undefined) return envPort;
 
   const exposed = (input.exposedPorts ?? [])
@@ -44,5 +43,5 @@ export function resolveAppPort(input: {
     return 80;
   }
 
-  return 3000;
+  return image ? 80 : 3000;
 }

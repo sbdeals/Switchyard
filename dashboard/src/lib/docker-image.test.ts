@@ -6,8 +6,10 @@ const mocks = vi.hoisted(() => ({
   inspectImage: vi.fn(),
   getContainer: vi.fn(),
   getImage: vi.fn(),
+  registryPorts: vi.fn(),
 }));
 vi.mock("server-only", () => ({}));
+vi.mock("./image-exposed-ports", () => ({ readRegistryImageExposedPorts: mocks.registryPorts }));
 vi.mock("dockerode", () => ({
   default: class {
     listContainers = mocks.listContainers;
@@ -16,7 +18,7 @@ vi.mock("dockerode", () => ({
   },
 }));
 
-import { inspectServiceImages } from "./docker";
+import { inspectServiceImages, readImageExposedPorts } from "./docker";
 
 const digest = `nginx@sha256:${"a".repeat(64)}`;
 
@@ -25,6 +27,27 @@ beforeEach(() => {
   mocks.getContainer.mockReturnValue({ inspect: mocks.inspectContainer });
   mocks.getImage.mockReturnValue({ inspect: mocks.inspectImage });
   mocks.inspectImage.mockResolvedValue({ RepoDigests: [digest] });
+});
+
+describe("readImageExposedPorts", () => {
+  it("uses locally inspected EXPOSE without a registry lookup", async () => {
+    mocks.inspectImage.mockResolvedValue({ Config: { ExposedPorts: { "8080/tcp": {} } } });
+    expect(await readImageExposedPorts("custom/image:v1")).toEqual(["8080/tcp"]);
+    expect(mocks.registryPorts).not.toHaveBeenCalled();
+  });
+
+  it("reads metadata before a queued deployment has pulled the image", async () => {
+    mocks.inspectImage.mockRejectedValue(new Error("No such image"));
+    mocks.registryPorts.mockResolvedValue(["80/tcp"]);
+    expect(await readImageExposedPorts("traefik/whoami")).toEqual(["80/tcp"]);
+    expect(mocks.registryPorts).toHaveBeenCalledWith("traefik/whoami");
+  });
+
+  it("respects a local image with no EXPOSE", async () => {
+    mocks.inspectImage.mockResolvedValue({ Config: {} });
+    expect(await readImageExposedPorts("custom/image")).toEqual([]);
+    expect(mocks.registryPorts).not.toHaveBeenCalled();
+  });
 });
 
 describe("inspectServiceImages", () => {

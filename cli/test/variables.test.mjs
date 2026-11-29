@@ -191,6 +191,15 @@ test("--deploy saves only env then queues one deployment", async () => {
   client.done();
 });
 
+test("an explicit PORT edit removes Switchyard ownership even when the value is unchanged", async () => {
+  const current = "PORT=3000 # Switchyard-provided PORT (managed:3000)\nTOKEN=keep\n";
+  for (const value of ["3000", "5006"]) {
+    const client = clientFor(current, [save(`PORT=${value} \nTOKEN=keep\n`)]);
+    await variables("set", [`PORT=${value}`], selected, client, quiet);
+    client.done();
+  }
+});
+
 test("variables resolves the current directory's linked service", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "cli-vars-"));
   t.after(() => rm(directory, { recursive: true, force: true }));

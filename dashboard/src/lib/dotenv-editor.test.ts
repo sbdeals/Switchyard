@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createEditorState, dotenvEditorReducer } from "./dotenv-editor";
 import { setDotenvValue } from "./dotenv-raw";
+import { withManagedAppPort } from "./app-port-env";
 
 describe("createEditorState", () => {
   it("starts valid variables in rows with stored text verbatim and no pending confirmation", () => {
@@ -155,6 +156,27 @@ describe("dotenvEditorReducer", () => {
     expect(state.text).not.toBe(state.baseline);
     expect(state.review).toBeNull();
     expect(state.exporting).toBeNull();
+  });
+
+  it("adopts server-injected PORT as the saved baseline and visible draft", () => {
+    const text = "TOKEN=new-value";
+    const savedText = withManagedAppPort(text, 3000);
+    let state = dotenvEditorReducer(createEditorState("TOKEN=old"), { type: "edit", text });
+    state = dotenvEditorReducer(state, { type: "review" });
+    state = dotenvEditorReducer(state, { type: "saved", text, savedText });
+    expect(state.text).toBe(savedText);
+    expect(state.baseline).toBe(savedText);
+    expect(state.review).toBeNull();
+  });
+
+  it("preserves newer edits when the server adds PORT to an earlier save", () => {
+    const submitted = "TOKEN=submitted";
+    let state = dotenvEditorReducer(createEditorState("TOKEN=old"), { type: "edit", text: submitted });
+    state = dotenvEditorReducer(state, { type: "edit", text: "TOKEN=newer" });
+    const savedText = withManagedAppPort(submitted, 3000);
+    state = dotenvEditorReducer(state, { type: "saved", text: submitted, savedText });
+    expect(state.text).toBe("TOKEN=newer");
+    expect(state.baseline).toBe(savedText);
   });
 
   it("leaves an untouched load, mode switch, review and save round trip byte-identical", () => {

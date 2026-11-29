@@ -80,6 +80,7 @@ import { ResourceSettings } from "@/components/service/ResourceSettings";
 import { resourceInputs } from "@/lib/resource-limits";
 import type { DiagnosisTab } from "@/lib/deploy-diagnosis";
 import { DiagnosisCard } from "@/components/service/DiagnosisCard";
+import { RuntimePortDiagnosisCard } from "@/components/service/RuntimePortDiagnosisCard";
 import { getServiceTabs, type TabId } from "@/lib/deeplink";
 
 const TAB_META: Record<TabId, { label: string; icon: React.ReactNode }> = {
@@ -382,6 +383,14 @@ export function ServiceDrawer({ service, services, onSelectService, tab, session
               tabIndex={0}
               className="min-h-0 min-w-0 flex-1 overflow-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:p-5 sm:pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pl-[max(1.25rem,env(safe-area-inset-left))] sm:pr-[max(1.25rem,env(safe-area-inset-right))]"
             >
+              {tab === "overview" && service.kind === "application" && service.status === "done" && service.domains.length > 0 && (
+                <RuntimePortDiagnosisCard
+                  key={service.id}
+                  applicationId={service.id}
+                  domainRevision={service.domains.map((domain) => `${domain.domainId}:${domain.port}`).join(",")}
+                  domainHosts={Object.fromEntries(service.domains.map((domain) => [domain.domainId, domain.host]))}
+                />
+              )}
               {tab === "overview" && service.kind !== "database" && latestDeployment?.status === "error" && (
                 <div className="mb-5">
                   <DiagnosisCard

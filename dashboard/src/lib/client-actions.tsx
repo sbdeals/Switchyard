@@ -3,6 +3,7 @@
 import { useSyncExternalStore } from "react";
 import * as serverActions from "@/app/actions";
 import { getDatabaseConnectionAction as serverGetDatabaseConnectionAction } from "@/app/db-connect-actions";
+import { applyDetectedApplicationPortAction as serverApplyDetectedApplicationPortAction } from "@/app/port-diagnosis-actions";
 import { logoutAction as serverLogoutAction } from "@/app/login/actions";
 import { callAction, SESSION_EXPIRED_MESSAGE, signInHref } from "@/lib/action-call";
 import { useDialogFocus } from "@/components/use-focus-trap";
@@ -74,6 +75,7 @@ export const setAppDockerSourceAction = guardAction(serverActions.setAppDockerSo
 export const updateAppGitBranchAction = guardAction(serverActions.updateAppGitBranchAction);
 export const createDomainAction = guardAction(serverActions.createDomainAction);
 export const updateDomainAction = guardAction(serverActions.updateDomainAction);
+export const applyDetectedApplicationPortAction = guardAction(serverApplyDetectedApplicationPortAction);
 export const deleteDomainAction = guardAction(serverActions.deleteDomainAction);
 export const generateDomainAction = guardAction(serverActions.generateDomainAction);
 export const createComposeDomainAction = guardAction(serverActions.createComposeDomainAction);

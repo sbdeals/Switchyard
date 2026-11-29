@@ -14,6 +14,8 @@ import type { DockerVolumeUsage } from "./volume-usage";
 import { parseDockerLogLines, type LogStream } from "./log-export";
 import type { ImageServiceKind, RunningServiceImage } from "./image-update";
 import { sumContainerSamples, toContainerSample, type ContainerSample } from "./container-stats";
+import { readRegistryImageExposedPorts } from "./image-exposed-ports";
+import { parseListeningPorts, type ListeningPorts } from "./listening-ports";
 
 const socketPath = process.env.DOCKER_SOCKET ?? "/var/run/docker.sock";
 const docker = new Docker({ socketPath });
@@ -110,7 +112,7 @@ export async function listVolumeDiskUsage(): Promise<DockerVolumeUsage[] | null>
   return volumeUsageRequest;
 }
 
-/** Inspect an image already pulled locally; missing images/daemons use fallbacks. */
+/** Prefer the local image, then public registry metadata before the first pull. */
 export async function readImageExposedPorts(image: string): Promise<string[]> {
   try {
     const detail = await withTimeout(
@@ -120,7 +122,77 @@ export async function readImageExposedPorts(image: string): Promise<string[]> {
     );
     return Object.keys(detail.Config?.ExposedPorts ?? {});
   } catch {
-    return [];
+    return readRegistryImageExposedPorts(image);
+  }
+}
+
+/**
+ * Read actual listeners from the newest running, exactly owned application task.
+ * Never inspect host/shared network namespaces or accept a caller's command.
+ * A missing shell/procfs, ambiguous ownership or failed read returns unavailable.
+ */
+export async function readServiceListeningPorts(appName: string, allowed: Set<string>): Promise<ListeningPorts | null> {
+  if (!appName || !allowed.has(appName)) return null;
+  const deadline = Date.now() + 5000;
+  const bounded = <T>(operation: () => Promise<T>): Promise<T> => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return Promise.reject(new DockerTimeoutError("Reading listening ports timed out"));
+    return withTimeout(operation(), remaining, "Reading listening ports");
+  };
+  const owner = "com.docker.swarm.service.name";
+  const hostNetwork = (detail: Docker.ContainerInspectInfo) =>
+    Object.hasOwn(detail.NetworkSettings?.Networks ?? {}, "host") ||
+    ["/var/run/docker/netns/default", "/run/docker/netns/default", "/proc/1/ns/net"].includes(detail.NetworkSettings?.SandboxKey ?? "");
+  try {
+    const containers = await bounded(() => docker.listContainers({
+      all: false, filters: { label: [`${owner}=${appName}`] },
+    }));
+    const current = containers.filter((item) => item.Labels?.[owner] === appName && item.State === "running")
+      .sort((a, b) => b.Created - a.Created)[0];
+    if (!current) return null;
+    const container = docker.getContainer(current.Id);
+    const detail = await bounded(() => container.inspect());
+    const mode = detail.HostConfig?.NetworkMode;
+    if (detail.Id !== current.Id || !detail.State?.Running || detail.State.Paused || detail.Config?.Labels?.[owner] !== appName ||
+        typeof mode !== "string" || mode === "host" || mode.startsWith("container:") || hostNetwork(detail)) return null;
+
+    const exec = await bounded(() => container.exec({
+      Cmd: ["sh", "-c", "cat /proc/net/tcp && { [ ! -r /proc/net/tcp6 ] || cat /proc/net/tcp6; }"],
+      AttachStdin: false, AttachStdout: true, AttachStderr: true, Tty: false,
+    }));
+    const stream = await bounded(() => exec.start({ hijack: true, stdin: false }));
+    const output = await new Promise<Buffer | null>((resolve) => {
+      const chunks: Buffer[] = [];
+      let length = 0;
+      let finished = false;
+      const finish = (value: Buffer | null) => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        resolve(value);
+      };
+      const stop = () => { finish(null); stream.destroy(); };
+      const timer = setTimeout(stop, Math.max(1, deadline - Date.now()));
+      stream.on("data", (chunk: Buffer) => {
+        if (finished) return;
+        length += chunk.length;
+        if (length > 128 * 1024) { stop(); return; }
+        chunks.push(chunk);
+      });
+      stream.once("end", () => finish(Buffer.concat(chunks)));
+      stream.once("close", () => finish(null));
+      stream.once("error", () => finish(null));
+    });
+    if (!output) return null;
+    const result = await bounded(() => exec.inspect());
+    if (result.ExitCode !== 0 || result.Running) return null;
+    // Check the same task again: a restart during the read invalidates evidence.
+    const after = await bounded(() => container.inspect());
+    if (after.Id !== detail.Id || !after.State?.Running || after.State.Paused || after.State.StartedAt !== detail.State.StartedAt ||
+        after.Config?.Labels?.[owner] !== appName || after.HostConfig?.NetworkMode !== mode || hostNetwork(after)) return null;
+    return parseListeningPorts(demuxDockerFrames(output));
+  } catch {
+    return null;
   }
 }
 

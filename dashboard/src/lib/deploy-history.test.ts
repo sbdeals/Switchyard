@@ -34,6 +34,7 @@ vi.mock("@/app/actions", () => new Proxy({} as Record<string, unknown>, {
   },
 }));
 vi.mock("@/app/db-connect-actions", () => ({ getDatabaseConnectionAction: vi.fn() }));
+vi.mock("@/app/port-diagnosis-actions", () => ({ applyDetectedApplicationPortAction: vi.fn() }));
 vi.mock("@/app/login/actions", () => ({ logoutAction: vi.fn() }));
 // Main's AppTabs imports the server-only compose export action via ComposeExportDialog.
 vi.mock("@/app/compose-export-actions", () => ({ loadComposeExportAction: vi.fn() }));

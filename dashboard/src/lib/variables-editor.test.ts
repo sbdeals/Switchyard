@@ -4,11 +4,12 @@ import { describe, expect, it, vi } from "vitest";
 import { VariablesTab } from "../components/service/VariablesTab";
 import { loadServiceEnvAction } from "@/lib/client-actions";
 import { DirtyGuardProvider } from "../components/DirtyGuard";
-import type { ComposeService } from "./dokploy";
+import type { Application, ComposeService, Service } from "./dokploy";
 import { sharedReference } from "./shared-variables";
 import { appendDotenvKey } from "./dotenv-raw";
 import { createEditorState, dotenvEditorReducer, type EditorState } from "./dotenv-editor";
 import { initialVariablesEditorState, variablesEditorReducer } from "./variables-editor";
+import { withManagedAppPort } from "./app-port-env";
 
 vi.mock("react", async (importOriginal) => {
   const react = await importOriginal<typeof import("react")>();
@@ -49,10 +50,10 @@ const service: ComposeService = {
 
 // Server rendering does not run the loading effect. Supply the real reducer's
 // post-action state to check what the component renders after that effect.
-function renderEditor(state: EditorState) {
+function renderEditor(state: EditorState, editorService: Service = service) {
   vi.mocked(useReducer).mockReturnValueOnce([state, vi.fn()]);
   return renderToStaticMarkup(createElement(DirtyGuardProvider, null,
-    createElement(VariablesTab, { service }),
+    createElement(VariablesTab, { service: editorService }),
   ));
 }
 
@@ -99,6 +100,23 @@ describe("variables editor", () => {
     expect(raw).toContain('aria-label="Environment variables, one KEY=value per line"');
     expect(raw).toContain(`>${env}</textarea>`);
     expect(button(raw, "Review changes")).toContain('disabled=""');
+  });
+
+  it("labels the provided PORT in rows and raw modes, and stops labeling a user edit", () => {
+    const application = { ...service, kind: "application" } as unknown as Application;
+    const env = withManagedAppPort("TOKEN=loaded", 3000);
+    const state = createEditorState(env);
+    for (const mode of ["rows", "raw"] as const) {
+      const html = renderEditor({ ...state, mode }, application);
+      expect(html).toContain("PORT · Switchyard-provided");
+      expect(html).toContain("Follows the domain port. Edit PORT to manage its value yourself.");
+    }
+    const rows = renderEditor(state, application);
+    expect(rows).toContain('aria-label="Value for PORT"');
+    expect(rows).toContain(">3000</textarea>");
+    expect(renderEditor(createEditorState(env.replace("PORT=3000", "PORT=5006")), application))
+      .not.toContain("PORT · Switchyard-provided");
+    expect(renderEditor(state)).not.toContain("PORT · Switchyard-provided");
   });
 
   it("uses the loaded baseline for masked added, changed and removed review entries", () => {

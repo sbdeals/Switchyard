@@ -209,7 +209,10 @@ export async function createDatabaseOp(
 }
 
 export async function saveServiceEnvironment(svc: Service, env: string): Promise<void> {
-  if (svc.kind === "application") return saveApplicationEnvironment(svc.id, env);
+  if (svc.kind === "application") {
+    await saveApplicationEnvironment(svc.id, env);
+    return;
+  }
   if (svc.kind === "database") return saveEnvironment(svc.engine, svc.id, env);
   // compose: dedicated saveEnvironment procedure.
   await request("compose.saveEnvironment", { method: "POST", body: { composeId: svc.id, env } });
