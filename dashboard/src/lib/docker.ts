@@ -12,8 +12,19 @@ import Docker from "dockerode";
 import type { Duplex } from "node:stream";
 import type { DockerVolumeUsage } from "./volume-usage";
 import { parseDockerLogLines, type LogStream } from "./log-export";
+import { environmentLogSecrets } from "./log-secret-policy";
 import type { ImageServiceKind, RunningServiceImage } from "./image-update";
 import { sumContainerSamples, toContainerSample, type ContainerSample } from "./container-stats";
+import { normalizeCurrentSwarmConfiguration, type CurrentSwarmConfiguration } from "./deployment-runtime-config";
+import {
+  completeDockerLogFrames,
+  containerInDeploymentWindow,
+  DEPLOYMENT_RUNTIME_BYTE_LIMIT,
+  DEPLOYMENT_RUNTIME_CONTAINER_LIMIT,
+  DEPLOYMENT_RUNTIME_LINE_LIMIT,
+  scopeDeploymentRuntimeLines,
+  type DeploymentRuntimeWindow,
+} from "./deployment-runtime-logs";
 
 const socketPath = process.env.DOCKER_SOCKET ?? "/var/run/docker.sock";
 const docker = new Docker({ socketPath });
@@ -671,6 +682,34 @@ export async function containerHealth(appName: string): Promise<ContainerHealth>
   }
 }
 
+/** Inspect only the exact authorized local Swarm service; no mutation or env output. */
+export async function readCurrentSwarmConfiguration(
+  appName: string,
+  allowed: Set<string>,
+  signal?: AbortSignal,
+): Promise<CurrentSwarmConfiguration | null> {
+  if (!allowed.has(appName) || appName.length > 256 || !/^[a-zA-Z0-9][\w.-]*$/.test(appName)) return null;
+  if (signal?.aborted) throw new Error("Configuration read cancelled.");
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    const inspection: unknown = await withTimeout(
+      docker.getService(appName).inspect({ abortSignal: controller.signal }),
+      DOCKER_OP_TIMEOUT_MS,
+      "Reading current Swarm configuration",
+    );
+    return normalizeCurrentSwarmConfiguration(inspection, appName);
+  } catch (error) {
+    // A service may not exist before its first successful rollout.
+    if (error && typeof error === "object" && "statusCode" in error && error.statusCode === 404) return null;
+    throw error;
+  } finally {
+    controller.abort();
+    signal?.removeEventListener("abort", cancel);
+  }
+}
+
 /** Read the last `tail` log lines (non-following), demuxed and timestamp-split. */
 export async function readRecentLogs(appName: string, tail = 200, allowed?: Set<string>): Promise<LogLine[]> {
   const id = await findContainerId(appName, allowed);
@@ -692,6 +731,128 @@ export async function readRecentLogs(appName: string, tail = 200, allowed?: Set<
   )) as unknown as Buffer;
 
   return parseDockerLogLines(Buffer.isBuffer(buf) ? buf : Buffer.from(buf));
+}
+
+/** Read retained tasks from one deployment, including exited and failed tasks. */
+export async function readDeploymentRuntimeLogs(
+  appName: string,
+  window: DeploymentRuntimeWindow,
+  allowed: Set<string>,
+  signal?: AbortSignal,
+): Promise<{ lines: LogLine[]; containers: number; truncated: boolean; secrets?: string[] }> {
+  const empty = { lines: [], containers: 0, truncated: false };
+  if (!appName || !allowed.has(appName) || !Number.isFinite(window.since)) return empty;
+  if (signal?.aborted) throw new Error("Log read cancelled.");
+  const controller = new AbortController();
+  const cancel = () => controller.abort();
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    return await withTimeout((async () => {
+      const listed = await docker.listContainers({ all: true, abortSignal: controller.signal });
+      const candidates = matchServiceContainers(listed, appName)
+        // Docker's list rounds creation times to seconds; inspect below checks
+        // exact timestamps so an older task in the same second cannot slip in.
+        .filter((container) => container.Created * 1000 >= Math.floor(window.since / 1000) * 1000 &&
+          (window.containersUntil === null || container.Created * 1000 < window.containersUntil))
+        .sort((a, b) => b.Created - a.Created);
+      const selected = candidates.slice(0, DEPLOYMENT_RUNTIME_CONTAINER_LIMIT);
+      const byteLimit = Math.floor(DEPLOYMENT_RUNTIME_BYTE_LIMIT / Math.max(1, selected.length));
+      const allLines: LogLine[] = [];
+      const secrets = new Set<string>();
+      let containers = 0;
+      let truncated = candidates.length > selected.length;
+
+      // A small sequential batch bounds socket work and shares one overall
+      // deadline. No collector history or current-container fallback is used.
+      for (const candidate of selected) {
+        if (controller.signal.aborted) throw new Error("Log read cancelled.");
+        const info = await docker.getContainer(candidate.Id).inspect({ abortSignal: controller.signal });
+        if (!containerInDeploymentWindow(info.Created, window)) continue;
+        if (!matchServiceContainers([{ ...candidate, Labels: info.Config?.Labels ?? {}, Names: [info.Name] }], appName).length) continue;
+        // A historical deployment can have different variables from today's
+        // service, and shared references are resolved only in the task env.
+        // These values stay server-side and are used solely for redaction.
+        for (const value of environmentLogSecrets(info.Config?.Env ?? [])) secrets.add(value);
+        containers++;
+        const raw = await new Promise<Duplex>((resolve, reject) => {
+          // Keep the finite read as a stream so a single enormous log line can
+          // never force dockerode to buffer an unbounded response in memory.
+          docker.modem.dial({
+            path: `/containers/${encodeURIComponent(candidate.Id)}/logs?`,
+            method: "GET",
+            isStream: true,
+            abortSignal: controller.signal,
+            options: {
+              follow: false,
+              stdout: true,
+              stderr: true,
+              timestamps: true,
+              tail: DEPLOYMENT_RUNTIME_LINE_LIMIT,
+              since: Math.floor(window.since / 1000),
+              ...(window.until === null ? {} : { until: Math.ceil(window.until / 1000) }),
+            },
+            statusCodes: { 200: true, 404: "container unavailable", 500: "log read failed" },
+          }, (error, data) => {
+            if (error) reject(error);
+            else resolve(data as Duplex);
+          });
+        });
+        const slice = await readBoundedLogStream(raw, byteLimit, controller.signal);
+        let lines = parseDockerLogLines(slice.truncated ? completeDockerLogFrames(slice.bytes) : slice.bytes, NaN);
+        if (slice.truncated) {
+          // A valid frame can itself end halfway through a message. Discard the
+          // last line of each stream instead of exposing partial credentials.
+          const last = new Map<LogStream | undefined, number>();
+          lines.forEach((line, index) => last.set(line.stream, index));
+          lines = lines.filter((line, index) => last.get(line.stream) !== index);
+        }
+        allLines.push(...lines);
+        truncated ||= slice.truncated;
+      }
+      truncated ||= allLines.length > DEPLOYMENT_RUNTIME_LINE_LIMIT;
+      return {
+        lines: scopeDeploymentRuntimeLines(allLines, window), containers, truncated,
+        ...(secrets.size ? { secrets: [...secrets] } : {}),
+      };
+    })(), DOCKER_OP_TIMEOUT_MS, "Reading deployment runtime logs");
+  } finally {
+    controller.abort();
+    signal?.removeEventListener("abort", cancel);
+  }
+}
+
+function readBoundedLogStream(
+  stream: Duplex,
+  maxBytes: number,
+  signal: AbortSignal,
+): Promise<{ bytes: Buffer; truncated: boolean }> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let length = 0;
+    let done = false;
+    const finish = (truncated: boolean, error?: Error) => {
+      if (done) return;
+      done = true;
+      signal.removeEventListener("abort", abort);
+      if (error) reject(error);
+      else resolve({ bytes: Buffer.concat(chunks, length), truncated });
+      stream.destroy();
+    };
+    const abort = () => finish(false, new Error("Log read cancelled."));
+    signal.addEventListener("abort", abort, { once: true });
+    stream.on("data", (chunk: Buffer) => {
+      if (done) return;
+      const remaining = maxBytes - length;
+      const part = chunk.subarray(0, remaining);
+      chunks.push(Buffer.from(part));
+      length += part.length;
+      if (chunk.length > remaining) finish(true);
+    });
+    stream.on("end", () => finish(false));
+    stream.on("close", () => finish(false, stream.readableEnded ? undefined : new Error("Log stream closed before completion.")));
+    stream.on("error", (error: Error) => finish(false, error));
+    if (signal.aborted) abort();
+  });
 }
 
 // --- Postgres data browser (Data tab) ---------------------------------------

@@ -413,11 +413,11 @@ export function DomainsTab({ app }: { app: Application }) {
   );
 }
 
-export function DeploymentsTab({ app, onNavigate }: { app: Application; onNavigate: (tab: DiagnosisTab) => void }) {
+export function DeploymentsTab({ app, onNavigate, onOpenDeployment }: { app: Application; onNavigate: (tab: DiagnosisTab) => void; onOpenDeployment?: (id: string) => void }) {
   return (
     <div className="space-y-6">
       {app.sourceType === "git" && <AutoDeployPanel app={app} />}
-      <DeploymentHistory deployments={app.deployments} serviceKind="application" onNavigate={onNavigate} />
+      <DeploymentHistory deployments={app.deployments} serviceKind="application" onNavigate={onNavigate} onOpenDeployment={onOpenDeployment} />
     </div>
   );
 }
@@ -558,10 +558,11 @@ function AutoDeployPanel({ app }: { app: Application }) {
   );
 }
 
-export function DeploymentHistory({ deployments: history, serviceKind, onNavigate }: {
+export function DeploymentHistory({ deployments: history, serviceKind, onNavigate, onOpenDeployment }: {
   deployments: AppDeployment[];
   serviceKind: "application" | "compose";
   onNavigate: (tab: DiagnosisTab) => void;
+  onOpenDeployment?: (id: string) => void;
 }) {
   const router = useRouter();
   const [now, setNow] = useState<number | null>(null);
@@ -575,6 +576,10 @@ export function DeploymentHistory({ deployments: history, serviceKind, onNavigat
     duration: getDeploymentDuration(deployment, now ?? NaN),
   }));
   const maxDuration = Math.max(0, ...bars.map(({ duration }) => duration ?? 0));
+  const missingTimingCount = stats.recent.filter((deployment) =>
+    (["done", "error", "cancelled"].includes(deployment.status) || isDeploymentRunning(deployment)) &&
+    getDeploymentDuration(deployment, Date.parse(deployment.startedAt ?? "")) === null
+  ).length;
   const color = (s: string) =>
     s === "done" ? "var(--color-ok)" : s === "error" ? "var(--color-danger)" : s === "running" ? "var(--color-warn)" : "var(--color-idle)";
 
@@ -599,7 +604,7 @@ export function DeploymentHistory({ deployments: history, serviceKind, onNavigat
       {stats.recent.length > 0 && (
         <section aria-label="Deployment insights" className="space-y-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h3 className="text-sm font-semibold">Last {stats.recent.length} deployments</h3>
+            <h3 className="text-sm font-semibold">Last {stats.recent.length} {stats.recent.length === 1 ? "deployment" : "deployments"}</h3>
             <svg
               width={bars.length * 10}
               height={36}
@@ -644,7 +649,8 @@ export function DeploymentHistory({ deployments: history, serviceKind, onNavigat
             </div>
           </dl>
           <p className="text-[10px] text-[var(--color-fg-subtle)]">
-            {stats.durationCount} completed duration {stats.durationCount === 1 ? "sample" : "samples"}. Missing timestamps: duration unavailable (—).
+            {stats.durationCount} completed duration {stats.durationCount === 1 ? "sample" : "samples"}.
+            {missingTimingCount > 0 && <> {missingTimingCount} {missingTimingCount === 1 ? "deployment is" : "deployments are"} missing timing data.</>}
           </p>
         </section>
       )}
@@ -662,11 +668,22 @@ export function DeploymentHistory({ deployments: history, serviceKind, onNavigat
               key={d.deploymentId}
               className="space-y-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2.5"
             >
+              {onOpenDeployment && (
+                <button
+                  type="button"
+                  onClick={() => onOpenDeployment(d.deploymentId)}
+                  aria-label={`Open deployment: ${d.title} (${d.status})`}
+                  className="flex w-full items-center justify-between gap-2 rounded text-left text-sm font-medium hover:text-[var(--color-brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-brand)]"
+                >
+                  <span className="truncate">{d.title}</span>
+                  <span className="shrink-0 text-xs text-[var(--color-fg-muted)]">View deployment →</span>
+                </button>
+              )}
               <div className="flex items-center gap-3">
               <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: color(d.status) }} />
               {d.rollbackId && <span className="sr-only">{d.status}</span>}
               <div className="min-w-0 flex-1">
-                {!d.commit?.subject && <div className="truncate text-sm">{d.title}</div>}
+                {!d.commit?.subject && !onOpenDeployment && <div className="truncate text-sm">{d.title}</div>}
                 <DeploymentCommitInfo commit={d.commit} />
                 {d.description && d.description !== d.title && (
                   <p className="whitespace-pre-wrap break-words text-xs text-[var(--color-fg-muted)]">{d.description}</p>

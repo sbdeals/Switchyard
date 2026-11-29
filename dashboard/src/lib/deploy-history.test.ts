@@ -59,10 +59,10 @@ const deployment = (patch: Partial<AppDeployment> = {}): AppDeployment => ({
   ...patch,
 });
 
-function render(deployments: AppDeployment[]) {
+function render(deployments: AppDeployment[], onOpenDeployment?: (id: string) => void) {
   lifecycle.seedClock = true;
   lifecycle.effects = [];
-  return renderToStaticMarkup(createElement(DeploymentHistory, { deployments, serviceKind: "application", onNavigate: () => {} }));
+  return renderToStaticMarkup(createElement(DeploymentHistory, { deployments, serviceKind: "application", onNavigate: () => {}, onOpenDeployment }));
 }
 
 beforeEach(() => {
@@ -77,6 +77,13 @@ afterEach(() => {
 });
 
 describe("deployment history presentation", () => {
+  it.each(["done", "error"])("offers a keyboard-accessible drawer entry for a %s deployment", (status) => {
+    const html = render([deployment({ status, rollbackId: "rollback-one" })], vi.fn());
+    expect(html).toContain(`<button type="button" aria-label="Open deployment: Deploy one (${status})"`);
+    expect(html).toContain("View deployment →");
+    expect(html).toContain("Roll back</button>");
+  });
+
   it("keeps the empty history clear without fabricated summary metrics", () => {
     const html = render([]);
     expect(html).toContain("No deployments yet.");
@@ -96,12 +103,14 @@ describe("deployment history presentation", () => {
     expect(html).toContain(">1m 12s</dd>");
     expect(html).toContain("1 completed duration sample");
     expect(html).toContain('title="duration unavailable" aria-label="duration unavailable"');
-    expect(html).toContain("Missing timestamps: duration unavailable (—).");
+    expect(html).toContain("1 deployment is missing timing data.");
     expect(html).toContain("Missing timing: error, duration unavailable.");
   });
 
   it("shows relative creation time, absolute tooltips, last successful finish and rollback", () => {
     const html = render([deployment({ rollbackId: "rollback-one" })]);
+    expect(html).toContain("Last 1 deployment</h3>");
+    expect(html).not.toContain("missing timing data");
     expect(html).toContain(">2m ago</span>");
     expect(html).toContain(">48s ago</dd>");
     expect(html).toContain('title="2026-10-26 12:00:00.000 UTC"');
@@ -109,6 +118,24 @@ describe("deployment history presentation", () => {
     expect(html).toContain('title="Roll back to this deployment"');
     expect(html).toContain("Roll back</button>");
     expect(html).toContain('class="sr-only">done</span>');
+  });
+
+  it("does not describe a valid running or queued deployment as missing timing", () => {
+    const html = render([
+      deployment({ status: "running", finishedAt: null }),
+      deployment({ deploymentId: "queued", status: "queued", startedAt: null, finishedAt: null }),
+    ]);
+    expect(html).not.toContain("missing timing data");
+    expect(html).not.toContain("Missing timestamps");
+  });
+
+  it("counts incomplete terminal and running timing without treating zero duration as missing", () => {
+    const html = render([
+      deployment({ finishedAt: null }),
+      deployment({ deploymentId: "running", status: "running", startedAt: null, finishedAt: null }),
+      deployment({ deploymentId: "zero", finishedAt: start }),
+    ]);
+    expect(html).toContain("2 deployments are missing timing data.");
   });
 
   it("falls back to successful creation time and handles an invalid row timestamp", () => {
