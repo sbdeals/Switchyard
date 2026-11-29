@@ -23,6 +23,28 @@ describe("builder provenance labels", () => {
     })).toBe("Nixpacks (auto) - Dockerfile detection failed: Repository request timed out");
   });
 
+  it("shows the default-branch fallback even when Dockerfile detection succeeded", () => {
+    expect(getBuilderLabel({
+      buildType: "dockerfile",
+      builderSelection: { mode: "auto", buildType: "dockerfile", status: "found", defaultBranchError: "HEAD has no branch symref" },
+    })).toBe("Dockerfile (auto-detected) - Default branch resolution failed: HEAD has no branch symref; using main.");
+  });
+
+  it("shows both failures and redacts default-branch error details", () => {
+    const label = getBuilderLabel({
+      buildType: "nixpacks",
+      builderSelection: {
+        mode: "auto", buildType: "nixpacks", status: "failed", reason: "repository branch was not found",
+        defaultBranchError: "Request to https://alice:private-password@example.com/repo?token=private-token failed",
+      },
+    });
+    expect(label).toContain("Dockerfile detection failed: repository branch was not found");
+    expect(label).toContain("Default branch resolution failed:");
+    expect(label).toContain("using main.");
+    expect(label).not.toContain("private-password");
+    expect(label).not.toContain("private-token");
+  });
+
   it("redacts error credentials and bounds displayed reasons", () => {
     const label = getBuilderLabel({
       buildType: "nixpacks",

@@ -10,6 +10,7 @@ import {
   updateGitDeployAction,
 } from "../app/actions";
 import { autoDetectAppBuilder, saveChosenAppBuilder } from "./builder-auto";
+import { resolveDefaultGitBranch } from "./dockerfile-detection";
 import {
   applicationAction,
   createApplication,
@@ -30,6 +31,7 @@ vi.mock("@/lib/docker", () => ({ listVolumeDiskUsage: vi.fn() }));
 vi.mock("@/lib/project-settings-server", () => ({}));
 vi.mock("@/lib/names", () => ({ randomServiceName: (name: string) => `${name}-fixture`, randomPassword: vi.fn() }));
 vi.mock("@/lib/builder-auto", () => ({ autoDetectAppBuilder: vi.fn(), saveChosenAppBuilder: vi.fn() }));
+vi.mock("@/lib/dockerfile-detection", () => ({ resolveDefaultGitBranch: vi.fn() }));
 vi.mock("@/lib/dokploy", () => ({
   applicationAction: vi.fn(),
   createApplication: vi.fn(),
@@ -54,6 +56,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(createApplication).mockResolvedValue(appId);
   vi.mocked(autoDetectAppBuilder).mockResolvedValue(9090);
+  vi.mocked(resolveDefaultGitBranch).mockResolvedValue({ status: "resolved", branch: "master" });
   vi.mocked(getApplicationSource).mockResolvedValue({
     gitUrl: repo, dockerImage: null, registryUrl: null, username: null, password: null,
   });
@@ -65,6 +68,7 @@ describe("quick deploy builder selection", () => {
       .toEqual({ ok: true, id: appId });
     expect(createApplication).toHaveBeenCalledWith("service-fixture", "environment");
     expect(setAppGitSource).toHaveBeenCalledWith(appId, repo, "feature/api", "services/api");
+    expect(resolveDefaultGitBranch).not.toHaveBeenCalled();
     expect(autoDetectAppBuilder).toHaveBeenCalledWith(appId, true);
     expect(applicationAction).toHaveBeenCalledWith(appId, "deploy");
     expect(ensureAutoDomain).toHaveBeenCalledWith(appId, undefined, 9090);
@@ -88,9 +92,34 @@ describe("quick deploy builder selection", () => {
     expect(vi.mocked(applicationAction).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(ensureAutoDomain).mock.invocationCallOrder[0]);
   });
 
-  it("retains the custom Git default branch and build root", async () => {
-    await quickDeployRepoAction(repo, undefined, "environment");
+  it.each([undefined, "", "   "])("resolves the default branch when the branch is omitted/blank (%s)", async (branch) => {
+    await quickDeployRepoAction(repo, branch, "environment");
+    expect(resolveDefaultGitBranch).toHaveBeenCalledWith(repo, undefined, expect.any(Number));
+    expect(setAppGitSource).toHaveBeenCalledWith(appId, repo, "master", "/");
+    const deadline = vi.mocked(resolveDefaultGitBranch).mock.calls[0][2];
+    expect(autoDetectAppBuilder).toHaveBeenCalledWith(appId, true, { deadline });
+    expect(vi.mocked(createApplication).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(resolveDefaultGitBranch).mock.invocationCallOrder[0]);
+    expect(vi.mocked(resolveDefaultGitBranch).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(setAppGitSource).mock.invocationCallOrder[0]);
+    expect(vi.mocked(setAppGitSource).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(autoDetectAppBuilder).mock.invocationCallOrder[0]);
+  });
+
+  it("keeps main and forwards the reason to Build when default-branch resolution fails", async () => {
+    vi.mocked(resolveDefaultGitBranch).mockResolvedValue({ status: "failed", reason: "repository address is not public" });
+    expect(await quickDeployRepoAction(repo, undefined, "environment")).toEqual({ ok: true, id: appId });
     expect(setAppGitSource).toHaveBeenCalledWith(appId, repo, "main", "/");
+    expect(autoDetectAppBuilder).toHaveBeenCalledWith(appId, true, {
+      deadline: vi.mocked(resolveDefaultGitBranch).mock.calls[0][2],
+      defaultBranchError: "repository address is not public",
+    });
+    expect(applicationAction).toHaveBeenCalledWith(appId, "deploy");
+  });
+
+  it("does not resolve or probe a repository before authenticated application creation", async () => {
+    vi.mocked(createApplication).mockRejectedValue(new Error("Forbidden"));
+    expect(await quickDeployRepoAction(repo, undefined, "environment")).toEqual({ ok: false, error: "Forbidden" });
+    expect(resolveDefaultGitBranch).not.toHaveBeenCalled();
+    expect(setAppGitSource).not.toHaveBeenCalled();
+    expect(autoDetectAppBuilder).not.toHaveBeenCalled();
   });
 
   it("uses an existing environment when none was supplied", async () => {

@@ -108,6 +108,16 @@ describe("application secret editors", () => {
 });
 
 describe("application builder labels", () => {
+  it.each([AppBuildTab, AppOverviewTab])("shows why the default branch fell back to main", (tab) => {
+    const html = renderToStaticMarkup(createElement(DirtyGuardProvider, null,
+      createElement(tab, { app: {
+        ...app,
+        builderSelection: { mode: "auto", buildType: "nixpacks", status: "absent", defaultBranchError: "HEAD has no branch symref" },
+      } }),
+    ));
+    expect(html).toContain("Default branch resolution failed: HEAD has no branch symref; using main.");
+  });
+
   it.each([AppBuildTab, AppOverviewTab])("shows automatic Dockerfile provenance", (tab) => {
     const html = renderToStaticMarkup(createElement(DirtyGuardProvider, null,
       createElement(tab, { app: {

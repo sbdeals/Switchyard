@@ -28,9 +28,10 @@ export function getBuilderLabel(app: BuilderDisplayApp): string {
   const provenance = app.buildType === "dockerfile" && selection.status === "found"
     ? "auto-detected"
     : "auto";
-  const result = `${label} (${provenance})`;
-  if (selection.status !== "failed") return result;
-  const reason = redactErrorMessage(selection.reason, "unknown error")
+  const safeReason = (reason: string | undefined) => redactErrorMessage(reason, "unknown error")
     .replace(/\s+/g, " ").trim().slice(0, 240);
-  return `${result} - Dockerfile detection failed: ${reason}`;
+  let result = `${label} (${provenance})`;
+  if (selection.status === "failed") result += ` - Dockerfile detection failed: ${safeReason(selection.reason)}`;
+  if (selection.defaultBranchError) result += ` - Default branch resolution failed: ${safeReason(selection.defaultBranchError)}; using main.`;
+  return result;
 }

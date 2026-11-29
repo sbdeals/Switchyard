@@ -34,6 +34,58 @@ describe("automatic builder selection", () => {
     expect(vi.mocked(writeBuilderSelection).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(saveAppBuildType).mock.invocationCallOrder[0]);
   });
 
+  it("detects the branch saved in the Git provider using the remaining shared budget", async () => {
+    const deadline = Date.now() + 5000;
+    vi.mocked(request).mockResolvedValue({ ...initial, customGitBranch: "master" });
+    expect(await autoDetectAppBuilder("app", true, { deadline })).toBe(9090);
+    expect(detectDockerfile).toHaveBeenCalledWith({ url: initial.customGitUrl, branch: "master", buildPath: "/" }, undefined, deadline);
+  });
+
+  it("records default-branch failure separately even when fallback main has a Dockerfile", async () => {
+    const defaultBranchError = "default branch could not be resolved";
+    expect(await autoDetectAppBuilder("app", true, { defaultBranchError })).toBe(9090);
+    expect(writeBuilderSelection).toHaveBeenCalledWith("app", expect.objectContaining({
+      mode: "auto", buildType: "dockerfile", status: "found", defaultBranchError,
+    }));
+  });
+
+  it("keeps the default-branch failure visible when builder settings cannot be read", async () => {
+    vi.mocked(request).mockRejectedValue(new Error("backend unavailable"));
+    await autoDetectAppBuilder("app", true, { defaultBranchError: "timed out after 8 seconds" });
+    expect(writeBuilderSelection).toHaveBeenCalledWith("app", expect.objectContaining({
+      status: "failed", defaultBranchError: "timed out after 8 seconds",
+    }));
+  });
+
+  it.each([
+    ["a redeploy", {}, true],
+    ["a build-path change", { customGitBuildPath: "/api" }, true],
+    ["a branch change", { customGitBranch: "master" }, false],
+    ["a repository change", { customGitUrl: "https://git.example/other.git" }, false],
+  ])("retains the fallback note only for the same repository/branch after %s", async (_label, sourcePatch, retained) => {
+    const defaultBranchError = "default branch could not be resolved";
+    await autoDetectAppBuilder("app", true, { defaultBranchError });
+    const selection = vi.mocked(writeBuilderSelection).mock.calls[0][1];
+    expect(selection.defaultBranchSource).toMatch(/^[a-f0-9]{64}$/);
+    vi.mocked(readBuilderSelection).mockResolvedValue(selection);
+    vi.mocked(request).mockResolvedValue({ ...initial, ...selection, ...sourcePatch });
+    await autoDetectAppBuilder("app");
+    const next = vi.mocked(writeBuilderSelection).mock.lastCall![1];
+    expect(next.defaultBranchError).toBe(retained ? defaultBranchError : undefined);
+    expect(next.defaultBranchSource).toBe(retained ? selection.defaultBranchSource : undefined);
+  });
+
+  it("retains an existing fallback note if a redeploy cannot read provider settings", async () => {
+    await autoDetectAppBuilder("app", true, { defaultBranchError: "repository request failed" });
+    const selection = vi.mocked(writeBuilderSelection).mock.calls[0][1];
+    vi.mocked(readBuilderSelection).mockResolvedValue(selection);
+    vi.mocked(request).mockRejectedValue(new Error("backend unavailable"));
+    await autoDetectAppBuilder("app");
+    expect(writeBuilderSelection).toHaveBeenLastCalledWith("app", expect.objectContaining({
+      defaultBranchError: selection.defaultBranchError, defaultBranchSource: selection.defaultBranchSource,
+    }));
+  });
+
   it("uses GitHub provider branch and buildPath", async () => {
     vi.mocked(request).mockResolvedValue({ sourceType: "github", github: { githubUrl: null }, owner: "team", repository: "app", branch: "feature/api", buildPath: "services/api", buildType: "nixpacks" });
     await autoDetectAppBuilder("app", true);

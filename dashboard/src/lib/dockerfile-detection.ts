@@ -9,6 +9,10 @@ export type DockerfileDetectionResult =
   | { status: "absent" }
   | { status: "failed"; reason: string };
 
+export type DefaultGitBranchResult =
+  | { status: "resolved"; branch: string }
+  | { status: "failed"; reason: string };
+
 const MAX_DOCKERFILE_BYTES = 64 * 1024;
 const MAX_TRANSFER_BYTES = 8 * 1024 * 1024;
 const MAX_DURATION_MS = 8000;
@@ -40,6 +44,41 @@ function checkedText(body: Buffer): string {
 }
 
 type ReadRequest = (url: URL, body?: Buffer, maxBytes?: number) => ReturnType<GitHttpRequest>;
+
+/** Callers can share one deadline across branch resolution and file detection. */
+function boundedRead(request: GitHttpRequest, requestedDeadline?: number) {
+  const controller = new AbortController();
+  const started = Date.now();
+  const deadline = Math.min(started + MAX_DURATION_MS, requestedDeadline ?? Infinity);
+  const timer = setTimeout(() => controller.abort(), Math.max(0, deadline - started));
+  let transferred = 0;
+  const timedOut = () => controller.signal.aborted || Date.now() >= deadline;
+  const check = () => {
+    if (timedOut()) throw new DockerfileDetectionError("timed out after 8 seconds");
+  };
+  const read: ReadRequest = async (target, body, maxBytes = MAX_TRANSFER_BYTES) => {
+    check();
+    const limit = Math.min(maxBytes, MAX_TRANSFER_BYTES - transferred);
+    const result = await request(target, {
+      signal: controller.signal, maxBytes: limit, body,
+      headers: { "Git-Protocol": "version=2", Accept: body ? "application/x-git-upload-pack-result" : target.pathname.endsWith("/info/refs") ? "application/x-git-upload-pack-advertisement" : "application/json", ...(body ? { "Content-Type": "application/x-git-upload-pack-request" } : {}) },
+    });
+    check();
+    transferred += result.body.length;
+    if (result.body.length > limit) throw new DockerfileDetectionError("repository response exceeded the size limit");
+    return result;
+  };
+  return {
+    read,
+    check,
+    failure: (error: unknown): { status: "failed"; reason: string } => ({
+      status: "failed",
+      reason: timedOut() ? "timed out after 8 seconds"
+        : error instanceof DockerfileDetectionError ? error.message : "repository request failed",
+    }),
+    close: () => clearTimeout(timer),
+  };
+}
 
 async function apiFile(url: URL, reference: string, file: string, read: ReadRequest): Promise<string | null | undefined> {
   const repository = url.pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/, "");
@@ -81,7 +120,7 @@ async function apiFile(url: URL, reference: string, file: string, read: ReadRequ
   return undefined;
 }
 
-async function gitFile(url: URL, reference: string, file: string, read: ReadRequest): Promise<string | null> {
+async function gitDiscovery(url: URL, read: ReadRequest): Promise<{ rpc: URL; format: "sha1" | "sha256"; capabilities: string[] }> {
   const base = url.href.replace(/\/+$/, "");
   const advertisement = await read(new URL(`${base}/info/refs?service=git-upload-pack`), undefined, 64 * 1024);
   if (advertisement.status !== 200) throw new DockerfileDetectionError("public repository could not be read");
@@ -89,18 +128,23 @@ async function gitFile(url: URL, reference: string, file: string, read: ReadRequ
   if (!capabilities.includes("version 2") || !capabilities.some((entry) => /^ls-refs(?:=|$)/.test(entry))) {
     throw new DockerfileDetectionError("Git host does not support protocol v2");
   }
-  const fetchCapabilities = capabilities.find((entry) => entry.startsWith("fetch="))?.slice(6).split(" ") ?? [];
-  if (!fetchCapabilities.includes("filter") || !fetchCapabilities.includes("shallow")) {
-    throw new DockerfileDetectionError("Git host does not support bounded shallow filtered fetches");
-  }
   const format = capabilities.find((entry) => entry.startsWith("object-format="))?.slice(14) ?? "sha1";
   if (format !== "sha1" && format !== "sha256") throw new DockerfileDetectionError("unsupported Git object format");
-  const oidPattern = format === "sha1" ? /^[a-f0-9]{40}$/ : /^[a-f0-9]{64}$/;
   // Preserve a safely followed canonical repository redirect for subsequent RPCs.
   const rpc = new URL(advertisement.url);
   if (!rpc.pathname.endsWith("/info/refs")) throw new DockerfileDetectionError("invalid Git discovery redirect");
   rpc.pathname = rpc.pathname.slice(0, -"info/refs".length) + "git-upload-pack";
   rpc.search = "";
+  return { rpc, format, capabilities };
+}
+
+async function gitFile(url: URL, reference: string, file: string, read: ReadRequest): Promise<string | null> {
+  const { rpc, format, capabilities } = await gitDiscovery(url, read);
+  const fetchCapabilities = capabilities.find((entry) => entry.startsWith("fetch="))?.slice(6).split(" ") ?? [];
+  if (!fetchCapabilities.includes("filter") || !fetchCapabilities.includes("shallow")) {
+    throw new DockerfileDetectionError("Git host does not support bounded shallow filtered fetches");
+  }
+  const oidPattern = format === "sha1" ? /^[a-f0-9]{40}$/ : /^[a-f0-9]{64}$/;
   const ref = reference === "HEAD" || reference.startsWith("refs/") ? reference : `refs/heads/${reference}`;
   const refs = await read(rpc, gitCommand("ls-refs", ["symrefs", "peel", `ref-prefix ${ref}`], format), 256 * 1024);
   if (refs.status !== 200) throw new DockerfileDetectionError("repository branch could not be read");
@@ -130,41 +174,77 @@ async function gitFile(url: URL, reference: string, file: string, read: ReadRequ
   return checkedText(blob.data);
 }
 
+function defaultBranchName(value: unknown): string {
+  if (typeof value !== "string" || !value || value === "HEAD" || value.startsWith("-") || value.startsWith("refs/")) {
+    throw new DockerfileDetectionError("invalid repository default branch");
+  }
+  try { return validReference(value); }
+  catch { throw new DockerfileDetectionError("invalid repository default branch"); }
+}
+
+/** Resolve only public metadata/HEAD; no pack fetch, checkout, or credentials. */
+export async function resolveDefaultGitBranch(
+  repositoryUrl: string,
+  request: GitHttpRequest = publicGitRequest,
+  deadline?: number,
+): Promise<DefaultGitBranchResult> {
+  const operation = boundedRead(request, deadline);
+  try {
+    const url = validatePublicGitUrl(repositoryUrl);
+    const repository = url.pathname.replace(/^\/+|\/+$/g, "").replace(/\.git$/, "");
+    if (url.hostname === "github.com" && !url.port && repository.split("/").length === 2) {
+      const response = await operation.read(new URL(`https://api.github.com/repos/${repository}`), undefined, 256 * 1024);
+      if (response.status === 200) {
+        let metadata: unknown;
+        try { metadata = JSON.parse(response.body.toString()); }
+        catch { throw new DockerfileDetectionError("invalid repository API response"); }
+        const branch = defaultBranchName(metadata && typeof metadata === "object" && "default_branch" in metadata ? metadata.default_branch : undefined);
+        return { status: "resolved", branch };
+      }
+      // API rate limits, missing public metadata and outages can still leave
+      // the unauthenticated Git endpoint available.
+    }
+    const { rpc, format } = await gitDiscovery(url, operation.read);
+    const refs = await operation.read(rpc, gitCommand("ls-refs", ["symrefs", "ref-prefix HEAD"], format), 64 * 1024);
+    if (refs.status !== 200) throw new DockerfileDetectionError("repository default branch could not be read");
+    const oidPattern = format === "sha1" ? /^[a-f0-9]{40}$/ : /^[a-f0-9]{64}$/;
+    for (const packet of gitPackets(refs.body)) {
+      if (!packet) continue;
+      const [oid, name, ...attributes] = packet.toString().trim().split(" ");
+      if (name !== "HEAD" || (!oidPattern.test(oid) && oid !== "unborn")) continue;
+      const targets = attributes.filter((attribute) => attribute.startsWith("symref-target:"));
+      if (targets.length !== 1 || !targets[0].startsWith("symref-target:refs/heads/")) {
+        throw new DockerfileDetectionError("repository HEAD does not identify a default branch");
+      }
+      return { status: "resolved", branch: defaultBranchName(targets[0].slice("symref-target:refs/heads/".length)) };
+    }
+    throw new DockerfileDetectionError("repository default branch was not found");
+  } catch (error) {
+    return operation.failure(error);
+  } finally {
+    operation.close();
+  }
+}
+
 /** Best effort, read-only detection; no git binary, disk clone, or credentials. */
 export async function detectDockerfile(
   input: { url: string; branch?: string | null; buildPath?: string | null },
   request: GitHttpRequest = publicGitRequest,
+  deadline?: number,
 ): Promise<DockerfileDetectionResult> {
-  const controller = new AbortController();
-  const deadline = Date.now() + MAX_DURATION_MS;
-  const timer = setTimeout(() => controller.abort(), MAX_DURATION_MS);
-  let transferred = 0;
+  const operation = boundedRead(request, deadline);
   try {
     const url = validatePublicGitUrl(input.url);
     const reference = validReference(input.branch);
     const paths = dockerfileBuildPaths(input.buildPath);
-    const read: ReadRequest = async (target, body, maxBytes = MAX_TRANSFER_BYTES) => {
-      if (controller.signal.aborted || Date.now() >= deadline) throw new DockerfileDetectionError("timed out after 8 seconds");
-      const limit = Math.min(maxBytes, MAX_TRANSFER_BYTES - transferred);
-      const result = await request(target, {
-        signal: controller.signal, maxBytes: limit, body,
-        headers: { "Git-Protocol": "version=2", Accept: body ? "application/x-git-upload-pack-result" : target.pathname.endsWith("/info/refs") ? "application/x-git-upload-pack-advertisement" : "application/json", ...(body ? { "Content-Type": "application/x-git-upload-pack-request" } : {}) },
-      });
-      transferred += result.body.length;
-      if (result.body.length > limit) throw new DockerfileDetectionError("repository response exceeded the size limit");
-      return result;
-    };
+    const { read } = operation;
     const api = await apiFile(url, reference, paths.dockerfile, read);
     const text = api === undefined ? await gitFile(url, reference, paths.dockerfile, read) : api;
-    if (controller.signal.aborted || Date.now() >= deadline) throw new DockerfileDetectionError("timed out after 8 seconds");
+    operation.check();
     return text === null ? { status: "absent" } : { status: "found", ...paths, exposedPort: parseDockerfileExposedPort(text) };
   } catch (error) {
-    return {
-      status: "failed",
-      reason: controller.signal.aborted || Date.now() >= deadline ? "timed out after 8 seconds"
-        : error instanceof DockerfileDetectionError ? error.message : "repository request failed",
-    };
+    return operation.failure(error);
   } finally {
-    clearTimeout(timer);
+    operation.close();
   }
 }

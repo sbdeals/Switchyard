@@ -14,15 +14,47 @@ export type GitHttpRequest = (url: URL, options: {
   headers?: Record<string, string>;
 }) => Promise<{ status: number; body: Buffer; url: URL }>;
 
+function normalizedHost(value: string): string {
+  const bare = value.toLowerCase().replace(/^\[|\]$/g, "");
+  const host = bare.includes(":") ? bare : bare.replace(/\.$/, "");
+  // URL canonicalizes equivalent IPv6 spellings without resolving any DNS.
+  return isIP(host) === 6 ? new URL(`http://[${host}]/`).hostname.slice(1, -1) : host;
+}
+
+/** Operator-owned server env only: exact hosts/IPs, never URL, wildcard or CIDR rules. */
+function allowedGitHosts(): Set<string> {
+  const allowed = new Set<string>();
+  for (const value of (process.env.SWITCHYARD_GIT_DETECT_ALLOW_HOSTS ?? "").split(",")) {
+    const entry = value.trim();
+    if (!entry) continue;
+    // Brackets are only valid around a complete IPv6 literal, with no port.
+    if ((entry.includes("[") || entry.includes("]")) &&
+      (!/^\[[^\]]+\]$/.test(entry) || isIP(entry.slice(1, -1)) !== 6)) continue;
+    const host = normalizedHost(entry);
+    if (isIP(host)) {
+      allowed.add(host);
+      continue;
+    }
+    if (host.length > 253 || !host.split(".").every((label) =>
+      /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) continue;
+    // Reject alternate numeric IPv4 spellings instead of broadening an exception.
+    try {
+      if (new URL(`http://${host}/`).hostname === host) allowed.add(host);
+    } catch { /* Invalid entries grant no exception. */ }
+  }
+  return allowed;
+}
+
 export function validatePublicGitUrl(value: string): URL {
   let url: URL;
   try { url = new URL(value); } catch { throw new DockerfileDetectionError("invalid repository URL"); }
   if (!["https:", "http:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
     throw new DockerfileDetectionError("a public HTTP(S) repository URL without credentials is required");
   }
-  const host = url.hostname.replace(/^\[|\]$/g, "");
-  if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
-    (isIP(host) && classifyDomainAddress(host) !== "public")) {
+  const host = normalizedHost(url.hostname);
+  if (!host || (!allowedGitHosts().has(host) &&
+    (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
+      (isIP(host) && classifyDomainAddress(host) !== "public")))) {
     throw new DockerfileDetectionError("repository address is not public");
   }
   return url;
@@ -30,8 +62,12 @@ export function validatePublicGitUrl(value: string): URL {
 
 async function resolvePublicAddress(host: string, signal: AbortSignal): Promise<string> {
   if (signal.aborted) throw new DockerfileDetectionError("timed out after 8 seconds");
+  host = normalizedHost(host);
+  const allowed = allowedGitHosts();
   if (isIP(host)) {
-    if (classifyDomainAddress(host) !== "public") throw new DockerfileDetectionError("repository address is not public");
+    if (classifyDomainAddress(host) !== "public" && !allowed.has(host)) {
+      throw new DockerfileDetectionError("repository address is not public");
+    }
     return host;
   }
   const resolver = new Resolver({ timeout: 2000, tries: 1 });
@@ -41,8 +77,10 @@ async function resolvePublicAddress(host: string, signal: AbortSignal): Promise<
     const answers = await Promise.allSettled([resolver.resolve4(host), resolver.resolve6(host)]);
     const addresses = answers.flatMap((answer) => answer.status === "fulfilled" ? answer.value : []);
     if (!addresses.length) throw new DockerfileDetectionError("repository DNS lookup failed");
-    // Fail closed on mixed public/private answers, with no configured-host exception.
-    if (addresses.some((address) => classifyDomainAddress(address) !== "public")) {
+    // A hostname exception trusts that operator-controlled name's DNS. An IP
+    // exception trusts only that address; mixed unlisted private answers fail closed.
+    if (addresses.some((address) => classifyDomainAddress(address) === "invalid" ||
+      (!allowed.has(host) && classifyDomainAddress(address) !== "public" && !allowed.has(normalizedHost(address))))) {
       throw new DockerfileDetectionError("repository address is not public");
     }
     return addresses[0];

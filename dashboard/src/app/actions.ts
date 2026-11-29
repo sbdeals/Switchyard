@@ -117,6 +117,7 @@ import { ENGINE_META } from "@/lib/engines";
 import { randomPassword, randomServiceName } from "@/lib/names";
 import { sessionExpiredResult } from "@/lib/session-action-error";
 import { autoDetectAppBuilder, saveChosenAppBuilder } from "@/lib/builder-auto";
+import { resolveDefaultGitBranch } from "@/lib/dockerfile-detection";
 import {
   getProjectSettings,
   updateProjectSettings,
@@ -482,8 +483,20 @@ export async function quickDeployRepoAction(
       randomServiceName(derived),
       await resolveTargetEnv(environmentId)
     );
-    await setAppGitSource(id, url, branch?.trim() || "main", buildPath);
-    const dockerfilePort = await autoDetectAppBuilder(id, true);
+    let selectedBranch = branch?.trim();
+    let detectionOptions: { deadline: number; defaultBranchError?: string } | undefined;
+    if (!selectedBranch) {
+      // Resolve only after the authenticated app creation. Share the repository
+      // probe budget with Dockerfile detection rather than waiting twice.
+      const deadline = Date.now() + 8000;
+      const resolved = await resolveDefaultGitBranch(url, undefined, deadline);
+      selectedBranch = resolved.status === "resolved" ? resolved.branch : "main";
+      detectionOptions = { deadline, ...(resolved.status === "failed" ? { defaultBranchError: resolved.reason } : {}) };
+    }
+    await setAppGitSource(id, url, selectedBranch, buildPath);
+    const dockerfilePort = detectionOptions
+      ? await autoDetectAppBuilder(id, true, detectionOptions)
+      : await autoDetectAppBuilder(id, true);
     await applicationAction(id, "deploy");
     await mintAutoDomain(id, undefined, dockerfilePort);
     return id;

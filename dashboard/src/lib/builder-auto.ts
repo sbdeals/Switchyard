@@ -1,4 +1,5 @@
 import "server-only";
+import { createHash } from "node:crypto";
 import { unstable_rethrow } from "next/navigation";
 import { detectDockerfile } from "./dockerfile-detection";
 import { isAutomaticBuilder, type BuilderConfiguration, type BuilderSelection } from "./builder-selection";
@@ -35,19 +36,38 @@ function sourceInput(app: BuildSource) {
 }
 
 /** Only new apps and settings we previously selected automatically are eligible. */
-export async function autoDetectAppBuilder(id: string, fresh = false): Promise<number | undefined> {
+export async function autoDetectAppBuilder(
+  id: string,
+  fresh = false,
+  options: { deadline?: number; defaultBranchError?: string } = {},
+): Promise<number | undefined> {
   return withBuilderLock(id, async () => {
     let current: BuildSource | undefined;
     let previous: BuilderSelection | undefined;
+    let branchNote: Pick<BuilderSelection, "defaultBranchError" | "defaultBranchSource"> =
+      options.defaultBranchError ? { defaultBranchError: options.defaultBranchError } : {};
     try {
       previous = await readBuilderSelection(id);
       if (previous?.mode === "chosen" || (!fresh && previous?.mode !== "auto")) return;
+      if (!fresh && !options.defaultBranchError && previous?.defaultBranchError) {
+        branchNote = { defaultBranchError: previous.defaultBranchError, defaultBranchSource: previous.defaultBranchSource };
+      }
       const path = `application.one?applicationId=${encodeURIComponent(id)}`;
       current = await request<BuildSource>(path);
       if (previous ? !isAutomaticBuilder(previous, current) : current.buildType && current.buildType !== "nixpacks") return;
       const source = sourceInput(current);
       if (!source) return;
-      const result = await detectDockerfile(source);
+      // Keep the fallback explanation through redeploys/build-path edits, but
+      // clear it for a different repository or branch. Store no repository URL.
+      const branchSource = createHash("sha256").update(JSON.stringify([current.sourceType, source.url, source.branch])).digest("hex");
+      branchNote = options.defaultBranchError
+        ? { defaultBranchError: options.defaultBranchError, defaultBranchSource: branchSource }
+        : !fresh && previous?.defaultBranchError && previous.defaultBranchSource === branchSource
+          ? { defaultBranchError: previous.defaultBranchError, defaultBranchSource: branchSource }
+          : {};
+      const result = options.deadline === undefined
+        ? await detectDockerfile(source)
+        : await detectDockerfile(source, undefined, options.deadline);
       // Source/builder edits from another request/client must win, even while the
       // bounded network probe is running. Never save a result for a stale source.
       const latest = await request<BuildSource>(path);
@@ -73,6 +93,7 @@ export async function autoDetectAppBuilder(id: string, fresh = false): Promise<n
           dockerBuildStage: current.dockerBuildStage,
         }),
         status: result.status,
+        ...branchNote,
         ...(result.status === "failed" ? { reason: result.reason } : {}),
       };
       // Write provenance before changing Dokploy. On a partial failure, a mismatch
@@ -86,6 +107,7 @@ export async function autoDetectAppBuilder(id: string, fresh = false): Promise<n
           dockerfile: current.dockerfile ?? undefined, dockerContextPath: current.dockerContextPath,
           dockerBuildStage: current.dockerBuildStage, status: "failed",
           reason: "Builder detection state could not be saved.",
+          ...branchNote,
         });
         return;
       }
@@ -102,6 +124,7 @@ export async function autoDetectAppBuilder(id: string, fresh = false): Promise<n
         dockerContextPath: current?.dockerContextPath ?? previous?.dockerContextPath,
         dockerBuildStage: current?.dockerBuildStage ?? previous?.dockerBuildStage, status: "failed",
         reason: "Could not inspect or configure the repository builder.",
+        ...branchNote,
       };
       try { await writeBuilderSelection(id, failure); }
       catch { rememberBuilderFailure(id, failure); }
