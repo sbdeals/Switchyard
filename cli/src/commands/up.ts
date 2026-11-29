@@ -1,6 +1,6 @@
 import type { SwitchyardConfig } from "../core/config.js";
-import { loadConfig, saveConfig } from "../core/config.js";
-import { docker, dockerOk, probeDocker, run, runInherit } from "../core/docker.js";
+import { assertHostConfigWritable, hostConfigPath, loadConfig, saveConfig } from "../core/config.js";
+import { dockerOk, probeDocker, run, runInherit } from "../core/docker.js";
 import { signInProbe, signUp, waitHttpReady } from "../core/dokploy-api.js";
 import { UserError } from "../core/errors.js";
 import { nextFreePort, portFree } from "../core/ports.js";
@@ -45,7 +45,9 @@ export async function upCommand(flags: UpFlags): Promise<void> {
     info("No TTY detected — running headless.");
   }
 
-  const loaded = loadConfig();
+  const path = hostConfigPath();
+  assertHostConfigWritable(path);
+  const loaded = loadConfig(path);
   const cfg = loaded.config;
   overlayFlags(cfg, flags);
 
@@ -89,6 +91,7 @@ export async function upCommand(flags: UpFlags): Promise<void> {
     );
   }
   if (avail === "no-daemon") {
+    if (probe.hint && cfg.platform === "linux") throw new UserError(probe.hint);
     if (cfg.platform === "docker-desktop") {
       throw new UserError(
         probe.hint
@@ -100,7 +103,7 @@ export async function upCommand(flags: UpFlags): Promise<void> {
     }
     if (!isRoot()) {
       throw new UserError(
-        "The Docker daemon isn't running and starting it needs root.\nRe-run as root: sudo npx switchyard-cli up",
+        "Run with sudo: needs to start the Docker daemon. Check `systemctl status docker` first.",
       );
     }
     warn("Docker daemon not running — the launcher will start it.");
@@ -200,7 +203,7 @@ export async function upCommand(flags: UpFlags): Promise<void> {
   }
 
   // ---- admin account -----------------------------------------------------
-  await ensureAdmin(cfg, base, interactive);
+  await ensureAdmin(cfg, base, interactive, loaded.path);
 
   // ---- self-heal after Docker Desktop VM resets ---------------------------
   // The Desktop VM's root filesystem (and /etc/dokploy with it) doesn't
@@ -209,7 +212,7 @@ export async function upCommand(flags: UpFlags): Promise<void> {
   // them — never fatal, and a no-op when everything is running.
   if (cfg.platform === "docker-desktop") {
     try {
-      const repair = await repairComposeStacks(cfg, log);
+      const repair = await repairComposeStacks(cfg, log, loaded.path);
       if (repair.repaired.length > 0) {
         ok(`Re-deployed ${repair.repaired.length} stack(s) broken by an engine reset: ${repair.repaired.join(", ")}.`);
       }
@@ -341,11 +344,11 @@ async function resolveBusyPort(
  * install); if registration is rejected the install already has an admin —
  * prompt for the existing credentials (interactive) or fail with guidance.
  */
-async function ensureAdmin(cfg: SwitchyardConfig, base: string, interactive: boolean): Promise<void> {
+async function ensureAdmin(cfg: SwitchyardConfig, base: string, interactive: boolean, configFilePath: string): Promise<void> {
   let lastRejection = "";
 
   const attempt = async (email: string, password: string): Promise<boolean> => {
-    const probe = await signInProbe(base, email, password);
+    const probe = await signInProbe(base, email, password, configFilePath);
     if (probe === "unreachable") {
       throw new UserError(`Dokploy at ${base} stopped answering during sign-in — check \`docker service logs dokploy\`.`);
     }

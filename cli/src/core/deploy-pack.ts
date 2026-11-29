@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
-import { join, posix } from "node:path";
+import { basename, dirname, join, posix, resolve } from "node:path";
 import { deflateRawSync } from "node:zlib";
 
 import { UserError } from "./errors.js";
@@ -140,7 +140,7 @@ function crc32(data: Buffer): number {
 }
 
 /** Root-relative ZIP for Dokploy's dropDeployment; no external archiver required. */
-export async function packDirectory(path: string, { maxBytes = DEFAULT_DEPLOY_MAX_BYTES, includeEnv = false }: { maxBytes?: number; includeEnv?: boolean } = {}): Promise<PackedDirectory> {
+export async function packDirectory(path: string, { maxBytes = DEFAULT_DEPLOY_MAX_BYTES, includeEnv = false, excludeFiles = [] }: { maxBytes?: number; includeEnv?: boolean; excludeFiles?: string[] } = {}): Promise<PackedDirectory> {
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 22 || maxBytes > DEFAULT_DEPLOY_MAX_BYTES) {
     throw new UserError(`Archive size limit must be between 22 and ${DEFAULT_DEPLOY_MAX_BYTES} bytes.`);
   }
@@ -151,8 +151,23 @@ export async function packDirectory(path: string, { maxBytes = DEFAULT_DEPLOY_MA
   } catch {
     throw new UserError(`Deployment path is not a readable directory: ${path}`);
   }
-  const dockerIgnore = await readIgnore(join(root, "Dockerfile.dockerignore"), maxBytes) ??
-    await readIgnore(join(root, ".dockerignore"), maxBytes) ?? "";
+  // Config/session secrets must stay out even when their location is inside the
+  // source tree. Resolve aliases and reserve their atomic-write temp siblings.
+  const protectedFiles = (await Promise.all(excludeFiles.map(async (file) => {
+    const absolute = resolve(file);
+    const parent = await realpath(dirname(absolute)).catch(() => dirname(absolute));
+    const canonical = await realpath(absolute).catch(() => join(parent, basename(absolute)));
+    return [join(parent, basename(absolute)), canonical];
+  }))).flat();
+  const isProtected = (file: string): boolean => protectedFiles.some((secret) =>
+    file === secret || (dirname(file) === dirname(secret) &&
+      basename(file).startsWith(`.${basename(secret)}.`) && basename(file).endsWith(".tmp")));
+  // A custom config can even be named .gitignore. Never parse its secrets as
+  // ignore patterns: malformed patterns could otherwise echo them in errors.
+  const readPublicIgnore = (file: string): Promise<string | null> =>
+    isProtected(file) ? Promise.resolve(null) : readIgnore(file, maxBytes);
+  const dockerIgnore = await readPublicIgnore(join(root, "Dockerfile.dockerignore")) ??
+    await readPublicIgnore(join(root, ".dockerignore")) ?? "";
   const dockerRules = ignoreRules(dockerIgnore, "", true);
   const localParts: Buffer[] = [];
   const centralParts: Buffer[] = [];
@@ -193,12 +208,13 @@ export async function packDirectory(path: string, { maxBytes = DEFAULT_DEPLOY_MA
 
   async function walk(relative: string, inherited: IgnoreRule[]): Promise<void> {
     const directory = join(root, relative);
-    const gitRules = [...inherited, ...ignoreRules(await readIgnore(join(directory, ".gitignore"), maxBytes) ?? "", relative ? `${relative}/` : "", false)];
+    const gitRules = [...inherited, ...ignoreRules(await readPublicIgnore(join(directory, ".gitignore")) ?? "", relative ? `${relative}/` : "", false)];
     const entries = await readdir(directory, { withFileTypes: true });
     entries.sort((a, b) => a.name.localeCompare(b.name, "en"));
     for (const entry of entries) {
       if (entry.name === ".git" || entry.name === "node_modules" || entry.name === ".switchyard") continue;
       const name = relative ? `${relative}/${entry.name}` : entry.name;
+      if (isProtected(join(root, name))) continue;
       if (entry.name.includes("\\")) throw new UserError(`Cannot pack a filename containing a backslash: ${name}`);
       if (!includeEnv && !entry.isDirectory() &&
         (entry.name === ".env" || (entry.name.startsWith(".env.") && entry.name !== ".env.example"))) {

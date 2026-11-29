@@ -56,6 +56,10 @@ function startSteps(previous = [], buildType = "dockerfile", current = app, env 
         ...(env !== undefined ? { env } : {}),
       },
     },
+    ...(!current.domains?.length ? [
+      { path: "domain.generateDomain", method: "POST", body: { appName: current.appName ?? current.name }, value: "web.203.0.113.10.traefik.me" },
+      { path: "domain.create", method: "POST", body: { applicationId: app.applicationId, host: "web.203.0.113.10.traefik.me", port: 3000, https: true, certificateType: "none" } },
+    ] : []),
     { path: "upload" },
   ];
 }
@@ -66,10 +70,13 @@ test("deploy parses default path and all flags without changing up", async () =>
   let parsed;
   const cmd = createDeployCommand(async (path, flags) => { parsed = { path, flags }; });
   await cmd.parseAsync([], { from: "user" });
-  assert.deepEqual(parsed, { path: ".", flags: {} });
+  assert.deepEqual(parsed, { path: ".", flags: { domain: true } });
   const explicit = createDeployCommand(async (path, flags) => { parsed = { path, flags }; });
   await explicit.parseAsync(["./hello", "--service", "web", "--project", "demo", "--detach", "--include-env"], { from: "user" });
-  assert.deepEqual(parsed, { path: "./hello", flags: { service: "web", project: "demo", detach: true, includeEnv: true } });
+  assert.deepEqual(parsed, { path: "./hello", flags: { service: "web", project: "demo", detach: true, includeEnv: true, domain: true } });
+  const noDomain = createDeployCommand(async (path, flags) => { parsed = { path, flags }; });
+  await noDomain.parseAsync(["--no-domain", "--detach"], { from: "user" });
+  assert.deepEqual(parsed, { path: ".", flags: { domain: false, detach: true } });
 });
 
 for (const args of [["--service"], ["--project"], ["--unknown"], ["one", "two"]]) {
@@ -87,7 +94,9 @@ test("reuse: configure, upload once, ignore old success, track new deploy, print
     ...startSteps([old]),
     { path: deployments, value: [old] },
     { path: deployments, value: [{ deploymentId: "new", status: "running" }, old] },
+    { path: "deployment.readLogs?deploymentId=new&tail=10000", value: "Building image\n" },
     { path: deployments, value: [{ deploymentId: "new", status: "done" }, old] },
+    { path: "deployment.readLogs?deploymentId=new&tail=10000", value: "Building image\nBuild complete\n" },
     { path: detail, value: { ...app, domains: [{ host: "web.localhost", https: true, path: "/hello" }] } },
   ]);
   const output = [];
@@ -96,6 +105,8 @@ test("reuse: configure, upload once, ignore old success, track new deploy, print
   assert.ok(output.includes("Deployment new: running"));
   assert.ok(output.includes("Deployment new: done"));
   assert.ok(output.includes("URL: https://web.localhost/hello"));
+  assert.equal(output.filter((line) => line === "Building image").length, 1);
+  assert.ok(output.includes("Build complete"));
 });
 
 test("create project and application, default service basename, detach never polls", async (t) => {
@@ -112,7 +123,7 @@ test("create project and application, default service basename, detach never pol
   const output = [];
   await deployDirectory(path, { detach: true }, client, { ...quiet, log: (s) => output.push(s) });
   client.done();
-  assert.ok(output.some((s) => s.includes("No domain configured")));
+  assert.ok(output.includes("URL: https://web.203.0.113.10.traefik.me"));
 });
 
 test("explicit missing project creates only that project", async (t) => {
@@ -228,7 +239,10 @@ for (const stage of ["read", "save"]) {
 for (const status of ["error", "cancelled"]) {
   test(`reports ${status} from the new deployment`, async (t) => {
     const path = await fixture(t);
-    const client = clientFor([...startSteps(), { path: deployments, value: [{ deploymentId: "new", status, errorMessage: "build failed" }] }]);
+    const client = clientFor([...startSteps(),
+      { path: deployments, value: [{ deploymentId: "new", status, errorMessage: "build failed" }] },
+      { path: "deployment.readLogs?deploymentId=new&tail=10000", value: "Build failed\n" },
+    ]);
     await assert.rejects(deployDirectory(path, { service: "web" }, client, quiet), /Deployment new failed.*build failed/);
     client.done();
   });
@@ -261,26 +275,28 @@ test("does not claim another concurrent deployment as its own", async (t) => {
 });
 
 test("missing credentials fails without making requests", async (t) => {
+  const path = await fixture(t);
   t.mock.method(globalThis, "fetch", async () => assert.fail("No request expected"));
-  await assert.rejects(connectDeployClient(defaultConfig()), /Not logged in/);
+  await assert.rejects(connectDeployClient(defaultConfig(), join(path, "config.json")), /Not logged in/);
 });
 
 test("unreachable platform and rejected sign-in have clear errors", async (t) => {
+  const path = await fixture(t);
   const cfg = { ...defaultConfig(), adminEmail: "test@example.invalid", adminPassword: "fixture-only" };
   const mock = t.mock.method(globalThis, "fetch", async () => { throw new Error("ECONNREFUSED"); });
-  await assert.rejects(connectDeployClient(cfg), /Platform not running/);
-  let count = 0;
-  mock.mock.mockImplementation(async () => new Response("", { status: count++ === 0 ? 200 : 401 }));
-  await assert.rejects(connectDeployClient(cfg), /Not logged in/);
+  await assert.rejects(connectDeployClient(cfg, join(path, "config.json")), /Cannot reach Dokploy/);
+  mock.mock.mockImplementation(async () => new Response("", { status: 401 }));
+  await assert.rejects(connectDeployClient(cfg, join(path, "config.json")), /Not logged in/);
 });
 
-test("client reuses configured local auth and reports expired session", async (t) => {
+test("client uses configured local auth and renews a rejected session only once", async (t) => {
+  const path = await fixture(t);
   const cfg = { ...defaultConfig(), dokployPort: 3007, adminEmail: "test@example.invalid", adminPassword: "fixture-only" };
-  let count = 0;
+  let signins = 0;
   t.mock.method(globalThis, "fetch", async (url, init) => {
     assert.ok(url.startsWith("http://localhost:3007"));
-    if (count++ === 0) return new Response("");
     if (url.endsWith("/sign-in/email")) {
+      signins++;
       assert.equal(init.headers.Origin, "http://localhost:3007");
       assert.deepEqual(JSON.parse(init.body), { email: cfg.adminEmail, password: cfg.adminPassword });
       return new Response("{}", { headers: { "set-cookie": "session=fixture; HttpOnly" } });
@@ -288,8 +304,9 @@ test("client reuses configured local auth and reports expired session", async (t
     assert.equal(init.headers.Cookie, "session=fixture");
     return new Response("unauthorized", { status: 401 });
   });
-  const client = await connectDeployClient(cfg);
-  await assert.rejects(client.request("project.all"), /session expired/);
+  const client = await connectDeployClient(cfg, join(path, "config.json"));
+  await assert.rejects(client.request("project.all"), /rejected the renewed session/);
+  assert.equal(signins, 2);
 });
 
 async function writeLink(directory, applicationId = app.applicationId) {
@@ -383,4 +400,116 @@ test("deploy reports excluded env paths and --include-env passes them to the ZIP
     assert.equal(output.some((s) => s.includes("Excluded env files: .env")), !includeEnv);
     assert.ok(output.every((s) => !s.includes("do-not-print")));
   }
+});
+
+test("--no-domain skips domain APIs and --detach returns without reading build logs", async (t) => {
+  const path = await fixture(t);
+  const client = clientFor([
+    ...startSteps().filter((step) => !step.path.startsWith("domain.")),
+    { path: detail, value: app },
+  ]);
+  const output = [];
+  await deployDirectory(path, { service: "web", domain: false, detach: true }, client, { ...quiet, log: (line) => output.push(line) });
+  client.done();
+  assert.ok(output.includes("Upload accepted; deployment queued."));
+  assert.ok(output.some((line) => line.includes("No domain configured")));
+});
+
+test("a not-yet-created build log is retried and terminal log is printed before failure", async (t) => {
+  const path = await fixture(t);
+  const client = clientFor([
+    ...startSteps(),
+    { path: deployments, value: [{ deploymentId: "new/id", status: "running" }] },
+    { path: "deployment.readLogs?deploymentId=new%2Fid&tail=10000", error: new Error("not found TOKEN=private") },
+    { path: deployments, value: [{ deploymentId: "new/id", status: "error" }] },
+    { path: "deployment.readLogs?deploymentId=new%2Fid&tail=10000", value: "Compiler failed without a trailing newline" },
+  ]);
+  const output = [];
+  await assert.rejects(deployDirectory(path, { service: "web" }, client, { ...quiet, log: (line) => output.push(line) }), /Deployment new\/id failed/);
+  client.done();
+  assert.equal(output.at(-1), "Compiler failed without a trailing newline");
+  assert.ok(output.every((line) => !line.includes("TOKEN=private")));
+});
+
+test("mock fetch: create generated URL with injected PORT, stream only new build, reuse domain and session", async (t) => {
+  const source = await fixture(t, "package.json");
+  const configFile = join(source, "config.json");
+  const cfg = { ...defaultConfig(), adminEmail: "deploy@example.invalid", adminPassword: "fixture-only" };
+  await writeFile(configFile, JSON.stringify(cfg), { mode: 0o600 });
+  const current = { ...app, appName: "web-unique", env: "", domains: [] };
+  let signins = 0;
+  let uploads = 0;
+  let domainCreates = 0;
+  let generationCalls = 0;
+  let polls = 0;
+  const readIds = [];
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const pathname = new URL(url).pathname;
+    const procedure = pathname.replace("/api/", "");
+    calls.push(procedure);
+    if (procedure === "auth/sign-in/email") {
+      signins++;
+      return new Response("{}", { headers: { "set-cookie": "session=fixture; Max-Age=3600; HttpOnly" } });
+    }
+    assert.equal(init.headers.Cookie, "session=fixture");
+    assert.equal(init.headers.Origin, "http://localhost:3000");
+    switch (procedure) {
+      case "project.all": return Response.json([project]);
+      case "application.one": return Response.json(current);
+      case "deployment.all": {
+        const old = { deploymentId: "old", status: "done" };
+        if (!uploads) return Response.json([old]);
+        polls++;
+        return Response.json([{ deploymentId: "new/id", status: polls < 3 ? "running" : "done" }, old]);
+      }
+      case "application.update": {
+        const body = JSON.parse(init.body);
+        assert.equal(body.buildType, "nixpacks");
+        if (body.env !== undefined) current.env = body.env;
+        return Response.json({});
+      }
+      case "domain.generateDomain":
+        generationCalls++;
+        assert.deepEqual(JSON.parse(init.body), { appName: "web-unique" });
+        return Response.json("web.203.0.113.10.traefik.me");
+      case "domain.create": {
+        domainCreates++;
+        const domain = JSON.parse(init.body);
+        assert.equal(current.env, providedPort(3000));
+        assert.deepEqual(domain, { applicationId: app.applicationId, host: "web.203.0.113.10.traefik.me", port: 3000, https: true, certificateType: "none" });
+        current.domains.push(domain);
+        return Response.json({});
+      }
+      case "application.dropDeployment": {
+        uploads++;
+        assert.ok(current.domains.length);
+        assert.equal(init.body.get("applicationId"), app.applicationId);
+        assert.equal(init.body.get("zip").type, "application/zip");
+        const archive = Buffer.from(await init.body.get("zip").arrayBuffer());
+        assert.equal(archive.includes(Buffer.from("config.json")), false, "config and session cache must never be uploaded");
+        return Response.json({});
+      }
+      case "deployment.readLogs": {
+        readIds.push(new URL(url).searchParams.get("deploymentId"));
+        assert.equal(new URL(url).searchParams.get("tail"), "10000");
+        return Response.json(polls < 3 ? "Build started\n" : "Build started\nBuild succeeded");
+      }
+      default: assert.fail(`Unexpected API procedure: ${procedure}`);
+    }
+  });
+  const output = [];
+  await deployDirectory(source, { service: "web", project: "demo" }, await connectDeployClient(cfg, configFile), { ...quiet, configFilePath: configFile, log: (line) => output.push(line) });
+  assert.deepEqual(readIds, ["new/id", "new/id", "new/id"]);
+  assert.equal(output.filter((line) => line === "Build started").length, 1);
+  assert.equal(output.at(-2), "Build succeeded");
+  assert.equal(output.at(-1), "URL: https://web.203.0.113.10.traefik.me");
+  assert.ok(calls.indexOf("domain.create") < calls.indexOf("application.dropDeployment"));
+  const readsBeforeDetach = readIds.length;
+  await deployDirectory(source, { service: "web", project: "demo", detach: true }, await connectDeployClient(cfg, configFile), { ...quiet, configFilePath: configFile });
+  assert.equal(signins, 1);
+  assert.equal(generationCalls, 1);
+  assert.equal(domainCreates, 1);
+  assert.equal(uploads, 2);
+  assert.equal(readIds.length, readsBeforeDetach);
 });

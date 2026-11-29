@@ -40,6 +40,36 @@ function unzip(archive) {
   return entries;
 }
 
+test("active CLI secrets and their atomic write files cannot enter the archive", async (t) => {
+  const root = await fixture(t, {
+    Dockerfile: "FROM scratch\n",
+    ".gitignore": "!private/config.json\n!private/config.json.session.json\n",
+    "private/config.json": '{"adminPassword":"do-not-upload"}',
+    "private/config.json.session.json": '{"cookie":"do-not-upload"}',
+    "private/.config.json.write.tmp": "do-not-upload",
+    "private/.config.json.session.json.write.tmp": "do-not-upload",
+    "app/config.json": '{"public":true}',
+  });
+  const packed = await packDirectory(root, {
+    includeEnv: true,
+    excludeFiles: [join(root, "private/config.json"), join(root, "private/config.json.session.json")],
+  });
+  const entries = unzip(packed.archive);
+  assert.deepEqual(packed.files.sort(), [".gitignore", "Dockerfile", "app/config.json"].sort());
+  for (const { data } of entries.values()) assert.ok(!data.includes("do-not-upload"));
+});
+
+for (const name of [".gitignore", ".dockerignore", "Dockerfile.dockerignore"]) {
+  test(`a config named ${name} is never parsed as ignore rules or exposed in pattern errors`, async (t) => {
+    const root = await fixture(t, {
+      Dockerfile: "FROM scratch\n",
+      [name]: JSON.stringify({ adminPassword: "private-[z-a]" }),
+    });
+    const packed = await packDirectory(root, { excludeFiles: [join(root, name)] });
+    assert.deepEqual(packed.files, ["Dockerfile"]);
+  });
+}
+
 test("packDirectory creates a root-relative ZIP with bytes, executable modes, and empty directories", async (t) => {
   const root = await fixture(t, {
     Dockerfile: "FROM scratch\nCOPY . /app\n",

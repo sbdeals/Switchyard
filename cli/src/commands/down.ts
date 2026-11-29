@@ -1,4 +1,4 @@
-import { loadConfig, saveConfig, STORE_VOLUME } from "../core/config.js";
+import { hostConfigPath, loadConfig, saveConfig, STORE_VOLUME } from "../core/config.js";
 import { CONTROL_PLANE_RESET_NOTICE, CONTROL_PLANE_STOP_NOTICE } from "../core/control-plane.js";
 import { docker, probeDocker } from "../core/docker.js";
 import { UserError } from "../core/errors.js";
@@ -16,7 +16,7 @@ export interface DownFlags {
 
 export async function downCommand(flags: DownFlags): Promise<void> {
   p.intro(pc.bold(`switchyard v${CLI_VERSION} — down${flags.purge ? " --purge" : ""}`));
-  const { config: cfg, path } = loadConfig();
+  const { config: cfg, path } = loadConfig(hostConfigPath());
   p.log.warn(flags.purge ? CONTROL_PLANE_RESET_NOTICE : CONTROL_PLANE_STOP_NOTICE);
 
   if (!flags.yes && process.stdin.isTTY) {
@@ -31,8 +31,9 @@ export async function downCommand(flags: DownFlags): Promise<void> {
     throw new UserError("--purge without a TTY requires --yes to confirm deleting control-plane data.");
   }
 
-  if ((await probeDocker()).availability !== "ok") {
-    throw new UserError("Docker isn't reachable — nothing to stop (start Docker and re-run if the stack exists).");
+  const probe = await probeDocker();
+  if (probe.availability !== "ok") {
+    throw new UserError(probe.hint ?? "Docker isn't reachable — nothing to stop (start Docker and re-run if the stack exists).");
   }
 
   if (cfg.platform === "linux") {

@@ -1,7 +1,45 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
-import { collectComposeIds, needsRepair, parseContainerRows } from "../dist/lib.js";
+import { collectComposeIds, defaultConfig, needsRepair, parseContainerRows, repairComposeStacks } from "../dist/lib.js";
+
+test("optional compose repair shares the session across runs without signing in again", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "switchyard-repair-session-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const config = { ...defaultConfig(), adminEmail: "test@example.invalid", adminPassword: "fixture-only" };
+  let signIns = 0;
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith("/api/auth/sign-in/email")) {
+      signIns++;
+      return new Response("{}", { headers: { "set-cookie": "session=fixture; Max-Age=3600; HttpOnly" } });
+    }
+    assert.ok(url.endsWith("/api/project.all"));
+    assert.equal(init.headers.Cookie, "session=fixture");
+    reads++;
+    return Response.json([]);
+  });
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(await repairComposeStacks(config, () => {}, join(directory, "config.json")), {
+      checked: 0, repaired: [], failures: [],
+    });
+  }
+  assert.equal(signIns, 1);
+  assert.equal(reads, 2);
+});
+
+test("optional compose repair tolerates unavailable authentication", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "switchyard-repair-session-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  t.mock.method(globalThis, "fetch", async () => { throw new Error("unreachable"); });
+  const config = { ...defaultConfig(), adminEmail: "test@example.invalid", adminPassword: "fixture-only" };
+  assert.deepEqual(await repairComposeStacks(config, () => {}, join(directory, "config.json")), {
+    checked: 0, repaired: [], failures: [],
+  });
+});
 
 test("collectComposeIds finds ids at any nesting depth and dedupes", () => {
   const tree = [

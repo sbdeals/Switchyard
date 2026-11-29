@@ -4,6 +4,7 @@ import { loadConfig } from "../core/config.js";
 import { UserError } from "../core/errors.js";
 import { dotenvAssignments } from "../core/dotenv.js";
 import { removeManagedAppPortMarker } from "../core/app-port-env.js";
+import { DokployAuthError } from "../core/dokploy-api.js";
 import { resolveApplication } from "../core/link.js";
 import { connectDeployClient, type DeployClient } from "./deploy.js";
 
@@ -29,8 +30,8 @@ export function createVariablesCommand(
 }
 
 export async function variablesCommand(action: string, values: string[], flags: VariablesFlags): Promise<void> {
-  const { config } = loadConfig();
-  await variables(action, values, flags, await connectDeployClient(config));
+  const { config, path } = loadConfig();
+  await variables(action, values, flags, await connectDeployClient(config, path));
 }
 
 function encodeValue(value: string): string {
@@ -70,7 +71,8 @@ export async function variables(
     async request<T>(path: string): Promise<T> {
       try {
         return await client.request<T>(path);
-      } catch {
+      } catch (error) {
+        if (error instanceof DokployAuthError) throw error;
         throw new UserError("Could not resolve the service from Dokploy. Check the platform and try again.");
       }
     },
@@ -80,7 +82,8 @@ export async function variables(
   try {
     const application = await client.request<{ env?: string | null }>(`application.one?applicationId=${encodeURIComponent(applicationId)}`);
     env = application.env ?? "";
-  } catch {
+  } catch (error) {
+    if (error instanceof DokployAuthError) throw error;
     // API errors can contain the response body, including environment values.
     throw new UserError("Could not read variables from Dokploy. Check the platform and try again.");
   }
@@ -111,13 +114,17 @@ export async function variables(
   }
   try {
     await client.request("application.update", { method: "POST", body: { applicationId, env } });
-  } catch {
+  } catch (error) {
+    if (error instanceof DokployAuthError) throw error;
     throw new UserError("Could not save variables to Dokploy. Check the platform and try again.");
   }
   if (flags.deploy) {
     try {
       await client.request("application.deploy", { method: "POST", body: { applicationId } });
-    } catch {
+    } catch (error) {
+      if (error instanceof DokployAuthError) {
+        throw new UserError(`Variables saved, but deployment could not be queued: ${error.message}`);
+      }
       throw new UserError("Variables saved, but deployment could not be queued; redeploy to apply.");
     }
     log("Variables saved; deployment queued.");

@@ -1,4 +1,4 @@
-import { loadConfig, saveConfig } from "../core/config.js";
+import { hostConfigPath, loadConfig, saveConfig } from "../core/config.js";
 import { probeDocker } from "../core/docker.js";
 import { UserError } from "../core/errors.js";
 import { p, pc } from "../core/prompts.js";
@@ -19,15 +19,16 @@ export async function localIngressCommand(action: string): Promise<void> {
   }
   p.intro(pc.bold(`switchyard v${CLI_VERSION} — local-ingress ${action}`));
 
-  const { config: cfg, path } = loadConfig();
+  const { config: cfg, path } = loadConfig(hostConfigPath());
 
-  if ((await probeDocker()).availability !== "ok") {
+  const probe = await probeDocker();
+  if (probe.availability !== "ok") {
     throw new UserError(
-      cfg.platform === "docker-desktop"
+      probe.hint ?? (cfg.platform === "docker-desktop"
         ? process.platform === "darwin"
           ? "Docker isn't reachable — start your engine (Docker Desktop, OrbStack, or `colima start`) and retry."
           : "Docker isn't reachable — start Docker Desktop and retry."
-        : "Docker isn't reachable — start Docker and retry.",
+        : "Docker isn't reachable — start Docker and retry."),
     );
   }
 

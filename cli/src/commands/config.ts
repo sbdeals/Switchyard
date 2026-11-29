@@ -2,6 +2,7 @@ import {
   CONFIG_KEY_TYPES,
   SECRET_KEYS,
   coerceConfigValue,
+  isUserConfig,
   loadConfig,
   saveConfig,
   type ConfigKey,
@@ -83,6 +84,11 @@ export async function configCommand(
       }
       if (k === "localIngress" && coerced === true) {
         p.log.info("Start the demo proxy with `switchyard local-ingress up` (or it converges on the next `switchyard up`).");
+      }
+
+      if (isUserConfig(path) || cfg.dokployUrl || k === "dokployUrl") {
+        p.log.info(`Client config saved. Host settings are applied with \`${process.platform === "linux" ? "sudo " : ""}switchyard up\` using the host config.`);
+        return;
       }
 
       if (flags.restart === false) {
