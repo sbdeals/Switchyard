@@ -24,6 +24,7 @@ vi.mock("@/app/actions", () => new Proxy({} as Record<string, unknown>, {
   },
 }));
 vi.mock("@/app/db-connect-actions", () => ({ getDatabaseConnectionAction: vi.fn() }));
+vi.mock("@/app/auto-domain-actions", () => ({ getAutoDomainStatusAction: vi.fn(), repairAutoDomainsAction: vi.fn() }));
 vi.mock("@/app/login/actions", () => ({ logoutAction: vi.fn() }));
 vi.mock("@/lib/engines", () => ({ ENGINE_LIST: [] }));
 vi.mock("@/components/GithubDeployModal", () => ({ GithubDeployModal: () => null }));

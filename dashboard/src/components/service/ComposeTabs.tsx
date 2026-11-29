@@ -8,6 +8,7 @@ import { DeployTriggerSettings } from "./DeployTriggerSettings";
 import { DomainHttpsToggle, useDomainHttps } from "@/components/service/DomainHttpsToggle";
 import { validatePort } from "@/lib/validation";
 import { DomainStatus } from "@/components/service/DomainStatus";
+import { AutoDomainNotice } from "@/components/service/AutoDomainNotice";
 import { validateComposeFile } from "@/lib/compose-validation";
 import { getPortWarnings, parseComposePorts } from "@/lib/port-conflicts";
 import { PortConflictWarning, type PortConflictProps } from "@/components/service/PortConflictWarning";
@@ -41,6 +42,7 @@ export function ComposeOverviewTab({ compose }: { compose: ComposeService }) {
   const { pending, error, run } = useComposeLifecycle(compose);
   return (
     <div className="space-y-5">
+      <AutoDomainNotice key={compose.id} />
       <PublicUrlBar domains={compose.domains} status={compose.status} runtime={compose.runtime} />
       <LifecycleButtons status={compose.status} runtime={compose.runtime} pending={pending} error={error} run={run} />
       <p className="text-xs text-[var(--color-fg-muted)]">
@@ -187,6 +189,7 @@ export function ComposeDomainsTab({ compose }: { compose: ComposeService }) {
 
   return (
     <div className="space-y-4">
+      <AutoDomainNotice key={compose.id} />
       <p className="text-xs text-[var(--color-fg-muted)]">
         Attach a domain to one service in this stack. Point the
         domain&apos;s DNS at this server for it to resolve.

@@ -12,6 +12,10 @@ vi.mock("server-only", () => ({}));
 vi.mock("./docker", () => ({}));
 vi.mock("./session", () => ({}));
 vi.mock("@/lib/client-actions", () => ({}));
+vi.mock("next/navigation", async (importOriginal) => ({
+  ...await importOriginal<typeof import("next/navigation")>(),
+  useRouter: () => ({ refresh: vi.fn() }),
+}));
 
 const base: Omit<ServiceBase, "kind"> = {
   id: "service-id",

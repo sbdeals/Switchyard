@@ -1,0 +1,92 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("server-only", () => ({}));
+vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => ({ value: "sealed" }) }) }));
+vi.mock("next/navigation", () => ({ redirect: () => { throw new Error("Login required"); } }));
+vi.mock("./session", () => ({
+  SESSION_COOKIE: "test-session",
+  openSession: () => ({ dokployCookie: "current-user-session" }),
+}));
+vi.mock("./docker", () => ({}));
+
+import { ensureAutoDomain, generateHostFor, isAutoDomainHost } from "./dokploy";
+import { parseAutoDomainHost } from "./auto-domains";
+
+const fetchMock = vi.fn<typeof fetch>();
+const respond = (value: unknown) => new Response(JSON.stringify(value));
+
+beforeEach(() => {
+  fetchMock.mockReset();
+  vi.stubGlobal("fetch", fetchMock);
+  vi.stubEnv("SWITCHYARD_HOST_IP", "203.0.113.50");
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+});
+
+describe("automatic URL generation after host IP changes", () => {
+  it.each([
+    ["web-abcdef-192-0-2-10.sslip.io", "web-abcdef-203-0-113-50.sslip.io", "letsencrypt"],
+    ["web-abcdef.192.0.2.10.traefik.me", "web-abcdef.203.0.113.50.traefik.me", "none"],
+  ])("uses the current host IP in newly generated %s", async (candidate, expectedHost, certificateType) => {
+    fetchMock.mockResolvedValueOnce(respond(candidate));
+    await expect(generateHostFor("web")).resolves.toEqual({
+      host: expectedHost, https: true, certificateType,
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][1]?.headers).toMatchObject({ Cookie: "current-user-session" });
+    expect(String(fetchMock.mock.calls[0][0])).toMatch(/domain\.generateDomain$/);
+  });
+
+  it.each([null, "web-abcdef-127-0-0-1.sslip.io", "custom.example.test"])(
+    "mints a recognizable fallback when Dokploy returns %s", async (candidate) => {
+      fetchMock.mockResolvedValueOnce(respond(candidate));
+      const generated = await generateHostFor("A long application name ".repeat(10));
+      expect(generated).toMatchObject({ https: true, certificateType: "letsencrypt" });
+      expect(parseAutoDomainHost(generated.host)?.ip).toBe("203.0.113.50");
+      expect(generated.host.split(".")[0].length).toBeLessThanOrEqual(63);
+    },
+  );
+
+  it.each(["web-abcdef-192-0-2-10.sslip.io", "web-runtime.192.0.2.10.sslip.io"])(
+    "leaves an existing stale automatic URL unchanged until explicit repair: %s", async (host) => {
+      fetchMock.mockResolvedValueOnce(respond({ appName: "web-runtime", domains: [{ host }] }));
+      await expect(ensureAutoDomain("web", 8080)).resolves.toBe(host);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("keeps custom wildcard hosts distinct and creates an automatic host without modifying them", async () => {
+    const custom = "shop.192.0.2.10.sslip.io";
+    expect(isAutoDomainHost(custom, "web-runtime")).toBe(false);
+    fetchMock
+      .mockResolvedValueOnce(respond({ appName: "web-runtime", domains: [{ host: custom }] }))
+      .mockResolvedValueOnce(respond("web-abcdef-192-0-2-10.sslip.io"))
+      .mockResolvedValueOnce(respond({}));
+    await expect(ensureAutoDomain("web", 8080)).resolves.toBe("web-abcdef-203-0-113-50.sslip.io");
+    expect(fetchMock.mock.calls.map(([url]) => String(url).split("/api/")[1])).toEqual([
+      "application.one?applicationId=web", "domain.generateDomain", "domain.create",
+    ]);
+    expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toEqual({
+      applicationId: "web", host: "web-abcdef-203-0-113-50.sslip.io", port: 8080,
+      https: true, certificateType: "letsencrypt",
+    });
+  });
+
+  it("retains local desktop generation without consulting Dokploy", async () => {
+    vi.stubEnv("SWITCHYARD_HOST_IP", "");
+    await expect(ensureAutoDomain("web", 80)).resolves.toBeNull();
+    expect(await generateHostFor("web")).toMatchObject({
+      host: expect.stringMatching(/^web-[a-z0-9]+\.localhost$/), https: false, certificateType: "none",
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects an invalid configured address before requesting a generated URL", async () => {
+    vi.stubEnv("SWITCHYARD_HOST_IP", "203.0.113.999");
+    await expect(generateHostFor("web")).rejects.toThrow("valid IPv4");
+    await expect(ensureAutoDomain("web", 80)).resolves.toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});

@@ -76,6 +76,16 @@ Re-running `up` converges: same config → no-op; changed config or a newer CLI
 version → the container is recreated (that's also the upgrade path:
 `npx switchyard-cli@latest up`).
 
+On Linux, every `up` refreshes the host IPv4 used for automatic app URLs.
+An explicit `--host-ip` or `config set hostIp` override wins; the existing
+`ADVERTISE_ADDR` environment override is also honored. Otherwise cloud
+metadata (GCP, AWS IMDSv2, then Azure, with short timeouts) is tried before
+the existing host-interface detection. The detected address is saved and
+passed to the dashboard as `SWITCHYARD_HOST_IP`. An unchanged address leaves
+the container's config hash unchanged; failed detection retains the last
+known address. Existing domains change only after you click **Update N auto
+URLs** in the dashboard. See [ephemeral-IP hosts](#ephemeral-ip-hosts).
+
 The CLI mounts the named Docker volume `switchyard-data` at `/app/data` and
 sets `SWITCHYARD_AGENT_KEY_FILE=/app/data/agent-key.json`. This explicit setting
 keeps the dashboard's development default unchanged. Saved agent provider,
@@ -119,6 +129,7 @@ Plain `down` preserves the volume for the next `up`.
 |---|---|
 | `--dokploy-port <n>` | Host port for Dokploy (default 3000; ignored when an existing install is adopted) |
 | `--dashboard-port <n>` | Host port for the dashboard (default 3001) |
+| `--host-ip <IPv4>` | Pin the host address used for automatic URLs; persisted as an explicit override |
 | `--expose` | Publish the dashboard on all interfaces — a Dokploy login is required but there's **no TLS**; requires confirmation (`--yes` in scripts) |
 | `--skip-traefik` | Don't run the Traefik proxy (domains won't route); default on Docker Desktop |
 | `--tag <tag>` | Dashboard image tag (default: the CLI's own version; `latest` works too) |
@@ -266,7 +277,8 @@ dashboard container gets its credentials without hand-edited env files).
 | `image` | `ghcr.io/sbdeals/switchyard` | Dashboard image repo |
 | `imageTag` | `""` (= CLI version) | Pin a dashboard image tag |
 | `dokployUrlInContainer` | `http://dokploy:3000` | How the container reaches Dokploy (service DNS) |
-| `hostIp` | `""` (auto-detected on Linux) | Host public/advertise IP handed to the dashboard as `SWITCHYARD_HOST_IP` so app deploys mint an auto-URL (traefik.me / sslip.io) with no DNS. `""` disables auto-URL (Docker Desktop / dev). Override with `config set hostIp <ip>` |
+| `hostIp` | `""` (auto-detected on Linux) | Host IPv4 handed to the dashboard as `SWITCHYARD_HOST_IP`. `config set hostIp <ip>` pins it; setting it to `""` resumes automatic detection on the next Linux `up`. Unset on Docker Desktop / dev |
+| `hostIpSource` | `auto` | `auto` refreshes the address each Linux `up`; `explicit` preserves a pinned `hostIp` |
 | `store` | `true` | Provision the `switchyard-metrics` Postgres so dashboard metrics persist; `false` turns the store off |
 | `storePassword` | `""` (generated once) | CSPRNG password for the `switchyard-metrics` Postgres |
 
@@ -286,12 +298,60 @@ changed). `switchyard config list` and `set` confirmations redact
 `--show-secrets`. `switchyard config get <key>` always returns the raw value,
 including secrets, without requiring `--show-secrets`.
 
+Older configs did not distinguish detected addresses from manual overrides.
+An address with no `hostIpSource` is treated as automatic on upgrade so old
+cached IPs can recover. Re-pin an intentional old override once with
+`switchyard config set hostIp <IPv4>`. When editing JSON directly, set
+`hostIpSource` to `explicit` alongside a pinned `hostIp`. To resume detection
+while retaining the last known address until detection succeeds, use
+`switchyard config set hostIpSource auto`.
+
 If service DNS doesn't work in your setup, point the container at the host
 instead:
 
 ```bash
 switchyard config set dokployUrlInContainer http://host.docker.internal:3000
 ```
+
+### Ephemeral-IP hosts
+
+Reserve a static public IP to keep generated URLs stable. If the host uses
+an ephemeral address, run `switchyard up --headless --no-claude` after each
+boot, using the same config as the original install. Then open an application's
+**Overview** or **Networking** tab and click **Update N auto URLs** to repair
+stale generated hosts and Dokploy's saved server IP. The dashboard shows the
+current detected address and addresses embedded in existing auto domains.
+Application routing updates immediately; affected Compose stacks need a
+redeploy to apply their new routing labels.
+
+For an already configured Linux host, a systemd unit can refresh the
+dashboard environment at boot:
+
+```ini
+# /etc/systemd/system/switchyard-up.service
+[Unit]
+Description=Refresh Switchyard after boot
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+Environment=SWITCHYARD_CONFIG=/etc/switchyard/config.json
+ExecStart=/usr/local/bin/switchyard up --headless --no-claude
+TimeoutStartSec=10min
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Replace the executable path with `command -v switchyard` and ensure Node is
+on the service's `PATH`. If this install already uses `expose=true`, append
+`--yes` to acknowledge that existing exposure setting. Enable the unit with
+`sudo systemctl enable switchyard-up.service`; inspect a boot run with
+`journalctl -u switchyard-up.service -b`. Boot refresh detects the IP and
+converges the dashboard; repairing saved app URLs remains an explicit click.
 
 ## Local ingress (demo domain routing)
 

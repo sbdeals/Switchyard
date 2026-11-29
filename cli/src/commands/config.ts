@@ -8,6 +8,7 @@ import {
 } from "../core/config.js";
 import { dockerOk, probeDocker } from "../core/docker.js";
 import { UserError } from "../core/errors.js";
+import { setHostIp } from "../core/host-ip.js";
 import { p, pc } from "../core/prompts.js";
 import {
   CONTAINER_NAME,
@@ -75,6 +76,7 @@ export async function configCommand(
         );
       }
       (cfg as Record<ConfigKey, unknown>)[k] = coerced;
+      if (k === "hostIp") setHostIp(cfg, String(coerced));
       saveConfig(cfg, path);
       p.log.success(`${k} = ${SECRET_KEYS.has(k) && !flags.showSecrets ? "********" : String(coerced)} (saved to ${path})`);
 
