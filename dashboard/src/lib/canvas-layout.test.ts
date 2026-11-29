@@ -73,6 +73,15 @@ describe("hydrated canvas positions", () => {
     expect(mergeNodePositions(defaults, saved)[1].position).toEqual({ x: 0, y: 312 });
   });
 
+  it("reserves room for pending controls before a node is remeasured", () => {
+    const defaults = [{ ...node("pending"), initialHeight: 192 }, node("next", 0, 104)];
+    const oldMeasurements = [{ ...node("pending"), measured: { width: 240, height: 80 } }];
+    const result = mergeNodePositions(defaults, {}, oldMeasurements);
+    expect(result[0].position).toEqual({ x: 0, y: 0 });
+    expect(result[1].position.y).toBeGreaterThanOrEqual(192 + 24);
+    expect(result[0].measured).toEqual({ width: 240, height: 80 });
+  });
+
   it("keeps existing automatic positions when a new service sorts before them", () => {
     const result = mergeNodePositions([node("new"), node("existing", 0, 104)], {}, [node("existing")]);
     expect(result.map((n) => n.position)).toEqual([{ x: 0, y: 104 }, { x: 0, y: 0 }]);

@@ -1,6 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
+// Persistence and its extra detail reads are covered by pending-change-actions.test.ts.
+// Keep these fixtures focused on HTTP settings ownership and exact API payloads.
+vi.mock("./pending-changes-server", () => ({
+  readPendingChanges: async () => ({ count: 0, revision: "test" }),
+  withPendingChangeTracking: (_type: string, _id: string, _readDetail: unknown, mutate: () => Promise<unknown>) => mutate(),
+}));
 vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => ({ value: "sealed" }) }) }));
 vi.mock("next/navigation", () => ({ redirect: () => { throw new Error("Login required"); } }));
 vi.mock("./session", () => ({

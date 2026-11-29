@@ -144,11 +144,15 @@ export function FlowCanvas({
         const x = col * COL_W;
         svcs.forEach((service, row) => {
           const status = resolveServiceDisplay(service.status, service.runtime);
+          const pendingChanges = service.pendingChanges?.count ?? 0;
           nodes.push({
             id: service.id,
             type: "service",
-            ariaRole: "button",
-            ariaLabel: `${service.name}, ${serviceSubtitle(service)}, ${status.label}${status.detail ? ` (${status.detail})` : ""}${(graph.warnings[service.id]?.length ?? 0) > 0 ? `, ${graph.warnings[service.id].length} broken ref${graph.warnings[service.id].length === 1 ? "" : "s"}` : ""}${selectedIds.includes(service.id) ? ", selected" : ""} — open details`,
+            // Pending nodes contain independent deploy controls; their wrapper
+            // must not turn those controls into descendants of a button.
+            ariaRole: pendingChanges > 0 ? "group" : "button",
+            ariaLabel: `${service.name}, ${serviceSubtitle(service)}, ${status.label}${status.detail ? ` (${status.detail})` : ""}${(graph.warnings[service.id]?.length ?? 0) > 0 ? `, ${graph.warnings[service.id].length} broken ref${graph.warnings[service.id].length === 1 ? "" : "s"}` : ""}${pendingChanges > 0 ? `, ${pendingChanges} ${pendingChanges === 1 ? "change" : "changes"} not deployed` : ""}${selectedIds.includes(service.id) ? ", selected" : ""} — open details`,
+            initialHeight: pendingChanges > 0 ? 192 : undefined,
             className: "rounded-xl focus-visible:!outline-2 focus-visible:!outline-offset-2 focus-visible:!outline-[var(--color-brand)]",
             selected: selectedIds.includes(service.id),
             position: { x, y: rowY + row * ROW_H },

@@ -48,6 +48,9 @@ vi.mock("@/lib/service-logo", () => ({
 }));
 vi.mock("@/components/canvas/ServiceNode", () => import("../components/canvas/ServiceNode"));
 vi.mock("@/components/QuickDeployMenu", () => ({ QuickDeployMenu: () => null }));
+vi.mock("@/lib/client-actions", () => ({
+  lifecycleAction: vi.fn(), appLifecycleAction: vi.fn(), composeLifecycleAction: vi.fn(),
+}));
 
 import { FlowCanvas } from "../components/canvas/FlowCanvas";
 import { ServiceNode } from "../components/canvas/ServiceNode";
@@ -120,6 +123,32 @@ describe("service canvas accessibility", () => {
     } as NodeProps & { data: { service: Service; logo: null } }));
     expect(html).not.toContain('role="button"');
     expect(html).not.toContain("tabindex=");
+  });
+
+  it("uses a group and separate details/deploy controls for a node with pending changes", () => {
+    const pendingService = { ...service, pendingChanges: { count: 2, revision: "revision-1" } };
+    const render = () => renderToStaticMarkup(createElement(FlowCanvas, {
+      services: [pendingService], graph: { edges: [], warnings: {} }, matchingIds: new Set([service.id]),
+      onSelect, onDuplicate: vi.fn(), projects: [], onDeployed: vi.fn(), selectedIds: [], onSelectionChange: vi.fn(),
+    }));
+    captured.nodes = null;
+    captured.effects = [];
+    render();
+    for (const effect of captured.effects.splice(0)) effect();
+    render();
+    const node = captured.flow.nodes![0];
+    expect(node.ariaRole).toBe("group");
+    expect(node.ariaLabel).toContain("2 changes not deployed");
+    expect(node.initialHeight).toBeGreaterThan(104);
+    const html = renderToStaticMarkup(createElement(ServiceNode, {
+      data: { service: pendingService, logo: null, referenceWarnings: [], onSelect }, selected: false,
+    } as unknown as Parameters<typeof ServiceNode>[0]));
+    expect(html).toContain(", open service details</span></button>");
+    expect(html).toContain("Deploy changes");
+    expect(html).toContain("Later");
+    const event = keyboardEvent("Enter");
+    captured.flow.onKeyDown!(event);
+    expect(onSelect).toHaveBeenCalledWith(pendingService);
   });
 
   it.each(["Enter", " "])("opens the focused service with %j", (key) => {

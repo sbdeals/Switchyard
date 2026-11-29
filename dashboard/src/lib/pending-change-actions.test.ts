@@ -1,0 +1,235 @@
+import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { readReferenceEnvironment } from "./reference-environment";
+import { variableValues } from "./shared-variables";
+
+const mocks = vi.hoisted(() => ({
+  fetch: vi.fn(), openSession: vi.fn(), revalidatePath: vi.fn(),
+  redirect: new Error("NEXT_REDIRECT"),
+}));
+vi.mock("server-only", () => ({}));
+vi.mock("./docker", () => ({}));
+vi.mock("./session", () => ({
+  SESSION_COOKIE: "pending-test-session", openSession: mocks.openSession,
+}));
+vi.mock("next/headers", () => ({
+  cookies: async () => ({ get: () => ({ value: "sealed-test-session" }) }),
+}));
+vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
+vi.mock("next/navigation", () => ({
+  redirect: () => { throw mocks.redirect; },
+  unstable_rethrow: (error: unknown) => { if (error === mocks.redirect) throw error; },
+}));
+
+interface Deployment {
+  deploymentId: string;
+  status: string;
+  title: string;
+  createdAt: string;
+  startedAt: string | null;
+  finishedAt?: string | null;
+}
+interface ApiCall { path: string; method: string; headers: Headers }
+
+function installApi(env = "FIRST=original\nSECOND=original") {
+  const app = {
+    applicationId: "app-1", name: "Web", appName: "web-test", env,
+    applicationStatus: "done", sourceType: "git", buildType: "nixpacks", command: "",
+    dockerfile: "Dockerfile", dockerContextPath: null, dockerBuildStage: null,
+    railpackVersion: "0.15.4", herokuVersion: "24", createEnvFile: false,
+    buildArgs: "", buildSecrets: "", domains: [] as Record<string, unknown>[],
+    ports: [] as Record<string, unknown>[],
+    deployments: [{
+      deploymentId: "original", status: "done", title: "Original deployment",
+      createdAt: "2026-01-01T00:00:00Z", startedAt: "2026-01-01T00:00:01Z",
+    }] as Deployment[],
+  };
+  const database = {
+    postgresId: "db-1", name: "Postgres", appName: "postgres-test", postgresStatus: "done",
+    databaseUser: "appuser", databaseName: "appdb", databasePassword: "old-test-password",
+    externalPort: null, env: "",
+  };
+  const tree = [{
+    projectId: "project-1", name: "Owned test project", env: "",
+    environments: [{
+      environmentId: "env-1", name: "production",
+      applications: [{ applicationId: "app-1" }], postgres: [{ postgresId: "db-1" }],
+      mysql: [], mariadb: [], mongo: [], redis: [], compose: [],
+    }],
+  }];
+  const calls: ApiCall[] = [];
+  const queuedEnvironments: string[] = [];
+  mocks.fetch.mockImplementation(async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(String(input));
+    const procedure = url.pathname.replace(/^\/api\//, "") + url.search;
+    const body = typeof init?.body === "string" ? JSON.parse(init.body) as Record<string, unknown> : {};
+    calls.push({ path: procedure, method: init?.method ?? "GET", headers: new Headers(init?.headers) });
+    if (procedure === "project.all") return Response.json(tree);
+    if (procedure === "application.one?applicationId=app-1") return Response.json(app);
+    if (procedure === "postgres.one?postgresId=db-1") return Response.json(database);
+    if (procedure === "environment.one?environmentId=env-1") return Response.json({ env: "" });
+    if (["application.saveEnvironment", "application.saveBuildType", "application.update"].includes(procedure)) {
+      Object.assign(app, body);
+      return Response.json(true);
+    }
+    if (procedure === "port.create") {
+      app.ports.push({ ...body, portId: `port-${app.ports.length + 1}` });
+      return Response.json(true);
+    }
+    if (procedure === "domain.create") {
+      app.domains.push({ ...body, domainId: `domain-${app.domains.length + 1}` });
+      return Response.json(true);
+    }
+    if (procedure === "application.deploy" || procedure === "application.redeploy") {
+      queuedEnvironments.push(app.env);
+      return Response.json(true);
+    }
+    throw new Error(`Unexpected mocked API request: ${procedure}`);
+  });
+  return { app, database, calls, queuedEnvironments, mutations: () => calls.filter((call) => call.method === "POST") };
+}
+
+let directory: string;
+
+beforeEach(async () => {
+  vi.resetModules();
+  vi.clearAllMocks();
+  mocks.fetch.mockReset();
+  mocks.openSession.mockReturnValue({ dokployCookie: "current-test-user-cookie" });
+  vi.stubGlobal("fetch", mocks.fetch);
+  directory = await mkdtemp(path.join(process.cwd(), ".pending-change-actions-test-"));
+  vi.stubEnv("SWITCHYARD_PENDING_CHANGES_DIR", directory);
+  vi.stubEnv("DOKPLOY_URL", "http://dokploy.test");
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(new Date("2026-01-02T00:00:00Z"));
+});
+
+afterEach(async () => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  await rm(directory, { recursive: true, force: true });
+});
+
+describe("saved deployment changes", () => {
+  it("persists two changed variables across a module reload and exposes them on workspace services without deploying", async () => {
+    const state = installApi();
+    const { saveApplicationEnvAction } = await import("../app/actions");
+    const { loadWorkspace } = await import("./dokploy");
+    await loadWorkspace({ includeRuntime: false });
+
+    vi.setSystemTime(new Date("2026-01-02T00:00:01Z"));
+    expect(await saveApplicationEnvAction("app-1", "FIRST=private-new-first\nSECOND=private-new-second")).toEqual({ ok: true });
+    const saved = (await loadWorkspace({ includeRuntime: false })).services.find((service) => service.id === "app-1");
+    expect(saved?.pendingChanges).toMatchObject({ count: 2 });
+    expect(state.mutations().map((call) => call.path)).toEqual(["application.saveEnvironment"]);
+    expect(state.queuedEnvironments).toEqual([]);
+    for (const call of state.calls) expect(call.headers.get("Cookie")).toBe("current-test-user-cookie");
+
+    vi.resetModules();
+    const { readPendingChanges } = await import("./pending-changes-server");
+    expect(await readPendingChanges("application", "app-1", state.app)).toEqual(saved?.pendingChanges);
+    const metadata = (await Promise.all((await readdir(directory)).map((file) => readFile(path.join(directory, file), "utf8")))).join("");
+    expect(metadata).not.toContain("private-new");
+    expect(metadata).not.toContain("FIRST");
+    expect(metadata).not.toContain("current-test-user-cookie");
+  });
+
+  it("does not count no-op saves and removes a reverted variable from the pending count", async () => {
+    const original = "FIRST=original\nSECOND=original";
+    const state = installApi(original);
+    const { saveApplicationEnvAction } = await import("../app/actions");
+    const { readPendingChanges } = await import("./pending-changes-server");
+
+    expect(await saveApplicationEnvAction("app-1", original)).toEqual({ ok: true });
+    expect(await readPendingChanges("application", "app-1", state.app)).toMatchObject({ count: 0 });
+    vi.setSystemTime(new Date("2026-01-02T00:00:01Z"));
+    expect(await saveApplicationEnvAction("app-1", "FIRST=changed\nSECOND=original")).toEqual({ ok: true });
+    expect(await readPendingChanges("application", "app-1", state.app)).toMatchObject({ count: 1 });
+    vi.setSystemTime(new Date("2026-01-02T00:00:02Z"));
+    expect(await saveApplicationEnvAction("app-1", original)).toEqual({ ok: true });
+    expect(await readPendingChanges("application", "app-1", state.app)).toMatchObject({ count: 0 });
+    expect(state.queuedEnvironments).toEqual([]);
+  });
+
+  it("tracks build settings, command, published ports and domains as saved changes", async () => {
+    const state = installApi();
+    const { saveAppBuildTypeAction, updateApplicationAction, createPortAction, createDomainAction } = await import("../app/actions");
+    const { readPendingChanges } = await import("./pending-changes-server");
+
+    expect(await saveAppBuildTypeAction("app-1", { buildType: "railpack" })).toEqual({ ok: true });
+    expect(await readPendingChanges("application", "app-1", state.app)).toMatchObject({ count: 1 });
+    expect(await updateApplicationAction("app-1", { command: "npm start" })).toEqual({ ok: true });
+    expect(await createPortAction("app-1", 8080, 3000, "tcp", "host")).toEqual({ ok: true });
+    expect(await createDomainAction("app-1", {
+      host: "example.test", port: 3000, https: false, certificateType: "none",
+    })).toEqual({ ok: true });
+    expect(await readPendingChanges("application", "app-1", state.app)).toMatchObject({ count: 4 });
+    expect(state.queuedEnvironments).toEqual([]);
+  });
+
+  it("retains changes through queued and failed deployments, and clears only the configuration included in a successful deployment", async () => {
+    const state = installApi();
+    const { saveApplicationEnvAction } = await import("../app/actions");
+    const { readPendingChanges } = await import("./pending-changes-server");
+    expect(await saveApplicationEnvAction("app-1", "FIRST=changed\nSECOND=original")).toEqual({ ok: true });
+
+    vi.setSystemTime(new Date("2026-01-02T00:00:02Z"));
+    const failed: Deployment = {
+      deploymentId: "failed", status: "queued", title: "Deploy changes",
+      createdAt: "2026-01-02T00:00:01Z", startedAt: null,
+    };
+    state.app.deployments.push(failed);
+    expect(await readPendingChanges("application", "app-1", state.app)).toMatchObject({ count: 1 });
+    failed.status = "error";
+    failed.startedAt = "2026-01-02T00:00:02Z";
+    expect(await readPendingChanges("application", "app-1", state.app)).toMatchObject({ count: 1 });
+
+    const deployment: Deployment = {
+      deploymentId: "retry", status: "running", title: "Deploy changes",
+      createdAt: "2026-01-02T00:00:03Z", startedAt: "2026-01-02T00:00:04Z",
+    };
+    state.app.deployments.push(deployment);
+    vi.setSystemTime(new Date("2026-01-02T00:00:05Z"));
+    expect(await saveApplicationEnvAction("app-1", "FIRST=changed\nSECOND=changed-later")).toEqual({ ok: true });
+    expect(await readPendingChanges("application", "app-1", state.app)).toMatchObject({ count: 2 });
+    vi.setSystemTime(new Date("2026-01-02T00:00:06Z"));
+    deployment.status = "done";
+    deployment.finishedAt = "2026-01-02T00:00:06Z";
+    expect(await readPendingChanges("application", "app-1", state.app)).toMatchObject({ count: 1 });
+
+    vi.setSystemTime(new Date("2026-01-02T00:00:09Z"));
+    state.app.deployments.push({
+      deploymentId: "final", status: "done", title: "Deploy latest changes",
+      createdAt: "2026-01-02T00:00:07Z", startedAt: "2026-01-02T00:00:08Z",
+      finishedAt: "2026-01-02T00:00:09Z",
+    });
+    expect(await readPendingChanges("application", "app-1", state.app)).toMatchObject({ count: 0 });
+  });
+
+  it("requires an explicit deploy and resolves current reference values before queueing it without losing pending changes", async () => {
+    const state = installApi("");
+    const { saveApplicationEnvAction } = await import("../app/actions");
+    const { deployOptionsAction } = await import("../app/deploy-actions");
+    const { readPendingChanges } = await import("./pending-changes-server");
+    const source = "DATABASE_URL=${{Postgres.DATABASE_URL}}\nMODE=production";
+
+    expect(await saveApplicationEnvAction("app-1", source)).toEqual({ ok: true });
+    expect(state.queuedEnvironments).toEqual([]);
+    const pending = await readPendingChanges("application", "app-1", state.app);
+    expect(pending.count).toBe(2);
+    state.database.databasePassword = "rotated-test-password";
+    vi.setSystemTime(new Date("2026-01-02T00:00:02Z"));
+
+    expect(await deployOptionsAction("app-1", { kind: "redeploy" })).toEqual({ ok: true });
+    expect(state.mutations().map((call) => call.path)).toEqual([
+      "application.saveEnvironment", "application.saveEnvironment", "application.redeploy",
+    ]);
+    expect(state.queuedEnvironments).toHaveLength(1);
+    expect(variableValues(state.queuedEnvironments[0]).DATABASE_URL)
+      .toBe("postgresql://appuser:rotated-test-password@postgres-test:5432/appdb");
+    expect(readReferenceEnvironment(state.queuedEnvironments[0])).toBe(source);
+    expect(await readPendingChanges("application", "app-1", state.app)).toEqual(pending);
+  });
+});

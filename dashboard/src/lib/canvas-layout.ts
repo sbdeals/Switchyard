@@ -84,7 +84,8 @@ function nodeRect(node: Node): Rect {
     ...node.position,
     // ServiceNode is w-60; use its measured size once React Flow has it.
     width: node.measured?.width ?? node.width ?? 240,
-    height: node.measured?.height ?? node.height ?? 80,
+    // Pending-change controls can appear before React Flow remeasures a node.
+    height: Math.max(node.measured?.height ?? node.height ?? 80, node.initialHeight ?? 0),
   };
 }
 
