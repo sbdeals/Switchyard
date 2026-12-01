@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { closeSync, copyFileSync, cpSync, chmodSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, cpSync, chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
@@ -15,7 +15,7 @@ const credentials = {
   storePassword: "synthetic-store-password",
 };
 
-function fixture(t, platform, failures = {}, extraState = {}) {
+function fixture(t, platform, failures = {}, extraState = {}, extraConfig = {}) {
   const dir = mkdtempSync(join(tmpdir(), "switchyard-purge-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   // Linux's script finder repairs executable bits, so run against isolated copies.
@@ -42,7 +42,9 @@ function fixture(t, platform, failures = {}, extraState = {}) {
   const timerShim = join(dir, "timers.mjs");
   writeFileSync(timerShim, "const original = globalThis.setTimeout; globalThis.setTimeout = (fn, ms, ...args) => original(fn, Math.min(ms, 1), ...args);\n");
   const configPath = join(dir, "config.json");
-  writeFileSync(configPath, JSON.stringify({ schemaVersion: 1, platform, ...credentials }));
+  writeFileSync(configPath, JSON.stringify({ schemaVersion: 1, platform, ...credentials, ...extraConfig }));
+  const sessionPath = configPath + ".session.json";
+  writeFileSync(sessionPath, "fixture");
   const statePath = join(dir, "docker.json");
   writeFileSync(statePath, JSON.stringify({
     resources: {
@@ -77,6 +79,7 @@ function fixture(t, platform, failures = {}, extraState = {}) {
     run: () => run(process.execPath, [localCli, "down", "--purge", "--yes"]),
     runScript: (purge = true) => run("bash", [join(scripts, "dokploy-down.sh"), ...(purge ? ["--purge"] : [])]),
     config: () => JSON.parse(readFileSync(configPath, "utf8")),
+    sessionExists: () => existsSync(sessionPath),
     state: () => JSON.parse(readFileSync(statePath, "utf8")),
   };
 }
@@ -91,12 +94,23 @@ const unix = { skip: process.platform === "win32" };
 // #81 deliberately replaces "fresh slate" with control-plane-only success:
 // deployed workloads survive. Keep #51's retry, survivor, and credential checks.
 for (const platform of ["linux", "docker-desktop"]) {
+  test(`${platform}: a remote client config cannot purge the local installation`, unix, (t) => {
+    const f = fixture(t, platform, {}, {}, { dokployUrl: "https://dokploy.example.test" });
+    const result = f.run();
+    assert.equal(result.status, 1, output(result));
+    assert.match(output(result), /separate host config/);
+    assert.deepEqual(f.state().calls, []);
+    assert.equal(f.config().adminPassword, credentials.adminPassword);
+    assert.ok(f.sessionExists());
+  });
+
   test(`${platform}: in-use volumes fail purge and retain their credentials`, unix, (t) => {
     const f = fixture(t, platform, { "volume/dokploy-postgres": -1, "volume/switchyard-metrics": -1 });
     const result = f.run();
     const text = output(result);
     assert.equal(result.status, 1, text);
     assert.doesNotMatch(text, /Control plane removed/);
+    assert.ok(f.sessionExists());
     assert.match(text, /dokploy-postgres/);
     assert.match(text, /switchyard-metrics/);
     assert.match(text, /(?:retry|re-run).*down --purge/is);
@@ -120,6 +134,7 @@ for (const platform of ["linux", "docker-desktop"]) {
     assert.equal(first.status, 0, output(first));
     assert.match(output(first), /Control plane removed/);
     for (const key of Object.keys(credentials)) assert.equal(f.config()[key], "");
+    assert.equal(f.sessionExists(), false);
     assert.equal(f.state().attempts["volume/dokploy"], 3);
     assert.equal(f.state().attempts["network/dokploy-network"], 10);
     const second = f.run();

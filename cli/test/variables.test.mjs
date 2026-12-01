@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { createVariablesCommand, variables } from "../dist/lib.js";
+import { connectDeployClient, createVariablesCommand, defaultConfig, variables } from "../dist/lib.js";
 
 const app = { applicationId: "app/1", name: "web" };
 const buildSettings = { buildArgs: "MODE=prod", buildSecrets: "KEY=fixture", createEnvFile: true };
@@ -40,6 +40,34 @@ function save(env) {
 
 const quiet = { log: () => {} };
 const selected = { service: "web" };
+
+for (const failAt of ["project.all", detail, "application.saveEnvironment", "application.deploy"]) {
+  test(`variables preserves safe rate-limit diagnostics during ${failAt}`, async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "cli-vars-auth-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    let signIns = 0;
+    t.mock.method(globalThis, "fetch", async (url) => {
+      if (url.endsWith("/auth/sign-in/email")) {
+        if (++signIns === 1) return new Response("{}", { headers: { "set-cookie": "session=fixture; Max-Age=3600" } });
+        return new Response("echoed-secret", { status: 429, headers: { "retry-after": "17" } });
+      }
+      const path = url.split("/api/")[1];
+      if (path === failAt) return new Response("echoed-secret", { status: 401 });
+      if (path === "project.all") return Response.json([project]);
+      if (path === detail) return Response.json({ ...app, env: "A=old\n", ...buildSettings });
+      if (path === "application.saveEnvironment") return Response.json({});
+      assert.fail(`Unexpected request: ${path}`);
+    });
+    const client = await connectDeployClient({ ...defaultConfig(), adminEmail: "test@example.invalid", adminPassword: "fixture-only" }, join(directory, "config.json"));
+    await assert.rejects(variables("set", ["A=new"], { ...selected, deploy: true }, client, quiet), (error) => {
+      assert.match(error.message, /Dokploy is rate limiting sign-ins; retry in 17 s/);
+      assert.ok(!error.message.includes("echoed-secret"));
+      if (failAt === "application.deploy") assert.match(error.message, /Variables saved/);
+      return true;
+    });
+    assert.equal(signIns, 2);
+  });
+}
 
 test("variables defaults to list and parses set/unset flags and values", async () => {
   let parsed;

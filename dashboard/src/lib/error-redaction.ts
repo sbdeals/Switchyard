@@ -13,24 +13,13 @@ function stripErrorCredentials(message: string): string {
     .replace(/((?:^|[^\w?&-])(?:[a-z\d_]*_)?(?:TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY|ACCESS_KEY)(?:_[a-z\d_]*)?\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s"'<>]+)/gi, "$1***");
 }
 
-/** Keep useful diagnostics without echoing credentials or submitted secrets. */
-export function redactErrorMessage(
-  error: unknown,
-  fallback: string,
-  secrets: readonly (string | null | undefined)[] = [],
-): string {
+/** Prepare secret variants once when redacting many lines of output. */
+export function createTextRedactor(secrets: readonly (string | null | undefined)[], fallback: string) {
   try {
-    let message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
-    if (!message.trim()) return fallback;
-    // request() truncates backend bodies at 300 characters. A truncated secret
-    // cannot reliably be matched against the complete submitted value.
-    const body = message.match(/^Dokploy .+ failed \(\d+\): ([\s\S]*)$/)?.[1];
-    if (body && body.length >= 300) return fallback;
-
     const values = new Set<string>();
     for (const secret of secrets) {
       if (!secret) continue;
-      if (typeof secret !== "string") return fallback;
+      if (typeof secret !== "string") return () => fallback;
       values.add(secret);
       // A backend can echo just the password from a submitted/preserved URL.
       let url: URL;
@@ -42,16 +31,33 @@ export function redactErrorMessage(
         }
       }
     }
-    // Scrub structure first: a password like "https" or "deploy" must not
-    // disguise another URL/token before we have removed its credentials.
-    message = stripErrorCredentials(message);
-    const variants = [...values].flatMap((value) => [
+    const variants = new Set([...values].flatMap((value) => [
       value, JSON.stringify(value).slice(1, -1), encodeURIComponent(value),
-    ]).flatMap((value) => [value, stripErrorCredentials(value)])
-      .sort((a, b) => b.length - a.length);
-    for (const value of variants) message = message.split(value).join("***");
+    ]).flatMap((value) => [value, stripErrorCredentials(value)]).sort((a, b) => b.length - a.length));
+    return (text: string) => {
+      // Remove structure before replacing values such as "https" or "deploy".
+      let message = stripErrorCredentials(text);
+      for (const value of variants) message = message.replaceAll(value, "***");
+      return message;
+    };
+  } catch {
+    return () => fallback;
+  }
+}
 
-    return message || fallback;
+/** Keep useful diagnostics without echoing credentials or submitted secrets. */
+export function redactErrorMessage(
+  error: unknown,
+  fallback: string,
+  secrets: readonly (string | null | undefined)[] = [],
+): string {
+  try {
+    const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+    if (!message.trim()) return fallback;
+    // A truncated backend body may only contain part of a submitted secret.
+    const body = message.match(/^Dokploy .+ failed \(\d+\): ([\s\S]*)$/)?.[1];
+    if (body && body.length >= 300) return fallback;
+    return createTextRedactor(secrets, fallback)(message) || fallback;
   } catch {
     return fallback;
   }

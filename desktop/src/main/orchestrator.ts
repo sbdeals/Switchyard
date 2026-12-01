@@ -11,9 +11,10 @@
 import { EventEmitter } from "node:events";
 
 import type { SwitchyardConfig } from "../../../cli/src/core/config.js";
-import { loadConfig, saveConfig } from "../../../cli/src/core/config.js";
-import { docker, dockerAvailability, dockerOk } from "../../../cli/src/core/docker.js";
+import { assertLocalDokployEndpoint, loadHostConfig, saveConfig } from "../../../cli/src/core/config.js";
+import { dockerAvailability, dockerOk } from "../../../cli/src/core/docker.js";
 import { signInProbe, signUp, waitHttpReady } from "../../../cli/src/core/dokploy-api.js";
+import { clearSession } from "../../../cli/src/core/dokploy-session.js";
 import { repairComposeStacks } from "../../../cli/src/core/repair.js";
 import { UserError } from "../../../cli/src/core/errors.js";
 import { nextFreePort, portFree } from "../../../cli/src/core/ports.js";
@@ -193,9 +194,8 @@ export class Orchestrator extends EventEmitter {
         dashboardUrl: undefined,
       });
 
+      const loaded = loadHostConfig();
       await this.ensureEngine();
-
-      const loaded = loadConfig();
       const cfg = loaded.config;
       this.cfg = cfg;
       if (cfg.platform === "linux") {
@@ -231,6 +231,7 @@ export class Orchestrator extends EventEmitter {
 
       // Fresh installs get a generated admin identity; the Ready screen and
       // config.json both show it (same behavior as the CLI's headless mode).
+      assertLocalDokployEndpoint(cfg);
       if (!cfg.adminEmail) cfg.adminEmail = "admin@switchyard.local";
       if (!cfg.adminPassword) {
         cfg.adminPassword = generatePassword();
@@ -507,6 +508,7 @@ export class Orchestrator extends EventEmitter {
     if (this.busy) return;
     this.busy = true;
     try {
+      loadHostConfig();
       this.set({ phase: "working", dashboardUrl: undefined, error: undefined });
       log("Stopping the control plane (data volumes survive) ...");
       await dockerDesktopPlatform.downDokploy({ purge: false }, (m) => log(m));
@@ -525,16 +527,18 @@ export class Orchestrator extends EventEmitter {
     if (this.busy) return;
     this.busy = true;
     try {
+      loadHostConfig();
       this.set({ phase: "working", dashboardUrl: undefined, error: undefined });
       log("Resetting the control plane: removing its services, secrets, and data volumes ...");
       await dockerDesktopPlatform.downDokploy({ purge: true }, (m) => log(m));
       // The admin account and metrics store died with their volumes; stale
       // secrets would send the next converge down the wrong path (down.ts).
-      const loaded = loadConfig();
+      const loaded = loadHostConfig();
       loaded.config.adminEmail = "";
       loaded.config.adminPassword = "";
       loaded.config.storePassword = "";
       saveConfig(loaded.config, loaded.path);
+      clearSession(loaded.path);
       log("Cleared stored admin credentials (the account was deleted with the data).");
     } catch (e) {
       this.fail(e, true);

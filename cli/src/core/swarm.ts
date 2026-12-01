@@ -9,7 +9,7 @@ export interface PublishedPort {
 }
 
 export async function serviceExists(name: string): Promise<boolean> {
-  return dockerOk(["service", "inspect", name]);
+  return dockerOk(["service", "inspect", name, "--format", "{{.ID}}"]);
 }
 
 /** The host port a Swarm service publishes for a target port, if any. */
@@ -22,14 +22,15 @@ export async function servicePublishedPort(
     "inspect",
     name,
     "--format",
-    "{{ json .Spec.EndpointSpec.Ports }}",
+    "{{if .Endpoint.Ports}}{{json .Endpoint.Ports}}{{else}}{{json .Spec.EndpointSpec.Ports}}{{end}}",
   ]);
   if (res.code !== 0) return null;
   const txt = res.stdout.trim();
   if (!txt || txt === "null") return null;
   try {
     const ports = JSON.parse(txt) as PublishedPort[];
-    return ports.find((p) => p.TargetPort === targetPort) ?? null;
+    return ports.find((p) => p && p.TargetPort === targetPort && (p.Protocol ?? "tcp") === "tcp" &&
+      Number.isInteger(p.PublishedPort) && p.PublishedPort >= 1 && p.PublishedPort <= 65535) ?? null;
   } catch {
     return null;
   }
