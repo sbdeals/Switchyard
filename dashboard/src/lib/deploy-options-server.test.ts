@@ -134,7 +134,7 @@ describe("applyDeployOptions", () => {
   });
 
   it("allows an idle application's initial deploy", async () => {
-    respond(tree, { applicationStatus: "idle", sourceType: "git" }, true, true);
+    respond(tree, { applicationStatus: "idle", sourceType: "git", env: null, buildArgs: null, buildSecrets: null, createEnvFile: false }, true, true);
 
     await applyDeployOptions("app-1", { kind: "deploy" });
 

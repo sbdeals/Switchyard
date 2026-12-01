@@ -11,9 +11,9 @@ import {
 import { useSharedVariableKeys } from "@/components/use-shared-variables";
 import { sharedReference, sharedReferences, type SharedScope } from "@/lib/shared-variables";
 import { useDirtyGuard } from "@/components/DirtyGuard";
-import { createEditorState, dotenvEditorReducer } from "@/lib/dotenv-editor";
-import { appendDotenvKey, diffDotenvRaw, parseDotenvRaw, removeDotenvKey, setDotenvValue } from "@/lib/dotenv-raw";
-import { managedAppPort, removeManagedAppPortMarker } from "@/lib/app-port-env";
+import { createEditorState, dotenvEditorReducer, editVariableRow } from "@/lib/dotenv-editor";
+import { appendDotenvKey, diffDotenvRaw, parseDotenvRaw } from "@/lib/dotenv-raw";
+import { managedAppPort } from "@/lib/app-port-env";
 import { Btn, inputCls, RemoveBtn, SaveRow, useSavedFlash } from "@/components/service/primitives";
 
 export function VariablesTab({ service }: { service: Service }) {
@@ -243,10 +243,10 @@ export function VariablesTab({ service }: { service: Service }) {
                 rows={1}
                 disabled={pending}
                 spellCheck={false}
-                onChange={(e) => edit(setDotenvValue(key === "PORT" ? removeManagedAppPortMarker(editor.text) : editor.text, key, e.target.value))}
+                onChange={(e) => edit(editVariableRow(editor.text, key, e.target.value, service.kind === "application"))}
                 className={`${inputCls} min-w-0 flex-1 font-mono`}
               />
-              <RemoveBtn label={`Remove ${key}`} pending={pending} onClick={() => edit(removeDotenvKey(editor.text, key))} />
+              <RemoveBtn label={`Remove ${key}`} pending={pending} onClick={() => edit(editVariableRow(editor.text, key, null, service.kind === "application"))} />
             </div>
           ))}
           <form className="flex flex-wrap gap-2" onSubmit={(event) => {

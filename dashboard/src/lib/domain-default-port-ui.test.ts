@@ -114,8 +114,11 @@ describe("new domain defaults", () => {
     expect(port(node)).toBe("8080");
     expect(mocks.useDirtyGuard).toHaveBeenLastCalledWith("Domains", true);
     edit(node, { port: "3000" });
-    render({ ...app, suggestedDomainPort: 5006 });
+    node = render({ ...app, suggestedDomainPort: 5006 });
     expect(mocks.useDirtyGuard).toHaveBeenLastCalledWith("Domains", false);
+    expect(port(node)).toBe("5006");
+    generate(node);
+    expect(mocks.generateDomainAction).toHaveBeenCalledWith("app-1", "example-app", 5006);
   });
 
   it("saves the edited port, then resets to the app hint and a clean baseline", async () => {

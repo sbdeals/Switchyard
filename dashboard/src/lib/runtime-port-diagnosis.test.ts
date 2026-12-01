@@ -40,6 +40,9 @@ describe("runtime port diagnosis", () => {
     "Listening on 65536",
     "Listening on 300000",
     "Listening on 3000suffix",
+    "Listening on 10.20.30.40:8080",
+    "Listening on 42.internal:8080",
+    "Listening on 127.0.0.1:99999",
   ])("ignores unrelated or invalid listener evidence: %s", (log) => {
     expect(diagnoseRuntimePort(log, 80)).toBeNull();
   });

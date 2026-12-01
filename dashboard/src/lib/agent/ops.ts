@@ -12,6 +12,7 @@ import {
   listProjects,
   createProject,
   createApplication,
+  createDomain,
   setAppDockerSource,
   setAppGitSource,
   applicationAction,
@@ -81,20 +82,13 @@ export async function workspaceSummary() {
   };
 }
 
-// --- domains (not yet wrapped in dokploy.ts) --------------------------------
+// --- domains ----------------------------------------------------------------
 
-function certFor(host: string): { https: boolean; certificateType: string } {
+function certFor(host: string): { https: boolean; certificateType: "none" | "letsencrypt" } {
   // Local *.localhost hosts can't answer a Let's Encrypt challenge.
   return host.trim().toLowerCase().endsWith(".localhost")
     ? { https: false, certificateType: "none" }
     : { https: true, certificateType: "letsencrypt" };
-}
-
-async function createAppDomain(applicationId: string, host: string, port: number): Promise<void> {
-  await request("domain.create", {
-    method: "POST",
-    body: { applicationId, host, port, path: "/", ...certFor(host) },
-  });
 }
 
 async function createComposeDomainOp(
@@ -221,14 +215,18 @@ export async function saveServiceEnvironment(svc: Service, env: string): Promise
 export async function createDomainForService(
   svc: Service,
   host: string,
-  port: number,
+  port?: number,
   serviceName?: string
 ): Promise<void> {
   if (svc.kind === "compose") {
     if (!serviceName) throw new Error("A compose domain needs the target service name.");
-    return createComposeDomainOp(svc.id, serviceName, host, port);
+    return createComposeDomainOp(svc.id, serviceName, host, port ?? 80);
   }
-  if (svc.kind === "application") return createAppDomain(svc.id, host, port);
+  if (svc.kind === "application") {
+    return createDomain(svc.id, {
+      host, port: port ?? svc.suggestedDomainPort ?? (svc.sourceType === "docker" ? 80 : 3000), ...certFor(host),
+    });
+  }
   throw new Error("Domains can only be attached to applications or compose stacks.");
 }
 

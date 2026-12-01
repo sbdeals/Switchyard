@@ -1,11 +1,12 @@
 import { Command } from "commander";
 
 import { loadConfig } from "../core/config.js";
+import { applicationEnv, environmentPayload } from "../core/dokploy-api.js";
 import { UserError } from "../core/errors.js";
 import { dotenvAssignments } from "../core/dotenv.js";
 import { removeManagedAppPortMarker } from "../core/app-port-env.js";
 import { DokployAuthError } from "../core/dokploy-api.js";
-import { resolveApplication } from "../core/link.js";
+import { resolveApplication, type Application } from "../core/link.js";
 import { connectDeployClient, type DeployClient } from "./deploy.js";
 
 export interface VariablesFlags {
@@ -78,12 +79,13 @@ export async function variables(
     },
   };
   const { applicationId } = await resolveApplication(safeClient, flags.service, options.directory);
+  let application: Application;
   let env: string;
   try {
-    const application = await client.request<{ env?: string | null }>(`application.one?applicationId=${encodeURIComponent(applicationId)}`);
-    env = application.env ?? "";
+    application = await client.request<Application>(`application.one?applicationId=${encodeURIComponent(applicationId)}`);
+    env = applicationEnv(application);
   } catch (error) {
-    if (error instanceof DokployAuthError) throw error;
+    if (error instanceof DokployAuthError || (error instanceof UserError && /did not return/.test(error.message))) throw error;
     // API errors can contain the response body, including environment values.
     throw new UserError("Could not read variables from Dokploy. Check the platform and try again.");
   }
@@ -113,7 +115,7 @@ export async function variables(
     }
   }
   try {
-    await client.request("application.update", { method: "POST", body: { applicationId, env } });
+    await client.request("application.saveEnvironment", { method: "POST", body: environmentPayload(applicationId, application, env) });
   } catch (error) {
     if (error instanceof DokployAuthError) throw error;
     throw new UserError("Could not save variables to Dokploy. Check the platform and try again.");

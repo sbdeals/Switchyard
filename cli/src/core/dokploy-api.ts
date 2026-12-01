@@ -1,4 +1,5 @@
 import { UserError } from "./errors.js";
+import type { Application } from "./link.js";
 import { sleep } from "./util.js";
 import { configPath, normalizeDokployUrl } from "./config.js";
 import { clearSession, readSession, writeSession, withSessionLock, type DokploySession } from "./dokploy-session.js";
@@ -271,6 +272,14 @@ async function readLogResponse(res: Response): Promise<string> {
   }
 }
 
+export class DokployAccessError extends UserError {
+  constructor(readonly status: 401 | 403) {
+    super(status === 401
+      ? "Not logged in: the Dokploy session expired. Sign in again with `switchyard up`."
+      : "Dokploy denied permission for this request (403).");
+  }
+}
+
 /** Authenticated JSON request against Dokploy's REST-mapped API procedures. */
 export async function apiRequest<T = unknown>(
   base: string,
@@ -308,6 +317,25 @@ export async function apiRequest<T = unknown>(
     // JSON.parse and transport exceptions can include upstream response data.
     throw new UserError(`Could not read the Dokploy ${procedure} response.`);
   }
+}
+
+/** A missing field on a partial response cannot safely stand in for an empty env. */
+export function applicationEnv(application: Application): string {
+  if (typeof application.env !== "string" && application.env !== null) {
+    throw new UserError("Dokploy did not return the application's environment.");
+  }
+  return application.env ?? "";
+}
+
+/** saveEnvironment enforces envVars:write and also requires the current build fields. */
+export function environmentPayload(applicationId: string, application: Application, env: string) {
+  const { buildArgs, buildSecrets, createEnvFile } = application;
+  if ((typeof buildArgs !== "string" && buildArgs !== null) ||
+      (typeof buildSecrets !== "string" && buildSecrets !== null) ||
+      (typeof createEnvFile !== "boolean" && createEnvFile !== null)) {
+    throw new UserError("Dokploy did not return the application's build environment settings.");
+  }
+  return { applicationId, env, buildArgs: buildArgs ?? "", buildSecrets: buildSecrets ?? "", createEnvFile: createEnvFile ?? false };
 }
 
 /**

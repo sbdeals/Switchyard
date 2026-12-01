@@ -70,31 +70,31 @@ describe("runtime diagnosis route", () => {
 
 describe("port fix action", () => {
   it("delegates to the authorized current-evidence mutation and revalidates", async () => {
-    expect(await applyDetectedApplicationPortAction("app-1", "domain-1", 5006)).toEqual({ ok: true });
-    expect(mocks.applyDetectedApplicationPort).toHaveBeenCalledWith("app-1", "domain-1", 5006);
+    expect(await applyDetectedApplicationPortAction("app-1", "domain-1", 5006, 3000)).toEqual({ ok: true });
+    expect(mocks.applyDetectedApplicationPort).toHaveBeenCalledWith("app-1", "domain-1", 5006, 3000);
     expect(mocks.revalidatePath).toHaveBeenCalledWith("/");
   });
 
   it("returns stale hint feedback without revalidating", async () => {
     mocks.applyDetectedApplicationPort.mockRejectedValue(new PortDiagnosisError("The port hint has changed.", 409));
-    expect(await applyDetectedApplicationPortAction("app-1", "domain-1", 5006)).toEqual({ ok: false, error: "The port hint has changed." });
+    expect(await applyDetectedApplicationPortAction("app-1", "domain-1", 5006, 3000)).toEqual({ ok: false, error: "The port hint has changed." });
     expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
   it("preserves recoverable session expiration", async () => {
     mocks.applyDetectedApplicationPort.mockRejectedValue(mocks.expired);
-    expect(await applyDetectedApplicationPortAction("app-1", "domain-1", 5006)).toEqual(mocks.expired);
+    expect(await applyDetectedApplicationPortAction("app-1", "domain-1", 5006, 3000)).toEqual(mocks.expired);
     expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
   it("preserves framework control flow", async () => {
     const redirect = new Error("NEXT_REDIRECT");
     mocks.applyDetectedApplicationPort.mockRejectedValue(redirect);
-    await expect(applyDetectedApplicationPortAction("app-1", "domain-1", 5006)).rejects.toBe(redirect);
+    await expect(applyDetectedApplicationPortAction("app-1", "domain-1", 5006, 3000)).rejects.toBe(redirect);
   });
 
   it("hides unexpected backend errors", async () => {
     mocks.applyDetectedApplicationPort.mockRejectedValue(new Error("TOKEN=private-value"));
-    expect(await applyDetectedApplicationPortAction("app-1", "domain-1", 5006)).toEqual({ ok: false, error: "Could not update the domain port." });
+    expect(await applyDetectedApplicationPortAction("app-1", "domain-1", 5006, 3000)).toEqual({ ok: false, error: "Could not update the domain port." });
   });
 });

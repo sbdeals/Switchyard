@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { connectDeployClient, createDeployCommand, defaultConfig, deployDirectory, DokployAuthError } from "../dist/lib.js";
 
-const app = { applicationId: "app/1", name: "web" };
+const app = { applicationId: "app/1", name: "web", env: null, buildArgs: null, buildSecrets: null, createEnvFile: false };
 const environment = { environmentId: "env1", name: "production", applications: [app] };
 const project = { projectId: "p1", name: "demo", environments: [environment] };
 const deployments = "deployment.all?applicationId=app%2F1";
@@ -54,12 +54,18 @@ function startSteps(previous = [], buildType = "dockerfile", current = app, env 
     { path: "project.all", value: [project] },
     { path: deployments, value: previous },
     { path: detail, value: current },
+    ...(env === null ? [] : [{
+      path: "application.saveEnvironment", method: "POST",
+      body: {
+        applicationId: app.applicationId, env, buildArgs: current.buildArgs ?? "",
+        buildSecrets: current.buildSecrets ?? "", createEnvFile: current.createEnvFile ?? false,
+      },
+    }]),
     {
       path: "application.update", method: "POST",
       body: {
         applicationId: app.applicationId, buildType,
         ...(buildType === "dockerfile" ? { dockerfile: "Dockerfile", dockerContextPath: ".", dockerBuildStage: null } : {}),
-        ...(env !== undefined ? { env } : {}),
       },
     },
     { path: "upload" },
@@ -200,7 +206,7 @@ for (const status of ["running", "queued"]) {
 
 test("prepares PORT from the generated URL before upload without changing secondary domains", async (t) => {
   const path = await fixture(t);
-  const current = { ...app, env: "TOKEN=keep-private\r\n", domains: [
+  const current = { ...app, env: "TOKEN=keep-private\r\n", buildArgs: "MODE=prod", buildSecrets: "KEY=build-private", createEnvFile: true, domains: [
     { host: "metrics.example.test", port: 9090 },
     { host: "web.203.0.113.10.traefik.me", port: 8000 },
   ] };
@@ -209,7 +215,7 @@ test("prepares PORT from the generated URL before upload without changing second
   const output = [];
   await deployDirectory(path, { service: "web", detach: true }, client, { ...quiet, log: (line) => output.push(line) });
   client.done();
-  assert.ok(output.every((line) => !line.includes("keep-private")));
+  assert.ok(output.every((line) => !line.includes("private")));
 });
 
 test("synchronizes the dashboard-provided PORT to the existing route before a Nixpacks upload", async (t) => {
@@ -224,19 +230,20 @@ for (const env of ["PORT=5006", "export PORT='5006'", "PORT=", "PORT=invalid", "
   test(`upload preserves a user-owned ${env}`, async (t) => {
     const path = await fixture(t);
     const current = { ...app, env, domains: [{ host: "web.example.test", port: 8080 }] };
-    const steps = startSteps([], "dockerfile", current);
-    delete steps.find((step) => step.path === "application.update").body.env;
+    const steps = startSteps([], "dockerfile", current, null);
     const client = clientFor([...steps, { path: detail, value: current }]);
     await deployDirectory(path, { service: "web", detach: true }, client, quiet);
     client.done();
   });
 }
 
-for (const stage of ["read", "save"]) {
+for (const [stage, procedure] of [
+  ["read", detail], ["save", "application.saveEnvironment"], ["build update", "application.update"],
+]) {
   test(`does not upload or leak env when port preparation ${stage} fails`, async (t) => {
     const path = await fixture(t);
     const steps = startSteps();
-    const failed = steps.findIndex((step) => step.path === (stage === "read" ? detail : "application.update"));
+    const failed = steps.findIndex((step) => step.path === procedure);
     steps[failed].error = new Error("TOKEN=do-not-leak");
     const client = clientFor(steps.slice(0, failed + 1));
     await assert.rejects(deployDirectory(path, { service: "web", detach: true }, client, quiet), (error) => {
@@ -245,6 +252,77 @@ for (const stage of ["read", "save"]) {
       return true;
     });
     client.done();
+  });
+}
+
+for (const field of ["env", "buildArgs", "buildSecrets", "createEnvFile"]) {
+  test(`an omitted ${field} aborts preparation without overwriting the environment`, async (t) => {
+    const path = await fixture(t);
+    const incomplete = { ...app };
+    delete incomplete[field];
+    const client = clientFor(startSteps([], "dockerfile", incomplete).slice(0, 3));
+    await assert.rejects(deployDirectory(path, { service: "web" }, client, quiet), /Could not prepare/);
+    client.done();
+  });
+}
+
+test("redacts a failed post-upload detail lookup and reports the accepted upload", async (t) => {
+  const path = await fixture(t);
+  const client = clientFor([...startSteps(), { path: detail, error: new Error("TOKEN=do-not-leak") }]);
+  const output = [];
+  // Upload acceptance is final; a failed URL lookup is reported without failing the deploy.
+  await deployDirectory(path, { service: "web", detach: true }, client, { ...quiet, log: (line) => output.push(line) });
+  assert.ok(output.some((line) => line.includes("Upload accepted")));
+  assert.ok(output.some((line) => line.includes("Could not verify the application's domain")));
+  assert.ok(output.every((line) => !line.includes("do-not-leak")));
+  client.done();
+});
+
+for (const [label, status, sessionExpired] of [
+  ["forbidden", 403, false], ["role denied", 401, false], ["expired session", 401, true], ["redirect", 307, false],
+]) {
+  test(`only a denied environment permission permits uploading with the existing PORT: ${label}`, async (t) => {
+    const path = await fixture(t);
+    const cfg = { ...defaultConfig(), adminEmail: "user@example.invalid", adminPassword: "fixture" };
+    const steps = startSteps();
+    const save = steps.findIndex((step) => step.path === "application.saveEnvironment");
+    steps[save].status = status;
+    // The client renews a rejected session once and retries. A renewed session that
+    // succeeds is an expired session; a second 401 is a missing role permission.
+    if (status === 401 && sessionExpired) steps.splice(save + 1, 0, { path: "application.saveEnvironment" });
+    if (status === 401 && !sessionExpired) steps.splice(save + 1, 0, { path: "application.saveEnvironment", status: 401 }, { path: detail, value: app });
+    if (status === 307) steps.splice(save + 1);
+    else steps.push({ path: detail, value: app });
+
+    t.mock.method(globalThis, "fetch", async (url, init) => {
+      if (!url.includes("/api/")) return new Response("");
+      if (url.endsWith("/sign-in/email")) return new Response("{}", { headers: { "set-cookie": "session=fixture" } });
+      const step = steps.shift();
+      assert.ok(step);
+      assert.equal(init.redirect, "manual");
+      assert.equal(url.split("/api/")[1], step.path === "upload" ? "application.dropDeployment" : step.path);
+      if (step.body) assert.deepEqual(JSON.parse(init.body), step.body);
+      const body = step.status && step.status >= 300 ? "do-not-print" : JSON.stringify(step.value ?? true);
+      return new Response(body, { status: step.status ?? 200 });
+    });
+    const configDir = await mkdtemp(join(tmpdir(), "cli-deploy-perm-"));
+    t.after(() => rm(configDir, { recursive: true, force: true }));
+    const client = await connectDeployClient(cfg, join(configDir, "config.json"));
+    const output = [];
+    const deploy = deployDirectory(path, { service: "web", detach: true }, client, { ...quiet, log: (line) => output.push(line) });
+    if (status === 307) await assert.rejects(deploy, /Could not prepare/);
+    else if (status === 401 && !sessionExpired) {
+      // A 401 that survives session renewal is treated as an auth failure by the
+      // session client, so the deploy stops with a clear message before upload.
+      await assert.rejects(deploy, /rejected the renewed session/);
+      steps.splice(0);
+    } else {
+      await deploy;
+      const denied = output.some((line) => line.includes("denied permission to update PORT"));
+      assert.equal(denied, !sessionExpired);
+    }
+    assert.ok(output.every((line) => !line.includes("do-not-print")));
+    assert.deepEqual(steps, []);
   });
 }
 
@@ -314,6 +392,7 @@ test("client uses configured local auth and renews a rejected session only once"
       return new Response("{}", { headers: { "set-cookie": "session=fixture; HttpOnly" } });
     }
     assert.equal(init.headers.Cookie, "session=fixture");
+    assert.equal(init.redirect, "manual");
     return new Response("unauthorized", { status: 401 });
   });
   const client = await connectDeployClient(cfg, join(path, "config.json"));
@@ -596,6 +675,11 @@ test("mock fetch: create generated URL with injected PORT, stream only new build
         const body = JSON.parse(init.body);
         assert.equal(body.buildType, "nixpacks");
         if (body.env !== undefined) current.env = body.env;
+        return Response.json({});
+      }
+      case "application.saveEnvironment": {
+        const body = JSON.parse(init.body);
+        current.env = body.env;
         return Response.json({});
       }
       case "domain.generateDomain":

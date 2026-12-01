@@ -681,8 +681,8 @@ export async function updateDomainAction(
   return wrap(() => updateDomain(domainId, { ...input, host: input.host.trim() }));
 }
 
-export async function deleteDomainAction(domainId: string): Promise<ActionResult> {
-  return wrap(() => deleteDomain(domainId));
+export async function deleteDomainAction(domainId: string, applicationId?: string): Promise<ActionResult> {
+  return wrap(() => deleteDomain(domainId, applicationId));
 }
 
 /**

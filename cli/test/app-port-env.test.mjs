@@ -45,3 +45,38 @@ test("upload follows dotenv's unmatched-quote fallback without replacing user PO
   const env = 'MULTI="first\nPORT=5006';
   assert.equal(uploadPortEnvironment({ env }), env);
 });
+
+test("upload preserves dotenv PORT declarations with multiline or non-ASCII whitespace", () => {
+  for (const env of ["PORT\n=5006", "export\nPORT=5006", "PORT\u00a0=5006"]) {
+    assert.equal(uploadPortEnvironment({ env }), env);
+  }
+});
+
+test("upload preserves a marker in a multiline value whose quote starts on the next line", () => {
+  const env = `MULTI=\r\n  "first\r\n${managed(8000)}\r\nlast"\r\n`;
+  assert.equal(uploadPortEnvironment({ env }), `${env}${managed(3000)}\r\n`);
+});
+
+test("a CRLF after a dotenv colon separator starts the value on the following line", () => {
+  const env = "DESCRIPTION:\r\nPORT=5006";
+  assert.equal(uploadPortEnvironment({ env }), `${env}\r\n${managed(3000)}`);
+});
+
+test("upload picks the oldest primary route independently of Dokploy result order", () => {
+  for (const suffix of ["example.test", "203.0.113.10.sslip.io"]) {
+    const domains = [
+      { host: `first.${suffix}`, port: 8080, uniqueConfigKey: 34 },
+      { host: `later.${suffix}`, port: 5006, uniqueConfigKey: 87 },
+    ];
+    assert.equal(uploadPortEnvironment({ domains }), managed(8080));
+    assert.equal(uploadPortEnvironment({ domains: domains.reverse() }), managed(8080));
+  }
+});
+
+test("a disabled generated URL cannot retarget the listener of an active custom domain", () => {
+  const domains = [
+    { host: "stale.203.0.113.10.sslip.io", port: 8000, enabled: false },
+    { host: "web.example.test", port: 8080, enabled: true },
+  ];
+  assert.equal(uploadPortEnvironment({ domains }), managed(8080));
+});

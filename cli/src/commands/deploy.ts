@@ -5,7 +5,7 @@ import { configPath, dokployBaseUrl, isLocalDokployEndpoint, loadConfig, type Sw
 import { packDirectory } from "../core/deploy-pack.js";
 import { createDeploymentLogStream, deployLogRedactor, ensureDeployDomain, publicDomainUrl, type DeployDomain } from "../core/deploy-output.js";
 import { uploadPortEnvironment } from "../core/app-port-env.js";
-import { connectDokployClient, DokployAuthError, DokployHttpError } from "../core/dokploy-api.js";
+import { applicationEnv, connectDokployClient, DokployAuthError, DokployHttpError, environmentPayload } from "../core/dokploy-api.js";
 import { sessionPath } from "../core/dokploy-session.js";
 import { UserError } from "../core/errors.js";
 import { defaultEnvironment, linkedApplication, linkedEnvironment, readLink, type Application, type Project } from "../core/link.js";
@@ -124,19 +124,38 @@ export async function deployDirectory(
   }
   const previousIds = new Set(previous.map((d) => d.deploymentId));
   log(`Deploying ${project.name}/${environment.name}/${name} (${applicationId}).`);
+  const detailPath = `application.one?applicationId=${encodeURIComponent(applicationId)}`;
   let current: Application & { buildArgs?: string | null; buildSecrets?: string | null };
   let env: string;
   try {
-    current = await client.request<Application>(`application.one?applicationId=${encodeURIComponent(applicationId)}`);
-    env = uploadPortEnvironment(current);
+    current = await client.request<Application>(detailPath);
+    const before = applicationEnv(current);
+    env = uploadPortEnvironment({ env: before, domains: current.domains });
+    if (env !== before) {
+      try {
+        await client.request("application.saveEnvironment", {
+          method: "POST", body: environmentPayload(applicationId, current, env),
+        });
+      } catch (error) {
+        // Dokploy returns 403, or 401 even after a renewed sign-in, for a missing
+        // envVars:write role permission. For 401, confirm this session can still
+        // read the application before continuing the upload with the existing env.
+        const forbidden = error instanceof DokployHttpError && error.status === 403;
+        // The session-caching client renews once on 401; a 401 on the renewed
+        // session surfaces as DokployAuthError and stops the deploy (known limit).
+        const rejected = error instanceof DokployHttpError && error.status === 401;
+        if (!forbidden && !rejected) throw error;
+        if (rejected) await client.request(detailPath);
+        log("Dokploy denied permission to update PORT. Uploading with the application's existing environment.");
+        env = before;
+      }
+    }
     await client.request("application.update", {
       method: "POST",
       body: {
         applicationId,
         buildType,
         ...(packed.hasDockerfile ? { dockerfile: "Dockerfile", dockerContextPath: ".", dockerBuildStage: null } : {}),
-        // Updating only env leaves build secrets and unrelated settings intact.
-        ...(env !== (current.env ?? "") ? { env } : {}),
       },
     });
   } catch (error) {

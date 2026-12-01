@@ -15,7 +15,7 @@ const URL_LISTENER = new RegExp(
   "ig",
 );
 const PORT_LISTENER = new RegExp(
-  String.raw`\blistening\s+(?:on|at)\s+(?:port\s+|${LOCAL_ADDRESS}:|:)?(\d{1,5})(?=[\s.!);,\]]|$)`,
+  String.raw`\blistening\s+(?:on|at)\s+(?:port\s+|${LOCAL_ADDRESS}:|:)?(\d{1,5})(?=[\s!);,\]]|\.(?=\s|$)|$)`,
   "ig",
 );
 

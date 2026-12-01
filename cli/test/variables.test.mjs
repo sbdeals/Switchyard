@@ -7,6 +7,7 @@ import test from "node:test";
 import { connectDeployClient, createVariablesCommand, defaultConfig, variables } from "../dist/lib.js";
 
 const app = { applicationId: "app/1", name: "web" };
+const buildSettings = { buildArgs: "MODE=prod", buildSecrets: "KEY=fixture", createEnvFile: true };
 const project = {
   projectId: "p1", name: "demo",
   environments: [{ environmentId: "env1", name: "production", applications: [app] }],
@@ -16,7 +17,7 @@ const detail = "application.one?applicationId=app%2F1";
 function clientFor(env, steps = []) {
   const remaining = [
     { path: "project.all", value: [project] },
-    { path: detail, value: { ...app, env } },
+    { path: detail, value: { ...app, ...buildSettings, env } },
     ...steps,
   ];
   return {
@@ -34,13 +35,13 @@ function clientFor(env, steps = []) {
 }
 
 function save(env) {
-  return { path: "application.update", method: "POST", body: { applicationId: app.applicationId, env } };
+  return { path: "application.saveEnvironment", method: "POST", body: { applicationId: app.applicationId, env, ...buildSettings } };
 }
 
 const quiet = { log: () => {} };
 const selected = { service: "web" };
 
-for (const failAt of ["project.all", detail, "application.update", "application.deploy"]) {
+for (const failAt of ["project.all", detail, "application.saveEnvironment", "application.deploy"]) {
   test(`variables preserves safe rate-limit diagnostics during ${failAt}`, async (t) => {
     const directory = await mkdtemp(join(tmpdir(), "cli-vars-auth-"));
     t.after(() => rm(directory, { recursive: true, force: true }));
@@ -53,8 +54,8 @@ for (const failAt of ["project.all", detail, "application.update", "application.
       const path = url.split("/api/")[1];
       if (path === failAt) return new Response("echoed-secret", { status: 401 });
       if (path === "project.all") return Response.json([project]);
-      if (path === detail) return Response.json({ ...app, env: "A=old\n" });
-      if (path === "application.update") return Response.json({});
+      if (path === detail) return Response.json({ ...app, env: "A=old\n", ...buildSettings });
+      if (path === "application.saveEnvironment") return Response.json({});
       assert.fail(`Unexpected request: ${path}`);
     });
     const client = await connectDeployClient({ ...defaultConfig(), adminEmail: "test@example.invalid", adminPassword: "fixture-only" }, join(directory, "config.json"));
@@ -226,6 +227,13 @@ test("an explicit PORT edit removes Switchyard ownership even when the value is 
     await variables("set", [`PORT=${value}`], selected, client, quiet);
     client.done();
   }
+});
+
+test("setting PORT leaves marker-like text in a multiline secret intact", async () => {
+  const keep = 'TOKEN=\r\n  "first\r\nPORT=3000 # Switchyard-provided PORT (managed:3000)\r\nlast"\r\n';
+  const client = clientFor(keep, [save(keep + "PORT=8080\r\n")]);
+  await variables("set", ["PORT=8080"], selected, client, quiet);
+  client.done();
 });
 
 test("variables resolves the current directory's linked service", async (t) => {

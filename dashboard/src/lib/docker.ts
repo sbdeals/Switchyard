@@ -9,12 +9,13 @@
  */
 import "server-only";
 import Docker from "dockerode";
-import type { Duplex } from "node:stream";
+import { addAbortSignal, type Duplex } from "node:stream";
 import type { DockerVolumeUsage } from "./volume-usage";
 import { parseDockerLogLines, type LogStream } from "./log-export";
 import type { ImageServiceKind, RunningServiceImage } from "./image-update";
 import { sumContainerSamples, toContainerSample, type ContainerSample } from "./container-stats";
 import { readRegistryImageExposedPorts } from "./image-exposed-ports";
+import { parseImageReference } from "./image-ref";
 import { parseListeningPorts, type ListeningPorts } from "./listening-ports";
 
 const socketPath = process.env.DOCKER_SOCKET ?? "/var/run/docker.sock";
@@ -113,7 +114,10 @@ export async function listVolumeDiskUsage(): Promise<DockerVolumeUsage[] | null>
 }
 
 /** Prefer the local image, then public registry metadata before the first pull. */
-export async function readImageExposedPorts(image: string): Promise<string[]> {
+export async function readImageExposedPorts(image: string, allowRegistry = true): Promise<string[]> {
+  // Dockerode interpolates the name into an Engine API path.
+  image = image.trim();
+  if (!parseImageReference(image)) return [];
   try {
     const detail = await withTimeout(
       docker.getImage(image).inspect(),
@@ -122,77 +126,106 @@ export async function readImageExposedPorts(image: string): Promise<string[]> {
     );
     return Object.keys(detail.Config?.ExposedPorts ?? {});
   } catch {
-    return readRegistryImageExposedPorts(image);
+    return allowRegistry ? readRegistryImageExposedPorts(image) : [];
   }
 }
 
-/**
- * Read actual listeners from the newest running, exactly owned application task.
- * Never inspect host/shared network namespaces or accept a caller's command.
- * A missing shell/procfs, ambiguous ownership or failed read returns unavailable.
- */
-export async function readServiceListeningPorts(appName: string, allowed: Set<string>): Promise<ListeningPorts | null> {
-  if (!appName || !allowed.has(appName)) return null;
-  const deadline = Date.now() + 5000;
-  const bounded = <T>(operation: () => Promise<T>): Promise<T> => {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) return Promise.reject(new DockerTimeoutError("Reading listening ports timed out"));
-    return withTimeout(operation(), remaining, "Reading listening ports");
-  };
-  const owner = "com.docker.swarm.service.name";
-  const hostNetwork = (detail: Docker.ContainerInspectInfo) =>
-    Object.hasOwn(detail.NetworkSettings?.Networks ?? {}, "host") ||
-    ["/var/run/docker/netns/default", "/run/docker/netns/default", "/proc/1/ns/net"].includes(detail.NetworkSettings?.SandboxKey ?? "");
-  try {
-    const containers = await bounded(() => docker.listContainers({
-      all: false, filters: { label: [`${owner}=${appName}`] },
-    }));
-    const current = containers.filter((item) => item.Labels?.[owner] === appName && item.State === "running")
-      .sort((a, b) => b.Created - a.Created)[0];
-    if (!current) return null;
-    const container = docker.getContainer(current.Id);
-    const detail = await bounded(() => container.inspect());
-    const mode = detail.HostConfig?.NetworkMode;
-    if (detail.Id !== current.Id || !detail.State?.Running || detail.State.Paused || detail.Config?.Labels?.[owner] !== appName ||
-        typeof mode !== "string" || mode === "host" || mode.startsWith("container:") || hostNetwork(detail)) return null;
+const swarmOwner = "com.docker.swarm.service.name";
 
-    const exec = await bounded(() => container.exec({
-      Cmd: ["sh", "-c", "cat /proc/net/tcp && { [ ! -r /proc/net/tcp6 ] || cat /proc/net/tcp6; }"],
-      AttachStdin: false, AttachStdout: true, AttachStderr: true, Tty: false,
-    }));
-    const stream = await bounded(() => exec.start({ hijack: true, stdin: false }));
-    const output = await new Promise<Buffer | null>((resolve) => {
-      const chunks: Buffer[] = [];
-      let length = 0;
-      let finished = false;
-      const finish = (value: Buffer | null) => {
-        if (finished) return;
-        finished = true;
-        clearTimeout(timer);
-        resolve(value);
-      };
-      const stop = () => { finish(null); stream.destroy(); };
-      const timer = setTimeout(stop, Math.max(1, deadline - Date.now()));
-      stream.on("data", (chunk: Buffer) => {
-        if (finished) return;
-        length += chunk.length;
-        if (length > 128 * 1024) { stop(); return; }
-        chunks.push(chunk);
-      });
-      stream.once("end", () => finish(Buffer.concat(chunks)));
-      stream.once("close", () => finish(null));
-      stream.once("error", () => finish(null));
+function isolatedNetwork(detail: Docker.ContainerInspectInfo): boolean {
+  const mode = detail.HostConfig?.NetworkMode;
+  return typeof mode === "string" && mode !== "host" && !mode.startsWith("container:") &&
+    !Object.hasOwn(detail.NetworkSettings?.Networks ?? {}, "host") &&
+    !["/var/run/docker/netns/default", "/run/docker/netns/default", "/proc/1/ns/net"].includes(detail.NetworkSettings?.SandboxKey ?? "");
+}
+
+const socketCommand = "cat /proc/net/tcp && { [ ! -r /proc/net/tcp6 ] || cat /proc/net/tcp6; }";
+
+async function readTaskSockets(container: Docker.Container, execIds: string[], signal: AbortSignal): Promise<ListeningPorts | null> {
+  try {
+    // Disconnecting from Docker bounds the dashboard request but may leave the
+    // command running. Inspect the task's active execs before starting another.
+    for (const id of execIds) {
+      const probe = await docker.getExec(id).inspect({ abortSignal: signal });
+      if (probe.Running && probe.ProcessConfig.arguments[0] === "-c" && probe.ProcessConfig.arguments[1] === socketCommand) return null;
+    }
+    signal.throwIfAborted();
+    const exec = await container.exec({
+      Cmd: ["sh", "-c", socketCommand],
+      AttachStdin: false, AttachStdout: true, AttachStderr: true, Tty: false, abortSignal: signal,
     });
-    if (!output) return null;
-    const result = await bounded(() => exec.inspect());
+    const stream = addAbortSignal(signal, await exec.start({ hijack: true, stdin: false, abortSignal: signal }));
+    const chunks: Buffer[] = [];
+    let length = 0;
+    for await (const chunk of stream) {
+      length += chunk.length;
+      if (length > 128 * 1024) return null;
+      chunks.push(chunk);
+    }
+    const result = await exec.inspect({ abortSignal: signal });
     if (result.ExitCode !== 0 || result.Running) return null;
-    // Check the same task again: a restart during the read invalidates evidence.
-    const after = await bounded(() => container.inspect());
-    if (after.Id !== detail.Id || !after.State?.Running || after.State.Paused || after.State.StartedAt !== detail.State.StartedAt ||
-        after.Config?.Labels?.[owner] !== appName || after.HostConfig?.NetworkMode !== mode || hostNetwork(after)) return null;
-    return parseListeningPorts(demuxDockerFrames(output));
+    return parseListeningPorts(demuxDockerFrames(Buffer.concat(chunks)));
   } catch {
     return null;
+  }
+}
+
+export type ServicePortEvidence = { sockets: ListeningPorts } | { logs: string[] };
+const pendingPortReads = new Map<string, Promise<ServicePortEvidence | null>>();
+
+/** Socket and startup-log evidence must belong to the same, still-running application task. */
+export async function readServicePortEvidence(
+  appName: string,
+  allowed: Set<string>,
+  readLogTail: (id: string, since: string, signal: AbortSignal) => Promise<{ lines: string[]; truncated: boolean }>,
+): Promise<ServicePortEvidence | null> {
+  if (!appName || !allowed.has(appName)) return null;
+  const pending = pendingPortReads.get(appName);
+  if (pending) return pending;
+  const controller = new AbortController();
+  const signal = controller.signal;
+  const read = async (): Promise<ServicePortEvidence | null> => {
+    const containers = await docker.listContainers({
+      all: false, filters: { label: [`${swarmOwner}=${appName}`] }, abortSignal: signal,
+    });
+    const current = containers.filter((item) => item.Labels?.[swarmOwner] === appName && item.State === "running")
+      .sort((a, b) => b.Created - a.Created)[0];
+    signal.throwIfAborted();
+    if (!current) return null;
+    const container = docker.getContainer(current.Id);
+    const isCurrent = (detail: Docker.ContainerInspectInfo) => detail.Id === current.Id && detail.State?.Running &&
+      !detail.State.Paused && detail.Config?.Labels?.[swarmOwner] === appName;
+    const detail = await container.inspect({ abortSignal: signal });
+    if (!isCurrent(detail)) return null;
+    const started = Date.parse(detail.State.StartedAt);
+    if (!Number.isFinite(started)) return null;
+
+    const sockets = isolatedNetwork(detail) ? await readTaskSockets(container, detail.ExecIDs ?? [], signal) : null;
+    signal.throwIfAborted();
+    let evidence: ServicePortEvidence;
+    if (sockets) {
+      evidence = { sockets };
+    } else {
+      // Docker retains previous starts in a container's logs. Use the precise
+      // StartedAt and discard partial snapshots rather than guessing from them.
+      // The Engine accepts Unix seconds with an optional fractional part.
+      const fraction = detail.State.StartedAt.match(/\.(\d{1,9})/)?.[1] ?? "0";
+      const tail = await readLogTail(current.Id, `${Math.floor(started / 1000)}.${fraction}`, signal);
+      if (tail.truncated || tail.lines.length === 0) return null;
+      evidence = { logs: tail.lines };
+    }
+    const after = await container.inspect({ abortSignal: signal });
+    if (!isCurrent(after) || after.State.StartedAt !== detail.State.StartedAt ||
+        (sockets && (!isolatedNetwork(after) || after.HostConfig?.NetworkMode !== detail.HostConfig?.NetworkMode))) return null;
+    return evidence;
+  };
+  const snapshot = withTimeout(read(), 5000, "Reading application port evidence").catch(() => null);
+  pendingPortReads.set(appName, snapshot);
+  try {
+    return await snapshot;
+  } finally {
+    controller.abort();
+    pendingPortReads.delete(appName);
   }
 }
 
