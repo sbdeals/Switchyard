@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
+import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -94,26 +95,42 @@ function availabilityFromResult(res: RunResult): DockerAvailability {
 
 /** Socket access is distinct from a stopped daemon; no sudo wrapper is needed for docker-group users. */
 export function dockerPermissionHint(stderr: string): string | undefined {
-  if (!/(?:permission denied|EACCES|operation not permitted)/i.test(stderr) || !/(?:docker|socket|\.sock)/i.test(stderr)) return undefined;
-  return "Docker socket access denied. Add yourself to the docker group: sudo usermod -aG docker $USER, then log in again.";
+  if (!/(?:permission denied|EACCES|operation not permitted)/i.test(stderr) || !/(?:daemon socket|\.sock\b)/i.test(stderr)) return undefined;
+  return "Docker socket access denied. For API-only access, configure dokployUrl and your Dokploy credentials. For host administration, the docker group grants root-equivalent access: sudo usermod -aG docker $USER, then log in again.";
 }
 
 /** Read only published port metadata; inspecting a container's env would expose host secrets. */
 export async function containerPortBinding(name: string, targetPort: number): Promise<{ host: string; port: number } | undefined> {
-  const result = await docker(["container", "inspect", name, "--format", "{{json .HostConfig.PortBindings}}"]);
+  const result = await docker(["container", "inspect", name, "--format",
+    "{{if .State.Running}}{{json .NetworkSettings.Ports}}{{else}}{{json .HostConfig.PortBindings}}{{end}}"]);
   if (result.code !== 0) return undefined;
   try {
     const value: unknown = JSON.parse(result.stdout);
     if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
     const bindings = (value as Record<string, unknown>)[`${targetPort}/tcp`];
     if (!Array.isArray(bindings)) return undefined;
+    let first: { host: string; port: number } | undefined;
     for (const binding of bindings) {
       if (!binding || typeof binding !== "object" || typeof binding.HostPort !== "string" || !/^\d+$/.test(binding.HostPort)) continue;
       const port = Number(binding.HostPort);
-      if (port >= 1 && port <= 65535) return { host: typeof binding.HostIp === "string" ? binding.HostIp : "", port };
+      const host = binding.HostIp;
+      if (typeof host !== "string" || (host && !isIP(host))) continue;
+      if (port < 1 || port > 65535) continue;
+      // Prefer an all-interfaces publish so status reports the exposure even
+      // when Docker lists a separate loopback mapping first.
+      if (!host || host === "0.0.0.0" || host === "::") return { host, port };
+      first ??= { host, port };
     }
+    return first;
   } catch { /* A missing or older Docker response means the binding is unknown. */ }
   return undefined;
+}
+
+export function dashboardBindingUrl(binding: { host: string; port: number }): string {
+  const { host, port } = binding;
+  if (host === "::") return `http://[::1]:${port}`;
+  if (!host || host === "0.0.0.0") return `http://127.0.0.1:${port}`;
+  return `http://${isIP(host) === 6 ? `[${host}]` : host}:${port}`;
 }
 
 // ---- alternative engines (macOS) ------------------------------------------

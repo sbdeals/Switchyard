@@ -78,8 +78,12 @@ test("configs written by older CLIs gain new defaults", () => {
 
 test("invalid JSON is a user error, not a crash", () => {
   withTempConfig((file) => {
-    writeFileSync(file, "{ not json", "utf8");
-    assert.throws(() => loadConfig(), /not valid JSON/);
+    writeFileSync(file, "secret-value", "utf8");
+    assert.throws(() => loadConfig(), (error) => {
+      assert.match(error.message, /not valid JSON/);
+      assert.doesNotMatch(error.message, /secret-value/);
+      return true;
+    });
   });
 });
 

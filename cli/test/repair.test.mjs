@@ -41,6 +41,16 @@ test("optional compose repair tolerates unavailable authentication", async (t) =
   });
 });
 
+test("repair surfaces a failed project list so up can warn about skipped stacks", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "switchyard-repair-session-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  t.mock.method(globalThis, "fetch", async (url) => url.endsWith("/sign-in/email")
+    ? new Response("{}", { headers: { "set-cookie": "session=fixture; Max-Age=3600" } })
+    : new Response("Unavailable", { status: 503 }));
+  const config = { ...defaultConfig(), adminEmail: "test@example.invalid", adminPassword: "fixture-only" };
+  await assert.rejects(repairComposeStacks(config, () => {}, join(directory, "config.json")), /503/);
+});
+
 test("collectComposeIds finds ids at any nesting depth and dedupes", () => {
   const tree = [
     {

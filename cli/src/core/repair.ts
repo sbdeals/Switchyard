@@ -1,6 +1,6 @@
 import type { SwitchyardConfig } from "./config.js";
 import { docker } from "./docker.js";
-import { connectDokployClient } from "./dokploy-api.js";
+import { connectDokployClient, DokployAuthError } from "./dokploy-api.js";
 
 /**
  * Self-heal compose stacks after loss of Docker Desktop VM config.
@@ -44,16 +44,14 @@ export async function repairComposeStacks(
 
   const base = `http://localhost:${cfg.dokployPort}`;
   let client;
-  let projects: unknown;
   try {
     client = await connectDokployClient({ base, email: cfg.adminEmail, password: cfg.adminPassword, configPath });
-    projects = await client.request("project.all");
-  } catch {
-    // Converge already validated credentials. A transient API failure should
-    // skip this optional repair without triggering another fresh sign-in.
-    return result;
+  } catch (error) {
+    if (error instanceof DokployAuthError && ["invalid", "unreachable"].includes(error.reason)) return result;
+    throw error;
   }
 
+  const projects = await client.request("project.all");
   for (const composeId of collectComposeIds(projects)) {
     let name = composeId;
     try {

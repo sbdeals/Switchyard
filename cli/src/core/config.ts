@@ -6,12 +6,14 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { isIPv4 } from "node:net";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 
 import { UserError } from "./errors.js";
 import { parsePort } from "./util.js";
@@ -164,22 +166,33 @@ export function coerceConfigValue(key: ConfigKey, raw: string): number | boolean
   return raw;
 }
 
-function normalizeDokployUrl(raw: string): string {
+export function normalizeDokployUrl(raw: string): string {
   if (raw === "") return "";
   try {
     const url = new URL(raw);
-    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || /[?#]/.test(url.href)) {
       throw new Error("invalid endpoint");
     }
+    const loopback = ["localhost", "localhost.", "[::1]"].includes(url.hostname) ||
+      (isIPv4(url.hostname) && url.hostname.startsWith("127."));
+    if (url.protocol === "http:" && !loopback) throw new Error("unencrypted remote endpoint");
     return url.toString().replace(/\/+$/, "");
   } catch {
     // Never echo the value: a malformed URL may contain credentials.
-    throw new UserError("dokployUrl must be an HTTP(S) URL without embedded credentials, a query, or a fragment.");
+    throw new UserError("dokployUrl must be an HTTP(S) URL without embedded credentials, a query, or a fragment. Remote endpoints require HTTPS. HTTP is supported on loopback.");
   }
 }
 
 export function dokployBaseUrl(config: SwitchyardConfig): string {
   return config.dokployUrl ? normalizeDokployUrl(config.dokployUrl) : `http://localhost:${config.dokployPort}`;
+}
+
+/** Host setup talks directly to the local Dokploy service over HTTP. */
+export function isLocalDokployEndpoint(config: Pick<SwitchyardConfig, "dokployUrl" | "dokployPort">): boolean {
+  if (!config.dokployUrl) return true;
+  const url = new URL(normalizeDokployUrl(config.dokployUrl));
+  return url.protocol === "http:" && ["localhost", "localhost.", "127.0.0.1", "[::1]"].includes(url.hostname) &&
+    Number(url.port || 80) === config.dokployPort && url.pathname === "/";
 }
 
 /** Check persisted ports and in-memory configs before any Docker operations. */
@@ -210,15 +223,17 @@ export function configPathFor(
     case "win32": {
       const appData = env.APPDATA;
       return appData
-        ? join(appData, "switchyard", "config.json")
-        : join(home, ".switchyard", "config.json");
+        ? win32.join(appData, "switchyard", "config.json")
+        : win32.join(home, ".switchyard", "config.json");
     }
     case "darwin":
-      return join(home, "Library", "Application Support", "switchyard", "config.json");
-    default:
+      return posix.join(home, "Library", "Application Support", "switchyard", "config.json");
+    case "linux":
       if (uid === 0) return "/etc/switchyard/config.json";
       // XDG paths must be absolute; ignore an invalid relative override.
-      return join(env.XDG_CONFIG_HOME && isAbsolute(env.XDG_CONFIG_HOME) ? env.XDG_CONFIG_HOME : join(home, ".config"), "switchyard", "config.json");
+      return posix.join(env.XDG_CONFIG_HOME && posix.isAbsolute(env.XDG_CONFIG_HOME) ? env.XDG_CONFIG_HOME : posix.join(home, ".config"), "switchyard", "config.json");
+    default:
+      return "/etc/switchyard/config.json";
   }
 }
 
@@ -243,16 +258,38 @@ export function assertHostConfigWritable(path: string): void {
 }
 
 export function isUserConfig(path: string): boolean {
+  if (process.platform !== "linux" || process.getuid?.() === 0) return false;
   const userPath = configPathFor(process.platform, process.getuid?.(), homedir(), {
     ...process.env, SWITCHYARD_CONFIG: undefined,
   });
-  return process.platform === "linux" && process.getuid?.() !== 0 && resolve(path) === resolve(userPath);
+  if (resolve(path) === resolve(userPath)) return true;
+  if (basename(path) !== basename(userPath)) return false;
+  // Atomic saves replace the leaf. Two paths with the same leaf in the same
+  // directory always update the user config, even through a directory alias.
+  try {
+    return realpathSync(dirname(path)) === realpathSync(dirname(userPath));
+  } catch {
+    return false;
+  }
 }
 
 export interface LoadedConfig {
   config: SwitchyardConfig;
   path: string;
   existed: boolean;
+}
+
+/** Lifecycle commands manage the local installation, including its credentials. */
+export function loadHostConfig(): LoadedConfig {
+  const loaded = loadConfig(hostConfigPath());
+  assertLocalDokployEndpoint(loaded.config);
+  return loaded;
+}
+
+export function assertLocalDokployEndpoint(config: SwitchyardConfig): void {
+  if (!isLocalDokployEndpoint(config)) {
+    throw new UserError("This config selects a different Dokploy client endpoint. Use a separate host config without dokployUrl to manage the local installation.");
+  }
 }
 
 export function loadConfig(path = configPath()): LoadedConfig {
@@ -272,9 +309,9 @@ export function loadConfig(path = configPath()): LoadedConfig {
   let parsed: unknown;
   try {
     parsed = JSON.parse(contents);
-  } catch (e) {
+  } catch {
     throw new UserError(
-      `Config file ${path} is not valid JSON (${e instanceof Error ? e.message : e}).\n` +
+      `Config file ${path} is not valid JSON.\n` +
         `Fix it or delete it and re-run \`switchyard up\`.`,
     );
   }

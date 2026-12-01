@@ -1,5 +1,5 @@
 import type { SwitchyardConfig } from "../core/config.js";
-import { assertHostConfigWritable, hostConfigPath, loadConfig, saveConfig } from "../core/config.js";
+import { assertHostConfigWritable, assertLocalDokployEndpoint, hostConfigPath, loadHostConfig, saveConfig } from "../core/config.js";
 import { dockerOk, probeDocker, run, runInherit } from "../core/docker.js";
 import { signInProbe, signUp, waitHttpReady } from "../core/dokploy-api.js";
 import { UserError } from "../core/errors.js";
@@ -45,9 +45,8 @@ export async function upCommand(flags: UpFlags): Promise<void> {
     info("No TTY detected — running headless.");
   }
 
-  const path = hostConfigPath();
-  assertHostConfigWritable(path);
-  const loaded = loadConfig(path);
+  assertHostConfigWritable(hostConfigPath());
+  const loaded = loadHostConfig();
   const cfg = loaded.config;
   overlayFlags(cfg, flags);
 
@@ -153,6 +152,8 @@ export async function upCommand(flags: UpFlags): Promise<void> {
   }
 
   // ---- fresh install: settle the admin identity before the long wait ----
+  // Adopting an existing service or resolving a conflict can change the port.
+  assertLocalDokployEndpoint(cfg);
   if (!cfg.adminEmail || !cfg.adminPassword) {
     if (interactive && !dokployExists) {
       info("Choose the admin account for your new Dokploy install (Switchyard signs in with it).");

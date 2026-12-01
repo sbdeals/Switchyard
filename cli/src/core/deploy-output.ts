@@ -1,6 +1,7 @@
 import { isIP } from "node:net";
 import { stripVTControlCharacters } from "node:util";
 
+import { createTextRedactor } from "../../../dashboard/src/lib/error-redaction.js";
 import { dotenvAssignments } from "./dotenv.js";
 import { DokployAuthError } from "./dokploy-api.js";
 
@@ -14,14 +15,35 @@ export interface DeployDomain {
   path?: string | null;
 }
 
+export function publicDomainUrl(domain: DeployDomain): string | undefined {
+  // Paths describe routing rules. Never interpret a path as an authority or
+  // include query strings, fragments, credentials or terminal controls in a URL.
+  if (typeof domain.host !== "string" || !domain.host || /[\s\p{Cc}@/?#\\]/u.test(domain.host)) return undefined;
+  if (domain.path != null && typeof domain.path !== "string") return undefined;
+  const path = (domain.path ?? "").split(/[?#]/, 1)[0] ?? "";
+  try {
+    const url = new URL(`${domain.https ? "https" : "http"}://${domain.host}`);
+    url.pathname = path;
+    return url.origin + (path ? url.pathname : "");
+  } catch {
+    return undefined;
+  }
+}
+
+function parseVariables(block: string) {
+  return dotenvAssignments(block, false).map(({ key, valueStart, valueEnd }) => {
+    const raw = block.slice(valueStart, valueEnd);
+    let value = raw.replace(/^(["'`])([\s\S]*)\1$/, "$2");
+    if (raw.startsWith('"')) value = value.replace(/\\n/g, "\n").replace(/\\r/g, "\r");
+    return { key, value };
+  });
+}
+
 /** Match the dashboard's env PORT precedence without changing user variables. */
 function deploymentPort(env: string): number {
-  const assignments = dotenvAssignments(env, false).filter(({ key }) => key === "PORT");
-  const assignment = assignments.at(-1);
-  let value = assignment ? env.slice(assignment.valueStart, assignment.valueEnd) : "";
-  if (/^(["'`]).*\1$/.test(value)) value = value.slice(1, -1);
-  const port = Number(value.trim());
-  return /^\d+$/.test(value.trim()) && Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 3000;
+  const value = parseVariables(env).filter(({ key }) => key === "PORT").at(-1)?.value.trim() ?? "";
+  const port = Number(value);
+  return /^\d+$/.test(value) && Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 3000;
 }
 
 function usableGeneratedHost(value: unknown): string | undefined {
@@ -30,7 +52,7 @@ function usableGeneratedHost(value: unknown): string | undefined {
   if (host.length > 253 || !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(host) ||
       !host.includes(".") || host.includes("..") ||
       host.split(".").some((label) => label.length > 63 || label.startsWith("-") || label.endsWith("-")) ||
-      /\.(127(?:\.\d+){3}|0\.0\.0\.0|localhost)\./i.test(host)) return undefined;
+      /(?:^|\.)(127(?:\.\d+){3}|0\.0\.0\.0|localhost)(?:\.|$)/i.test(host)) return undefined;
   return host;
 }
 
@@ -50,7 +72,7 @@ export async function ensureDeployDomain(
       ? (value as { domain?: unknown; host?: unknown }).domain ?? (value as { host?: unknown }).host : undefined;
     host = usableGeneratedHost(candidate);
   } catch (error) {
-    if (error instanceof DokployAuthError) throw error;
+    if (error instanceof DokployAuthError && error.reason !== "unreachable") throw error;
     // Older Dokploy versions can lack the generator; use the configured host IP.
   }
   let certificateType: "none" | "letsencrypt" = "none";
@@ -67,6 +89,30 @@ export async function ensureDeployDomain(
   return { host, https: true };
 }
 
+function plainLog(text: string): string {
+  return stripVTControlCharacters(text).replace(/\r\n?/g, "\n")
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, "");
+}
+
+export function deployLogRedactor(app: { env?: string | null; buildArgs?: string | null; buildSecrets?: string | null }) {
+  const secrets = new Set<string>();
+  for (const [block, allSensitive] of [[app.env, false], [app.buildArgs, false], [app.buildSecrets, true]] as const) {
+    if (!block) continue;
+    for (const { key, value } of parseVariables(block)) {
+      const sensitiveKey = /token|secret|password|passwd|private[_-]?key|api[_-]?key|access[_-]?key|credential/i.test(key);
+      if (!allSensitive && !sensitiveKey) {
+        if (!URL.canParse(value)) continue;
+        const url = new URL(value);
+        if (!url.username && !url.password) continue;
+      }
+      // Snapshots are emitted one line at a time, including multiline secrets.
+      for (const part of plainLog(value).split("\n")) if (part) secrets.add(part);
+    }
+  }
+  const redact = createTextRedactor([...secrets], "[redacted]");
+  return (line: string) => line.length > 16_384 ? "[Long build output line omitted]" : redact(plainLog(line));
+}
+
 /** Length of the new tail's prefix already printed at the end of the old tail. */
 function overlappingPrefix(previous: string, next: string): number {
   const prefix = new Uint32Array(next.length);
@@ -81,6 +127,11 @@ function overlappingPrefix(previous: string, next: string): number {
     while (matched && (matched === next.length || previous[i] !== next[matched])) matched = prefix[matched - 1]!;
     if (previous[i] === next[matched]) matched++;
   }
+  // tail -n begins at a line boundary. A coincidental suffix of the last
+  // line (e.g. "stage one\n" followed by "one\n") is a distinct log line.
+  while (matched && matched < previous.length && previous[previous.length - matched - 1] !== "\n") {
+    matched = prefix[matched - 1]!;
+  }
   return matched;
 }
 
@@ -90,11 +141,15 @@ export function createDeploymentLogStream(log: (message: string) => void) {
   let pending = "";
   return {
     append(value: string): void {
-      const next = stripVTControlCharacters(value).replace(/\r\n?/g, "\n");
+      const next = plainLog(value);
       if (!next || next === previous) return;
       // A temporarily stale shorter response must not replay earlier output.
       if (previous.startsWith(next)) return;
       const overlap = next.startsWith(previous) ? previous.length : overlappingPrefix(previous, next);
+      if (!overlap && pending) {
+        log(pending);
+        pending = "";
+      }
       pending += next.slice(overlap);
       previous = next;
       const lines = pending.split("\n");

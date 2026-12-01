@@ -1,11 +1,11 @@
 import { basename, resolve } from "node:path";
 import { Command } from "commander";
 
-import { configPath, dokployBaseUrl, loadConfig, type SwitchyardConfig } from "../core/config.js";
+import { configPath, dokployBaseUrl, isLocalDokployEndpoint, loadConfig, type SwitchyardConfig } from "../core/config.js";
 import { packDirectory } from "../core/deploy-pack.js";
-import { createDeploymentLogStream, ensureDeployDomain, type DeployDomain } from "../core/deploy-output.js";
+import { createDeploymentLogStream, deployLogRedactor, ensureDeployDomain, publicDomainUrl, type DeployDomain } from "../core/deploy-output.js";
 import { uploadPortEnvironment } from "../core/app-port-env.js";
-import { connectDokployClient, DokployAuthError } from "../core/dokploy-api.js";
+import { connectDokployClient, DokployAuthError, DokployHttpError } from "../core/dokploy-api.js";
 import { sessionPath } from "../core/dokploy-session.js";
 import { UserError } from "../core/errors.js";
 import { defaultEnvironment, linkedApplication, linkedEnvironment, readLink, type Application, type Project } from "../core/link.js";
@@ -39,7 +39,8 @@ export function createDeployCommand(
     .option("--service <name>", "application name (default: linked service or directory name)")
     .option("--project <name>", "project to reuse or create (default: linked project or the only project)")
     .option("--detach", "return once the upload has queued a deployment")
-    .option("--no-domain", "skip creating a generated domain when the application has none")
+    .option("--domain", "create a generated public domain, including for an existing private application")
+    .option("--no-domain", "skip automatic public domain creation for a new application")
     .option("--include-env", "allow .env and .env.* files in the upload (ignore rules still apply)")
     .action(action);
 }
@@ -52,7 +53,9 @@ export async function connectDeployClient(cfg: SwitchyardConfig, configPath?: st
 
 export async function deployCommand(path: string, flags: DeployFlags): Promise<void> {
   const loaded = loadConfig();
-  await deployDirectory(path, flags, await connectDeployClient(loaded.config, loaded.path), { hostIp: loaded.config.hostIp, configFilePath: loaded.path });
+  const { config } = loaded;
+  const autoDomain = !isLocalDokployEndpoint(config) || !config.skipTraefik;
+  await deployDirectory(path, flags, await connectDeployClient(config, loaded.path), { hostIp: config.hostIp, autoDomain, configFilePath: loaded.path });
 }
 
 /** Kept separate from auth/argument parsing so the full API sequence is testable. */
@@ -60,7 +63,7 @@ export async function deployDirectory(
   path: string,
   flags: DeployFlags,
   client: DeployClient,
-  options: { log?: (message: string) => void; pollIntervalMs?: number; timeoutMs?: number; directory?: string; hostIp?: string; configFilePath?: string } = {},
+  options: { log?: (message: string) => void; pollIntervalMs?: number; timeoutMs?: number; directory?: string; hostIp?: string; autoDomain?: boolean; configFilePath?: string } = {},
 ): Promise<void> {
   const log = options.log ?? console.log;
   let name = flags.service ?? basename(resolve(path));
@@ -115,12 +118,13 @@ export async function deployDirectory(
   const { applicationId } = application;
   const deploymentPath = `deployment.all?applicationId=${encodeURIComponent(applicationId)}`;
   const previous = await client.request<Deployment[]>(deploymentPath);
-  if (previous.some((d) => d.status === "running")) {
-    throw new UserError(`${name} already has a running deployment. Wait for it to finish before uploading another directory.`);
+  const active = previous.find((d) => d.status === "running" || d.status === "queued");
+  if (active) {
+    throw new UserError(`${name} already has a ${active.status} deployment. Wait for it to finish before uploading another directory.`);
   }
   const previousIds = new Set(previous.map((d) => d.deploymentId));
   log(`Deploying ${project.name}/${environment.name}/${name} (${applicationId}).`);
-  let current: Application & { appName?: string };
+  let current: Application & { buildArgs?: string | null; buildSecrets?: string | null };
   let env: string;
   try {
     current = await client.request<Application>(`application.one?applicationId=${encodeURIComponent(applicationId)}`);
@@ -140,17 +144,6 @@ export async function deployDirectory(
     // Both responses can contain environment values. Do not echo their bodies.
     throw new UserError("Could not prepare application variables and build settings. Check the dashboard before retrying the upload.");
   }
-  let generatedDomain: DeployDomain | undefined;
-  if (flags.domain !== false && !current.domains?.length) {
-    try {
-      generatedDomain = await ensureDeployDomain(client, current, env, options.hostIp);
-      if (!generatedDomain) log("Could not generate a public domain. Add one in the dashboard, or configure hostIp and deploy again.");
-    } catch (error) {
-      if (error instanceof DokployAuthError) throw error;
-      // Domain errors can include response bodies. Avoid echoing credentials or variables.
-      log("Could not create a generated domain. Check the application's domains in the dashboard before retrying.");
-    }
-  }
   // v0.30.10 dropDeployment switches the source to drop AND queues the deploy.
   await client.upload(applicationId, packed.archive);
   log("Upload accepted; deployment queued.");
@@ -160,7 +153,10 @@ export async function deployDirectory(
     let trackedId: string | undefined;
     let lastStatus: string | undefined;
     let logWarning = false;
-    const stream = createDeploymentLogStream(log);
+    let nextLogRead = 0;
+    let transientDelay = 0;
+    const redact = deployLogRedactor(current);
+    const stream = createDeploymentLogStream((line) => log(redact(line)));
     for (;;) {
       const deployments = await client.request<Deployment[]>(deploymentPath);
       const fresh = deployments.filter((d) => !previousIds.has(d.deploymentId));
@@ -173,22 +169,39 @@ export async function deployDirectory(
         log(`Deployment ${deployment.deploymentId}: ${deployment.status}`);
         lastStatus = deployment.status;
       }
-      if (deployment) {
+      const terminal = deployment && ["done", "error", "cancelled"].includes(deployment.status);
+      if (deployment && (Date.now() >= nextLogRead || (terminal && transientDelay > 0))) {
         try {
           // Dokploy checks deployment access and resolves its stored logPath/server.
           // Never read old deployments or the application's current container logs.
           const buildLog = await client.request<string>(`deployment.readLogs?deploymentId=${encodeURIComponent(deployment.deploymentId)}&tail=10000`);
           if (typeof buildLog === "string") stream.append(buildLog);
+          transientDelay = 0;
         } catch (error) {
-          if (error instanceof DokployAuthError) throw error;
-          if (!logWarning) log("Build logs are temporarily unavailable; continuing to wait for the deployment.");
+          if (error instanceof DokployAuthError && (error.reason === "session" || error.reason === "invalid")) throw error;
+          let warning = "Build logs are temporarily unavailable; continuing to wait for the deployment.";
+          if (error instanceof DokployHttpError && [403, 405, 410, 501].includes(error.status)) {
+            nextLogRead = Infinity;
+            transientDelay = 0;
+            warning = `Build logs are unavailable (HTTP ${error.status}). Continuing to wait for the deployment.`;
+          } else if (error instanceof DokployAuthError && error.reason === "rate-limit") {
+            nextLogRead = Date.now() + (error.retryAfterSeconds ?? 60) * 1000;
+            transientDelay = 0;
+            warning = error.message;
+          } else {
+            // A 404 can mean the file isn't created yet. Back off, but make
+            // one last attempt at completion for a short build.
+            transientDelay = Math.min(60_000, transientDelay ? transientDelay * 2 : 2000);
+            nextLogRead = Date.now() + transientDelay;
+          }
+          if (!logWarning) log(warning);
           logWarning = true;
         }
       }
       if (deployment?.status === "done") { stream.flush(); break; }
       if (deployment?.status === "error" || deployment?.status === "cancelled") {
         stream.flush();
-        throw new UserError(`Deployment ${deployment.deploymentId} failed (${deployment.status})${deployment.errorMessage ? `: ${deployment.errorMessage}` : ". Check its build logs in the dashboard."}`);
+        throw new UserError(`Deployment ${deployment.deploymentId} failed (${deployment.status})${deployment.errorMessage ? `: ${redact(deployment.errorMessage)}` : ". Check its build logs in the dashboard."}`);
       }
       if (Date.now() >= deadline) {
         stream.flush();
@@ -197,10 +210,24 @@ export async function deployDirectory(
       await sleep(options.pollIntervalMs ?? 2000);
     }
   }
-  const detail = await client.request<Application>(`application.one?applicationId=${encodeURIComponent(applicationId)}`);
-  const domains = detail.domains?.length ? detail.domains : generatedDomain ? [generatedDomain] : [];
-  for (const domain of domains) {
-    log(`URL: ${domain.https ? "https" : "http"}://${domain.host}${domain.path ?? ""}`);
+  let domains: DeployDomain[];
+  try {
+    const detail = await client.request<Application>(`application.one?applicationId=${encodeURIComponent(applicationId)}`);
+    domains = detail.domains ?? [];
+    const createDomain = flags.domain ?? (applications.length === 0 && options.autoDomain !== false);
+    if (createDomain && !domains.length) {
+      const generated = await ensureDeployDomain(client, detail, env, options.hostIp);
+      if (generated) domains = [generated];
+    }
+  } catch (error) {
+    if (error instanceof DokployAuthError) log(error.message);
+    log("Could not verify the application's domain. Check its domains in the dashboard.");
+    return;
   }
-  if (!domains.length) log("No domain configured. Add one in the dashboard to expose this application.");
+  for (const domain of domains) {
+    const url = publicDomainUrl(domain);
+    if (url) log(`URL: ${url}`);
+    else log("Could not display a configured domain. Check its hostname in the dashboard.");
+  }
+  if (!domains.length) log("No domain configured. Add one in the dashboard or use --domain to expose this application.");
 }

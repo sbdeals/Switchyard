@@ -1,4 +1,4 @@
-import { hostConfigPath, loadConfig, saveConfig } from "../core/config.js";
+import { assertHostConfigWritable, hostConfigPath, loadHostConfig, saveConfig } from "../core/config.js";
 import { probeDocker } from "../core/docker.js";
 import { UserError } from "../core/errors.js";
 import { p, pc } from "../core/prompts.js";
@@ -19,7 +19,8 @@ export async function localIngressCommand(action: string): Promise<void> {
   }
   p.intro(pc.bold(`switchyard v${CLI_VERSION} — local-ingress ${action}`));
 
-  const { config: cfg, path } = loadConfig(hostConfigPath());
+  assertHostConfigWritable(hostConfigPath());
+  const { config: cfg, path } = loadHostConfig();
 
   const probe = await probeDocker();
   if (probe.availability !== "ok") {

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { connectDeployClient, createDeployCommand, defaultConfig, deployDirectory } from "../dist/lib.js";
+import { connectDeployClient, createDeployCommand, defaultConfig, deployDirectory, DokployAuthError } from "../dist/lib.js";
 
 const app = { applicationId: "app/1", name: "web" };
 const environment = { environmentId: "env1", name: "production", applications: [app] };
@@ -22,8 +22,10 @@ async function fixture(t, filename = "Dockerfile") {
 
 function clientFor(steps) {
   const remaining = [...steps];
+  const requested = [];
   return {
     async request(path, init = {}) {
+      requested.push(path);
       const next = remaining.shift();
       assert.ok(next, `Unexpected request: ${path}`);
       assert.equal(path, next.path);
@@ -33,13 +35,17 @@ function clientFor(steps) {
       return next.value;
     },
     async upload(id, archive) {
+      requested.push("upload");
       const next = remaining.shift();
       assert.equal(next?.path, "upload");
       assert.equal(id, app.applicationId);
       assert.equal(Buffer.from(archive).readUInt32LE(0), 0x04034b50);
       if (next.error) throw next.error;
     },
-    done() { assert.deepEqual(remaining, []); },
+    done() {
+      assert.deepEqual(requested, steps.map(({ path }) => path));
+      assert.deepEqual(remaining, []);
+    },
   };
 }
 
@@ -56,11 +62,14 @@ function startSteps(previous = [], buildType = "dockerfile", current = app, env 
         ...(env !== undefined ? { env } : {}),
       },
     },
-    ...(!current.domains?.length ? [
-      { path: "domain.generateDomain", method: "POST", body: { appName: current.appName ?? current.name }, value: "web.203.0.113.10.traefik.me" },
-      { path: "domain.create", method: "POST", body: { applicationId: app.applicationId, host: "web.203.0.113.10.traefik.me", port: 3000, https: true, certificateType: "none" } },
-    ] : []),
     { path: "upload" },
+  ];
+}
+
+function domainSteps() {
+  return [
+    { path: "domain.generateDomain", method: "POST", body: { appName: app.name }, value: "web.203.0.113.10.traefik.me" },
+    { path: "domain.create", method: "POST", body: { applicationId: app.applicationId, host: "web.203.0.113.10.traefik.me", port: 3000, https: true, certificateType: "none" } },
   ];
 }
 
@@ -70,9 +79,9 @@ test("deploy parses default path and all flags without changing up", async () =>
   let parsed;
   const cmd = createDeployCommand(async (path, flags) => { parsed = { path, flags }; });
   await cmd.parseAsync([], { from: "user" });
-  assert.deepEqual(parsed, { path: ".", flags: { domain: true } });
+  assert.deepEqual(parsed, { path: ".", flags: {} });
   const explicit = createDeployCommand(async (path, flags) => { parsed = { path, flags }; });
-  await explicit.parseAsync(["./hello", "--service", "web", "--project", "demo", "--detach", "--include-env"], { from: "user" });
+  await explicit.parseAsync(["./hello", "--service", "web", "--project", "demo", "--detach", "--include-env", "--domain"], { from: "user" });
   assert.deepEqual(parsed, { path: "./hello", flags: { service: "web", project: "demo", detach: true, includeEnv: true, domain: true } });
   const noDomain = createDeployCommand(async (path, flags) => { parsed = { path, flags }; });
   await noDomain.parseAsync(["--no-domain", "--detach"], { from: "user" });
@@ -119,6 +128,7 @@ test("create project and application, default service basename, detach never pol
     { path: "application.create", method: "POST", body: { name, appName: name, environmentId: "env1", sourceType: "drop" }, value: { ...app, name } },
     ...startSteps().slice(1),
     { path: detail, value: app },
+    ...domainSteps(),
   ]);
   const output = [];
   await deployDirectory(path, { detach: true }, client, { ...quiet, log: (s) => output.push(s) });
@@ -179,12 +189,14 @@ test("selects production among environments instead of the first environment", a
   client.done();
 });
 
-test("refuses upload while an earlier deployment is running", async (t) => {
-  const path = await fixture(t);
-  const client = clientFor(startSteps([{ deploymentId: "old", status: "running" }]).slice(0, 2));
-  await assert.rejects(deployDirectory(path, { service: "web" }, client, quiet), /already has a running deployment/);
-  client.done();
-});
+for (const status of ["running", "queued"]) {
+  test(`refuses upload while an earlier deployment is ${status}`, async (t) => {
+    const path = await fixture(t);
+    const client = clientFor(startSteps([{ deploymentId: "old", status }]).slice(0, 2));
+    await assert.rejects(deployDirectory(path, { service: "web" }, client, quiet), new RegExp(`already has a ${status} deployment`));
+    client.done();
+  });
+}
 
 test("prepares PORT from the generated URL before upload without changing secondary domains", async (t) => {
   const path = await fixture(t);
@@ -356,6 +368,7 @@ test("missing --service override creates only in the linked environment", async 
     { path: "application.create", method: "POST", body: { name: "worker", appName: "worker", environmentId: "env1", sourceType: "drop" }, value: { ...app, name: "worker" } },
     ...startSteps().slice(1),
     { path: detail, value: app },
+    ...domainSteps(),
   ]);
   await deployDirectory(path, { service: "worker", detach: true }, client, { ...quiet, directory: path });
   client.done();
@@ -402,17 +415,90 @@ test("deploy reports excluded env paths and --include-env passes them to the ZIP
   }
 });
 
-test("--no-domain skips domain APIs and --detach returns without reading build logs", async (t) => {
+test("redeploying an existing private app leaves it private by default and with --no-domain", async (t) => {
   const path = await fixture(t);
-  const client = clientFor([
-    ...startSteps().filter((step) => !step.path.startsWith("domain.")),
+  for (const domain of [undefined, false]) {
+    const client = clientFor([...startSteps(), { path: detail, value: app }]);
+    const output = [];
+    await deployDirectory(path, { service: "web", domain, detach: true }, client, { ...quiet, log: (line) => output.push(line) });
+    client.done();
+    assert.ok(output.includes("Upload accepted; deployment queued."));
+    assert.ok(output.some((line) => line.includes("No domain configured")));
+  }
+});
+
+test("new applications respect --no-domain and local installations without managed Traefik", async (t) => {
+  const path = await fixture(t);
+  for (const [flags, options] of [[{ domain: false }, {}], [{}, { autoDomain: false }]]) {
+    const client = clientFor([
+      { path: "project.all", value: [{ ...project, environments: [{ ...environment, applications: [] }] }] },
+      { path: "application.create", method: "POST", value: app },
+      ...startSteps().slice(1), { path: detail, value: app },
+    ]);
+    await deployDirectory(path, { ...flags, service: "web", detach: true }, client, { ...quiet, ...options });
+    client.done();
+  }
+});
+
+test("URL output omits credentials, query strings, fragments and unsafe hostname characters", async (t) => {
+  const path = await fixture(t);
+  const domains = [
+    { host: "user:url-secret@host.example.test", https: true },
+    { host: "bad\u001bhost.example.test", https: true },
+    { host: "web.example.test", path: "/expected?token=url-secret#hash", https: true },
+  ];
+  const client = clientFor([...startSteps(), { path: detail, value: { ...app, domains } }]);
+  const output = [];
+  await deployDirectory(path, { service: "web", detach: true }, client, { ...quiet, log: (line) => output.push(line) });
+  client.done();
+  assert.deepEqual(output.filter((line) => line.startsWith("URL: ")), ["URL: https://web.example.test/expected"]);
+  assert.doesNotMatch(output.join("\n"), /url-secret|\u001b/);
+});
+
+test("failed explicit public deploy leaves the pre-existing service private", async (t) => {
+  const path = await fixture(t);
+  const steps = startSteps();
+  steps.at(-1).error = new Error("Rejected upload");
+  const client = clientFor(steps);
+  await assert.rejects(deployDirectory(path, { service: "web", domain: true }, client, quiet), /Rejected upload/);
+  client.done();
+});
+
+test("unavailable log or domain APIs do not mask a successful deployment", async (t) => {
+  const path = await fixture(t);
+  const unavailable = new DokployAuthError("Unavailable (HTTP 500)", "unreachable");
+  const client = clientFor([...startSteps(),
+    { path: deployments, value: [{ deploymentId: "new", status: "done" }] },
+    { path: "deployment.readLogs?deploymentId=new&tail=10000", error: unavailable },
     { path: detail, value: app },
+    { path: "domain.generateDomain", method: "POST", error: unavailable },
   ]);
   const output = [];
-  await deployDirectory(path, { service: "web", domain: false, detach: true }, client, { ...quiet, log: (line) => output.push(line) });
+  await deployDirectory(path, { service: "web", domain: true }, client, { ...quiet, log: (line) => output.push(line) });
   client.done();
-  assert.ok(output.includes("Upload accepted; deployment queued."));
+  assert.ok(output.some((line) => line.includes("temporarily unavailable")));
   assert.ok(output.some((line) => line.includes("No domain configured")));
+});
+
+test("streamed output and terminal errors mask application and build credentials", async (t) => {
+  const path = await fixture(t);
+  const current = { ...app, env: "SERVICE_TOKEN=env-sentinel\nLOG_LEVEL=debug\nDATABASE_URL=postgres://user:db%40sentinel@database/name", buildSecrets: 'MOUNT="build-sentinel"' };
+  const steps = startSteps([], "dockerfile", current, `${current.env}\n${providedPort(3000)}`);
+  const client = clientFor([...steps,
+    { path: deployments, value: [{ deploymentId: "new", status: "error", errorMessage: "tool failed: build-sentinel" }] },
+    { path: "deployment.readLogs?deploymentId=new&tail=10000", value: `curl https://user:url-sentinel@registry.test\nvalue env-sentinel / build-sentinel\npasswords db%40sentinel / db@sentinel\nlog level debug\nAuthorization: Bearer header-sentinel\n${"x".repeat(17000)}long-sentinel\n` },
+  ]);
+  const output = [];
+  await assert.rejects(deployDirectory(path, { service: "web" }, client, { ...quiet, log: (line) => output.push(line) }), (error) => {
+    assert.match(error.message, /tool failed/);
+    assert.doesNotMatch(error.message, /sentinel/);
+    return true;
+  });
+  client.done();
+  assert.ok(output.includes("curl https://registry.test"));
+  assert.ok(output.includes("log level debug"));
+  assert.ok(output.includes("[Long build output line omitted]"));
+  assert.doesNotMatch(output.join("\n"), /sentinel/);
 });
 
 test("a not-yet-created build log is retried and terminal log is printed before failure", async (t) => {
@@ -430,6 +516,49 @@ test("a not-yet-created build log is retried and terminal log is printed before 
   assert.equal(output.at(-1), "Compiler failed without a trailing newline");
   assert.ok(output.every((line) => !line.includes("TOKEN=private")));
 });
+
+for (const [status, retryAfter, expected] of [
+  [403, null, [0]],
+  [405, null, [0]],
+  [501, null, [0]],
+  [404, null, [0, 2, 6, 8]],
+  [429, "4", [0, 4, 5, 6, 7, 8]],
+  [429, "30", [0]],
+]) {
+  test(`log HTTP ${status} (Retry-After ${retryAfter}) preserves status polling and schedules log retries`, async (t) => {
+    const path = await fixture(t);
+    const tries = [];
+    let deploymentLists = 0;
+    const start = Date.now();
+    // The first list is the pre-upload snapshot. The remaining lists advance
+    // the simulated status clock by one second per poll.
+    const elapsedSeconds = () => Math.max(0, deploymentLists - 2);
+    t.mock.method(Date, "now", () => start + elapsedSeconds() * 1000);
+    t.mock.method(globalThis, "fetch", async (url) => {
+      if (url.endsWith("/sign-in/email")) return new Response(null, { headers: { "set-cookie": "session=fixture" } });
+      assert.match(url, /deployment\.readLogs\?/);
+      tries.push(elapsedSeconds());
+      if (tries.length > 1 && status === 429) return Response.json("Build resumed\n");
+      return new Response(null, { status, headers: retryAfter ? { "retry-after": retryAfter } : {} });
+    });
+    const api = await connectDeployClient({ ...defaultConfig(), adminEmail: "test@example.invalid", adminPassword: "fixture" }, join(path, "cli.json"));
+    const polls = Array.from({ length: 9 }, (_, index) => ({
+      path: deployments, value: [{ deploymentId: "new", status: index === 8 ? "done" : "running" }],
+    }));
+    const client = clientFor([...startSteps(), ...polls, { path: detail, value: app }]);
+    const request = client.request.bind(client);
+    client.request = async (procedure, init) => {
+      if (procedure.startsWith("deployment.readLogs?")) return api.request(procedure);
+      if (procedure === deployments) deploymentLists++;
+      return request(procedure, init);
+    };
+    const output = [];
+    await deployDirectory(path, { service: "web" }, client, { ...quiet, timeoutMs: 15_000, log: (line) => output.push(line) });
+    client.done();
+    assert.deepEqual(tries, expected);
+    assert.equal(output.includes("Build resumed"), retryAfter === "4");
+  });
+}
 
 test("mock fetch: create generated URL with injected PORT, stream only new build, reuse domain and session", async (t) => {
   const source = await fixture(t, "package.json");
@@ -483,7 +612,7 @@ test("mock fetch: create generated URL with injected PORT, stream only new build
       }
       case "application.dropDeployment": {
         uploads++;
-        assert.ok(current.domains.length);
+        assert.equal(current.domains.length, uploads === 1 ? 0 : 1);
         assert.equal(init.body.get("applicationId"), app.applicationId);
         assert.equal(init.body.get("zip").type, "application/zip");
         const archive = Buffer.from(await init.body.get("zip").arrayBuffer());
@@ -499,12 +628,12 @@ test("mock fetch: create generated URL with injected PORT, stream only new build
     }
   });
   const output = [];
-  await deployDirectory(source, { service: "web", project: "demo" }, await connectDeployClient(cfg, configFile), { ...quiet, configFilePath: configFile, log: (line) => output.push(line) });
+  await deployDirectory(source, { service: "web", project: "demo", domain: true }, await connectDeployClient(cfg, configFile), { ...quiet, configFilePath: configFile, log: (line) => output.push(line) });
   assert.deepEqual(readIds, ["new/id", "new/id", "new/id"]);
   assert.equal(output.filter((line) => line === "Build started").length, 1);
   assert.equal(output.at(-2), "Build succeeded");
   assert.equal(output.at(-1), "URL: https://web.203.0.113.10.traefik.me");
-  assert.ok(calls.indexOf("domain.create") < calls.indexOf("application.dropDeployment"));
+  assert.ok(calls.indexOf("domain.create") > calls.indexOf("application.dropDeployment"));
   const readsBeforeDetach = readIds.length;
   await deployDirectory(source, { service: "web", project: "demo", detach: true }, await connectDeployClient(cfg, configFile), { ...quiet, configFilePath: configFile });
   assert.equal(signins, 1);

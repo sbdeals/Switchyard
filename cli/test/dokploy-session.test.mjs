@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
-import { chmod, lstat, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { once } from "node:events";
+import { promisify } from "node:util";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { connectDokployClient, DokployAuthError, sessionPath, signInProbe } from "../dist/lib.js";
@@ -55,6 +58,7 @@ test("a valid cached session also works when only the password is absent", async
   const options = await fixture(t);
   const fetch = t.mock.method(globalThis, "fetch", async () => signedIn());
   await connectDokployClient(options);
+  if (process.platform !== "win32") await chmod(sessionPath(options.configPath), 0o400);
   await connectDokployClient({ ...options, password: "" });
   assert.equal(fetch.mock.callCount(), 1);
 });
@@ -223,7 +227,7 @@ test("sign-in 429 honors both Retry-After forms and provides a fallback", async 
   const options = await fixture(t);
   const now = Date.parse("2026-11-29T12:00:00Z");
   t.mock.method(Date, "now", () => now);
-  for (const [value, seconds] of [["18", 18], ["Sun, 29 Nov 2026 12:00:45 GMT", 45], ["nonsense", 60]]) {
+  for (const [value, seconds] of [["18", 18], ["Sun, 29 Nov 2026 12:00:45 GMT", 45], ["nonsense", 60], ["-1", 60], ["1".repeat(320), 60]]) {
     const fetch = t.mock.method(globalThis, "fetch", async () => new Response(password, { status: 429, headers: { "retry-after": value } }));
     await assert.rejects(connectDokployClient(options), {
       message: `Dokploy is rate limiting sign-ins; retry in ${seconds} s`,
@@ -260,25 +264,31 @@ test("unavailable sign-in and request endpoints are distinguished from rejected 
   await assert.rejects(client.request("project.all"), /Dokploy is unavailable.*502/);
 });
 
-test("up probes reuse cached cookies, verify authentication, and retain rate-limit diagnostics", async (t) => {
+test("up verifies the actual dashboard credentials and shares its session with subsequent clients", async (t) => {
   const options = await fixture(t);
   let signins = 0;
   let probes = 0;
-  const fetch = t.mock.method(globalThis, "fetch", async (url) => {
-    if (url.endsWith("/auth/sign-in/email")) { signins++; return signedIn(); }
+  const fetch = t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith("/auth/sign-in/email")) {
+      signins++;
+      return JSON.parse(init.body).password === password ? signedIn() : new Response("invalid", { status: 401 });
+    }
     assert.equal(url, `${base}/api/project.all`);
+    assert.equal(init.headers.Cookie, "session=first");
     probes++;
     return Response.json([]);
   });
   assert.equal(await signInProbe(base, email, password, options.configPath), "ok");
-  assert.equal(await signInProbe(base, email, password, options.configPath), "ok");
+  await (await connectDokployClient(options)).request("project.all");
   assert.equal(signins, 1);
-  assert.equal(probes, 2);
-  await rm(sessionPath(options.configPath));
-  fetch.mock.mockImplementation(async () => new Response("limited", { status: 429, headers: { "retry-after": "9" } }));
-  await assert.rejects(signInProbe(base, email, password, options.configPath), /rate limiting sign-ins; retry in 9 s/);
+  assert.equal(probes, 1);
+  assert.equal(await signInProbe(base, email, "changed-password", options.configPath), "invalid");
+  assert.equal(signins, 2);
+  // A live cookie also cannot vouch for a password rotated on the server.
   fetch.mock.mockImplementation(async () => new Response("invalid", { status: 403 }));
   assert.equal(await signInProbe(base, email, password, options.configPath), "invalid");
+  fetch.mock.mockImplementation(async () => new Response("limited", { status: 429, headers: { "retry-after": "9" } }));
+  await assert.rejects(signInProbe(base, email, password, options.configPath), /rate limiting sign-ins; retry in 9 s/);
   fetch.mock.mockImplementation(async () => new Response("down", { status: 503 }));
   assert.equal(await signInProbe(base, email, password, options.configPath), "unreachable");
 });
@@ -293,4 +303,145 @@ test("custom URL path uses the URL origin for CSRF and normalizes trailing slash
   await connectDokployClient({ ...options, base: `${base}/dokploy/` });
   await connectDokployClient({ ...options, base: `${base}/dokploy` });
   assert.equal(fetch.mock.callCount(), 1);
+});
+
+test("concurrent CLI processes share one sign-in, including after an abandoned lock", async (t) => {
+  const options = await fixture(t);
+  const directory = dirname(options.configPath);
+  const lock = join(directory, ".config.json.session.json.lock");
+  const exited = execFile(process.execPath, ["-e", ""]);
+  await once(exited, "exit");
+  await mkdir(join(lock, `${exited.pid}-d7b3bf65-1c26-4bc2-8a9c-0883b313d52e`), { recursive: true });
+  const run = `
+    import { appendFileSync } from "node:fs";
+    import { setTimeout } from "node:timers/promises";
+    import { connectDokployClient } from ${JSON.stringify(new URL("../dist/lib.js", import.meta.url).href)};
+    const options = ${JSON.stringify(options)};
+    globalThis.fetch = async () => {
+      appendFileSync(options.configPath + ".count", "login\\n");
+      await setTimeout(200);
+      return new Response("{}", { headers: { "set-cookie": "session=concurrent; Max-Age=3600" } });
+    };
+    await connectDokployClient(options);
+  `;
+  const runClients = () => Promise.all(Array.from({ length: 3 }, () => promisify(execFile)(
+    process.execPath, ["--input-type=module", "-e", run], { timeout: 5000 },
+  )));
+  await runClients();
+  assert.equal(await readFile(`${options.configPath}.count`, "utf8"), "login\n");
+  // Also recover if the holder died after removing its marker but before rmdir.
+  await rm(sessionPath(options.configPath));
+  await mkdir(lock);
+  await runClients();
+  assert.equal(await readFile(`${options.configPath}.count`, "utf8"), "login\nlogin\n");
+  assert.deepEqual((await readdir(directory)).sort(), ["config.json.count", "config.json.session.json"]);
+});
+
+test("concurrent 401s on a client reuse the refresh completed by another request", async (t) => {
+  const options = await fixture(t);
+  let signins = 0;
+  let release;
+  let started;
+  const slowStarted = new Promise((resolve) => { started = resolve; });
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith("/auth/sign-in/email")) return signedIn(`session=${++signins}; Max-Age=3600`);
+    if (init.headers.Cookie === "session=1") {
+      if (url.endsWith("slow")) {
+        started();
+        await new Promise((resolve) => { release = resolve; });
+      }
+      return new Response("expired", { status: 401 });
+    }
+    return Response.json(init.headers.Cookie);
+  });
+  const client = await connectDokployClient(options);
+  const slow = client.request("slow");
+  await slowStarted;
+  assert.equal(await client.request("fast"), "session=2");
+  release();
+  assert.equal(await slow, "session=2");
+  assert.equal(signins, 2);
+});
+
+test("a late retry denial for one identity leaves another identity's cache available", async (t) => {
+  const options = await fixture(t);
+  const other = { ...options, email: "other@example.test" };
+  let retry;
+  let retried;
+  const secondAttempt = new Promise((resolve) => { retried = resolve; });
+  let requests = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith("/auth/sign-in/email")) return signedIn(`session=${JSON.parse(init.body).email}`);
+    if (++requests === 2) {
+      retried();
+      await new Promise((resolve) => { retry = resolve; });
+    }
+    return new Response("expired", { status: 401 });
+  });
+  const first = await connectDokployClient(options);
+  const request = first.request("project.all");
+  await secondAttempt;
+  await connectDokployClient(other);
+  retry();
+  await assert.rejects(request, /rejected the renewed session/);
+  await connectDokployClient({ ...other, password: "" });
+});
+
+test("a read-only config mount still allows authenticated operations in memory", async (t) => {
+  if (process.platform === "win32" || process.getuid?.() === 0) return t.skip("requires nonroot POSIX permissions");
+  const options = await fixture(t);
+  const directory = dirname(options.configPath);
+  await chmod(directory, 0o500);
+  try {
+    let signins = 0;
+    t.mock.method(globalThis, "fetch", async (url) => {
+      if (url.endsWith("/auth/sign-in/email")) { signins++; return signedIn(); }
+      return Response.json([]);
+    });
+    const client = await connectDokployClient(options);
+    await client.request("project.all");
+    await client.request("project.all");
+    assert.equal(signins, 1);
+    assert.deepEqual(await readdir(directory), []);
+  } finally {
+    await chmod(directory, 0o700);
+  }
+});
+
+test("a FIFO in place of the cache is replaced without opening it as a stream", async (t) => {
+  if (process.platform === "win32") return t.skip("POSIX FIFO");
+  const options = await fixture(t);
+  const path = sessionPath(options.configPath);
+  await promisify(execFile)("mkfifo", [path]);
+  t.mock.method(globalThis, "fetch", async () => signedIn());
+  await connectDokployClient(options);
+  assert.ok((await stat(path)).isFile());
+});
+
+test("HTTP and JSON parse errors never echo authenticated response data or query parameters", async (t) => {
+  const options = await fixture(t);
+  const fetch = t.mock.method(globalThis, "fetch", async () => signedIn());
+  const client = await connectDokployClient(options);
+  for (const status of [200, 403]) {
+    fetch.mock.mockImplementation(async () => new Response("private-credential-contents", { status }));
+    await assert.rejects(client.request("project.all?private-query"), (error) => /project.all/.test(error.message) && !error.message.includes("private"));
+  }
+  await assert.rejects(connectDokployClient({ ...options, base: "https://user:private@host.test/" }), (error) =>
+    !error.message.includes("private"));
+  await assert.rejects(connectDokployClient({ ...options, base: "" }), /endpoint/);
+});
+
+test("a byte-heavy log tail is cancelled even when the server omits Content-Length", async (t) => {
+  const options = await fixture(t);
+  let cancelled = false;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.endsWith("/auth/sign-in/email")) return signedIn();
+    return new Response(new ReadableStream({
+      pull(controller) { controller.enqueue(new Uint8Array(1024 * 1024)); },
+      cancel() { cancelled = true; },
+    }));
+  });
+  const client = await connectDokployClient(options);
+  await assert.rejects(client.request("deployment.readLogs?deploymentId=1"), /exceeds 8 MiB/);
+  assert.ok(cancelled);
 });

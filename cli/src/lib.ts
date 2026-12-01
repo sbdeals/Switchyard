@@ -9,7 +9,7 @@ export { readLink, resolveApplication } from "./core/link.js";
 export { DEFAULT_DEPLOY_MAX_BYTES, packDirectory } from "./core/deploy-pack.js";
 export { createDeploymentLogStream, ensureDeployDomain } from "./core/deploy-output.js";
 export { uploadPortEnvironment } from "./core/app-port-env.js";
-export { connectDokployClient, DokployAuthError, signInProbe, uploadApplication } from "./core/dokploy-api.js";
+export { connectDokployClient, DokployAuthError, signInProbe, signUp, uploadApplication } from "./core/dokploy-api.js";
 export { sessionPath } from "./core/dokploy-session.js";
 export {
   CONFIG_KEY_TYPES,
@@ -66,5 +66,6 @@ export { linuxPlatform, runScript } from "./platform/linux.js";
 export { CLI_VERSION } from "./version.js";
 export { statusCommand } from "./commands/status.js";
 export { doctorCommand } from "./commands/doctor.js";
+export { openCommand } from "./commands/open.js";
 export { configCommand } from "./commands/config.js";
 export { upCommand } from "./commands/up.js";

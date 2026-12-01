@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { lstat, open, readdir, realpath } from "node:fs/promises";
+import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { deflateRawSync } from "node:zlib";
 
@@ -96,11 +96,12 @@ function tooLarge(maxBytes: number): UserError {
   return new UserError(`Deployment upload too large: source files and ZIP must each fit within ${maxBytes} bytes (${(maxBytes / 1024 / 1024).toFixed(1)} MiB). Exclude files with .gitignore or .dockerignore.`);
 }
 
-async function readBounded(path: string, limit: number, maxBytes: number): Promise<Buffer> {
+async function readBounded(path: string, limit: number, maxBytes: number, protectedInodes: Set<string>): Promise<Buffer | null> {
   const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
-    const stat = await handle.stat();
+    const stat = await handle.stat({ bigint: true });
     if (!stat.isFile()) throw new UserError(`Cannot pack non-regular file: ${path}`);
+    if (protectedInodes.has(`${stat.dev}:${stat.ino}`)) return null;
     if (stat.size > limit) throw tooLarge(maxBytes);
     const chunks: Buffer[] = [];
     let size = 0;
@@ -118,10 +119,10 @@ async function readBounded(path: string, limit: number, maxBytes: number): Promi
   }
 }
 
-async function readIgnore(path: string, maxBytes: number): Promise<string | null> {
+async function readIgnore(path: string, maxBytes: number, protectedInodes: Set<string>): Promise<string | null> {
   try {
     if (!(await lstat(path)).isFile()) return null;
-    return (await readBounded(path, maxBytes, maxBytes)).toString("utf8");
+    return (await readBounded(path, maxBytes, maxBytes, protectedInodes))?.toString("utf8") ?? null;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
@@ -153,19 +154,27 @@ export async function packDirectory(path: string, { maxBytes = DEFAULT_DEPLOY_MA
   }
   // Config/session secrets must stay out even when their location is inside the
   // source tree. Resolve aliases and reserve their atomic-write temp siblings.
+  const protectedInodes = new Set<string>();
   const protectedFiles = (await Promise.all(excludeFiles.map(async (file) => {
     const absolute = resolve(file);
+    try {
+      const metadata = await stat(absolute, { bigint: true });
+      protectedInodes.add(`${metadata.dev}:${metadata.ino}`);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
     const parent = await realpath(dirname(absolute)).catch(() => dirname(absolute));
     const canonical = await realpath(absolute).catch(() => join(parent, basename(absolute)));
     return [join(parent, basename(absolute)), canonical];
   }))).flat();
   const isProtected = (file: string): boolean => protectedFiles.some((secret) =>
     file === secret || (dirname(file) === dirname(secret) &&
-      basename(file).startsWith(`.${basename(secret)}.`) && basename(file).endsWith(".tmp")));
+      (basename(file) === `.${basename(secret)}.lock` ||
+        (basename(file).startsWith(`.${basename(secret)}.`) && basename(file).endsWith(".tmp")))));
   // A custom config can even be named .gitignore. Never parse its secrets as
   // ignore patterns: malformed patterns could otherwise echo them in errors.
   const readPublicIgnore = (file: string): Promise<string | null> =>
-    isProtected(file) ? Promise.resolve(null) : readIgnore(file, maxBytes);
+    isProtected(file) ? Promise.resolve(null) : readIgnore(file, maxBytes, protectedInodes);
   const dockerIgnore = await readPublicIgnore(join(root, "Dockerfile.dockerignore")) ??
     await readPublicIgnore(join(root, ".dockerignore")) ?? "";
   const dockerRules = ignoreRules(dockerIgnore, "", true);
@@ -235,7 +244,8 @@ export async function packDirectory(path: string, { maxBytes = DEFAULT_DEPLOY_MA
         // Docker negations can re-include children of an excluded directory.
         if (!excluded || dockerRules.some((rule) => rule.negate)) await walk(name, gitRules);
       } else if (!excluded && entry.isFile()) {
-        const data = await readBounded(fullPath, maxBytes - totalBytes, maxBytes);
+        const data = await readBounded(fullPath, maxBytes - totalBytes, maxBytes, protectedInodes);
+        if (data === null) continue;
         totalBytes += data.length;
         addEntry(name, data, (await lstat(fullPath)).mode);
         files.push(name);

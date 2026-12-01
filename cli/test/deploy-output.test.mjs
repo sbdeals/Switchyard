@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createDeploymentLogStream, ensureDeployDomain } from "../dist/lib.js";
+import { createDeploymentLogStream, DokployAuthError, ensureDeployDomain } from "../dist/lib.js";
 
 test("build log snapshots emit complete lines once, flush final partial line and strip terminal escapes", () => {
   const output = [];
@@ -25,10 +25,20 @@ test("build log tails can roll forward without replaying their shared suffix", (
   assert.deepEqual(output, ["first", "second", "third", "fourth", "fifth", "a replacement log"]);
 });
 
+test("rotated logs keep lines with matching word suffixes and separate abandoned partial lines", () => {
+  const output = [];
+  const stream = createDeploymentLogStream((line) => output.push(line));
+  stream.append("step one\n");
+  stream.append("one\nnew step in progress");
+  stream.append("completed\u0007\n");
+  assert.deepEqual(output, ["step one", "one", "new step in progress", "completed"]);
+});
+
 for (const [env, port] of [
   ["PORT=3000 # Switchyard-provided PORT (managed:3000)", 3000],
   ["export PORT='5006'", 5006],
   ['PORT="8080"', 8080],
+  ['PORT="\n5007\n"', 5007],
   ["PORT=3000\nPORT=8000", 8000],
   ["VALUE='secret\nPORT=9000'\nPORT=5006", 5006],
   ["PORT=${{project.PORT}}", 3000],
@@ -56,7 +66,7 @@ test("existing public and generated URLs remain untouched on repeat deploys", as
   }
 });
 
-for (const host of ["web.127.0.0.1.traefik.me", "web.0.0.0.0.traefik.me", "https://web.example.test/path", "web..traefik.me", "web.example.test\nTOKEN=private", { host: 123 }]) {
+for (const host of ["127.0.0.1", "127.0.0.1.traefik.me", "web.localhost", "web.127.0.0.1.traefik.me", "web.0.0.0.0.traefik.me", "https://web.example.test/path", "web..traefik.me", "web.example.test\nTOKEN=private", { host: 123 }]) {
   test(`rejects unusable generated host ${JSON.stringify(host)}`, async () => {
     const client = { async request(path) { assert.equal(path, "domain.generateDomain"); return host; } };
     assert.equal(await ensureDeployDomain(client, { applicationId: "app", name: "web" }, "PORT=3000"), undefined);
@@ -67,7 +77,7 @@ test("uses the dashboard sslip.io fallback with a validated configured host IP",
   const calls = [];
   const client = { async request(path, init) {
     calls.push({ path, ...init });
-    if (path === "domain.generateDomain") throw new Error("Unavailable");
+    if (path === "domain.generateDomain") throw new DokployAuthError("Unavailable", "unreachable");
   } };
   const domain = await ensureDeployDomain(client, { applicationId: "app", name: "My Web!" }, "PORT=5006", "203.0.113.10");
   assert.deepEqual(calls.at(-1), { path: "domain.create", method: "POST", body: {

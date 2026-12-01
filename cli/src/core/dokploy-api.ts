@@ -1,7 +1,7 @@
 import { UserError } from "./errors.js";
 import { sleep } from "./util.js";
-import { configPath } from "./config.js";
-import { clearSession, readSession, writeSession, type DokploySession } from "./dokploy-session.js";
+import { configPath, normalizeDokployUrl } from "./config.js";
+import { clearSession, readSession, writeSession, withSessionLock, type DokploySession } from "./dokploy-session.js";
 
 /**
  * Minimal Dokploy client shared by the installer and deployment commands.
@@ -9,36 +9,46 @@ import { clearSession, readSession, writeSession, type DokploySession } from "./
  * client in dashboard/src/lib/dokploy.ts.
  */
 
+function endpoint(raw: string): string {
+  const base = normalizeDokployUrl(raw);
+  if (!base) throw new UserError("A Dokploy endpoint URL is required.");
+  return base;
+}
+
 function headers(base: string): Record<string, string> {
   return { "Content-Type": "application/json", Origin: new URL(base).origin };
 }
 
 /** Messages in this class never include response bodies, credentials, or cookies. */
 export class DokployAuthError extends UserError {
-  constructor(message: string, public readonly reason: "invalid" | "rate-limit" | "unreachable" | "session") {
+  constructor(message: string, public readonly reason: "invalid" | "rate-limit" | "unreachable" | "session", public readonly retryAfterSeconds?: number) {
     super(message);
   }
 }
 
-class DokployHttpError extends UserError {
+export class DokployHttpError extends UserError {
   constructor(message: string, public readonly status: number) {
     super(message);
   }
 }
 
 function retryAfterSeconds(value: string | null): number {
-  if (value && /^\d+(?:\.\d+)?$/.test(value.trim())) return Math.ceil(Number(value));
-  if (value) {
+  if (value && /^\d+(?:\.\d+)?$/.test(value.trim())) {
+    const seconds = Math.ceil(Number(value));
+    return Number.isSafeInteger(seconds) ? seconds : 60;
+  }
+  if (value && /[a-z]/i.test(value)) {
     const date = Date.parse(value);
     if (Number.isFinite(date)) return Math.max(0, Math.ceil((date - Date.now()) / 1000));
   }
   return 60;
 }
 
-function rateLimitError(res: Response, signIn: boolean): DokployAuthError {
+function rateLimitError(res: Response, action: "sign-ins" | "requests" | "registrations"): DokployAuthError {
+  const seconds = retryAfterSeconds(res.headers.get("retry-after"));
   return new DokployAuthError(
-    `Dokploy is rate limiting ${signIn ? "sign-ins" : "requests"}; retry in ${retryAfterSeconds(res.headers.get("retry-after"))} s`,
-    "rate-limit",
+    `Dokploy is rate limiting ${action}; retry in ${seconds} s`,
+    "rate-limit", seconds,
   );
 }
 
@@ -55,7 +65,8 @@ async function signInSession(base: string, email: string, password: string): Pro
   } catch {
     throw new DokployAuthError(`Cannot reach Dokploy at ${base}. Check that the platform is running (\`switchyard up\`).`, "unreachable");
   }
-  if (res.status === 429) throw rateLimitError(res, true);
+  void res.body?.cancel().catch(() => {});
+  if (res.status === 429) throw rateLimitError(res, "sign-ins");
   if (res.status === 401 || res.status === 403) {
     throw new DokployAuthError("Not logged in: Dokploy rejected the configured credentials. Check the admin email and password in your CLI config.", "invalid");
   }
@@ -79,7 +90,7 @@ async function signInSession(base: string, email: string, password: string): Pro
       if (name === "max-age" && /^-?\d+$/.test(contents)) maxAge = Number(contents);
       if (name === "expires" && Number.isFinite(Date.parse(contents))) expires = Date.parse(contents);
     }
-    if (maxAge !== undefined) expires = Date.now() + maxAge * 1000;
+    if (maxAge !== undefined) expires = Math.min(Number.MAX_SAFE_INTEGER, Date.now() + maxAge * 1000);
     if (expires !== undefined && expires <= Date.now()) continue;
     cookies.push(pair.trim());
     if (expires !== undefined) expiries.push(expires);
@@ -111,48 +122,59 @@ export interface DokployClient {
 
 /** Reuse the owner-only on-disk session across processes; retry once on 401 only. */
 export async function connectDokployClient(options: DokployClientOptions): Promise<DokployClient> {
-  const base = options.base.replace(/\/+$/, "");
+  const base = endpoint(options.base);
   const path = options.configPath ?? configPath();
   let session = readSession(path, base, options.email);
   let renewalFailure: unknown;
-  const renew = async (): Promise<DokploySession> => {
-    if (renewalFailure) throw renewalFailure;
-    if (!options.email || !options.password) {
-      throw new DokployAuthError("Not logged in: no Dokploy credentials in the CLI config. Configure adminEmail and adminPassword with `switchyard config set`.", "invalid");
-    }
-    try {
-      const value = await signInSession(base, options.email, options.password);
-      writeSession(path, value);
-      session = value;
-      return value;
-    } catch (error) {
-      // A polling caller must not hammer sign-in after a failed refresh.
-      renewalFailure = error;
-      throw error;
-    }
-  };
+
+  const renew = (rejected?: DokploySession): Promise<DokploySession> =>
+    withSessionLock(path, async (writable) => {
+      if (renewalFailure) throw renewalFailure;
+      // A different request/process may already have refreshed this cookie.
+      const cached = writable ? readSession(path, base, options.email) : session;
+      if (cached && cached.expiresAt > Date.now() && cached.cookie !== rejected?.cookie) {
+        session = cached;
+        return cached;
+      }
+      if (writable && cached) clearSession(path);
+      session = undefined;
+      try {
+        if (!options.email || !options.password) {
+          throw new DokployAuthError("Not logged in: no Dokploy credentials in the CLI config. Configure adminEmail and adminPassword with `switchyard config set`.", "invalid");
+        }
+        const value = await signInSession(base, options.email, options.password);
+        if (writable) writeSession(path, value);
+        session = value;
+        return value;
+      } catch (error) {
+        // A polling caller must not hammer sign-in after a failed refresh.
+        renewalFailure = error;
+        throw error;
+      }
+    });
   if (!session) await renew();
 
   const authenticated = async <T>(operation: (cookie: string) => Promise<T>): Promise<T> => {
-    if (!session || session.expiresAt <= Date.now()) await renew();
+    const first = session && session.expiresAt > Date.now() ? session : await renew();
     try {
-      return await operation(session!.cookie);
+      return await operation(first.cookie);
     } catch (error) {
       if (!(error instanceof DokployHttpError) || error.status !== 401) throw error;
-      clearSession(path);
-      session = undefined;
-      await renew();
-      try {
-        return await operation(session!.cookie);
-      } catch (retryError) {
-        if (retryError instanceof DokployHttpError && retryError.status === 401) {
-          clearSession(path);
+    }
+    const retry = await renew(first);
+    try {
+      return await operation(retry.cookie);
+    } catch (error) {
+      if (!(error instanceof DokployHttpError) || error.status !== 401) throw error;
+      const rejected = new DokployAuthError("Not logged in: Dokploy rejected the renewed session (401). Check the Dokploy authentication configuration.", "session");
+      await withSessionLock(path, async (writable) => {
+        if (writable && readSession(path, base, options.email)?.cookie === retry.cookie) clearSession(path);
+        if (session?.cookie === retry.cookie) {
           session = undefined;
-          renewalFailure = new DokployAuthError("Not logged in: Dokploy rejected the renewed session (401). Check the Dokploy authentication configuration.", "session");
-          throw renewalFailure;
+          renewalFailure = rejected;
         }
-        throw retryError;
-      }
+      });
+      throw rejected;
     }
   };
   return {
@@ -190,8 +212,14 @@ export type SignInResult = "ok" | "invalid" | "unreachable";
 
 export async function signInProbe(base: string, email: string, password: string, configFilePath?: string): Promise<SignInResult> {
   try {
-    const client = await connectDokployClient({ base, email, password, configPath: configFilePath });
-    await client.request("project.all");
+    // The installer passes this password to the dashboard. A live bearer
+    // session cannot prove that the configured password still works.
+    base = endpoint(base);
+    const path = configFilePath ?? configPath();
+    await withSessionLock(path, async (writable) => {
+      const session = await signInSession(base, email, password);
+      if (writable) writeSession(path, session);
+    });
     return "ok";
   } catch (error) {
     if (error instanceof DokployAuthError && error.reason === "invalid") return "invalid";
@@ -211,10 +239,35 @@ export async function signInCookie(
   password: string,
 ): Promise<string | null> {
   try {
-    return (await signInSession(base, email, password)).cookie;
+    return (await signInSession(endpoint(base), email, password)).cookie;
   } catch (error) {
     if (error instanceof DokployAuthError && error.reason !== "rate-limit") return null;
     throw error;
+  }
+}
+
+/** Log tails are line-limited by Dokploy; a single build line can still be huge. */
+async function readLogResponse(res: Response): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  const chunks: string[] = [];
+  let bytes = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > 8 * 1024 * 1024) {
+        await reader.cancel();
+        throw new UserError("Dokploy build log tail exceeds 8 MiB.");
+      }
+      chunks.push(decoder.decode(value, { stream: true }));
+    }
+    chunks.push(decoder.decode());
+    return chunks.join("");
+  } finally {
+    reader.releaseLock();
   }
 }
 
@@ -225,6 +278,7 @@ export async function apiRequest<T = unknown>(
   path: string,
   init: { method?: "GET" | "POST"; body?: unknown } = {},
 ): Promise<T> {
+  base = endpoint(base);
   let res: Response;
   try {
     res = await fetch(`${base}/api/${path}`, {
@@ -237,16 +291,23 @@ export async function apiRequest<T = unknown>(
   } catch {
     throw new DokployAuthError(`Cannot reach Dokploy at ${base}. Check that the platform is running (\`switchyard up\`).`, "unreachable");
   }
-  if (res.status === 429) throw rateLimitError(res, false);
-  if (res.status >= 500) {
-    throw new DokployAuthError(`Dokploy is unavailable at ${base} (HTTP ${res.status}). Check that the platform is running.`, "unreachable");
-  }
+  const procedure = path.split("?")[0];
   if (!res.ok) {
-    const body = (await res.text()).slice(0, 200);
-    throw new DokployHttpError(`Dokploy ${path} failed (${res.status}): ${body}`, res.status);
+    void res.body?.cancel().catch(() => {});
+    if (res.status === 429) throw rateLimitError(res, "requests");
+    if (res.status >= 500 && !(procedure === "deployment.readLogs" && res.status === 501)) {
+      throw new DokployAuthError(`Dokploy is unavailable at ${base} (HTTP ${res.status}). Check that the platform is running.`, "unreachable");
+    }
+    throw new DokployHttpError(`Dokploy ${procedure} failed (HTTP ${res.status}).`, res.status);
   }
-  const text = await res.text();
-  return (text ? JSON.parse(text) : null) as T;
+  try {
+    const text = procedure === "deployment.readLogs" ? await readLogResponse(res) : await res.text();
+    return (text ? JSON.parse(text) : null) as T;
+  } catch (error) {
+    if (error instanceof UserError) throw error;
+    // JSON.parse and transport exceptions can include upstream response data.
+    throw new UserError(`Could not read the Dokploy ${procedure} response.`);
+  }
 }
 
 /**
@@ -259,6 +320,7 @@ export async function uploadApplication(
   applicationId: string,
   archive: Uint8Array,
 ): Promise<void> {
+  base = endpoint(base);
   const form = new FormData();
   form.set("applicationId", applicationId);
   form.set("zip", new Blob([new Uint8Array(archive)], { type: "application/zip" }), "source.zip");
@@ -280,6 +342,7 @@ export async function uploadApplication(
     }
     throw new UserError(`Cannot upload to Dokploy at ${base}. Check that the platform is running (\`switchyard up\`).`);
   }
+  void res.body?.cancel().catch(() => {});
   if (res.status === 413) {
     throw new UserError("Upload too large for Dokploy or its proxy. Exclude more files with .gitignore or .dockerignore and retry.");
   }
@@ -289,10 +352,9 @@ export async function uploadApplication(
   if (res.status === 403) {
     throw new UserError("Dokploy denied permission to deploy this application (403).");
   }
-  if (res.status === 429) throw rateLimitError(res, false);
+  if (res.status === 429) throw rateLimitError(res, "requests");
   if (!res.ok) {
-    const body = (await res.text()).slice(0, 200);
-    throw new UserError(`Dokploy upload failed (${res.status}): ${body}`);
+    throw new UserError(`Dokploy upload failed (HTTP ${res.status}). Check the deployment in the dashboard before retrying.`);
   }
 }
 
@@ -312,17 +374,22 @@ export async function signUp(
   email: string,
   password: string,
 ): Promise<SignUpResult> {
+  base = endpoint(base);
   try {
     const res = await fetch(`${base}/api/auth/sign-up/email`, {
       method: "POST",
       headers: headers(base),
       body: JSON.stringify({ name, email, password }),
+      redirect: "manual",
       signal: AbortSignal.timeout(20000),
     });
+    void res.body?.cancel().catch(() => {});
     if (res.ok) return { status: "created" };
-    const body = (await res.text()).slice(0, 300);
-    return { status: "rejected", message: `${res.status}: ${body}` };
+    if (res.status === 429) throw rateLimitError(res, "registrations");
+    if (res.status >= 500 || res.status < 400) return { status: "unreachable", message: `Registration endpoint returned HTTP ${res.status}.` };
+    return { status: "rejected", message: `HTTP ${res.status}` };
   } catch (e) {
-    return { status: "unreachable", message: e instanceof Error ? e.message : String(e) };
+    if (e instanceof DokployAuthError) throw e;
+    return { status: "unreachable", message: "Could not reach the Dokploy registration endpoint." };
   }
 }

@@ -1,15 +1,19 @@
+import { readFileSync } from "node:fs";
+
 import {
   CONFIG_KEY_TYPES,
   SECRET_KEYS,
   coerceConfigValue,
+  dokployBaseUrl,
   isUserConfig,
   loadConfig,
   saveConfig,
   type ConfigKey,
 } from "../core/config.js";
 import { dockerOk, probeDocker } from "../core/docker.js";
+import { clearSession, withSessionLock } from "../core/dokploy-session.js";
 import { UserError } from "../core/errors.js";
-import { p, pc } from "../core/prompts.js";
+import { askPassword, p, pc } from "../core/prompts.js";
 import {
   CONTAINER_NAME,
   ensureSwitchyard,
@@ -23,7 +27,7 @@ export interface ConfigFlags {
 }
 
 function assertKey(key: string): ConfigKey {
-  if (!(key in CONFIG_KEY_TYPES)) {
+  if (!Object.hasOwn(CONFIG_KEY_TYPES, key)) {
     throw new UserError(
       `Unknown config key: ${key}\nValid keys: ${Object.keys(CONFIG_KEY_TYPES).join(", ")}`,
     );
@@ -59,9 +63,39 @@ export async function configCommand(
       return;
     }
     case "set": {
-      if (!key || value === undefined) throw new UserError("Usage: switchyard config set <key> <value>");
+      if (!key) throw new UserError("Usage: switchyard config set <key> <value>");
       const k = assertKey(key);
+      if (value === undefined) {
+        if (!SECRET_KEYS.has(k)) throw new UserError("Usage: switchyard config set <key> <value>");
+        value = process.stdin.isTTY
+          ? await askPassword({ message: `Enter ${k}` })
+          : readFileSync(0, "utf8").replace(/\r?\n$/, "");
+        if (!value) throw new UserError(`No value supplied for ${k}. To clear it, pass an explicit empty string.`);
+      }
       const coerced = coerceConfigValue(k, value);
+      const updated = await withSessionLock(path, async () => {
+        const current = loadConfig(path).config;
+        const base = dokployBaseUrl(current);
+        if (k === "adminPassword" && (base !== dokployBaseUrl(cfg) || current.adminEmail !== cfg.adminEmail)) {
+          throw new UserError("The configured Dokploy endpoint or email changed while setting the password. Check the account and enter the password again.");
+        }
+        const next = { ...current, [k]: coerced };
+        const endpointChanged = base !== dokployBaseUrl(next);
+        if (endpointChanged && current.adminPassword && (k === "dokployUrl" || isUserConfig(path))) {
+          throw new UserError("This config contains a password for the current Dokploy endpoint. Use a separate SWITCHYARD_CONFIG for the new endpoint, or clear adminPassword before switching.");
+        }
+        if (endpointChanged || (["adminEmail", "adminPassword"].includes(k) && (current[k] !== coerced || coerced === ""))) {
+          clearSession(path);
+        }
+        saveConfig(next, path);
+        return next;
+      });
+      p.log.success(`${k} = ${SECRET_KEYS.has(k) && !flags.showSecrets ? "********" : String(coerced)} (saved to ${path})`);
+      if (isUserConfig(path) || updated.dokployUrl || k === "dokployUrl") {
+        p.log.info("Client config saved. To change the local installation, edit its host config.");
+        return;
+      }
+
       if (k === "expose" && coerced === true) {
         p.log.warn(
           "expose=true publishes the dashboard on ALL interfaces. It requires a Dokploy login, but has no TLS — front it with an HTTPS proxy off trusted networks. Applied on the next container recreate.",
@@ -75,20 +109,11 @@ export async function configCommand(
           "assumeHttps=true marks the session cookie Secure unconditionally. Only use it behind an HTTPS proxy that terminates TLS: over plain HTTP the browser drops the cookie and nobody can sign in.",
         );
       }
-      (cfg as Record<ConfigKey, unknown>)[k] = coerced;
-      saveConfig(cfg, path);
-      p.log.success(`${k} = ${SECRET_KEYS.has(k) && !flags.showSecrets ? "********" : String(coerced)} (saved to ${path})`);
-
       if (k === "dokployPort") {
         p.log.info("Changing the Dokploy port also needs the service re-published — run `switchyard up` to converge.");
       }
       if (k === "localIngress" && coerced === true) {
         p.log.info("Start the demo proxy with `switchyard local-ingress up` (or it converges on the next `switchyard up`).");
-      }
-
-      if (isUserConfig(path) || cfg.dokployUrl || k === "dokployUrl") {
-        p.log.info(`Client config saved. Host settings are applied with \`${process.platform === "linux" ? "sudo " : ""}switchyard up\` using the host config.`);
-        return;
       }
 
       if (flags.restart === false) {
@@ -99,12 +124,12 @@ export async function configCommand(
         p.log.info("No running Switchyard container to update — the setting applies on the next `switchyard up`.");
         return;
       }
-      const result = await ensureSwitchyard(cfg, CLI_VERSION, (m) => p.log.step(m));
+      const result = await ensureSwitchyard(updated, CLI_VERSION, (m) => p.log.step(m));
       if (result === "unchanged") {
         p.log.info("Container spec unchanged — nothing to restart.");
         return;
       }
-      const health = await waitSwitchyardHealthy(cfg.dashboardPort);
+      const health = await waitSwitchyardHealthy(updated.dashboardPort);
       if (health.deep) p.log.success("Container recreated and healthy.");
       else if (health.shallow) p.log.warn(`Container recreated but the Dokploy probe failed: ${health.deepError ?? "unknown"}`);
       else p.log.warn(`Container recreated but not answering yet — check \`docker logs ${CONTAINER_NAME}\`.`);

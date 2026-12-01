@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 
-import { configPath, loadConfig } from "../core/config.js";
-import { containerPortBinding, docker, dockerOk, probeDocker, run } from "../core/docker.js";
+import { configPath, isLocalDokployEndpoint, isUserConfig, loadConfig } from "../core/config.js";
+import { containerPortBinding, dashboardBindingUrl, docker, probeDocker, run } from "../core/docker.js";
 import { httpReady } from "../core/dokploy-api.js";
 import { pc } from "../core/prompts.js";
 import { serviceExists, servicePublishedPort } from "../core/swarm.js";
@@ -63,28 +63,34 @@ export async function doctorCommand(): Promise<void> {
         print("warn", "dokploy service", "not deployed — run `switchyard up`");
       }
 
-      if (await dockerOk(["container", "inspect", CONTAINER_NAME])) {
-        const state = await docker(["inspect", CONTAINER_NAME, "--format", "{{ .State.Status }}"]);
-        const running = state.stdout.trim() === "running";
-        const loaded = loadConfig();
-        const binding = await containerPortBinding(CONTAINER_NAME, 3001);
-        const dashboardPort = binding?.port ?? (loaded.existed ? loaded.config.dashboardPort : undefined);
+      const container = await docker(["container", "inspect", CONTAINER_NAME, "--format", "{{ .State.Status }}"]);
+      if (container.code === 0) {
+        const running = container.stdout.trim() === "running";
         if (running) {
-          if (dashboardPort === undefined) {
+          const binding = await containerPortBinding(CONTAINER_NAME, 3001);
+          let dashboardUrl = binding && dashboardBindingUrl(binding);
+          if (!dashboardUrl && !isUserConfig(configPath())) {
+            const loaded = loadConfig();
+            if (loaded.existed && isLocalDokployEndpoint(loaded.config)) {
+              dashboardUrl = `http://127.0.0.1:${loaded.config.dashboardPort}`;
+            }
+          }
+          if (!dashboardUrl) {
             print("warn", "switchyard", "running, but the dashboard's published port could not be determined");
           } else {
             try {
-              const res = await fetch(`http://127.0.0.1:${dashboardPort}/api/health`, {
+              const res = await fetch(`${dashboardUrl}/api/health`, {
+                redirect: "manual",
                 signal: AbortSignal.timeout(4000),
               });
-              if (res.ok) print("ok", "switchyard", `running, healthy on :${dashboardPort}`);
+              if (res.ok) print("ok", "switchyard", `running, healthy on ${dashboardUrl}`);
               else fail("switchyard", `running but /api/health returned ${res.status}`);
             } catch {
-              fail("switchyard", `running but no answer on :${dashboardPort}`);
+              fail("switchyard", `running but no answer on ${dashboardUrl}`);
             }
           }
         } else {
-          fail("switchyard", `container is ${state.stdout.trim() || "unknown"} — docker logs ${CONTAINER_NAME}`);
+          fail("switchyard", `container is ${container.stdout.trim() || "unknown"} — docker logs ${CONTAINER_NAME}`);
         }
       } else {
         print("warn", "switchyard", "container not created — run `switchyard up`");
