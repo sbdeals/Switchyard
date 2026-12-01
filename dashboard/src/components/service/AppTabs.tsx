@@ -241,7 +241,7 @@ function DomainRow({ d, appId }: { d: AppDomain; appId: string }) {
     if (!confirm(`Remove domain "${d.host}"?`)) return;
     setError(null);
     start(async () => {
-      const res = await deleteDomainAction(d.domainId);
+      const res = await deleteDomainAction(d.domainId, appId);
       if (!res.ok) setError(res.error);
     });
   }
@@ -322,21 +322,28 @@ function DomainRow({ d, appId }: { d: AppDomain; appId: string }) {
   );
 }
 
-const NEW_DOMAIN: DomainDraft = {
+const NEW_DOMAIN: Omit<DomainDraft, "port"> = {
   host: "",
-  port: "80",
   https: false,
   certificateType: "letsencrypt",
   path: "/",
 };
 
 export function DomainsTab({ app }: { app: Application }) {
-  const [draft, setDraft] = useState<DomainDraft>(NEW_DOMAIN);
+  const emptyDraft: DomainDraft = {
+    ...NEW_DOMAIN,
+    port: String(app.suggestedDomainPort ?? (app.sourceType === "docker" ? 80 : 3000)),
+  };
+  // Untouched forms follow the resolved app port. Capture the baseline when
+  // editing begins so a background workspace refresh never dirties the form
+  // or replaces a user's in-progress edits.
+  const [editedDraft, setEditedDraft] = useState<{ value: DomainDraft; baseline: DomainDraft } | null>(null);
+  const draft = editedDraft?.value ?? emptyDraft;
   const httpsOptions = useDomainHttps(draft.host);
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [generated, setGenerated] = useState<string | null>(null);
-  useDirtyGuard("Domains", hasDirtyFields(draft, NEW_DOMAIN));
+  useDirtyGuard("Domains", hasDirtyFields(draft, editedDraft?.baseline ?? emptyDraft));
 
   function add() {
     if (!draft.host.trim()) return;
@@ -346,7 +353,7 @@ export function DomainsTab({ app }: { app: Application }) {
     if (validationError) return;
     start(async () => {
       const res = await createDomainAction(app.id, { ...draft, port: Number(draft.port), https: httpsOptions.https });
-      if (res.ok) setDraft(NEW_DOMAIN);
+      if (res.ok) setEditedDraft(null);
       else setError(res.error);
     });
   }
@@ -370,6 +377,12 @@ export function DomainsTab({ app }: { app: Application }) {
         Attach a domain and point its DNS at this server. Choose HTTPS and a certificate
         for encrypted connections.
       </p>
+      {app.sourceType !== "docker" && (
+        <p className="text-xs text-[var(--color-fg-muted)]">
+          Changing the primary domain’s container port also updates Switchyard-provided PORT in Variables.
+          Redeploy to apply it to the app. A PORT you set yourself is preserved.
+        </p>
+      )}
 
       {app.domains.length > 0 ? (
         <div className="space-y-2">
@@ -385,7 +398,11 @@ export function DomainsTab({ app }: { app: Application }) {
         <div className="text-xs font-medium text-[var(--color-fg-muted)]">Add a domain</div>
         <DomainFields
           value={draft}
-          onChange={(patch) => setDraft((v) => ({ ...v, ...patch }))}
+          onChange={(patch) => setEditedDraft((current) => {
+            const baseline = current?.baseline ?? emptyDraft;
+            const value = { ...(current?.value ?? emptyDraft), ...patch };
+            return hasDirtyFields(value, baseline) ? { value, baseline } : null;
+          })}
           httpsOptions={httpsOptions}
         />
         <div className="flex items-center justify-between gap-2">

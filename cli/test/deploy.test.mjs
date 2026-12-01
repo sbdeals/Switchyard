@@ -6,11 +6,12 @@ import test from "node:test";
 
 import { connectDeployClient, createDeployCommand, defaultConfig, deployDirectory } from "../dist/lib.js";
 
-const app = { applicationId: "app/1", name: "web" };
+const app = { applicationId: "app/1", name: "web", env: null, buildArgs: null, buildSecrets: null, createEnvFile: false };
 const environment = { environmentId: "env1", name: "production", applications: [app] };
 const project = { projectId: "p1", name: "demo", environments: [environment] };
 const deployments = "deployment.all?applicationId=app%2F1";
 const detail = "application.one?applicationId=app%2F1";
+const providedPort = (port) => `PORT=${port} # Switchyard-provided PORT (managed:${port})`;
 
 async function fixture(t, filename = "Dockerfile") {
   const path = await mkdtemp(join(tmpdir(), "cli-deploy-"));
@@ -42,10 +43,18 @@ function clientFor(steps) {
   };
 }
 
-function startSteps(previous = [], buildType = "dockerfile") {
+function startSteps(previous = [], buildType = "dockerfile", current = app, env = providedPort(3000)) {
   return [
     { path: "project.all", value: [project] },
     { path: deployments, value: previous },
+    { path: detail, value: current },
+    ...(env === null ? [] : [{
+      path: "application.saveEnvironment", method: "POST",
+      body: {
+        applicationId: app.applicationId, env, buildArgs: current.buildArgs ?? "",
+        buildSecrets: current.buildSecrets ?? "", createEnvFile: current.createEnvFile ?? false,
+      },
+    }]),
     {
       path: "application.update", method: "POST",
       body: {
@@ -172,6 +181,118 @@ test("refuses upload while an earlier deployment is running", async (t) => {
   client.done();
 });
 
+test("prepares PORT from the generated URL before upload without changing secondary domains", async (t) => {
+  const path = await fixture(t);
+  const current = { ...app, env: "TOKEN=keep-private\r\n", buildArgs: "MODE=prod", buildSecrets: "KEY=build-private", createEnvFile: true, domains: [
+    { host: "metrics.example.test", port: 9090 },
+    { host: "web.203.0.113.10.traefik.me", port: 8000 },
+  ] };
+  const saved = `${current.env}${providedPort(8000)}\r\n`;
+  const client = clientFor([...startSteps([], "dockerfile", current, saved), { path: detail, value: current }]);
+  const output = [];
+  await deployDirectory(path, { service: "web", detach: true }, client, { ...quiet, log: (line) => output.push(line) });
+  client.done();
+  assert.ok(output.every((line) => !line.includes("private")));
+});
+
+test("synchronizes the dashboard-provided PORT to the existing route before a Nixpacks upload", async (t) => {
+  const path = await fixture(t, "package.json");
+  const current = { ...app, env: providedPort(3000), domains: [{ host: "web.example.test", port: 5006 }] };
+  const client = clientFor([...startSteps([], "nixpacks", current, providedPort(5006)), { path: detail, value: current }]);
+  await deployDirectory(path, { service: "web", detach: true }, client, quiet);
+  client.done();
+});
+
+for (const env of ["PORT=5006", "export PORT='5006'", "PORT=", "PORT=invalid", "PORT=${{project.PORT}}", "PORT=5006\nPORT=8000"]) {
+  test(`upload preserves a user-owned ${env}`, async (t) => {
+    const path = await fixture(t);
+    const current = { ...app, env, domains: [{ host: "web.example.test", port: 8080 }] };
+    const steps = startSteps([], "dockerfile", current, null);
+    const client = clientFor([...steps, { path: detail, value: current }]);
+    await deployDirectory(path, { service: "web", detach: true }, client, quiet);
+    client.done();
+  });
+}
+
+for (const [stage, procedure] of [
+  ["read", detail], ["save", "application.saveEnvironment"], ["build update", "application.update"],
+]) {
+  test(`does not upload or leak env when port preparation ${stage} fails`, async (t) => {
+    const path = await fixture(t);
+    const steps = startSteps();
+    const failed = steps.findIndex((step) => step.path === procedure);
+    steps[failed].error = new Error("TOKEN=do-not-leak");
+    const client = clientFor(steps.slice(0, failed + 1));
+    await assert.rejects(deployDirectory(path, { service: "web", detach: true }, client, quiet), (error) => {
+      assert.match(error.message, /Could not prepare application variables and build settings/);
+      assert.doesNotMatch(error.message, /do-not-leak/);
+      return true;
+    });
+    client.done();
+  });
+}
+
+for (const field of ["env", "buildArgs", "buildSecrets", "createEnvFile"]) {
+  test(`an omitted ${field} aborts preparation without overwriting the environment`, async (t) => {
+    const path = await fixture(t);
+    const incomplete = { ...app };
+    delete incomplete[field];
+    const client = clientFor(startSteps([], "dockerfile", incomplete).slice(0, 3));
+    await assert.rejects(deployDirectory(path, { service: "web" }, client, quiet), /Could not prepare/);
+    client.done();
+  });
+}
+
+test("redacts a failed post-upload detail lookup and reports the accepted upload", async (t) => {
+  const path = await fixture(t);
+  const client = clientFor([...startSteps(), { path: detail, error: new Error("TOKEN=do-not-leak") }]);
+  await assert.rejects(deployDirectory(path, { service: "web", detach: true }, client, quiet), (error) => {
+    assert.match(error.message, /Upload accepted/);
+    assert.doesNotMatch(error.message, /do-not-leak/);
+    return true;
+  });
+  client.done();
+});
+
+for (const [label, status, sessionExpired] of [
+  ["forbidden", 403, false], ["role denied", 401, false], ["expired session", 401, true], ["redirect", 307, false],
+]) {
+  test(`only a denied environment permission permits uploading with the existing PORT: ${label}`, async (t) => {
+    const path = await fixture(t);
+    const cfg = { ...defaultConfig(), adminEmail: "user@example.invalid", adminPassword: "fixture" };
+    const steps = startSteps();
+    const save = steps.findIndex((step) => step.path === "application.saveEnvironment");
+    steps[save].status = status;
+    if (status === 401) steps.splice(save + 1, 0, { path: detail, value: app, status: sessionExpired ? 401 : 200 });
+    if (sessionExpired) steps.splice(save + 2);
+    else if (status === 307) steps.splice(save + 1);
+    else steps.push({ path: detail, value: app });
+
+    t.mock.method(globalThis, "fetch", async (url, init) => {
+      if (!url.includes("/api/")) return new Response("");
+      if (url.endsWith("/sign-in/email")) return new Response("{}", { headers: { "set-cookie": "session=fixture" } });
+      const step = steps.shift();
+      assert.ok(step);
+      assert.equal(init.redirect, "manual");
+      assert.equal(url.split("/api/")[1], step.path === "upload" ? "application.dropDeployment" : step.path);
+      if (step.body) assert.deepEqual(JSON.parse(init.body), step.body);
+      const body = step.status && step.status >= 300 ? "do-not-print" : JSON.stringify(step.value ?? true);
+      return new Response(body, { status: step.status ?? 200 });
+    });
+    const client = await connectDeployClient(cfg);
+    const output = [];
+    const deploy = deployDirectory(path, { service: "web", detach: true }, client, { ...quiet, log: (line) => output.push(line) });
+    if (sessionExpired) await assert.rejects(deploy, /session expired/);
+    else if (status === 307) await assert.rejects(deploy, /Could not prepare/);
+    else {
+      await deploy;
+      assert.ok(output.some((line) => line.includes("denied permission to update PORT")));
+    }
+    assert.ok(output.every((line) => !line.includes("do-not-print")));
+    assert.deepEqual(steps, []);
+  });
+}
+
 for (const status of ["error", "cancelled"]) {
   test(`reports ${status} from the new deployment`, async (t) => {
     const path = await fixture(t);
@@ -233,6 +354,7 @@ test("client reuses configured local auth and reports expired session", async (t
       return new Response("{}", { headers: { "set-cookie": "session=fixture; HttpOnly" } });
     }
     assert.equal(init.headers.Cookie, "session=fixture");
+    assert.equal(init.redirect, "manual");
     return new Response("unauthorized", { status: 401 });
   });
   const client = await connectDeployClient(cfg);

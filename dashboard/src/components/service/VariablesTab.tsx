@@ -11,8 +11,9 @@ import {
 import { useSharedVariableKeys } from "@/components/use-shared-variables";
 import { sharedReference, sharedReferences, type SharedScope } from "@/lib/shared-variables";
 import { useDirtyGuard } from "@/components/DirtyGuard";
-import { createEditorState, dotenvEditorReducer } from "@/lib/dotenv-editor";
-import { appendDotenvKey, diffDotenvRaw, parseDotenvRaw, removeDotenvKey, setDotenvValue } from "@/lib/dotenv-raw";
+import { createEditorState, dotenvEditorReducer, editVariableRow } from "@/lib/dotenv-editor";
+import { appendDotenvKey, diffDotenvRaw, parseDotenvRaw } from "@/lib/dotenv-raw";
+import { managedAppPort } from "@/lib/app-port-env";
 import { Btn, inputCls, RemoveBtn, SaveRow, useSavedFlash } from "@/components/service/primitives";
 
 export function VariablesTab({ service }: { service: Service }) {
@@ -56,6 +57,7 @@ export function VariablesTab({ service }: { service: Service }) {
   const invalid = parsed.errors.length > 0;
   const reviewing = editor.review !== null;
   const count = Object.keys(parsed.variables).length;
+  const providedPort = service.kind === "application" ? managedAppPort(editor.text) : undefined;
 
   const availableKeys = shared?.keys?.[scope] ?? [];
   const selectedKey = availableKeys.includes(referenceKey) ? referenceKey : (availableKeys[0] ?? "");
@@ -96,7 +98,7 @@ export function VariablesTab({ service }: { service: Service }) {
               ? await saveComposeEnvAction(service.id, value)
               : await saveApplicationEnvAction(service.id, value);
         if (res.ok) {
-          dispatch({ type: "saved", text: value });
+          dispatch({ type: "saved", text: value, savedText: "env" in res && typeof res.env === "string" ? res.env : value });
           flashSaved();
         } else setError(res.error);
       } catch {
@@ -177,6 +179,12 @@ export function VariablesTab({ service }: { service: Service }) {
         {reviewing ? "Review these changes, then confirm to save. Values are masked." : "Edit variables, then review before saving. Comments and formatting are preserved."}
         {" "}Redeploy the service for changes to take effect.
       </p>
+      {providedPort !== undefined && (
+        <p className="text-xs text-[var(--color-fg-muted)]">
+          <span className="rounded border border-[var(--color-border-control)] px-1.5 py-0.5">PORT · Switchyard-provided</span>
+          {" "}Follows the domain port. Edit PORT to manage its value yourself.
+        </p>
+      )}
       <div className="mb-3 space-y-2">
         <button type="button" disabled={pending || reviewing || invalid} onClick={() => setAddingReference(!addingReference)} aria-expanded={addingReference} className="rounded-lg border border-[var(--color-border-strong)] px-3 py-2 text-xs text-[var(--color-fg-muted)] hover:bg-[var(--color-surface)]">
           Add shared reference
@@ -235,10 +243,10 @@ export function VariablesTab({ service }: { service: Service }) {
                 rows={1}
                 disabled={pending}
                 spellCheck={false}
-                onChange={(e) => edit(setDotenvValue(editor.text, key, e.target.value))}
+                onChange={(e) => edit(editVariableRow(editor.text, key, e.target.value, service.kind === "application"))}
                 className={`${inputCls} min-w-0 flex-1 font-mono`}
               />
-              <RemoveBtn label={`Remove ${key}`} pending={pending} onClick={() => edit(removeDotenvKey(editor.text, key))} />
+              <RemoveBtn label={`Remove ${key}`} pending={pending} onClick={() => edit(editVariableRow(editor.text, key, null, service.kind === "application"))} />
             </div>
           ))}
           <form className="flex flex-wrap gap-2" onSubmit={(event) => {

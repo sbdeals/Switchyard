@@ -34,6 +34,15 @@ afterEach(() => {
 });
 
 describe("Dokploy request failures", () => {
+  it("sends secret-bearing mutations only to the configured Dokploy endpoint", async () => {
+    mocks.fetch.mockResolvedValueOnce(Response.json({}));
+    await request("application.saveEnvironment", {
+      method: "POST", body: { applicationId: "app-1", env: "TOKEN=test", buildSecrets: "KEY=test" },
+    });
+    expect(mocks.fetch).toHaveBeenCalledWith(expect.stringContaining("/api/application.saveEnvironment"),
+      expect.objectContaining({ redirect: "error" }));
+  });
+
   it.each(["TimeoutError", "AbortError"])("preserves %s as a classifiable cause", async (name) => {
     const cause = new DOMException("Request deadline reached", name);
     mocks.fetch.mockRejectedValueOnce(cause);

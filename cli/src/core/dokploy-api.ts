@@ -1,4 +1,5 @@
 import { UserError } from "./errors.js";
+import type { Application } from "./link.js";
 import { sleep } from "./util.js";
 
 /**
@@ -83,6 +84,14 @@ export async function signInCookie(
   }
 }
 
+export class DokployAccessError extends UserError {
+  constructor(readonly status: 401 | 403) {
+    super(status === 401
+      ? "Not logged in: the Dokploy session expired. Sign in again with `switchyard up`."
+      : "Dokploy denied permission for this request (403).");
+  }
+}
+
 /** Authenticated JSON request against Dokploy's REST-mapped API procedures. */
 export async function apiRequest<T = unknown>(
   base: string,
@@ -94,14 +103,38 @@ export async function apiRequest<T = unknown>(
     method: init.method ?? "GET",
     headers: { ...headers(base), Cookie: cookie },
     body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+    redirect: "manual",
     signal: AbortSignal.timeout(30000),
   });
+  if (res.status === 401 || res.status === 403) {
+    await res.body?.cancel();
+    throw new DokployAccessError(res.status);
+  }
   if (!res.ok) {
     const body = (await res.text()).slice(0, 200);
     throw new Error(`Dokploy ${path} failed (${res.status}): ${body}`);
   }
   const text = await res.text();
   return (text ? JSON.parse(text) : null) as T;
+}
+
+/** A missing field on a partial response cannot safely stand in for an empty env. */
+export function applicationEnv(application: Application): string {
+  if (typeof application.env !== "string" && application.env !== null) {
+    throw new UserError("Dokploy did not return the application's environment.");
+  }
+  return application.env ?? "";
+}
+
+/** saveEnvironment enforces envVars:write and also requires the current build fields. */
+export function environmentPayload(applicationId: string, application: Application, env: string) {
+  const { buildArgs, buildSecrets, createEnvFile } = application;
+  if ((typeof buildArgs !== "string" && buildArgs !== null) ||
+      (typeof buildSecrets !== "string" && buildSecrets !== null) ||
+      (typeof createEnvFile !== "boolean" && createEnvFile !== null)) {
+    throw new UserError("Dokploy did not return the application's build environment settings.");
+  }
+  return { applicationId, env, buildArgs: buildArgs ?? "", buildSecrets: buildSecrets ?? "", createEnvFile: createEnvFile ?? false };
 }
 
 /**

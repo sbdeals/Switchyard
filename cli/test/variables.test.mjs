@@ -7,6 +7,7 @@ import test from "node:test";
 import { createVariablesCommand, variables } from "../dist/lib.js";
 
 const app = { applicationId: "app/1", name: "web" };
+const buildSettings = { buildArgs: "MODE=prod", buildSecrets: "KEY=fixture", createEnvFile: true };
 const project = {
   projectId: "p1", name: "demo",
   environments: [{ environmentId: "env1", name: "production", applications: [app] }],
@@ -16,7 +17,7 @@ const detail = "application.one?applicationId=app%2F1";
 function clientFor(env, steps = []) {
   const remaining = [
     { path: "project.all", value: [project] },
-    { path: detail, value: { ...app, env } },
+    { path: detail, value: { ...app, ...buildSettings, env } },
     ...steps,
   ];
   return {
@@ -34,7 +35,7 @@ function clientFor(env, steps = []) {
 }
 
 function save(env) {
-  return { path: "application.update", method: "POST", body: { applicationId: app.applicationId, env } };
+  return { path: "application.saveEnvironment", method: "POST", body: { applicationId: app.applicationId, env, ...buildSettings } };
 }
 
 const quiet = { log: () => {} };
@@ -188,6 +189,22 @@ test("--deploy saves only env then queues one deployment", async () => {
   const output = [];
   await variables("set", ["A=new"], { ...selected, deploy: true }, client, { log: (line) => output.push(line) });
   assert.deepEqual(output, ["Variables saved; deployment queued."]);
+  client.done();
+});
+
+test("an explicit PORT edit removes Switchyard ownership even when the value is unchanged", async () => {
+  const current = "PORT=3000 # Switchyard-provided PORT (managed:3000)\nTOKEN=keep\n";
+  for (const value of ["3000", "5006"]) {
+    const client = clientFor(current, [save(`PORT=${value} \nTOKEN=keep\n`)]);
+    await variables("set", [`PORT=${value}`], selected, client, quiet);
+    client.done();
+  }
+});
+
+test("setting PORT leaves marker-like text in a multiline secret intact", async () => {
+  const keep = 'TOKEN=\r\n  "first\r\nPORT=3000 # Switchyard-provided PORT (managed:3000)\r\nlast"\r\n';
+  const client = clientFor(keep, [save(keep + "PORT=8080\r\n")]);
+  await variables("set", ["PORT=8080"], selected, client, quiet);
   client.done();
 });
 

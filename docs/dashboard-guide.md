@@ -181,7 +181,7 @@ Here `ogs-web` carries one saved variable, `REDIS_URL=redis://ogs-redis:6379`. T
 
 ### Domains
 
-The **Networking** tab (applications and compose stacks) attaches hostnames. Enter the **Host** (for example `app.example.com`), the container **Port** your app listens on (default 80), and click **Add**. For compose stacks, also choose the target **Service** within the stack. Custom domains default to HTTPS and Let's Encrypt; the application form lets you change these options.
+The **Networking** tab attaches hostnames. Enter the **Host** (for example `app.example.com`), confirm the container **Port**, and click **Add**. For an application, the form suggests its primary route's port, then its numeric `PORT`, then the default of `80` for Docker images or `3000` for repo builds. For compose stacks, choose the target **Service** and its listening port (default `80`). The application form also lets you change HTTPS and certificate settings.
 
 ![ogs-web Compose Networking: Running and Last deploy: Succeeded, No domains attached, Service set to ogs-web, Host and Port fields, Generate URL and Add buttons](images/app-domains.png)
 
@@ -192,7 +192,11 @@ For custom public hostnames:
 
 Attached domains appear as clickable rows above the form; Overview uses the first HTTPS domain as the Public URL, falling back to the first domain if none use HTTPS.
 
-**Auto-URL.** When `SWITCHYARD_HOST_IP` is set (the CLI detects it on Linux), quick-deploying an app attempts to mint a public URL automatically (a Dokploy `*.traefik.me` host, or `<app-name>.<server-ip>.sslip.io` — both resolve to the server with no DNS to configure) and it shows up as the Public URL on the Overview tab. Docker image quick deploy accepts an optional **Port**; leave it blank to use the app's `PORT` environment variable, then the lowest exposed TCP port when the image is already available locally, then the known image default (`nginx`/`httpd`: `80`), then `3000`. If the inferred port is wrong, edit the domain's port here.
+**Auto-URL.** When `SWITCHYARD_HOST_IP` is set (the CLI detects it on Linux), quick-deploying an app attempts to mint a public URL automatically (a Dokploy `*.traefik.me` host, or `<app-name>.<server-ip>.sslip.io` — both resolve to the server with no DNS to configure) and it shows up as the Public URL on the Overview tab. Docker image quick deploy accepts an optional **Port**; leave it blank to use the app's `PORT` environment variable, then the lowest exposed TCP port from the local image or available public registry metadata, then HTTP port `80`.
+
+For dashboard repo builds and CLI directory uploads, Switchyard supplies `PORT` before deployment when it can write variables and the app has no user-defined `PORT`. It uses the primary domain's port, or `3000` before the app has a domain. The Variables tab labels this value **Switchyard-provided**. Edit the value to manage it yourself. When you change the primary domain's port, aliases on the managed listener follow it. Redeploy to apply the new environment to the app. You can edit a secondary domain independently.
+
+For local apps that ignore `PORT`, Overview can detect a different listener from container sockets or startup logs and offer **Use port X**. This updates the URL without rebuilding the app, including static sites whose nginx listener stays on `80`.
 
 Without `SWITCHYARD_HOST_IP` (Docker Desktop and a default manual/dev setup), deploy-time auto-URL is disabled. **Generate URL** in Networking can still attach an HTTP `.localhost` domain on the form's selected port. Routing requires a proxy: CLI/desktop installs support opt-in local ingress (`switchyard local-ingress up`, default HTTP port `8080`; open `http://<generated-host>:8080`). A manually run dashboard needs a separately configured proxy or that same local ingress.
 

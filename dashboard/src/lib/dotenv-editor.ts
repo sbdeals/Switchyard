@@ -1,5 +1,12 @@
 import { variablesEditorReducer } from "./variables-editor";
-import { parseDotenvRaw } from "./dotenv-raw";
+import { parseDotenvRaw, removeDotenvKey, setDotenvValue } from "./dotenv-raw";
+import { removeManagedAppPortMarker } from "./app-port-env";
+
+/** Strip app-owned provenance before the row editor preserves inline comments. */
+export function editVariableRow(text: string, key: string, value: string | null, application: boolean): string {
+  const source = application && key === "PORT" ? removeManagedAppPortMarker(text) : text;
+  return value === null ? removeDotenvKey(source, key) : setDotenvValue(source, key, value);
+}
 
 export type EditorMode = "rows" | "raw";
 export type ExportKind = "copy" | "download";
@@ -22,7 +29,7 @@ export type EditorAction =
   | { type: "cancelReview" }
   | { type: "export"; kind: ExportKind }
   | { type: "cancelExport" }
-  | { type: "saved"; text: string };
+  | { type: "saved"; text: string; savedText?: string };
 
 export function createEditorState(env: string | null): EditorState {
   const text = env ?? "";
@@ -67,8 +74,18 @@ export function dotenvEditorReducer(state: EditorState, action: EditorAction): E
       return { ...state, exporting: action.kind };
     case "cancelExport":
       return { ...state, exporting: null };
-    case "saved":
+    case "saved": {
       // Preserve edits made while the submitted review snapshot was saving.
-      return { ...state, baseline: variablesEditorReducer(variables, { type: "saved", submittedValue: action.text }).baseline, review: null, exporting: null };
+      // The server can add a managed PORT; adopt that canonical text only if the
+      // draft still matches the submitted snapshot.
+      const savedText = action.savedText ?? action.text;
+      return {
+        ...state,
+        text: state.text === action.text ? savedText : state.text,
+        baseline: variablesEditorReducer(variables, { type: "saved", submittedValue: savedText }).baseline,
+        review: null,
+        exporting: null,
+      };
+    }
   }
 }

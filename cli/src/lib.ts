@@ -7,6 +7,7 @@ export { createLinkCommand, linkDirectory } from "./commands/link.js";
 export { createVariablesCommand, variables } from "./commands/variables.js";
 export { readLink, resolveApplication } from "./core/link.js";
 export { DEFAULT_DEPLOY_MAX_BYTES, packDirectory } from "./core/deploy-pack.js";
+export { uploadPortEnvironment } from "./core/app-port-env.js";
 export { uploadApplication } from "./core/dokploy-api.js";
 export {
   CONFIG_KEY_TYPES,

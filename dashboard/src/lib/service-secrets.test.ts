@@ -266,6 +266,8 @@ describe("secret-bearing settings saves", () => {
     const patch = { command: "echo SENTINEL_command", healthCheckSwarm: { Test: ["CMD-SHELL", "echo SENTINEL_health"] } };
     mocks.fetch
       .mockResolvedValueOnce(Response.json(projectsWith("application")))
+      .mockResolvedValueOnce(Response.json({}))
+      .mockResolvedValueOnce(Response.json(projectsWith("application")))
       .mockResolvedValueOnce(Response.json({}));
     expect(await updateApplicationAction("owned-id", patch)).toEqual({ ok: true });
     expect(JSON.parse(mocks.fetch.mock.calls[1][1].body)).toEqual({ applicationId: "owned-id", ...patch });
@@ -306,6 +308,8 @@ describe("secret-bearing settings saves", () => {
       .mockResolvedValueOnce(Response.json(projectsWith("application")))
       .mockResolvedValueOnce(Response.json({ customGitUrl }))
       .mockResolvedValueOnce(Response.json({}))
+      .mockResolvedValueOnce(Response.json(projectsWith("application")))
+      .mockResolvedValueOnce(Response.json({ sourceType: "git", env: "PORT=3000" }))
       .mockResolvedValueOnce(Response.json({}));
     expect(await updateGitDeployAction("owned-id", { gitUrl: "https://host/repo.git", branch: "other", autoDeploy: false }))
       .toEqual({ ok: true });
@@ -317,6 +321,8 @@ describe("secret-bearing settings saves", () => {
       .mockResolvedValueOnce(Response.json(projectsWith("application")))
       .mockResolvedValueOnce(Response.json({ customGitUrl: "https://user:SENTINEL_git@host/repo.git" }))
       .mockResolvedValueOnce(Response.json({}))
+      .mockResolvedValueOnce(Response.json(projectsWith("application")))
+      .mockResolvedValueOnce(Response.json({ sourceType: "git", env: "PORT=3000" }))
       .mockResolvedValueOnce(Response.json({}));
     await updateGitDeployAction("owned-id", { gitUrl: "https://other/repo.git", autoDeploy: false });
     expect(JSON.parse(mocks.fetch.mock.calls[2][1].body).customGitUrl).toBe("https://other/repo.git");

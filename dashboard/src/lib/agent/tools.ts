@@ -202,7 +202,7 @@ const TOOLS: Record<string, ToolDef> = {
         properties: {
           service: { type: "string", description: "Application id, name, or appName." },
           host: { type: "string", description: "Hostname, e.g. app.example.com or app.localhost." },
-          port: { type: "number", description: "Container port to route to (default 80)." },
+          port: { type: "number", description: "Container port to route to. Defaults to the application's suggested domain port." },
         },
         required: ["service", "host"],
       },
@@ -210,7 +210,7 @@ const TOOLS: Record<string, ToolDef> = {
     run: async (input) => {
       const svc = await resolveOrThrow(input);
       const host = reqStr(input, "host");
-      await ops.createDomainForService(svc, host, num(input, "port") ?? 80);
+      await ops.createDomainForService(svc, host, num(input, "port"));
       return { content: `Attached domain ${host} to "${svc.name}".`, label: `Domain ${host}` };
     },
   },

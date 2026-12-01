@@ -6,7 +6,11 @@ import { UserError } from "./errors.js";
 export interface Application {
   applicationId: string;
   name: string;
-  domains?: { host: string; https?: boolean; path?: string | null }[];
+  env?: string | null;
+  domains?: { host: string; port?: number | null; uniqueConfigKey?: number; enabled?: boolean | null; https?: boolean; path?: string | null }[];
+  buildArgs?: string | null;
+  buildSecrets?: string | null;
+  createEnvFile?: boolean | null;
 }
 
 export interface Environment {
