@@ -11,16 +11,18 @@ vi.mock("./docker", () => ({ readImageExposedPorts: vi.fn(async () => []) }));
 import { readImageExposedPorts } from "./docker";
 import { managedAppPort, withManagedAppPort } from "./app-port-env";
 import {
-  applicationAction, createDomain, ensureAutoDomain, loadWorkspace, saveAppBuildType,
-  saveApplicationEnvironment, updateApplication, updateDomain,
+  applicationAction, createDomain, deleteDomain, ensureAutoDomain, loadWorkspace, saveAppBuildType,
+  saveApplicationEnvironment, updateApplication, updateDomain, getApplicationSource, setAppDockerSource,
 } from "./dokploy";
 import { redactServiceForClient } from "./service-redaction";
+import { runTool } from "./agent/tools";
 import { quickDeployGithubAction, quickDeployImageAction, quickDeployRepoAction, saveApplicationEnvAction } from "../app/actions";
 
 const host = "web.203.0.113.10.traefik.me";
-type Domain = { domainId: string; host: string; port: number; applicationId?: string; https: boolean; certificateType: "none"; path: string };
+type Domain = { domainId: string; host: string; port: number; applicationId?: string; uniqueConfigKey?: number; enabled?: boolean; https: boolean; certificateType: "none"; path: string };
 let detail: {
   appName: string; sourceType: string; buildType: string; env: string; dockerImage: string;
+  registryUrl?: string; username?: string;
   domains: Domain[]; buildArgs: string; buildSecrets: string; createEnvFile: boolean;
 };
 let owned: boolean;
@@ -61,6 +63,7 @@ beforeEach(() => {
       case "domain.create": detail.domains.push({ domainId: "domain-1", ...body }); return Response.json({});
       case "domain.one": return Response.json(detail.domains.find((d) => d.domainId === new URL(url).searchParams.get("domainId")) ?? {});
       case "domain.update": Object.assign(detail.domains.find((d) => d.domainId === body.domainId)!, body); return Response.json({});
+      case "domain.delete": detail.domains = detail.domains.filter((item) => item.domainId !== body.domainId); return Response.json({});
       default: throw new Error(`Unexpected procedure: ${procedure}`);
     }
   });
@@ -139,7 +142,7 @@ describe("port preparation before the first deployment", () => {
   it("inspects a cold Docker image's EXPOSE and never injects PORT into it", async () => {
     vi.mocked(readImageExposedPorts).mockResolvedValue(["80/tcp"]);
     await quickDeployImageAction("traefik/whoami:latest", "web", "environment-1");
-    expect(readImageExposedPorts).toHaveBeenCalledWith("traefik/whoami:latest");
+    expect(readImageExposedPorts).toHaveBeenCalledWith("traefik/whoami:latest", true);
     expect(domains()[0].body.port).toBe(80);
     expect(envWrites()).toHaveLength(0);
   });
@@ -148,6 +151,67 @@ describe("port preparation before the first deployment", () => {
     await quickDeployImageAction("example/web", "web", "environment-1", "8080");
     expect(domains()[0].body.port).toBe(8080);
     expect(readImageExposedPorts).not.toHaveBeenCalled();
+  });
+
+  it("uses a configured image PORT without contacting the registry", async () => {
+    detail.env = "PORT=8088";
+    await quickDeployImageAction("internal/web", "web", "environment-1");
+    expect(domains()[0].body.port).toBe(8088);
+    expect(readImageExposedPorts).not.toHaveBeenCalled();
+  });
+
+  it.each([{ registryUrl: "https://registry.example.test" }, { username: "private-user" }])(
+    "restricts inspection to the daemon for separately configured image credentials", async (settings) => {
+      Object.assign(detail, { sourceType: "docker", dockerImage: "internal/web" }, settings);
+      await ensureAutoDomain("app-1");
+      expect(readImageExposedPorts).toHaveBeenCalledWith("internal/web", false);
+    },
+  );
+
+  it("uses an existing custom listener when generating the first auto-domain", async () => {
+    detail.domains = [{ ...domain(8000), host: "web.example.test" }];
+    await ensureAutoDomain("app-1");
+    expect(domains()[0].body.port).toBe(8000);
+    expect(managedAppPort(detail.env)).toBe(8000);
+  });
+
+  it("uses the active route while respecting a disabled auto-domain", async () => {
+    detail.domains = [{ ...domain(9000), enabled: false }, { ...domain(8080), domainId: "active", host: "web.example.test" }];
+    await ensureAutoDomain("app-1");
+    expect(domains()).toHaveLength(0);
+    expect(managedAppPort(detail.env)).toBe(8080);
+    detail.domains[0].port = 8080;
+    await updateDomain("active", { ...domain(9090), host: "web.example.test" });
+    expect(detail.domains[0].port).toBe(8080);
+    expect(managedAppPort(detail.env)).toBe(9090);
+  });
+
+  it("prepares CLI uploads even if build metadata is null", async () => {
+    Object.assign(detail, { sourceType: "drop", buildType: null });
+    await applicationAction("app-1", "deploy");
+    expect(managedAppPort(detail.env)).toBe(3000);
+  });
+
+  it("ignores a malformed stored port when deploying", async () => {
+    detail.domains = [domain(0), { ...domain(8080), host: "web.example.test" }];
+    await applicationAction("app-1", "deploy");
+    expect(managedAppPort(detail.env)).toBe(8080);
+  });
+
+  it.each(["env", "buildSecrets", "buildArgs", "createEnvFile"] as const)(
+    "fails before a replacement write when application.one omits %s", async (field) => {
+      Reflect.deleteProperty(detail, field);
+      await expect(applicationAction("app-1", "deploy")).rejects.toThrow("Could not load application port settings.");
+      expect(writes).toHaveLength(0);
+    },
+  );
+
+  it.each([true, false])("only removes a former repo's PORT on an image switch if it is managed (%s)", async (managed) => {
+    detail.env = managed ? withManagedAppPort("KEEP=1\r\n", 8080) : "PORT=8080\r\nKEEP=1";
+    await setAppDockerSource("app-1", "example/image", undefined, await getApplicationSource("app-1"));
+    expect(detail.env).toBe(managed ? "KEEP=1\r\n" : "PORT=8080\r\nKEEP=1");
+    await applicationAction("app-1", "deploy");
+    expect(envWrites()).toHaveLength(managed ? 1 : 0);
   });
 
   it("uses HTTP 80 for images without EXPOSE", async () => {
@@ -176,6 +240,17 @@ describe("port preparation before the first deployment", () => {
       ? Promise.resolve(new Response("BUILD_SECRET=do-not-leak", { status: 500 })) : base(url, init));
     await expect(applicationAction("app-1", "deploy")).rejects.toThrow("Could not save application variables.");
     expect(writes.some(({ procedure }) => procedure === "application.deploy")).toBe(false);
+  });
+
+  it.each([401, 403])("keeps deployment permissions independent from an automatic env write denied with %i", async (status) => {
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url: string, init: RequestInit) => url.includes("application.saveEnvironment")
+      ? Promise.resolve(new Response("Denied", { status })) : base(url, init));
+    await applicationAction("app-1", "deploy");
+    expect(detail.env).toBe("OTHER=keep-me");
+    expect(writes.filter((w) => w.procedure === "application.deploy")).toHaveLength(1);
+    await expect(saveApplicationEnvironment("app-1", "TOKEN=rotated")).rejects.toThrow();
+    expect(detail.env).toBe("OTHER=keep-me");
   });
 });
 
@@ -220,6 +295,98 @@ describe("port synchronization on edits", () => {
     expect(managedAppPort(detail.env)).toBe(3000);
     expect(envWrites()).toHaveLength(0);
     expect(detail.domains.map((item) => item.port)).toEqual([3000, 9090]);
+  });
+
+  it("lets an alias move to an independent listener even when the backend reorders custom domains", async () => {
+    detail.env = withManagedAppPort("", 3000);
+    detail.domains = [
+      { ...domain(3000), domainId: "alias", uniqueConfigKey: 20, host: "metrics.example.test" },
+      { ...domain(3000), uniqueConfigKey: 10, host: "public.example.test" },
+    ];
+    await updateDomain("alias", { ...domain(9090), host: "metrics.example.test" });
+    expect(detail.domains.map((d) => d.port)).toEqual([9090, 3000]);
+    expect(managedAppPort(detail.env)).toBe(3000);
+    await applicationAction("app-1", "deploy");
+    expect(envWrites()).toHaveLength(0);
+  });
+
+  it("sends only the current host and corrected port when applying a live hint", async () => {
+    detail.domains = [{ ...domain(3000), path: "/updated" }];
+    await updateDomain("domain-1", { applicationId: "app-1", expectedPort: 3000, port: 8080 });
+    expect(writes.find((w) => w.procedure === "domain.update")?.body).toEqual({ domainId: "domain-1", host, port: 8080 });
+    expect(detail.domains[0]).toMatchObject({ path: "/updated", https: true });
+    await expect(updateDomain("domain-1", { applicationId: "app-1", expectedPort: 3000, port: 8081 })).rejects.toThrow("port has changed");
+    await expect(updateDomain("domain-1", { applicationId: "other", expectedPort: 8080, port: 8081 })).rejects.toThrow("Domain unavailable");
+    detail.domains[0].enabled = false;
+    await expect(updateDomain("domain-1", { applicationId: "app-1", expectedPort: 8080, port: 8081 })).rejects.toThrow("port has changed");
+    expect(detail.domains[0].port).toBe(8080);
+  });
+
+  it("retries a partial create without duplicating its URL", async () => {
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url: string, init: RequestInit) => url.includes("application.saveEnvironment")
+      ? Promise.resolve(new Response("Unavailable", { status: 503 })) : base(url, init));
+    await expect(createDomain("app-1", domain(8080))).rejects.toThrow(`Domain ${host} is attached. Redeploy`);
+    fetchMock.mockImplementation(base);
+    await createDomain("app-1", domain(8080));
+    expect(domains()).toHaveLength(1);
+    expect(managedAppPort(detail.env)).toBe(8080);
+  });
+
+  it("synchronizes the surviving URL after deletion, including a retry after the delete already completed", async () => {
+    detail.env = withManagedAppPort("", 3000);
+    detail.domains = [domain(3000), { ...domain(8080), host: "remaining.example.test", domainId: "remaining" }];
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url: string, init: RequestInit) => url.includes("application.saveEnvironment")
+      ? Promise.resolve(new Response("Unavailable", { status: 503 })) : base(url, init));
+    await expect(deleteDomain("domain-1", "app-1")).rejects.toThrow("Could not save application variables.");
+    fetchMock.mockImplementation(base);
+    await deleteDomain("domain-1", "app-1");
+    expect(managedAppPort(detail.env)).toBe(8080);
+    expect(writes.filter((w) => w.procedure === "domain.delete")).toHaveLength(1);
+    await deleteDomain("remaining", "app-1");
+    expect(managedAppPort(detail.env)).toBe(8080);
+  });
+
+  it("preserves a concurrent credential rotation during a domain edit", async () => {
+    detail.domains = [domain(3000)];
+    detail.env = withManagedAppPort("TOKEN=old", 3000);
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+      const response = await base(url, init);
+      if (url.includes("domain.update")) {
+        detail.env = "TOKEN=rotated\nPORT=8000";
+        detail.buildSecrets = "BUILD_SECRET=rotated";
+      }
+      return response;
+    });
+    await updateDomain("domain-1", domain(8080));
+    expect(detail.env).toBe("TOKEN=rotated\nPORT=8000");
+    expect(envWrites()).toHaveLength(0);
+  });
+
+  it("does not let a slow deploy-time save overwrite an explicit Variables save", async () => {
+    let release!: () => void;
+    let started!: () => void;
+    const writing = new Promise<void>((resolve) => { started = resolve; });
+    const delay = new Promise<void>((resolve) => { release = resolve; });
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+      if (url.includes("application.saveEnvironment") && String(init.body).includes("Switchyard-provided")) {
+        started();
+        await delay;
+      }
+      return base(url, init);
+    });
+    const deploy = applicationAction("app-1", "deploy");
+    await writing;
+    const save = saveApplicationEnvironment("app-1", "PORT=9000\nTOKEN=rotated");
+    // Give the second request a turn while the first write is still held.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(fetchMock.mock.calls.filter(([url]) => url.includes("application.saveEnvironment"))).toHaveLength(1);
+    release();
+    await Promise.all([deploy, save]);
+    expect(detail.env).toBe("PORT=9000\nTOKEN=rotated");
   });
 
   it("keeps aliases on the managed listener while preserving their path and TLS", async () => {
@@ -287,5 +454,20 @@ describe("port synchronization on edits", () => {
     await expect(saveApplicationEnvironment("app-1", "TOKEN=private")).rejects.toThrow("Service unavailable.");
     expect(fetchMock.mock.calls).toHaveLength(1);
     expect(writes).toHaveLength(0);
+  });
+});
+
+describe("embedded agent domain creation", () => {
+  it.each([
+    { env: "", port: undefined, expectedPort: 3000 },
+    { env: "PORT=5006", port: undefined, expectedPort: 5006 },
+    { env: withManagedAppPort("OTHER=keep", 3000), port: 8080, expectedPort: 8080 },
+  ])("uses the application port and synchronizes explicit overrides", async ({ env, port, expectedPort }) => {
+    detail.env = env;
+    const result = await runTool("create_domain", { service: "app-1", host: "web.localhost", port }, { sessionKey: "test" });
+    expect(result.isError).toBeUndefined();
+    expect(domains()[0].body).toMatchObject({ port: expectedPort, https: false, certificateType: "none", path: "/" });
+    if (env === "PORT=5006") expect(detail.env).toBe(env);
+    else expect(managedAppPort(detail.env)).toBe(expectedPort);
   });
 });

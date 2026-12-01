@@ -1,7 +1,8 @@
 import "server-only";
 
 import { request, requireServiceOwnership, updateDomain, type AppDomain } from "./dokploy";
-import { readRecentLogs, readServiceListeningPorts } from "./docker";
+import { readServicePortEvidence } from "./docker";
+import { readContainerLogTail } from "./project-logs";
 import { diagnoseListeningPorts, diagnoseRuntimePort, type ApplicationPortDiagnosis } from "./runtime-port-diagnosis";
 
 interface ApplicationPortState {
@@ -9,10 +10,8 @@ interface ApplicationPortState {
   appName: string;
   applicationStatus: string;
   serverId?: string | null;
-  domains?: DomainState[];
+  domains?: (Pick<AppDomain, "domainId" | "port"> & { enabled?: boolean | null })[];
 }
-
-type DomainState = Pick<AppDomain, "domainId" | "host"> & Partial<Omit<AppDomain, "domainId" | "host">>;
 
 export class PortDiagnosisError extends Error {
   constructor(message: string, readonly status: number) {
@@ -24,10 +23,8 @@ function validId(value: unknown): value is string {
   return typeof value === "string" && /^[\w-]{1,128}$/.test(value);
 }
 
-async function readState(applicationId: string): Promise<{
-  domains: DomainState[];
-  diagnoses: ApplicationPortDiagnosis[];
-}> {
+/** Expose only validated ports and owned domain IDs, never raw runtime logs. */
+export async function readApplicationPortDiagnosis(applicationId: string): Promise<ApplicationPortDiagnosis[]> {
   if (!validId(applicationId)) throw new PortDiagnosisError("Invalid application ID.", 400);
   // This must precede metadata, Docker and log access on every request.
   await requireServiceOwnership("application", applicationId);
@@ -35,50 +32,37 @@ async function readState(applicationId: string): Promise<{
     `application.one?applicationId=${encodeURIComponent(applicationId)}`,
   );
   if (app.applicationId !== applicationId) throw new PortDiagnosisError("Application unavailable.", 404);
-  const domains = app.domains ?? [];
+  const domains = (app.domains ?? []).filter((domain) => domain.enabled !== false);
   // The local Docker socket cannot diagnose a remote Dokploy server. Running
-  // tasks are selected by readRecentLogs; stopped/deployment-history logs are
-  // never used, even if Dokploy still labels the last deploy successful.
+  // tasks are selected by exact Swarm ownership for both sockets and logs.
   if (app.applicationStatus !== "done" || app.serverId || !app.appName || domains.length === 0) {
-    return { domains, diagnoses: [] };
+    return [];
   }
   const allowed = new Set([app.appName]);
-  const sockets = await readServiceListeningPorts(app.appName, allowed);
-  // An available snapshot takes precedence over logs, which can describe a
-  // process that exited earlier in the lifetime of this same container.
-  const lines = sockets === null ? await readRecentLogs(app.appName, 300, allowed) : [];
-  const log = lines.map((line) => line.text).join("\n");
-  const diagnoses = domains.flatMap((domain) => {
+  const evidence = await readServicePortEvidence(app.appName, allowed, readContainerLogTail);
+  if (!evidence) return [];
+  const log = "logs" in evidence ? evidence.logs.join("\n") : "";
+  return domains.flatMap((domain) => {
     if (!validId(domain.domainId) || typeof domain.port !== "number") return [];
-    const mismatch = sockets === null
-      ? diagnoseRuntimePort(log, domain.port)
-      : diagnoseListeningPorts(sockets, domain.port);
+    const mismatch = "sockets" in evidence
+      ? diagnoseListeningPorts(evidence.sockets, domain.port)
+      : diagnoseRuntimePort(log, domain.port);
     return mismatch ? [{ ...mismatch, domainId: domain.domainId }] : [];
   });
-  return { domains, diagnoses };
-}
-
-/** Expose only validated ports and owned domain IDs, never raw runtime logs. */
-export async function readApplicationPortDiagnosis(applicationId: string): Promise<ApplicationPortDiagnosis[]> {
-  return (await readState(applicationId)).diagnoses;
 }
 
 /** Re-resolve the current hint and stored domain settings before applying it. */
-export async function applyDetectedApplicationPort(applicationId: string, domainId: string, port: number): Promise<void> {
-  if (!validId(domainId) || !Number.isInteger(port) || port < 1 || port > 65535) {
+export async function applyDetectedApplicationPort(applicationId: string, domainId: string, port: number, expectedPort: number): Promise<void> {
+  if (!validId(domainId) || ![port, expectedPort].every((value) => Number.isInteger(value) && value >= 1 && value <= 65535)) {
     throw new PortDiagnosisError("Invalid domain or container port.", 400);
   }
-  const { domains, diagnoses } = await readState(applicationId);
-  const diagnosis = diagnoses.find((item) => item.domainId === domainId && item.listeningPort === port);
-  const domain = domains.find((item) => item.domainId === domainId);
-  if (!diagnosis || !domain) {
+  const diagnoses = await readApplicationPortDiagnosis(applicationId);
+  if (!diagnoses.some((item) => item.domainId === domainId && item.listeningPort === port && item.routedPort === expectedPort)) {
     throw new PortDiagnosisError("The port hint has changed. Refresh the diagnosis and try again.", 409);
   }
   await updateDomain(domainId, {
-    host: domain.host,
+    applicationId,
+    expectedPort,
     port,
-    https: domain.https === true,
-    certificateType: domain.certificateType ?? "none",
-    path: domain.path ?? "/",
   });
 }

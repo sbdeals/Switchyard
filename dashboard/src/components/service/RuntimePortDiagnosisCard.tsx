@@ -27,8 +27,7 @@ export function RuntimePortDiagnosisCard({ applicationId, domainRevision, domain
         const data = await response.json() as { diagnoses: ApplicationPortDiagnosis[] };
         if (!controller.signal.aborted) setDiagnoses(data.diagnoses);
       } catch {
-        // This is an optional runtime hint. A missing local Docker socket or
-        // unavailable logs must not present a guessed port or obscure Overview.
+        if (!controller.signal.aborted) setDiagnoses([]);
       } finally {
         if (!controller.signal.aborted) timer = setTimeout(() => { void load(); }, 15_000);
       }
@@ -42,7 +41,7 @@ export function RuntimePortDiagnosisCard({ applicationId, domainRevision, domain
     setSaved(false);
     startTransition(async () => {
       try {
-        const result = await applyDetectedApplicationPortAction(applicationId, diagnosis.domainId, diagnosis.listeningPort);
+        const result = await applyDetectedApplicationPortAction(applicationId, diagnosis.domainId, diagnosis.listeningPort, diagnosis.routedPort);
         if (!result.ok) { setError(result.error); return; }
         setDiagnoses((current) => current.filter((item) => item.domainId !== diagnosis.domainId));
         setSaved(true);
@@ -75,7 +74,7 @@ export function RuntimePortDiagnosisDetails({ diagnosis, host, pending, onApply 
       <h3 className="text-sm font-semibold">Port mismatch</h3>
       {host && <p className="break-all font-mono text-xs text-[var(--color-fg-muted)]">{host}</p>}
       <p className="text-sm font-medium">{diagnosis.evidence === "sockets" ? "App is listening on" : "App logs report listening on"} {diagnosis.listeningPort}, but the URL routes to {diagnosis.routedPort}.</p>
-      <p className="text-xs leading-relaxed text-[var(--color-fg-muted)]">This can cause a 502 even while the app shows Running. Use this port for this URL. The app must also accept container traffic, such as by listening on 0.0.0.0.</p>
+      <p className="text-xs leading-relaxed text-[var(--color-fg-muted)]">A port mismatch can cause a 502. Confirm this port serves your public app and accepts container traffic, such as by listening on 0.0.0.0. Changing the primary URL also updates enabled aliases that share its Switchyard-provided PORT.</p>
       <button type="button" disabled={pending} onClick={onApply} className="text-xs font-semibold text-[var(--color-brand)] hover:underline disabled:opacity-50">
         {pending ? "Updating port…" : `Use port ${diagnosis.listeningPort}`}
       </button>

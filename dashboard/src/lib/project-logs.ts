@@ -184,6 +184,14 @@ export async function collectDockerLogs(stream: Readable, signal: AbortSignal): 
   }
 }
 
+/** Bounded Docker log tail for an already-authorized container. */
+export async function readContainerLogTail(id: string, since: number | string, signal: AbortSignal) {
+  const stream = await dockerStream(`/containers/${encodeURIComponent(id)}/logs?`, {
+    follow: false, stdout: true, stderr: true, timestamps: true, tail: LINES_PER_CONTAINER, since,
+  }, signal);
+  return collectDockerLogs(stream, signal);
+}
+
 export async function getProjectLogs(projectId: string, environmentId: string, rangeMs: number, signal: AbortSignal) {
   const fetchedAt = Date.now();
   const since = fetchedAt - rangeMs;
@@ -226,11 +234,7 @@ export async function getProjectLogs(projectId: string, environmentId: string, r
   const batches = await mapLimited(selected, async ({ container, source }): Promise<LogBatch> => {
     try {
       signal.throwIfAborted();
-      const stream = await dockerStream(`/containers/${encodeURIComponent(container.Id)}/logs?`, {
-        follow: false, stdout: true, stderr: true, timestamps: true, tail: LINES_PER_CONTAINER,
-        since: Math.floor(since / 1000),
-      }, signal);
-      const result = await collectDockerLogs(stream, signal);
+      const result = await readContainerLogTail(container.Id, Math.floor(since / 1000), signal);
       if (result.truncated) warnings.push(`${source.name}: logs were limited to ${LINES_PER_CONTAINER} lines / 256 KiB per container.`);
       return { source, lines: result.lines };
     } catch (error) {

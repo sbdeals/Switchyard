@@ -18,6 +18,7 @@ describe("runtime port diagnosis card", () => {
     expect(html).toContain("Use port 5006");
     expect(html).toContain("app.example.invalid");
     expect(html).toContain("0.0.0.0");
+    expect(html).toContain("enabled aliases");
     expect(html).not.toContain("disabled=");
   });
 

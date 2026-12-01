@@ -15,6 +15,11 @@ function validPort(value: string): number | undefined {
   return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : undefined;
 }
 
+export function environmentAppPort(env?: string | null): number | undefined {
+  const value = parseVariables(env ?? "").findLast((entry) => entry.key === "PORT")?.value;
+  return value === undefined ? undefined : validPort(value.trim());
+}
+
 /** Resolve the container port for an application's generated public URL. */
 export function resolveAppPort(input: {
   port?: string | number | null;
@@ -27,8 +32,7 @@ export function resolveAppPort(input: {
   const explicit = parseAppPort(input.port);
   if (explicit !== undefined) return explicit;
 
-  const portValue = parseVariables(input.env ?? "").findLast((entry) => entry.key === "PORT")?.value;
-  const envPort = portValue === undefined ? undefined : validPort(portValue.trim());
+  const envPort = environmentAppPort(input.env);
   if (envPort !== undefined) return envPort;
 
   const exposed = (input.exposedPorts ?? [])

@@ -1,5 +1,12 @@
 import { variablesEditorReducer } from "./variables-editor";
-import { parseDotenvRaw } from "./dotenv-raw";
+import { parseDotenvRaw, removeDotenvKey, setDotenvValue } from "./dotenv-raw";
+import { removeManagedAppPortMarker } from "./app-port-env";
+
+/** Strip app-owned provenance before the row editor preserves inline comments. */
+export function editVariableRow(text: string, key: string, value: string | null, application: boolean): string {
+  const source = application && key === "PORT" ? removeManagedAppPortMarker(text) : text;
+  return value === null ? removeDotenvKey(source, key) : setDotenvValue(source, key, value);
+}
 
 export type EditorMode = "rows" | "raw";
 export type ExportKind = "copy" | "download";

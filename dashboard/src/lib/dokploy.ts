@@ -27,8 +27,8 @@ import { redirect, unstable_rethrow } from "next/navigation";
 import { SESSION_COOKIE, openSession, sessionFromRequest } from "./session";
 import { randomServiceName } from "./names";
 import { buildDeployOptionsPayload, getDeployOptionsState, type DeployOptionsRequest } from "./deploy-options";
-import { parseAppPort, resolveAppPort } from "./app-port";
-import { managedAppPort, withManagedAppPort } from "./app-port-env";
+import { environmentAppPort, parseAppPort, resolveAppPort } from "./app-port";
+import { managedAppPort, withManagedAppPort, withoutManagedAppPort } from "./app-port-env";
 import { rewriteDataBindsToVolumes } from "./template-volumes";
 import { isGitSource, parseDeployTriggers, type DeployTriggerKind } from "./deploy-triggers";
 import { hasPublicLetsEncryptEmail } from "./domain-https";
@@ -152,7 +152,7 @@ export interface Database extends ServiceBase {
   deployments?: AppDeployment[];
 }
 
-export type AppSource = "github" | "gitlab" | "bitbucket" | "gitea" | "git" | "docker";
+export type AppSource = "github" | "gitlab" | "bitbucket" | "gitea" | "git" | "docker" | "drop";
 
 /** Build strategies Dokploy supports (the `buildType` pgEnum). */
 export const BUILD_TYPES = [
@@ -497,6 +497,8 @@ async function fetchDokploy<T>(cookie: string, path: string, init: ReqInit = {})
           Cookie: cookie,
         },
         body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+        // A 307/308 can forward the entire environment and build secrets.
+        redirect: init.body !== undefined ? "error" : "follow",
         cache: "no-store",
         // Bound the call so an unresponsive Dokploy backend can't hang the caller
         // indefinitely (e.g. the agent's tool loop, which awaits each tool inline).
@@ -762,6 +764,7 @@ export async function getApplicationSource(id: string): Promise<{
   registryUrl: string | null;
   username: string | null;
   password: string | null;
+  hasManagedPort: boolean;
 }> {
   await requireServiceOwnership("application", id);
   const detail = await request<RawApplicationDetail>(
@@ -773,6 +776,7 @@ export async function getApplicationSource(id: string): Promise<{
     registryUrl: detail.registryUrl ?? null,
     username: detail.username ?? null,
     password: detail.password ?? null,
+    hasManagedPort: managedAppPort(detail.env) !== undefined,
   };
 }
 
@@ -1045,6 +1049,8 @@ interface RawApplicationDetail extends DeploymentSource {
 /** Domain shape returned nested under `application.one` / `compose.one`. */
 interface RawDomain {
   domainId: string;
+  uniqueConfigKey?: number;
+  enabled?: boolean;
   host: string;
   https?: boolean;
   port?: number | null;
@@ -1108,10 +1114,8 @@ async function listApplications(tree: RawProject[]): Promise<Application[]> {
       const d = await request<RawApplicationDetail>(
         `application.one?applicationId=${encodeURIComponent(id)}`
       );
-      const routedPort = applicationRoutedPort(d);
       const suggestedDomainPort = resolveAppPort({
-        port: typeof routedPort === "number" && Number.isInteger(routedPort) && routedPort >= 1 && routedPort <= 65535
-          ? routedPort : undefined,
+        port: primaryApplicationDomain(d)?.port,
         env: d.env, image: d.sourceType === "docker" ? d.dockerImage : null,
       });
       return {
@@ -1204,7 +1208,7 @@ export async function setAppDockerSource(
   dockerImage: string,
   registry?: DockerRegistryPatch,
   /** Reuse the server-only snapshot already read and authorized by the action. */
-  stored?: Pick<RawApplicationDetail, "username" | "password" | "registryUrl">
+  stored?: Pick<RawApplicationDetail, "username" | "password" | "registryUrl"> & { hasManagedPort?: boolean }
 ): Promise<void> {
   const clear = registry?.clearCredentials === true;
   // saveDockerProvider overwrites all three fields. Read the current secrets
@@ -1222,6 +1226,9 @@ export async function setAppDockerSource(
       registryUrl: clear ? null : registry?.registryUrl ?? current?.registryUrl ?? null,
     },
   });
+  // Existing applications can switch from a repo to an image. Release the
+  // old listener override while preserving any user-owned PORT.
+  if (stored?.hasManagedPort) await ensureApplicationPort(applicationId);
 }
 
 /**
@@ -1554,24 +1561,30 @@ export async function saveAppBuildType(id: string, patch: BuildTypePatch): Promi
   await ensureApplicationPort(id);
 }
 
-function applicationRoutedPort(detail: RawApplicationDetail): number | undefined {
-  // The generated (or first manually added) URL owns the app's single PORT.
-  // Independent secondary routes must not move that listener.
-  const domains = (detail.domains ?? []).filter((domain) => domain.port != null);
-  const routed = domains.find((domain) => isAutoDomainHost(domain.host)) ?? domains[0];
-  return routed?.port ?? undefined;
+function primaryApplicationDomain(detail: RawApplicationDetail): RawDomain | undefined {
+  // Dokploy's nested domains have no ORDER BY. The serial key retains creation
+  // order even when an update moves the underlying row.
+  const domains = (detail.domains ?? []).filter(({ port, enabled }) => enabled !== false &&
+    typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65535);
+  if (domains.every((d) => typeof d.uniqueConfigKey === "number" && Number.isInteger(d.uniqueConfigKey) && d.uniqueConfigKey > 0)) {
+    domains.sort((a, b) => a.uniqueConfigKey! - b.uniqueConfigKey!);
+  }
+  return domains.find((domain) => isAutoDomainHost(domain.host)) ?? domains[0];
 }
 
 /** A repo build receives PORT before its first build and every explicit deploy. */
 function applicationPortEnvironment(detail: RawApplicationDetail, env: string, port?: number): string {
-  if (detail.sourceType === "docker" || (!isGitSource(detail.sourceType) && !detail.buildType)) return env;
-  return withManagedAppPort(env, resolveAppPort({ port: port ?? applicationRoutedPort(detail), env }));
+  if (detail.sourceType === "docker") return withoutManagedAppPort(env);
+  if (detail.sourceType !== "drop" && !isGitSource(detail.sourceType) && !detail.buildType) return env;
+  return withManagedAppPort(env, resolveAppPort({ port: port ?? primaryApplicationDomain(detail)?.port, env }));
 }
 
 async function readApplicationPortSettings(id: string): Promise<RawApplicationDetail> {
   try {
     await requireServiceOwnership("application", id);
-    return await request<RawApplicationDetail>(`application.one?applicationId=${encodeURIComponent(id)}`);
+    const detail = await request<RawApplicationDetail>(`application.one?applicationId=${encodeURIComponent(id)}`);
+    if (!detail || typeof detail !== "object" || Array.isArray(detail)) throw new Error();
+    return detail;
   } catch (error) {
     unstable_rethrow(error);
     if (error instanceof Error && ["Service unavailable.", "Invalid service."].includes(error.message)) throw error;
@@ -1585,29 +1598,65 @@ async function writeApplicationEnvironment(
   env: string,
   current: RawApplicationDetail,
   settings: { buildArgs?: string; buildSecrets?: string; createEnvFile?: boolean } = {},
+  automatic = false,
 ): Promise<void> {
   // Dokploy requires build fields even for a runtime-only environment change.
+  const buildArgs = settings.buildArgs ?? current.buildArgs;
+  const buildSecrets = settings.buildSecrets ?? current.buildSecrets;
+  const createEnvFile = settings.createEnvFile ?? current.createEnvFile;
+  if ((typeof buildArgs !== "string" && buildArgs !== null) ||
+      (typeof buildSecrets !== "string" && buildSecrets !== null) ||
+      (typeof createEnvFile !== "boolean" && createEnvFile !== null)) {
+    throw new Error("Could not load application port settings.");
+  }
   try {
-    await request("application.saveEnvironment", {
-      method: "POST",
-      body: {
-        applicationId: id,
-        env,
-        buildArgs: settings.buildArgs ?? current.buildArgs ?? "",
-        buildSecrets: settings.buildSecrets ?? current.buildSecrets ?? "",
-        createEnvFile: settings.createEnvFile ?? current.createEnvFile ?? false,
-      },
-    });
+    const init: ReqInit = { method: "POST", body: {
+      applicationId: id, env, buildArgs: buildArgs ?? "", buildSecrets: buildSecrets ?? "", createEnvFile: createEnvFile ?? false,
+    } };
+    if (automatic) {
+      // v0.30.10 returns 401 for denied role permissions as well as expired
+      // sessions. An optional PORT write must not veto a separately authorized
+      // deploy. Dokploy still authenticates each request with the user's cookie.
+      await fetchDokploy(await userCookie(), "application.saveEnvironment", init);
+    } else {
+      await request("application.saveEnvironment", init);
+    }
   } catch (error) {
     unstable_rethrow(error);
+    if (automatic && error && typeof error === "object" && "status" in error &&
+        (error.status === 401 || error.status === 403)) return;
     throw new Error("Could not save application variables.");
   }
 }
 
-async function ensureApplicationPort(id: string, port?: number, stored?: RawApplicationDetail): Promise<void> {
-  const current = stored ?? await readApplicationPortSettings(id);
+// saveEnvironment replaces the complete environment. Serialize dashboard
+// readers and writers per application so a late automatic edit cannot restore
+// an earlier secret or undo an explicit user change.
+const applicationPortWrites = new Map<string, Promise<void>>();
+
+async function withApplicationPortLock<T>(id: string, operation: () => Promise<T>): Promise<T> {
+  const previous = applicationPortWrites.get(id) ?? Promise.resolve();
+  const result = previous.then(operation);
+  const done = result.then(() => {}, () => {});
+  applicationPortWrites.set(id, done);
+  try {
+    return await result;
+  } finally {
+    if (applicationPortWrites.get(id) === done) applicationPortWrites.delete(id);
+  }
+}
+
+async function syncApplicationPort(id: string, current: RawApplicationDetail, port?: number): Promise<void> {
+  if (!current.buildType && current.sourceType !== "docker" && current.sourceType !== "drop" && !isGitSource(current.sourceType)) return;
+  if (typeof current.env !== "string" && current.env !== null) {
+    throw new Error("Could not load application port settings.");
+  }
   const env = applicationPortEnvironment(current, current.env ?? "", port);
-  if (env !== (current.env ?? "")) await writeApplicationEnvironment(id, env, current);
+  if (env !== (current.env ?? "")) await writeApplicationEnvironment(id, env, current, {}, true);
+}
+
+async function ensureApplicationPort(id: string): Promise<void> {
+  await withApplicationPortLock(id, async () => syncApplicationPort(id, await readApplicationPortSettings(id)));
 }
 
 export async function saveApplicationEnvironment(
@@ -1615,10 +1664,12 @@ export async function saveApplicationEnvironment(
   env: string,
   settings: { buildArgs?: string; buildSecrets?: string; createEnvFile?: boolean } = {},
 ): Promise<string> {
-  const current = await readApplicationPortSettings(id);
-  const savedEnv = applicationPortEnvironment(current, env);
-  await writeApplicationEnvironment(id, savedEnv, current, settings);
-  return savedEnv;
+  return withApplicationPortLock(id, async () => {
+    const current = await readApplicationPortSettings(id);
+    const savedEnv = applicationPortEnvironment(current, env);
+    await writeApplicationEnvironment(id, savedEnv, current, settings);
+    return savedEnv;
+  });
 }
 
 export async function applicationAction(id: string, action: Action): Promise<void> {
@@ -1636,23 +1687,25 @@ export async function applyDeployOptions(id: string, input: DeployOptionsRequest
     (env.applications ?? []).map((app) => app.applicationId)
   );
   if (!applications.some((app) => app.id === id)) throw new Error("Unknown application.");
-  const app = await request<RawApplicationDetail>(
-    `application.one?applicationId=${encodeURIComponent(id)}`
-  );
-  const state = getDeployOptionsState({
-    pending: false,
-    status: app.applicationStatus ?? "idle",
-    sourceType: app.sourceType ?? null,
+  await withApplicationPortLock(id, async () => {
+    const app = await request<RawApplicationDetail>(
+      `application.one?applicationId=${encodeURIComponent(id)}`
+    );
+    const state = getDeployOptionsState({
+      pending: false,
+      status: app.applicationStatus ?? "idle",
+      sourceType: app.sourceType ?? null,
+    });
+    const disabled = input.kind === "clean-cache" ? state.cacheDisabled
+      : input.kind === "deploy" ? state.deployDisabled : state.redeployDisabled;
+    if (disabled) {
+      throw new Error("Application is not ready.");
+    }
+    // cleanCache is persistent in Dokploy 0.30.10. Saving never queues a build;
+    // temporarily toggling it around an asynchronous deploy would race the worker.
+    if (input.kind !== "clean-cache") await syncApplicationPort(id, app);
+    await request(procedure, { method: "POST", body });
   });
-  const disabled = input.kind === "clean-cache" ? state.cacheDisabled
-    : input.kind === "deploy" ? state.deployDisabled : state.redeployDisabled;
-  if (disabled) {
-    throw new Error("Application is not ready.");
-  }
-  // cleanCache is persistent in Dokploy 0.30.10. Saving never queues a build;
-  // temporarily toggling it around an asynchronous deploy would race the worker.
-  if (input.kind !== "clean-cache") await ensureApplicationPort(id, undefined, app);
-  await request(procedure, { method: "POST", body });
 }
 
 export interface DomainInput {
@@ -1682,73 +1735,103 @@ export async function createDomain(
   input: DomainInput,
 ): Promise<void> {
   parseAppPort(input.port);
-  const app = await readApplicationPortSettings(applicationId);
-  await request("domain.create", {
-    method: "POST",
-    body: {
-      applicationId,
-      host: input.host,
-      port: input.port,
-      https: input.https,
-      certificateType: input.certificateType,
-      path: input.path ?? "/",
-    },
+  await withApplicationPortLock(applicationId, async () => {
+    const app = await readApplicationPortSettings(applicationId);
+    const path = input.path ?? "/";
+    // A prior request may have created the URL before saveEnvironment failed.
+    // Retrying that same operation should finish the save without adding a URL.
+    const exists = app.domains?.some((d) => d.host === input.host && (d.path ?? "/") === path &&
+      d.port === input.port && (d.https ?? false) === input.https &&
+      (d.certificateType ?? "none") === input.certificateType);
+    if (!exists) {
+      await request("domain.create", {
+        method: "POST",
+        body: { applicationId, host: input.host, port: input.port, https: input.https, certificateType: input.certificateType, path },
+      });
+    }
+    try {
+      await syncApplicationPort(applicationId, await readApplicationPortSettings(applicationId));
+    } catch (error) {
+      unstable_rethrow(error);
+      // Generating again would mint a different hostname. The URL already exists.
+      throw new Error(`Domain ${input.host} is attached. Redeploy the application to retry PORT synchronization.`);
+    }
   });
-  // Adding a second, independent route must not retarget an existing listener.
-  await ensureApplicationPort(applicationId, applicationRoutedPort(app) ?? input.port, app);
 }
 
-/**
- * Update an existing domain. `domain.update` (apiUpdateDomain) takes the same
- * fields as create plus the required domainId.
- */
-export async function updateDomain(domainId: string, input: DomainInput): Promise<void> {
+/** Keep domain updates scoped to the fields the caller actually edited. */
+export async function updateDomain(
+  domainId: string,
+  input: DomainInput | { applicationId: string; expectedPort: number; port: number },
+): Promise<void> {
   parseAppPort(input.port);
   const domain = await request<RawDomain & { applicationId?: string | null }>(
     `domain.one?domainId=${encodeURIComponent(domainId)}`
   );
-  let app: RawApplicationDetail | undefined;
-  if (domain.applicationId) {
-    app = await readApplicationPortSettings(domain.applicationId);
-    if (!app.domains?.some((item) => item.domainId === domainId)) throw new Error("Domain unavailable.");
+  const applicationId = domain.applicationId;
+  if (!("host" in input) && applicationId !== input.applicationId) throw new Error("Domain unavailable.");
+
+  const update = (current: RawDomain) => {
+    const fields = "host" in input ? {
+      host: input.host, https: input.https, certificateType: input.certificateType, path: input.path ?? "/",
+    } : { host: current.host };
+    return request("domain.update", {
+      method: "POST", body: { domainId, port: input.port, ...fields },
+    });
+  };
+
+  if (!applicationId) {
+    await update(domain);
+    return;
   }
-  await request("domain.update", {
-    method: "POST",
-    body: {
-      domainId,
-      host: input.host,
-      port: input.port,
-      https: input.https,
-      certificateType: input.certificateType,
-      path: input.path ?? "/",
-    },
-  });
-  if (domain.applicationId && app) {
-    const oldPort = applicationRoutedPort(app);
-    const followsPort = domain.port === oldPort;
+
+  await withApplicationPortLock(applicationId, async () => {
+    const app = await readApplicationPortSettings(applicationId);
+    const current = app.domains?.find((item) => item.domainId === domainId);
+    if (!current) throw new Error("Domain unavailable.");
+    if (!("host" in input) && (current.port !== input.expectedPort || current.enabled === false)) {
+      throw new Error("The domain port has changed.");
+    }
+    const primary = primaryApplicationDomain(app);
     const managedPort = managedAppPort(app.env);
-    // Aliases of the managed listener must follow it; independent ports stay put.
-    // Use the still-stored PORT on retries after a partial domain/save failure.
-    if (app.sourceType !== "docker" && followsPort && managedPort !== undefined && input.port !== managedPort) {
+    await update(current);
+    // Only editing the primary route moves aliases. A secondary route may
+    // deliberately move away from the shared listener (for example, metrics).
+    if (app.sourceType !== "docker" && primary?.domainId === domainId && managedPort !== undefined && input.port !== managedPort) {
       for (const alias of app.domains ?? []) {
-        if (alias.domainId === domainId || alias.port !== managedPort) continue;
+        if (alias.domainId === domainId || alias.enabled === false || alias.port !== managedPort) continue;
         await request("domain.update", {
-          method: "POST",
-          body: {
-            domainId: alias.domainId, host: alias.host, port: input.port,
-            https: alias.https === true, certificateType: alias.certificateType ?? "none",
-            path: alias.path ?? "/",
-          },
+          method: "POST", body: { domainId: alias.domainId, host: alias.host, port: input.port },
         });
       }
     }
-    await ensureApplicationPort(domain.applicationId, followsPort ? input.port : oldPort, app);
-  }
+    await syncApplicationPort(applicationId, await readApplicationPortSettings(applicationId));
+  });
 }
 
 /** Remove a domain. `domain.delete` (apiFindDomain) takes just the domainId. */
-export async function deleteDomain(domainId: string): Promise<void> {
-  await request("domain.delete", { method: "POST", body: { domainId } });
+export async function deleteDomain(domainId: string, applicationId?: string): Promise<void> {
+  const remove = () => request("domain.delete", { method: "POST", body: { domainId } });
+  if (!applicationId) {
+    await remove();
+    return;
+  }
+  await withApplicationPortLock(applicationId, async () => {
+    let app = await readApplicationPortSettings(applicationId);
+    if (!Array.isArray(app.domains)) throw new Error("Could not load application domains.");
+    const attached = app.domains.some((domain) => domain.domainId === domainId);
+    if (attached) {
+      const wasPrimary = primaryApplicationDomain(app)?.domainId === domainId;
+      await remove();
+      if (!wasPrimary || managedAppPort(app.env) === undefined) return;
+      app = await readApplicationPortSettings(applicationId);
+    }
+    // Deletion may already have succeeded on a previous attempt. A webhook
+    // deployment reads stored env directly, so reconcile the surviving URL now.
+    if (managedAppPort(app.env) !== undefined && primaryApplicationDomain(app)) {
+      await syncApplicationPort(applicationId, app);
+    }
+  });
 }
 
 /**
@@ -1947,36 +2030,38 @@ export async function ensureAutoDomain(applicationId: string, explicitPort?: num
   const hostIp = process.env.SWITCHYARD_HOST_IP?.trim();
   if (!hostIp) return null; // Docker Desktop / dev: Traefik unmanaged, no-op.
 
-  // One call gives us both the appName (for the generator / sslip.io host) and
-  // the current domains (so redeploys don't stack duplicate auto-domains).
-  const detail = await readApplicationPortSettings(applicationId);
-  const appName = detail.appName ?? "";
-  if (!appName) return null;
-  const existing = (detail.domains ?? []).find((d) => isAutoDomainHost(d.host));
-  if (existing) {
-    await ensureApplicationPort(applicationId, existing.port ?? undefined, detail);
-    return existing.host;
-  }
+  return withApplicationPortLock(applicationId, async () => {
+    // One call gives us both the appName (for the generator / sslip.io host) and
+    // the current domains (so redeploys don't stack duplicate auto-domains).
+    const detail = await readApplicationPortSettings(applicationId);
+    const appName = detail.appName ?? "";
+    if (!appName) return null;
+    const primary = primaryApplicationDomain(detail);
+    const existingAuto = (detail.domains ?? []).find((domain) => isAutoDomainHost(domain.host));
+    if (existingAuto) {
+      await syncApplicationPort(applicationId, detail);
+      return existingAuto.host;
+    }
 
-  // Inspect local images first, then bounded public registry metadata for cold images.
-  const image = detail.sourceType === "docker" ? detail.dockerImage : null;
-  const port = resolveAppPort({
-    port: explicitPort,
-    image,
-    env: detail.env,
-    exposedPorts: explicitPort === undefined && image
-      ? await readImageExposedPorts(image)
-      : [],
+    // Inspect local images first, then bounded public registry metadata for cold images.
+    const image = detail.sourceType === "docker" ? detail.dockerImage : null;
+    const env = image ? withoutManagedAppPort(detail.env ?? "") : detail.env;
+    const configured = explicitPort ?? primary?.port ?? environmentAppPort(env);
+    const privateRegistry = Boolean(detail.registryUrl || detail.username || detail.password);
+    const port = resolveAppPort({
+      port: configured, image,
+      exposedPorts: configured == null && image ? await readImageExposedPorts(image, !privateRegistry) : [],
+    });
+    await syncApplicationPort(applicationId, detail, port);
+    const generated = await generateTraefikMeHost(appName);
+    if (generated) {
+      await createDomainRecord(applicationId, generated, port, "none");
+      return generated;
+    }
+    const host = `${appName}.${hostIp}.sslip.io`;
+    await createDomainRecord(applicationId, host, port, "letsencrypt");
+    return host;
   });
-  await ensureApplicationPort(applicationId, port, detail);
-  const generated = await generateTraefikMeHost(appName);
-  if (generated) {
-    await createDomainRecord(applicationId, generated, port, "none");
-    return generated;
-  }
-  const host = `${appName}.${hostIp}.sslip.io`;
-  await createDomainRecord(applicationId, host, port, "letsencrypt");
-  return host;
 }
 
 /** A host + cert profile the "Generate URL" button attaches to a service. */

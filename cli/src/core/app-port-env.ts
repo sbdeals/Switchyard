@@ -1,4 +1,5 @@
 import { dotenvAssignments, type DotenvAssignment } from "./dotenv.js";
+import type { Application } from "./link.js";
 
 // Keep this persisted marker compatible with dashboard/src/lib/app-port-env.ts.
 const marker = (port: number) => `# Switchyard-provided PORT (managed:${port})`;
@@ -27,10 +28,7 @@ export function removeManagedAppPortMarker(env: string): string {
 }
 
 /** Prepare PORT before Dokploy's upload endpoint queues its first deployment. */
-export function uploadPortEnvironment(input: {
-  env?: string | null;
-  domains?: { host: string; port?: number | null }[];
-}): string {
+export function uploadPortEnvironment(input: Pick<Application, "env" | "domains">): string {
   const env = input.env ?? "";
   const ports = dotenvAssignments(env, false).filter(({ key }) => key === "PORT");
   const managed = managedAssignment(env, ports);
@@ -38,8 +36,13 @@ export function uploadPortEnvironment(input: {
 
   // Keep the existing primary URL authoritative, including after a failed env
   // save left an older managed value behind. Other domains retain their ports.
-  const domains = (input.domains ?? []).filter(({ port }) =>
-    typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65535);
+  const domains = (input.domains ?? []).filter(({ enabled, port }) =>
+    enabled !== false && typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65535);
+  // Dokploy returns domains without an ORDER BY; the serial key records the
+  // creation order. Keep the supplied order on versions without that key.
+  if (domains.every(({ uniqueConfigKey: key }) => typeof key === "number" && key > 0)) {
+    domains.sort((a, b) => a.uniqueConfigKey! - b.uniqueConfigKey!);
+  }
   const routed = domains.find(({ host }) => /\.traefik\.me$|\.sslip\.io$/i.test(host.trim())) ?? domains[0];
   const port = routed?.port ?? managed?.port ?? 3000;
   if (managed) {

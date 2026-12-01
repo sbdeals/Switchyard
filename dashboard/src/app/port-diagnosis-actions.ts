@@ -10,9 +10,10 @@ export async function applyDetectedApplicationPortAction(
   applicationId: string,
   domainId: string,
   port: number,
+  expectedPort: number,
 ): Promise<ActionResult> {
   try {
-    await applyDetectedApplicationPort(applicationId, domainId, port);
+    await applyDetectedApplicationPort(applicationId, domainId, port, expectedPort);
     revalidatePath("/");
     return { ok: true };
   } catch (error) {

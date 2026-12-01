@@ -30,6 +30,14 @@ beforeEach(() => {
 });
 
 describe("readImageExposedPorts", () => {
+  it.each(["../invalid", "image?query", "https://user:pass@registry.example/image"])(
+    "rejects malformed image references before contacting Docker (%s)", async (image) => {
+      expect(await readImageExposedPorts(image)).toEqual([]);
+      expect(mocks.getImage).not.toHaveBeenCalled();
+      expect(mocks.registryPorts).not.toHaveBeenCalled();
+    },
+  );
+
   it("uses locally inspected EXPOSE without a registry lookup", async () => {
     mocks.inspectImage.mockResolvedValue({ Config: { ExposedPorts: { "8080/tcp": {} } } });
     expect(await readImageExposedPorts("custom/image:v1")).toEqual(["8080/tcp"]);
@@ -46,6 +54,12 @@ describe("readImageExposedPorts", () => {
   it("respects a local image with no EXPOSE", async () => {
     mocks.inspectImage.mockResolvedValue({ Config: {} });
     expect(await readImageExposedPorts("custom/image")).toEqual([]);
+    expect(mocks.registryPorts).not.toHaveBeenCalled();
+  });
+
+  it("never discloses a private repository name when its local inspection fails", async () => {
+    mocks.inspectImage.mockRejectedValue(new Error("No such image"));
+    expect(await readImageExposedPorts("internal/web", false)).toEqual([]);
     expect(mocks.registryPorts).not.toHaveBeenCalled();
   });
 });

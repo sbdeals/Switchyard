@@ -241,7 +241,7 @@ function DomainRow({ d, appId }: { d: AppDomain; appId: string }) {
     if (!confirm(`Remove domain "${d.host}"?`)) return;
     setError(null);
     start(async () => {
-      const res = await deleteDomainAction(d.domainId);
+      const res = await deleteDomainAction(d.domainId, appId);
       if (!res.ok) setError(res.error);
     });
   }
@@ -379,7 +379,7 @@ export function DomainsTab({ app }: { app: Application }) {
       </p>
       {app.sourceType !== "docker" && (
         <p className="text-xs text-[var(--color-fg-muted)]">
-          Changing the container port also updates Switchyard-provided PORT in Variables.
+          Changing the primary domain’s container port also updates Switchyard-provided PORT in Variables.
           Redeploy to apply it to the app. A PORT you set yourself is preserved.
         </p>
       )}
@@ -398,10 +398,11 @@ export function DomainsTab({ app }: { app: Application }) {
         <div className="text-xs font-medium text-[var(--color-fg-muted)]">Add a domain</div>
         <DomainFields
           value={draft}
-          onChange={(patch) => setEditedDraft((current) => ({
-            value: { ...(current?.value ?? emptyDraft), ...patch },
-            baseline: current?.baseline ?? emptyDraft,
-          }))}
+          onChange={(patch) => setEditedDraft((current) => {
+            const baseline = current?.baseline ?? emptyDraft;
+            const value = { ...(current?.value ?? emptyDraft), ...patch };
+            return hasDirtyFields(value, baseline) ? { value, baseline } : null;
+          })}
           httpsOptions={httpsOptions}
         />
         <div className="flex items-center justify-between gap-2">

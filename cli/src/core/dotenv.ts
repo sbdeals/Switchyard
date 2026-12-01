@@ -9,7 +9,7 @@ export interface DotenvAssignment {
   comment: string;
 }
 
-const QUOTED_VALUE = /^(?:"(?:\\"|[^"])*"|'(?:\\'|[^'])*'|`(?:\\`|[^`])*`)(?=[ \t]*(?:#[^\r\n]*)?(?:\r\n|\r|\n|$))/;
+const QUOTED_VALUE = /^(?:"(?:\\"|[^"])*"|'(?:\\'|[^'])*'|`(?:\\`|[^`])*`)$/;
 
 function lineBoundary(env: string, start: number): { lineEnd: number; end: number } {
   const offset = env.slice(start).search(/[\r\n]/);
@@ -20,41 +20,28 @@ function lineBoundary(env: string, start: number): { lineEnd: number; end: numbe
 
 /** Keep offsets into the original text so edits never reformat unrelated lines. */
 export function dotenvAssignments(env: string, requireClosedQuotes = true): DotenvAssignment[] {
+  // Match Dokploy's dotenv grammar, including whitespace/newlines between a
+  // key, separator and opening quote. Keep offsets in the original CRLF text.
+  const line = /^(\s*(?:export\s+)?([\w.-]+)(?:\s*=\s*?|:(?:\r\n|\s)))(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?$/gm;
   const result: DotenvAssignment[] = [];
-  let start = 0;
-  while (start < env.length) {
-    let { lineEnd, end } = lineBoundary(env, start);
-    // Existing dotenv keys are broader than the portable names accepted by set.
-    const match = /^[ \t\uFEFF]*(?:export[ \t]+)?([\w.-]+)(?:[ \t]*=[ \t]*|:[ \t]+)/.exec(env.slice(start, lineEnd));
-    if (!match) {
-      start = end;
-      continue;
-    }
-    const assignmentStart = start === 0 && env.startsWith("\uFEFF") ? start + 1 : start;
-    const valueStart = start + match[0].length;
-    let valueEnd: number;
-    const quote = env[valueStart];
-    const startsQuote = quote === '"' || quote === "'" || quote === "`";
-    const quoted = startsQuote ? QUOTED_VALUE.exec(env.slice(valueStart)) : null;
-    if (startsQuote && !quoted && requireClosedQuotes) {
+  for (const match of env.matchAll(line)) {
+    const prefix = match[1]!;
+    const indentation = prefix.match(/^\s*/)![0];
+    let start = match.index + Math.max(indentation.lastIndexOf("\r"), indentation.lastIndexOf("\n")) + 1;
+    if (start === 0 && env.startsWith("\uFEFF")) start++;
+    const raw = match[3] ?? "";
+    const literal = raw.trim();
+    const valueStart = match.index + prefix.length + (literal ? raw.length - raw.trimStart().length : 0);
+    const valueEnd = valueStart + literal.length;
+    if (requireClosedQuotes && /^["'`]/.test(literal) && !QUOTED_VALUE.test(literal)) {
       throw new UserError("The application's environment contains an invalid or unterminated quoted value. Fix it in the dashboard before editing variables.");
     }
-    if (quoted) {
-      valueEnd = valueStart + quoted[0].length;
-      ({ lineEnd, end } = lineBoundary(env, valueEnd));
-    } else {
-      // Dokploy's dotenv parser treats unmatched quotes as literal values.
-      // Upload preparation uses this fallback; explicit variable edits stay strict.
-      const hash = env.indexOf("#", valueStart);
-      valueEnd = hash >= 0 && hash < lineEnd ? hash : lineEnd;
-      while (valueEnd > valueStart && /[ \t\r]/.test(env[valueEnd - 1]!)) valueEnd--;
-    }
-    const commentStart = env.indexOf("#", valueEnd);
-    const comment = commentStart >= 0 && commentStart < lineEnd
-      ? env.slice(assignmentStart, valueStart).match(/^[ \t]*/)![0] + env.slice(commentStart, end)
+    const { lineEnd, end } = lineBoundary(env, valueEnd);
+    const commentOffset = env.slice(valueEnd, lineEnd).indexOf("#");
+    const comment = commentOffset >= 0
+      ? env.slice(start, valueStart).match(/^[ \t]*/)![0] + env.slice(valueEnd + commentOffset, end)
       : "";
-    result.push({ key: match[1]!, start: assignmentStart, end, valueStart, valueEnd, comment });
-    start = end;
+    result.push({ key: match[2]!, start, end, valueStart, valueEnd, comment });
   }
   return result;
 }

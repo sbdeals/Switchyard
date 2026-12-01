@@ -7,7 +7,7 @@ import { DirtyGuardProvider } from "../components/DirtyGuard";
 import type { Application, ComposeService, Service } from "./dokploy";
 import { sharedReference } from "./shared-variables";
 import { appendDotenvKey } from "./dotenv-raw";
-import { createEditorState, dotenvEditorReducer, type EditorState } from "./dotenv-editor";
+import { createEditorState, dotenvEditorReducer, editVariableRow, type EditorState } from "./dotenv-editor";
 import { initialVariablesEditorState, variablesEditorReducer } from "./variables-editor";
 import { withManagedAppPort } from "./app-port-env";
 
@@ -64,6 +64,19 @@ function button(html: string, label: string) {
 }
 
 describe("variables editor", () => {
+  it("recreates a removed managed PORT without accumulating obsolete marker comments", () => {
+    const env = withManagedAppPort("OTHER=keep # comment\n", 3000);
+    const removed = editVariableRow(env, "PORT", null, true);
+    expect(removed).toBe("OTHER=keep # comment\n");
+    expect(withManagedAppPort(removed, 3000)).toBe(env);
+  });
+
+  it("preserves comments on PORT rows outside application services", () => {
+    const env = withManagedAppPort("OTHER=keep", 3000);
+    expect(editVariableRow(env, "PORT", "8080", false)).toBe(env.replace("PORT=3000", "PORT=8080"));
+    expect(editVariableRow(env, "PORT", null, false)).toContain("# Switchyard-provided PORT");
+  });
+
   it("renders the loading skeleton without exposing the service's env prop", () => {
     const html = renderToStaticMarkup(createElement(DirtyGuardProvider, null,
       createElement(VariablesTab, {

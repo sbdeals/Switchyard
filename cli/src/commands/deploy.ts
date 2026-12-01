@@ -4,7 +4,7 @@ import { Command } from "commander";
 import { loadConfig, type SwitchyardConfig } from "../core/config.js";
 import { packDirectory } from "../core/deploy-pack.js";
 import { uploadPortEnvironment } from "../core/app-port-env.js";
-import { apiRequest, httpReady, signInCookie, uploadApplication } from "../core/dokploy-api.js";
+import { apiRequest, applicationEnv, DokployAccessError, environmentPayload, httpReady, signInCookie, uploadApplication } from "../core/dokploy-api.js";
 import { UserError } from "../core/errors.js";
 import { defaultEnvironment, linkedApplication, linkedEnvironment, readLink, type Application, type Project } from "../core/link.js";
 import { sleep } from "../core/util.js";
@@ -57,10 +57,8 @@ export async function connectDeployClient(cfg: SwitchyardConfig): Promise<Deploy
       try {
         return await apiRequest<T>(base, cookie, path, init);
       } catch (e) {
+        if (e instanceof DokployAccessError) throw e;
         const message = e instanceof Error ? e.message : String(e);
-        if (/\(401\)/.test(message)) {
-          throw new UserError("Not logged in: the Dokploy session expired. Sign in again with `switchyard up`.");
-        }
         throw new UserError(`Deploy request failed: ${message}`);
       }
     },
@@ -137,21 +135,35 @@ export async function deployDirectory(
   }
   const previousIds = new Set(previous.map((d) => d.deploymentId));
   log(`Deploying ${project.name}/${environment.name}/${name} (${applicationId}).`);
+  const detailPath = `application.one?applicationId=${encodeURIComponent(applicationId)}`;
   try {
-    const current = await client.request<Application>(`application.one?applicationId=${encodeURIComponent(applicationId)}`);
-    const env = uploadPortEnvironment(current);
+    const current = await client.request<Application>(detailPath);
+    const before = applicationEnv(current);
+    const env = uploadPortEnvironment({ env: before, domains: current.domains });
+    if (env !== before) {
+      try {
+        await client.request("application.saveEnvironment", {
+          method: "POST", body: environmentPayload(applicationId, current, env),
+        });
+      } catch (error) {
+        if (!(error instanceof DokployAccessError)) throw error;
+        // Dokploy also returns 401 for a missing role permission. Confirm this
+        // session can still read the application before continuing the upload.
+        if (error.status === 401) await client.request(detailPath);
+        log("Dokploy denied permission to update PORT. Uploading with the application's existing environment.");
+      }
+    }
     await client.request("application.update", {
       method: "POST",
       body: {
         applicationId,
         buildType,
         ...(packed.hasDockerfile ? { dockerfile: "Dockerfile", dockerContextPath: ".", dockerBuildStage: null } : {}),
-        // Updating only env leaves build secrets and unrelated settings intact.
-        ...(env !== (current.env ?? "") ? { env } : {}),
       },
     });
-  } catch {
-    // Both responses can contain environment values. Do not echo their bodies.
+  } catch (error) {
+    if (error instanceof DokployAccessError) throw error;
+    // These responses can contain environment values. Do not echo their bodies.
     throw new UserError("Could not prepare application variables and build settings. Check the dashboard before retrying the upload.");
   }
   // v0.30.10 dropDeployment switches the source to drop AND queues the deploy.
@@ -184,7 +196,12 @@ export async function deployDirectory(
       await sleep(options.pollIntervalMs ?? 2000);
     }
   }
-  const detail = await client.request<Application>(`application.one?applicationId=${encodeURIComponent(applicationId)}`);
+  let detail: Application;
+  try {
+    detail = await client.request<Application>(detailPath);
+  } catch {
+    throw new UserError("Upload accepted, but Dokploy could not return the application URLs. Check the dashboard.");
+  }
   for (const domain of detail.domains ?? []) {
     log(`URL: ${domain.https ? "https" : "http"}://${domain.host}${domain.path ?? ""}`);
   }

@@ -40,6 +40,12 @@ export function managedAppPort(env: string | null | undefined): number | undefin
   return managedAssignment(text, parseVariables(text).filter(({ key }) => key === "PORT"))?.port;
 }
 
+/** Image providers own their defaults. Remove only a still-managed repo PORT. */
+export function withoutManagedAppPort(env: string): string {
+  const managed = managedAssignment(env, parseVariables(env).filter(({ key }) => key === "PORT"));
+  return managed ? env.slice(0, managed.assignment.start) + env.slice(managed.assignment.end) : env;
+}
+
 /** Inject or synchronize PORT without ever replacing a user-owned assignment. */
 export function withManagedAppPort(env: string | null | undefined, port: number): string {
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
