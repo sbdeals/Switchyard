@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { connectDeployClient, createDeployCommand, defaultConfig, deployDirectory } from "../dist/lib.js";
+import { connectDeployClient, createDeployCommand, defaultConfig, deployDirectory, DokployAuthError } from "../dist/lib.js";
 
 const app = { applicationId: "app/1", name: "web", env: null, buildArgs: null, buildSecrets: null, createEnvFile: false };
 const environment = { environmentId: "env1", name: "production", applications: [app] };
@@ -22,8 +22,10 @@ async function fixture(t, filename = "Dockerfile") {
 
 function clientFor(steps) {
   const remaining = [...steps];
+  const requested = [];
   return {
     async request(path, init = {}) {
+      requested.push(path);
       const next = remaining.shift();
       assert.ok(next, `Unexpected request: ${path}`);
       assert.equal(path, next.path);
@@ -33,13 +35,17 @@ function clientFor(steps) {
       return next.value;
     },
     async upload(id, archive) {
+      requested.push("upload");
       const next = remaining.shift();
       assert.equal(next?.path, "upload");
       assert.equal(id, app.applicationId);
       assert.equal(Buffer.from(archive).readUInt32LE(0), 0x04034b50);
       if (next.error) throw next.error;
     },
-    done() { assert.deepEqual(remaining, []); },
+    done() {
+      assert.deepEqual(requested, steps.map(({ path }) => path));
+      assert.deepEqual(remaining, []);
+    },
   };
 }
 
@@ -66,6 +72,13 @@ function startSteps(previous = [], buildType = "dockerfile", current = app, env 
   ];
 }
 
+function domainSteps() {
+  return [
+    { path: "domain.generateDomain", method: "POST", body: { appName: app.name }, value: "web.203.0.113.10.traefik.me" },
+    { path: "domain.create", method: "POST", body: { applicationId: app.applicationId, host: "web.203.0.113.10.traefik.me", port: 3000, https: true, certificateType: "none" } },
+  ];
+}
+
 const quiet = { log: () => {}, pollIntervalMs: 0, timeoutMs: 1000 };
 
 test("deploy parses default path and all flags without changing up", async () => {
@@ -74,8 +87,11 @@ test("deploy parses default path and all flags without changing up", async () =>
   await cmd.parseAsync([], { from: "user" });
   assert.deepEqual(parsed, { path: ".", flags: {} });
   const explicit = createDeployCommand(async (path, flags) => { parsed = { path, flags }; });
-  await explicit.parseAsync(["./hello", "--service", "web", "--project", "demo", "--detach", "--include-env"], { from: "user" });
-  assert.deepEqual(parsed, { path: "./hello", flags: { service: "web", project: "demo", detach: true, includeEnv: true } });
+  await explicit.parseAsync(["./hello", "--service", "web", "--project", "demo", "--detach", "--include-env", "--domain"], { from: "user" });
+  assert.deepEqual(parsed, { path: "./hello", flags: { service: "web", project: "demo", detach: true, includeEnv: true, domain: true } });
+  const noDomain = createDeployCommand(async (path, flags) => { parsed = { path, flags }; });
+  await noDomain.parseAsync(["--no-domain", "--detach"], { from: "user" });
+  assert.deepEqual(parsed, { path: ".", flags: { domain: false, detach: true } });
 });
 
 for (const args of [["--service"], ["--project"], ["--unknown"], ["one", "two"]]) {
@@ -93,7 +109,9 @@ test("reuse: configure, upload once, ignore old success, track new deploy, print
     ...startSteps([old]),
     { path: deployments, value: [old] },
     { path: deployments, value: [{ deploymentId: "new", status: "running" }, old] },
+    { path: "deployment.readLogs?deploymentId=new&tail=10000", value: "Building image\n" },
     { path: deployments, value: [{ deploymentId: "new", status: "done" }, old] },
+    { path: "deployment.readLogs?deploymentId=new&tail=10000", value: "Building image\nBuild complete\n" },
     { path: detail, value: { ...app, domains: [{ host: "web.localhost", https: true, path: "/hello" }] } },
   ]);
   const output = [];
@@ -102,6 +120,8 @@ test("reuse: configure, upload once, ignore old success, track new deploy, print
   assert.ok(output.includes("Deployment new: running"));
   assert.ok(output.includes("Deployment new: done"));
   assert.ok(output.includes("URL: https://web.localhost/hello"));
+  assert.equal(output.filter((line) => line === "Building image").length, 1);
+  assert.ok(output.includes("Build complete"));
 });
 
 test("create project and application, default service basename, detach never polls", async (t) => {
@@ -114,11 +134,12 @@ test("create project and application, default service basename, detach never pol
     { path: "application.create", method: "POST", body: { name, appName: name, environmentId: "env1", sourceType: "drop" }, value: { ...app, name } },
     ...startSteps().slice(1),
     { path: detail, value: app },
+    ...domainSteps(),
   ]);
   const output = [];
   await deployDirectory(path, { detach: true }, client, { ...quiet, log: (s) => output.push(s) });
   client.done();
-  assert.ok(output.some((s) => s.includes("No domain configured")));
+  assert.ok(output.includes("URL: https://web.203.0.113.10.traefik.me"));
 });
 
 test("explicit missing project creates only that project", async (t) => {
@@ -174,12 +195,14 @@ test("selects production among environments instead of the first environment", a
   client.done();
 });
 
-test("refuses upload while an earlier deployment is running", async (t) => {
-  const path = await fixture(t);
-  const client = clientFor(startSteps([{ deploymentId: "old", status: "running" }]).slice(0, 2));
-  await assert.rejects(deployDirectory(path, { service: "web" }, client, quiet), /already has a running deployment/);
-  client.done();
-});
+for (const status of ["running", "queued"]) {
+  test(`refuses upload while an earlier deployment is ${status}`, async (t) => {
+    const path = await fixture(t);
+    const client = clientFor(startSteps([{ deploymentId: "old", status }]).slice(0, 2));
+    await assert.rejects(deployDirectory(path, { service: "web" }, client, quiet), new RegExp(`already has a ${status} deployment`));
+    client.done();
+  });
+}
 
 test("prepares PORT from the generated URL before upload without changing secondary domains", async (t) => {
   const path = await fixture(t);
@@ -246,11 +269,12 @@ for (const field of ["env", "buildArgs", "buildSecrets", "createEnvFile"]) {
 test("redacts a failed post-upload detail lookup and reports the accepted upload", async (t) => {
   const path = await fixture(t);
   const client = clientFor([...startSteps(), { path: detail, error: new Error("TOKEN=do-not-leak") }]);
-  await assert.rejects(deployDirectory(path, { service: "web", detach: true }, client, quiet), (error) => {
-    assert.match(error.message, /Upload accepted/);
-    assert.doesNotMatch(error.message, /do-not-leak/);
-    return true;
-  });
+  const output = [];
+  // Upload acceptance is final; a failed URL lookup is reported without failing the deploy.
+  await deployDirectory(path, { service: "web", detach: true }, client, { ...quiet, log: (line) => output.push(line) });
+  assert.ok(output.some((line) => line.includes("Upload accepted")));
+  assert.ok(output.some((line) => line.includes("Could not verify the application's domain")));
+  assert.ok(output.every((line) => !line.includes("do-not-leak")));
   client.done();
 });
 
@@ -263,9 +287,11 @@ for (const [label, status, sessionExpired] of [
     const steps = startSteps();
     const save = steps.findIndex((step) => step.path === "application.saveEnvironment");
     steps[save].status = status;
-    if (status === 401) steps.splice(save + 1, 0, { path: detail, value: app, status: sessionExpired ? 401 : 200 });
-    if (sessionExpired) steps.splice(save + 2);
-    else if (status === 307) steps.splice(save + 1);
+    // The client renews a rejected session once and retries. A renewed session that
+    // succeeds is an expired session; a second 401 is a missing role permission.
+    if (status === 401 && sessionExpired) steps.splice(save + 1, 0, { path: "application.saveEnvironment" });
+    if (status === 401 && !sessionExpired) steps.splice(save + 1, 0, { path: "application.saveEnvironment", status: 401 }, { path: detail, value: app });
+    if (status === 307) steps.splice(save + 1);
     else steps.push({ path: detail, value: app });
 
     t.mock.method(globalThis, "fetch", async (url, init) => {
@@ -279,14 +305,21 @@ for (const [label, status, sessionExpired] of [
       const body = step.status && step.status >= 300 ? "do-not-print" : JSON.stringify(step.value ?? true);
       return new Response(body, { status: step.status ?? 200 });
     });
-    const client = await connectDeployClient(cfg);
+    const configDir = await mkdtemp(join(tmpdir(), "cli-deploy-perm-"));
+    t.after(() => rm(configDir, { recursive: true, force: true }));
+    const client = await connectDeployClient(cfg, join(configDir, "config.json"));
     const output = [];
     const deploy = deployDirectory(path, { service: "web", detach: true }, client, { ...quiet, log: (line) => output.push(line) });
-    if (sessionExpired) await assert.rejects(deploy, /session expired/);
-    else if (status === 307) await assert.rejects(deploy, /Could not prepare/);
-    else {
+    if (status === 307) await assert.rejects(deploy, /Could not prepare/);
+    else if (status === 401 && !sessionExpired) {
+      // A 401 that survives session renewal is treated as an auth failure by the
+      // session client, so the deploy stops with a clear message before upload.
+      await assert.rejects(deploy, /rejected the renewed session/);
+      steps.splice(0);
+    } else {
       await deploy;
-      assert.ok(output.some((line) => line.includes("denied permission to update PORT")));
+      const denied = output.some((line) => line.includes("denied permission to update PORT"));
+      assert.equal(denied, !sessionExpired);
     }
     assert.ok(output.every((line) => !line.includes("do-not-print")));
     assert.deepEqual(steps, []);
@@ -296,7 +329,10 @@ for (const [label, status, sessionExpired] of [
 for (const status of ["error", "cancelled"]) {
   test(`reports ${status} from the new deployment`, async (t) => {
     const path = await fixture(t);
-    const client = clientFor([...startSteps(), { path: deployments, value: [{ deploymentId: "new", status, errorMessage: "build failed" }] }]);
+    const client = clientFor([...startSteps(),
+      { path: deployments, value: [{ deploymentId: "new", status, errorMessage: "build failed" }] },
+      { path: "deployment.readLogs?deploymentId=new&tail=10000", value: "Build failed\n" },
+    ]);
     await assert.rejects(deployDirectory(path, { service: "web" }, client, quiet), /Deployment new failed.*build failed/);
     client.done();
   });
@@ -329,26 +365,28 @@ test("does not claim another concurrent deployment as its own", async (t) => {
 });
 
 test("missing credentials fails without making requests", async (t) => {
+  const path = await fixture(t);
   t.mock.method(globalThis, "fetch", async () => assert.fail("No request expected"));
-  await assert.rejects(connectDeployClient(defaultConfig()), /Not logged in/);
+  await assert.rejects(connectDeployClient(defaultConfig(), join(path, "config.json")), /Not logged in/);
 });
 
 test("unreachable platform and rejected sign-in have clear errors", async (t) => {
+  const path = await fixture(t);
   const cfg = { ...defaultConfig(), adminEmail: "test@example.invalid", adminPassword: "fixture-only" };
   const mock = t.mock.method(globalThis, "fetch", async () => { throw new Error("ECONNREFUSED"); });
-  await assert.rejects(connectDeployClient(cfg), /Platform not running/);
-  let count = 0;
-  mock.mock.mockImplementation(async () => new Response("", { status: count++ === 0 ? 200 : 401 }));
-  await assert.rejects(connectDeployClient(cfg), /Not logged in/);
+  await assert.rejects(connectDeployClient(cfg, join(path, "config.json")), /Cannot reach Dokploy/);
+  mock.mock.mockImplementation(async () => new Response("", { status: 401 }));
+  await assert.rejects(connectDeployClient(cfg, join(path, "config.json")), /Not logged in/);
 });
 
-test("client reuses configured local auth and reports expired session", async (t) => {
+test("client uses configured local auth and renews a rejected session only once", async (t) => {
+  const path = await fixture(t);
   const cfg = { ...defaultConfig(), dokployPort: 3007, adminEmail: "test@example.invalid", adminPassword: "fixture-only" };
-  let count = 0;
+  let signins = 0;
   t.mock.method(globalThis, "fetch", async (url, init) => {
     assert.ok(url.startsWith("http://localhost:3007"));
-    if (count++ === 0) return new Response("");
     if (url.endsWith("/sign-in/email")) {
+      signins++;
       assert.equal(init.headers.Origin, "http://localhost:3007");
       assert.deepEqual(JSON.parse(init.body), { email: cfg.adminEmail, password: cfg.adminPassword });
       return new Response("{}", { headers: { "set-cookie": "session=fixture; HttpOnly" } });
@@ -357,8 +395,9 @@ test("client reuses configured local auth and reports expired session", async (t
     assert.equal(init.redirect, "manual");
     return new Response("unauthorized", { status: 401 });
   });
-  const client = await connectDeployClient(cfg);
-  await assert.rejects(client.request("project.all"), /session expired/);
+  const client = await connectDeployClient(cfg, join(path, "config.json"));
+  await assert.rejects(client.request("project.all"), /rejected the renewed session/);
+  assert.equal(signins, 2);
 });
 
 async function writeLink(directory, applicationId = app.applicationId) {
@@ -408,6 +447,7 @@ test("missing --service override creates only in the linked environment", async 
     { path: "application.create", method: "POST", body: { name: "worker", appName: "worker", environmentId: "env1", sourceType: "drop" }, value: { ...app, name: "worker" } },
     ...startSteps().slice(1),
     { path: detail, value: app },
+    ...domainSteps(),
   ]);
   await deployDirectory(path, { service: "worker", detach: true }, client, { ...quiet, directory: path });
   client.done();
@@ -452,4 +492,237 @@ test("deploy reports excluded env paths and --include-env passes them to the ZIP
     assert.equal(output.some((s) => s.includes("Excluded env files: .env")), !includeEnv);
     assert.ok(output.every((s) => !s.includes("do-not-print")));
   }
+});
+
+test("redeploying an existing private app leaves it private by default and with --no-domain", async (t) => {
+  const path = await fixture(t);
+  for (const domain of [undefined, false]) {
+    const client = clientFor([...startSteps(), { path: detail, value: app }]);
+    const output = [];
+    await deployDirectory(path, { service: "web", domain, detach: true }, client, { ...quiet, log: (line) => output.push(line) });
+    client.done();
+    assert.ok(output.includes("Upload accepted; deployment queued."));
+    assert.ok(output.some((line) => line.includes("No domain configured")));
+  }
+});
+
+test("new applications respect --no-domain and local installations without managed Traefik", async (t) => {
+  const path = await fixture(t);
+  for (const [flags, options] of [[{ domain: false }, {}], [{}, { autoDomain: false }]]) {
+    const client = clientFor([
+      { path: "project.all", value: [{ ...project, environments: [{ ...environment, applications: [] }] }] },
+      { path: "application.create", method: "POST", value: app },
+      ...startSteps().slice(1), { path: detail, value: app },
+    ]);
+    await deployDirectory(path, { ...flags, service: "web", detach: true }, client, { ...quiet, ...options });
+    client.done();
+  }
+});
+
+test("URL output omits credentials, query strings, fragments and unsafe hostname characters", async (t) => {
+  const path = await fixture(t);
+  const domains = [
+    { host: "user:url-secret@host.example.test", https: true },
+    { host: "bad\u001bhost.example.test", https: true },
+    { host: "web.example.test", path: "/expected?token=url-secret#hash", https: true },
+  ];
+  const client = clientFor([...startSteps(), { path: detail, value: { ...app, domains } }]);
+  const output = [];
+  await deployDirectory(path, { service: "web", detach: true }, client, { ...quiet, log: (line) => output.push(line) });
+  client.done();
+  assert.deepEqual(output.filter((line) => line.startsWith("URL: ")), ["URL: https://web.example.test/expected"]);
+  assert.doesNotMatch(output.join("\n"), /url-secret|\u001b/);
+});
+
+test("failed explicit public deploy leaves the pre-existing service private", async (t) => {
+  const path = await fixture(t);
+  const steps = startSteps();
+  steps.at(-1).error = new Error("Rejected upload");
+  const client = clientFor(steps);
+  await assert.rejects(deployDirectory(path, { service: "web", domain: true }, client, quiet), /Rejected upload/);
+  client.done();
+});
+
+test("unavailable log or domain APIs do not mask a successful deployment", async (t) => {
+  const path = await fixture(t);
+  const unavailable = new DokployAuthError("Unavailable (HTTP 500)", "unreachable");
+  const client = clientFor([...startSteps(),
+    { path: deployments, value: [{ deploymentId: "new", status: "done" }] },
+    { path: "deployment.readLogs?deploymentId=new&tail=10000", error: unavailable },
+    { path: detail, value: app },
+    { path: "domain.generateDomain", method: "POST", error: unavailable },
+  ]);
+  const output = [];
+  await deployDirectory(path, { service: "web", domain: true }, client, { ...quiet, log: (line) => output.push(line) });
+  client.done();
+  assert.ok(output.some((line) => line.includes("temporarily unavailable")));
+  assert.ok(output.some((line) => line.includes("No domain configured")));
+});
+
+test("streamed output and terminal errors mask application and build credentials", async (t) => {
+  const path = await fixture(t);
+  const current = { ...app, env: "SERVICE_TOKEN=env-sentinel\nLOG_LEVEL=debug\nDATABASE_URL=postgres://user:db%40sentinel@database/name", buildSecrets: 'MOUNT="build-sentinel"' };
+  const steps = startSteps([], "dockerfile", current, `${current.env}\n${providedPort(3000)}`);
+  const client = clientFor([...steps,
+    { path: deployments, value: [{ deploymentId: "new", status: "error", errorMessage: "tool failed: build-sentinel" }] },
+    { path: "deployment.readLogs?deploymentId=new&tail=10000", value: `curl https://user:url-sentinel@registry.test\nvalue env-sentinel / build-sentinel\npasswords db%40sentinel / db@sentinel\nlog level debug\nAuthorization: Bearer header-sentinel\n${"x".repeat(17000)}long-sentinel\n` },
+  ]);
+  const output = [];
+  await assert.rejects(deployDirectory(path, { service: "web" }, client, { ...quiet, log: (line) => output.push(line) }), (error) => {
+    assert.match(error.message, /tool failed/);
+    assert.doesNotMatch(error.message, /sentinel/);
+    return true;
+  });
+  client.done();
+  assert.ok(output.includes("curl https://registry.test"));
+  assert.ok(output.includes("log level debug"));
+  assert.ok(output.includes("[Long build output line omitted]"));
+  assert.doesNotMatch(output.join("\n"), /sentinel/);
+});
+
+test("a not-yet-created build log is retried and terminal log is printed before failure", async (t) => {
+  const path = await fixture(t);
+  const client = clientFor([
+    ...startSteps(),
+    { path: deployments, value: [{ deploymentId: "new/id", status: "running" }] },
+    { path: "deployment.readLogs?deploymentId=new%2Fid&tail=10000", error: new Error("not found TOKEN=private") },
+    { path: deployments, value: [{ deploymentId: "new/id", status: "error" }] },
+    { path: "deployment.readLogs?deploymentId=new%2Fid&tail=10000", value: "Compiler failed without a trailing newline" },
+  ]);
+  const output = [];
+  await assert.rejects(deployDirectory(path, { service: "web" }, client, { ...quiet, log: (line) => output.push(line) }), /Deployment new\/id failed/);
+  client.done();
+  assert.equal(output.at(-1), "Compiler failed without a trailing newline");
+  assert.ok(output.every((line) => !line.includes("TOKEN=private")));
+});
+
+for (const [status, retryAfter, expected] of [
+  [403, null, [0]],
+  [405, null, [0]],
+  [501, null, [0]],
+  [404, null, [0, 2, 6, 8]],
+  [429, "4", [0, 4, 5, 6, 7, 8]],
+  [429, "30", [0]],
+]) {
+  test(`log HTTP ${status} (Retry-After ${retryAfter}) preserves status polling and schedules log retries`, async (t) => {
+    const path = await fixture(t);
+    const tries = [];
+    let deploymentLists = 0;
+    const start = Date.now();
+    // The first list is the pre-upload snapshot. The remaining lists advance
+    // the simulated status clock by one second per poll.
+    const elapsedSeconds = () => Math.max(0, deploymentLists - 2);
+    t.mock.method(Date, "now", () => start + elapsedSeconds() * 1000);
+    t.mock.method(globalThis, "fetch", async (url) => {
+      if (url.endsWith("/sign-in/email")) return new Response(null, { headers: { "set-cookie": "session=fixture" } });
+      assert.match(url, /deployment\.readLogs\?/);
+      tries.push(elapsedSeconds());
+      if (tries.length > 1 && status === 429) return Response.json("Build resumed\n");
+      return new Response(null, { status, headers: retryAfter ? { "retry-after": retryAfter } : {} });
+    });
+    const api = await connectDeployClient({ ...defaultConfig(), adminEmail: "test@example.invalid", adminPassword: "fixture" }, join(path, "cli.json"));
+    const polls = Array.from({ length: 9 }, (_, index) => ({
+      path: deployments, value: [{ deploymentId: "new", status: index === 8 ? "done" : "running" }],
+    }));
+    const client = clientFor([...startSteps(), ...polls, { path: detail, value: app }]);
+    const request = client.request.bind(client);
+    client.request = async (procedure, init) => {
+      if (procedure.startsWith("deployment.readLogs?")) return api.request(procedure);
+      if (procedure === deployments) deploymentLists++;
+      return request(procedure, init);
+    };
+    const output = [];
+    await deployDirectory(path, { service: "web" }, client, { ...quiet, timeoutMs: 15_000, log: (line) => output.push(line) });
+    client.done();
+    assert.deepEqual(tries, expected);
+    assert.equal(output.includes("Build resumed"), retryAfter === "4");
+  });
+}
+
+test("mock fetch: create generated URL with injected PORT, stream only new build, reuse domain and session", async (t) => {
+  const source = await fixture(t, "package.json");
+  const configFile = join(source, "config.json");
+  const cfg = { ...defaultConfig(), adminEmail: "deploy@example.invalid", adminPassword: "fixture-only" };
+  await writeFile(configFile, JSON.stringify(cfg), { mode: 0o600 });
+  const current = { ...app, appName: "web-unique", env: "", domains: [] };
+  let signins = 0;
+  let uploads = 0;
+  let domainCreates = 0;
+  let generationCalls = 0;
+  let polls = 0;
+  const readIds = [];
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const pathname = new URL(url).pathname;
+    const procedure = pathname.replace("/api/", "");
+    calls.push(procedure);
+    if (procedure === "auth/sign-in/email") {
+      signins++;
+      return new Response("{}", { headers: { "set-cookie": "session=fixture; Max-Age=3600; HttpOnly" } });
+    }
+    assert.equal(init.headers.Cookie, "session=fixture");
+    assert.equal(init.headers.Origin, "http://localhost:3000");
+    switch (procedure) {
+      case "project.all": return Response.json([project]);
+      case "application.one": return Response.json(current);
+      case "deployment.all": {
+        const old = { deploymentId: "old", status: "done" };
+        if (!uploads) return Response.json([old]);
+        polls++;
+        return Response.json([{ deploymentId: "new/id", status: polls < 3 ? "running" : "done" }, old]);
+      }
+      case "application.update": {
+        const body = JSON.parse(init.body);
+        assert.equal(body.buildType, "nixpacks");
+        if (body.env !== undefined) current.env = body.env;
+        return Response.json({});
+      }
+      case "application.saveEnvironment": {
+        const body = JSON.parse(init.body);
+        current.env = body.env;
+        return Response.json({});
+      }
+      case "domain.generateDomain":
+        generationCalls++;
+        assert.deepEqual(JSON.parse(init.body), { appName: "web-unique" });
+        return Response.json("web.203.0.113.10.traefik.me");
+      case "domain.create": {
+        domainCreates++;
+        const domain = JSON.parse(init.body);
+        assert.equal(current.env, providedPort(3000));
+        assert.deepEqual(domain, { applicationId: app.applicationId, host: "web.203.0.113.10.traefik.me", port: 3000, https: true, certificateType: "none" });
+        current.domains.push(domain);
+        return Response.json({});
+      }
+      case "application.dropDeployment": {
+        uploads++;
+        assert.equal(current.domains.length, uploads === 1 ? 0 : 1);
+        assert.equal(init.body.get("applicationId"), app.applicationId);
+        assert.equal(init.body.get("zip").type, "application/zip");
+        const archive = Buffer.from(await init.body.get("zip").arrayBuffer());
+        assert.equal(archive.includes(Buffer.from("config.json")), false, "config and session cache must never be uploaded");
+        return Response.json({});
+      }
+      case "deployment.readLogs": {
+        readIds.push(new URL(url).searchParams.get("deploymentId"));
+        assert.equal(new URL(url).searchParams.get("tail"), "10000");
+        return Response.json(polls < 3 ? "Build started\n" : "Build started\nBuild succeeded");
+      }
+      default: assert.fail(`Unexpected API procedure: ${procedure}`);
+    }
+  });
+  const output = [];
+  await deployDirectory(source, { service: "web", project: "demo", domain: true }, await connectDeployClient(cfg, configFile), { ...quiet, configFilePath: configFile, log: (line) => output.push(line) });
+  assert.deepEqual(readIds, ["new/id", "new/id", "new/id"]);
+  assert.equal(output.filter((line) => line === "Build started").length, 1);
+  assert.equal(output.at(-2), "Build succeeded");
+  assert.equal(output.at(-1), "URL: https://web.203.0.113.10.traefik.me");
+  assert.ok(calls.indexOf("domain.create") > calls.indexOf("application.dropDeployment"));
+  const readsBeforeDetach = readIds.length;
+  await deployDirectory(source, { service: "web", project: "demo", detach: true }, await connectDeployClient(cfg, configFile), { ...quiet, configFilePath: configFile });
+  assert.equal(signins, 1);
+  assert.equal(generationCalls, 1);
+  assert.equal(domainCreates, 1);
+  assert.equal(uploads, 2);
+  assert.equal(readIds.length, readsBeforeDetach);
 });

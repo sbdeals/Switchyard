@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { stripVTControlCharacters } from "node:util";
+
+import { sessionPath } from "../dist/lib.js";
 
 const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const secrets = {
@@ -23,22 +25,70 @@ function tempConfig(t, values = secrets) {
 }
 
 function runConfig(file, ...args) {
+  return invokeConfig(file, args);
+}
+
+function invokeConfig(file, args, stdin = "ignore", status = 0) {
   // Capture both streams in a file so this also works where pipes are restricted.
   const outputFile = `${file}.output`;
   const fd = openSync(outputFile, "w");
   try {
     const result = spawnSync(process.execPath, [cli, "config", ...args], {
       env: { ...process.env, SWITCHYARD_CONFIG: file, NO_COLOR: "1" },
-      stdio: ["ignore", fd, fd],
+      stdio: [stdin, fd, fd],
     });
     assert.ifError(result.error);
     const output = stripVTControlCharacters(readFileSync(outputFile, "utf8"));
-    assert.equal(result.status, 0, output);
+    assert.equal(result.status, status, output);
     return output;
   } finally {
     closeSync(fd);
   }
 }
+
+test("config set accepts a secret from stdin and keeps it out of output and arguments", (t) => {
+  const file = tempConfig(t);
+  const fixture = "  fixture with spaces  ";
+  const input = `${file}.input`;
+  writeFileSync(input, `${fixture}\r\n`, { mode: 0o600 });
+  const fd = openSync(input, "r");
+  try {
+    const args = ["set", "adminPassword", "--no-restart"];
+    const output = invokeConfig(file, args, fd);
+    assert.ok(!output.includes(fixture));
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).adminPassword, fixture);
+    const empty = invokeConfig(file, args, fd, 1);
+    assert.match(empty, /No value supplied/);
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).adminPassword, fixture);
+  } finally { closeSync(fd); }
+});
+
+test("changing dokployUrl cannot forward a saved password to a different server", (t) => {
+  const file = tempConfig(t, { ...secrets, dokployUrl: "https://one.example.test" });
+  const original = readFileSync(file, "utf8");
+  for (const endpoint of ["https://two.example.test", ""]) {
+    const output = invokeConfig(file, ["set", "dokployUrl", endpoint], "ignore", 1);
+    assert.match(output, /password for the current Dokploy endpoint/);
+    assert.ok(!output.includes(secrets.adminPassword));
+    assert.equal(readFileSync(file, "utf8"), original);
+  }
+  runConfig(file, "set", "adminPassword", "", "--no-restart");
+  runConfig(file, "set", "dokployUrl", "https://two.example.test");
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).dokployUrl, "https://two.example.test");
+});
+
+test("editing host settings keeps the session, while rotating or clearing credentials drops it", (t) => {
+  const file = tempConfig(t);
+  const cache = sessionPath(file);
+  writeFileSync(cache, "cached session fixture", { mode: 0o600 });
+  runConfig(file, "set", "dashboardPort", "3102", "--no-restart");
+  assert.ok(existsSync(cache));
+  for (const password of ["rotated fixture", "", ""]) {
+    writeFileSync(cache, "cached session fixture", { mode: 0o600 });
+    runConfig(file, "set", "adminPassword", password, "--no-restart");
+    assert.equal(existsSync(cache), false);
+  }
+});
 
 test("config list redacts all secrets and leaves ordinary values visible", (t) => {
   const output = runConfig(tempConfig(t), "list");

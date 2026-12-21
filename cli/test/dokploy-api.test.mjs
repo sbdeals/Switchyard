@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { uploadApplication, UserError } from "../dist/lib.js";
+import { signUp, uploadApplication, UserError } from "../dist/lib.js";
 
 const base = "http://localhost:3000";
 
@@ -42,11 +42,11 @@ test("uploadApplication distinguishes expired authentication from missing permis
   await assert.rejects(uploadApplication(base, "session=test", "app-id", new Uint8Array()), /denied permission.*403/);
 });
 
-test("uploadApplication reports failed HTTP responses with bounded detail", async (t) => {
-  t.mock.method(globalThis, "fetch", async () => new Response("x".repeat(300), { status: 500 }));
+test("uploadApplication reports HTTP failure without echoing upstream credentials", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => new Response("session=private debug response", { status: 500 }));
   await assert.rejects(uploadApplication(base, "session=test", "app-id", new Uint8Array()), {
     name: "UserError",
-    message: `Dokploy upload failed (500): ${"x".repeat(200)}`,
+    message: "Dokploy upload failed (HTTP 500). Check the deployment in the dashboard before retrying.",
   });
 });
 
@@ -64,4 +64,20 @@ test("uploadApplication does not encourage duplicate deployments after an upload
     throw Object.assign(new Error("timeout"), { name: "TimeoutError" });
   });
   await assert.rejects(uploadApplication(base, "session=test", "app-id", new Uint8Array()), /Upload timed out.*before retrying/);
+});
+
+test("first-admin registration declines redirects and keeps response data out of diagnostics", async (t) => {
+  const fetch = t.mock.method(globalThis, "fetch", async (_url, init) => {
+    assert.equal(init.redirect, "manual");
+    return new Response("private upstream debug trace", { status: 307 });
+  });
+  assert.deepEqual(await signUp(base, "Admin", "admin@example.test", "private"), {
+    status: "unreachable", message: "Registration endpoint returned HTTP 307.",
+  });
+  fetch.mock.mockImplementation(async () => new Response("private registration echo", { status: 403 }));
+  assert.deepEqual(await signUp(base, "Admin", "admin@example.test", "private"), {
+    status: "rejected", message: "HTTP 403",
+  });
+  fetch.mock.mockImplementation(async () => new Response("private", { status: 429, headers: { "retry-after": "8" } }));
+  await assert.rejects(signUp(base, "Admin", "admin@example.test", "private"), /rate limiting registrations; retry in 8 s/);
 });

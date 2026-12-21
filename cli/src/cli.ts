@@ -60,10 +60,10 @@ program
 
 program
   .command("config")
-  .description("Read or change persisted settings (set recreates the container)")
+  .description("Read or change persisted settings (host settings can recreate the container)")
   .argument("<action>", "list | get | set")
   .argument("[key]")
-  .argument("[value]")
+  .argument("[value]", "setting value (omit a secret to use a masked prompt or standard input)")
   .option("--no-restart", "save only; don't recreate the container")
   .option("--show-secrets", "print secret values in list/set output")
   .action(configCommand);

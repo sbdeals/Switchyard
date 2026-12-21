@@ -1,6 +1,7 @@
-import { loadConfig, saveConfig, STORE_VOLUME } from "../core/config.js";
+import { assertHostConfigWritable, hostConfigPath, loadHostConfig, saveConfig, STORE_VOLUME } from "../core/config.js";
 import { CONTROL_PLANE_RESET_NOTICE, CONTROL_PLANE_STOP_NOTICE } from "../core/control-plane.js";
 import { docker, probeDocker } from "../core/docker.js";
+import { clearSession } from "../core/dokploy-session.js";
 import { UserError } from "../core/errors.js";
 import { LOCAL_INGRESS_CONTAINER } from "../core/local-ingress.js";
 import { askConfirm, p, pc } from "../core/prompts.js";
@@ -16,7 +17,8 @@ export interface DownFlags {
 
 export async function downCommand(flags: DownFlags): Promise<void> {
   p.intro(pc.bold(`switchyard v${CLI_VERSION} — down${flags.purge ? " --purge" : ""}`));
-  const { config: cfg, path } = loadConfig();
+  if (flags.purge) assertHostConfigWritable(hostConfigPath());
+  const { config: cfg, path } = loadHostConfig();
   p.log.warn(flags.purge ? CONTROL_PLANE_RESET_NOTICE : CONTROL_PLANE_STOP_NOTICE);
 
   if (!flags.yes && process.stdin.isTTY) {
@@ -31,8 +33,9 @@ export async function downCommand(flags: DownFlags): Promise<void> {
     throw new UserError("--purge without a TTY requires --yes to confirm deleting control-plane data.");
   }
 
-  if ((await probeDocker()).availability !== "ok") {
-    throw new UserError("Docker isn't reachable — nothing to stop (start Docker and re-run if the stack exists).");
+  const probe = await probeDocker();
+  if (probe.availability !== "ok") {
+    throw new UserError(probe.hint ?? "Docker isn't reachable — nothing to stop (start Docker and re-run if the stack exists).");
   }
 
   if (cfg.platform === "linux") {
@@ -62,6 +65,7 @@ export async function downCommand(flags: DownFlags): Promise<void> {
     }
     if (storeRemoved) cfg.storePassword = "";
     saveConfig(cfg, path);
+    if (adminRemoved) clearSession(path);
     if (adminRemoved) p.log.info("Cleared the stored admin credentials (the account was deleted with the data).");
     if (storeRemoved) p.log.info("Cleared the stored metrics password (the metrics data was removed).");
     if (!adminRemoved || !storeRemoved) {

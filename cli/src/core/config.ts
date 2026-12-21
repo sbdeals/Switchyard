@@ -1,18 +1,19 @@
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
-  existsSync,
   fchmodSync,
   fsyncSync,
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { isIPv4 } from "node:net";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, posix, resolve, win32 } from "node:path";
 
 import { UserError } from "./errors.js";
 import { parsePort } from "./util.js";
@@ -29,6 +30,8 @@ export interface SwitchyardConfig {
   platform: Platform;
   /** Host port Dokploy is published on (adopted from an existing install). */
   dokployPort: number;
+  /** Optional client endpoint, e.g. https://dokploy.example.test. */
+  dokployUrl?: string;
   /** Host port the Switchyard container is published on. */
   dashboardPort: number;
   /** false = bind 127.0.0.1 (default; the dashboard has a login but no TLS). */
@@ -96,6 +99,7 @@ export function defaultConfig(platform: Platform = detectPlatform()): Switchyard
     schemaVersion: 1,
     platform,
     dokployPort: 3000,
+    dokployUrl: "",
     dashboardPort: 3001,
     expose: false,
     assumeHttps: false,
@@ -119,6 +123,7 @@ export function defaultConfig(platform: Platform = detectPlatform()): Switchyard
 /** Keys the `config` command may read/write, with coercion type. */
 export const CONFIG_KEY_TYPES = {
   dokployPort: "number",
+  dokployUrl: "string",
   dashboardPort: "number",
   expose: "boolean",
   assumeHttps: "boolean",
@@ -144,6 +149,7 @@ export type ConfigKey = keyof typeof CONFIG_KEY_TYPES;
 export const SECRET_KEYS = new Set<ConfigKey>(["adminPassword", "sessionSecret", "storePassword"]);
 
 export function coerceConfigValue(key: ConfigKey, raw: string): number | boolean | string {
+  if (key === "dokployUrl") return normalizeDokployUrl(raw);
   const kind = CONFIG_KEY_TYPES[key];
   if (kind === "number") {
     try {
@@ -160,6 +166,35 @@ export function coerceConfigValue(key: ConfigKey, raw: string): number | boolean
   return raw;
 }
 
+export function normalizeDokployUrl(raw: string): string {
+  if (raw === "") return "";
+  try {
+    const url = new URL(raw);
+    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || /[?#]/.test(url.href)) {
+      throw new Error("invalid endpoint");
+    }
+    const loopback = ["localhost", "localhost.", "[::1]"].includes(url.hostname) ||
+      (isIPv4(url.hostname) && url.hostname.startsWith("127."));
+    if (url.protocol === "http:" && !loopback) throw new Error("unencrypted remote endpoint");
+    return url.toString().replace(/\/+$/, "");
+  } catch {
+    // Never echo the value: a malformed URL may contain credentials.
+    throw new UserError("dokployUrl must be an HTTP(S) URL without embedded credentials, a query, or a fragment. Remote endpoints require HTTPS. HTTP is supported on loopback.");
+  }
+}
+
+export function dokployBaseUrl(config: SwitchyardConfig): string {
+  return config.dokployUrl ? normalizeDokployUrl(config.dokployUrl) : `http://localhost:${config.dokployPort}`;
+}
+
+/** Host setup talks directly to the local Dokploy service over HTTP. */
+export function isLocalDokployEndpoint(config: Pick<SwitchyardConfig, "dokployUrl" | "dokployPort">): boolean {
+  if (!config.dokployUrl) return true;
+  const url = new URL(normalizeDokployUrl(config.dokployUrl));
+  return url.protocol === "http:" && ["localhost", "localhost.", "127.0.0.1", "[::1]"].includes(url.hostname) &&
+    Number(url.port || 80) === config.dokployPort && url.pathname === "/";
+}
+
 /** Check persisted ports and in-memory configs before any Docker operations. */
 export function validateConfigPorts(config: SwitchyardConfig): void {
   for (const key of Object.keys(CONFIG_KEY_TYPES) as ConfigKey[]) {
@@ -173,23 +208,68 @@ export function validateConfigPorts(config: SwitchyardConfig): void {
 }
 
 /**
- * Well-known per-OS location; `SWITCHYARD_CONFIG` overrides (also how tests
- * point at a temp file).
+ * Well-known per-OS locations; Linux root owns the host config and ordinary
+ * users own independent XDG client configs. SWITCHYARD_CONFIG overrides both.
  */
-export function configPath(): string {
-  const override = process.env.SWITCHYARD_CONFIG;
+export function configPathFor(
+  platform: NodeJS.Platform,
+  uid: number | undefined,
+  home: string,
+  env: NodeJS.ProcessEnv,
+): string {
+  const override = env.SWITCHYARD_CONFIG;
   if (override) return override;
-  switch (process.platform) {
+  switch (platform) {
     case "win32": {
-      const appData = process.env.APPDATA;
+      const appData = env.APPDATA;
       return appData
-        ? join(appData, "switchyard", "config.json")
-        : join(homedir(), ".switchyard", "config.json");
+        ? win32.join(appData, "switchyard", "config.json")
+        : win32.join(home, ".switchyard", "config.json");
     }
     case "darwin":
-      return join(homedir(), "Library", "Application Support", "switchyard", "config.json");
+      return posix.join(home, "Library", "Application Support", "switchyard", "config.json");
+    case "linux":
+      if (uid === 0) return "/etc/switchyard/config.json";
+      // XDG paths must be absolute; ignore an invalid relative override.
+      return posix.join(env.XDG_CONFIG_HOME && posix.isAbsolute(env.XDG_CONFIG_HOME) ? env.XDG_CONFIG_HOME : posix.join(home, ".config"), "switchyard", "config.json");
     default:
       return "/etc/switchyard/config.json";
+  }
+}
+
+export function configPath(): string {
+  return configPathFor(process.platform, process.getuid?.(), homedir(), process.env);
+}
+
+/** Host lifecycle commands retain the existing installation config. */
+export function hostConfigPath(): string {
+  return configPathFor(process.platform, 0, homedir(), process.env);
+}
+
+function isSystemConfig(path: string): boolean {
+  const target = resolve(path);
+  return target === "/etc/switchyard" || target.startsWith("/etc/switchyard/");
+}
+
+export function assertHostConfigWritable(path: string): void {
+  if (process.platform === "linux" && process.getuid?.() !== 0 && isSystemConfig(path)) {
+    throw new UserError("Run with sudo: needs to write /etc/switchyard. Your per-user client config is separate; root credentials are never copied automatically.");
+  }
+}
+
+export function isUserConfig(path: string): boolean {
+  if (process.platform !== "linux" || process.getuid?.() === 0) return false;
+  const userPath = configPathFor(process.platform, process.getuid?.(), homedir(), {
+    ...process.env, SWITCHYARD_CONFIG: undefined,
+  });
+  if (resolve(path) === resolve(userPath)) return true;
+  if (basename(path) !== basename(userPath)) return false;
+  // Atomic saves replace the leaf. Two paths with the same leaf in the same
+  // directory always update the user config, even through a directory alias.
+  try {
+    return realpathSync(dirname(path)) === realpathSync(dirname(userPath));
+  } catch {
+    return false;
   }
 }
 
@@ -199,17 +279,39 @@ export interface LoadedConfig {
   existed: boolean;
 }
 
-export function loadConfig(): LoadedConfig {
-  const path = configPath();
-  if (!existsSync(path)) {
-    return { config: defaultConfig(), path, existed: false };
+/** Lifecycle commands manage the local installation, including its credentials. */
+export function loadHostConfig(): LoadedConfig {
+  const loaded = loadConfig(hostConfigPath());
+  assertLocalDokployEndpoint(loaded.config);
+  return loaded;
+}
+
+export function assertLocalDokployEndpoint(config: SwitchyardConfig): void {
+  if (!isLocalDokployEndpoint(config)) {
+    throw new UserError("This config selects a different Dokploy client endpoint. Use a separate host config without dokployUrl to manage the local installation.");
+  }
+}
+
+export function loadConfig(path = configPath()): LoadedConfig {
+  let contents: string;
+  try {
+    contents = readFileSync(path, "utf8");
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT") return { config: defaultConfig(), path, existed: false };
+    throw new UserError(
+      `Cannot read the config file ${path} (${code ?? "error"}).\n` +
+        (isSystemConfig(path)
+          ? "Run with sudo: needs to read /etc/switchyard. For client commands, configure dokployUrl, adminEmail and adminPassword in your own config with `switchyard config set <key> <value> --no-restart`."
+          : "Check the file permissions, or point SWITCHYARD_CONFIG at a config you own."),
+    );
   }
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync(path, "utf8"));
-  } catch (e) {
+    parsed = JSON.parse(contents);
+  } catch {
     throw new UserError(
-      `Config file ${path} is not valid JSON (${e instanceof Error ? e.message : e}).\n` +
+      `Config file ${path} is not valid JSON.\n` +
         `Fix it or delete it and re-run \`switchyard up\`.`,
     );
   }
@@ -220,6 +322,8 @@ export function loadConfig(): LoadedConfig {
   const config = { ...defaultConfig(), ...(parsed as Partial<SwitchyardConfig>), schemaVersion: 1 as const };
   try {
     validateConfigPorts(config);
+    if (typeof config.dokployUrl !== "string") throw new UserError("dokployUrl must be a string.");
+    config.dokployUrl = normalizeDokployUrl(config.dokployUrl);
   } catch (e) {
     throw new UserError(`Invalid config file ${path}: ${e instanceof Error ? e.message : e}`);
   }
@@ -253,8 +357,8 @@ export function saveConfig(config: SwitchyardConfig, path = configPath()): void 
     const code = (e as NodeJS.ErrnoException).code ?? "error";
     throw new UserError(
       `Cannot write the config file ${path} (${code}).\n` +
-        (process.platform === "linux"
-          ? "Writing /etc/switchyard needs root — re-run with sudo."
+        (isSystemConfig(path)
+          ? "Run with sudo: needs to write /etc/switchyard."
           : "Check the directory permissions, or point SWITCHYARD_CONFIG at a writable path."),
     );
   }

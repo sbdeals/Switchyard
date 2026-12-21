@@ -148,6 +148,8 @@ switchyard deploy . --service web --project demos --detach
 | `--service <name>` | Reuse or create an application with this exact name in the linked or selected environment (default: linked service or directory name) |
 | `--project <name>` | Reuse or create a project with this exact name |
 | `--detach` | Return once the deployment is queued, without waiting for the result |
+| `--domain` | Request a generated public URL, including for an existing private application |
+| `--no-domain` | Skip automatic public URL creation for a new application |
 | `--include-env` | Allow `.env` and `.env.*` files through the env-file guard; ignore rules still apply |
 
 With no target flags, deploy uses `.switchyard/link.json` in the current
@@ -180,19 +182,30 @@ retained despite Docker exclusions so builds can use them. `.git`,
 `.env.*` at any depth are excluded by default, except `.env.example`; the CLI
 prints the excluded paths. Use `--include-env` to opt in to uploading these
 files (it does not override Git or Docker ignore rules). Symlinks are skipped
-with a notice.
+with a notice. The active CLI config and session cache (including temporary
+write files) are always excluded, even if `SWITCHYARD_CONFIG` places them
+inside the source directory.
 Both the total included file size and the ZIP are
 limited to 100 MiB; use ignore rules to remove build output or other large
 files if the upload is too large. Dokploy's ZIP extraction does not preserve
 executable bits; if the build runs uploaded scripts, make them executable
 in the Dockerfile (for example, `RUN chmod +x ./start.sh`).
 
-Deploy uses the local Dokploy port and admin credentials saved by
-`switchyard up`. Missing credentials, rejected login, or a stopped platform
-produce an error before deployment. By default it polls the new deployment
-for up to 15 minutes and exits with an error on failure or timeout. It prints
-an existing application URL when available; attach a domain in the dashboard
-if the application has none. Deploy does not create domains.
+Deploy uses the configured Dokploy URL (or the local Dokploy port) and the
+current user's credentials/session. By default it streams the new deployment's
+build log while polling for up to 15 minutes, then prints its URL. Failure or
+timeout exits with an error; `--detach` returns after queueing the upload.
+The CLI masks recognizable credentials and configured secret values in build
+output and omits individual lines longer than 16,384 characters. Build scripts
+should keep sensitive data out of their logs.
+Existing domains are preserved. For a newly created application on a remote
+endpoint or a local installation with Traefik enabled, deploy requests a public
+URL after success (after upload acceptance with `--detach`). It uses the
+injected `PORT` or an existing user-provided `PORT`. An existing private
+application requires `--domain` to opt in. A configured `hostIp` provides the same
+`sslip.io` fallback used by dashboard quick deploy. If automatic domain
+creation is unavailable, deployment continues with guidance to attach a
+domain in the dashboard. Use `--no-domain` to skip creation.
 
 ### Link a directory
 
@@ -243,17 +256,51 @@ you can change it **afterwards**:
 
 | OS | Config file |
 |---|---|
-| Linux | `/etc/switchyard/config.json` |
+| Linux host installation (root) | `/etc/switchyard/config.json` |
+| Linux client commands (non-root) | `$XDG_CONFIG_HOME/switchyard/config.json`, or `~/.config/switchyard/config.json` |
 | Windows | `%APPDATA%\switchyard\config.json` |
 | macOS | `~/Library/Application Support/switchyard/config.json` |
 
 Override the location with the `SWITCHYARD_CONFIG` environment variable. The
-file is mode 0600 — it stores the Dokploy admin password (that's how the
-dashboard container gets its credentials without hand-edited env files).
+config stores the Dokploy admin password. On POSIX, the CLI writes the config
+and session cache with mode 0600. On Windows, keep them in a directory whose
+ACL restricts access to your account.
+
+Linux `up` still manages the host installation and reports
+`Run with sudo: needs to write /etc/switchyard` when root is required.
+Client commands (`deploy`, `link`, `variables`, and API status) can use a
+separate per-user config without reading or copying root's secrets:
+
+```bash
+switchyard config set dokployUrl http://localhost:3000
+switchyard config set adminEmail you@example.invalid
+switchyard config set adminPassword
+switchyard status
+```
+
+These settings save to the user's mode-0600 config and do not recreate the
+host's dashboard. Use your own Dokploy credentials; no root credentials are
+copied automatically. Omit the password argument to enter it at a masked prompt,
+or pipe the value from a secret manager. For a remote host, set its HTTPS
+Dokploy URL. Keep each endpoint or account in a separate `SWITCHYARD_CONFIG`
+outside your deployment directories.
+With `dokployUrl` set, status uses the authenticated Dokploy API without
+requiring Docker. Local status uses the Docker CLI with your existing group
+permissions. Docker group membership grants root-equivalent access to the host.
+Users who only need the Dokploy API can use the client config above.
+
+Client sessions are cached beside their config with an expiry. Client commands
+reuse the session. An API 401 renews it once.
+Changing credentials or endpoints with `config set` clears the cached session.
+`switchyard up` verifies the password it gives the dashboard and caches the
+resulting session for subsequent commands.
+A rejected sign-in (401/403), an unavailable server, and sign-in rate limiting
+produce distinct errors. Rate-limit errors honor Dokploy's `Retry-After` header.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `dokployPort` | `3000` | Host port Dokploy publishes (adopted from existing installs) |
+| `dokployUrl` | `""` | Client API URL. Empty uses `http://localhost:<dokployPort>`. Remote endpoints require HTTPS. Loopback also accepts HTTP. |
 | `dashboardPort` | `3001` | Host port the dashboard publishes |
 | `expose` | `false` | `false` = bind 127.0.0.1 |
 | `assumeHttps` | `false` | Force Secure session cookies for TLS proxies that omit `X-Forwarded-Proto: https`. Adds `SWITCHYARD_ASSUME_HTTPS=1` only when enabled; plain HTTP sign-in will stop working |
@@ -271,11 +318,13 @@ dashboard container gets its credentials without hand-edited env files).
 | `storePassword` | `""` (generated once) | CSPRNG password for the `switchyard-metrics` Postgres |
 
 Change a setting and apply it in one step — `set` recreates the container
-when the value affects it:
+when the value affects it. On Linux, use `sudo switchyard config ...` to
+change the host installation's settings; commands without sudo edit only
+your client config:
 
 ```bash
 switchyard config set dashboardPort 3101
-switchyard config set adminPassword <new-password>   # after changing it in Dokploy
+switchyard config set adminPassword                  # after changing it in Dokploy
 switchyard config set imageTag latest                # track latest instead of the CLI version
 ```
 
