@@ -1,0 +1,98 @@
+import { DEFAULT_SCHEMA, load } from "js-yaml";
+import type { Service } from "./dokploy";
+import { parseEnvironment } from "./validation";
+import { entryLogSecrets, isSecretLogKey, urlLogSecrets } from "./log-secret-policy";
+
+function record(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? value as Record<string, unknown> : {};
+}
+
+/** Recover secret-bearing scalar candidates from failed Compose input without
+ * promoting ordinary configuration words into literal log masks. */
+function collectMalformedComposeValues(file: string, add: (value: unknown) => void) {
+  let secretBlockIndent: number | null = null;
+  for (const line of file.split(/\r?\n/)) {
+    for (const url of line.matchAll(/[a-z][a-z\d+.-]*:\/\/[^\s"'<>\]}]+/gi)) {
+      for (const credential of urlLogSecrets(url[0])) add(credential);
+    }
+    const indent = line.length - line.trimStart().length;
+    if (line.trim() && secretBlockIndent !== null && indent <= secretBlockIndent) secretBlockIndent = null;
+    const values: string[] = secretBlockIndent !== null ? [line] : [];
+    for (const assignment of line.matchAll(/["']?([\w.-]+)["']?\s*[:=]\s*("(?:\\.|[^"\\])*"?|'(?:''|[^'])*'?|[^,\[\]{}]*)/g)) {
+      if (!isSecretLogKey(assignment[1])) continue;
+      const value = assignment[2].trim();
+      if (!value || /^[|>][-+\d]*$/.test(value)) secretBlockIndent = indent;
+      else values.push(value);
+    }
+    // Keep complete scalar tails and individual lexical fragments. This covers
+    // flow maps/lists, assignments, folded blocks and incomplete quoted values.
+    const candidates = values.flatMap((value) => [value, ...value.split(/[:,=\[\]{}]/), ...value.split(/[\s:,=\[\]{}]+/)]);
+    for (const raw of candidates) {
+      const candidate = raw.trim().replace(/^-\s+/, "");
+      if (!candidate) continue;
+      add(candidate);
+      const unquoted = candidate.replace(/^["']|["']$/g, "");
+      add(unquoted);
+      // Recover YAML/JSON escapes even when the document's closing quote or
+      // flow delimiter is missing. Never expand variables or resolve aliases.
+      for (const quoted of [`"${unquoted}"`, `'${unquoted}'`]) {
+        try {
+          const value: unknown = load(quoted, { schema: DEFAULT_SCHEMA });
+          if (typeof value === "string") add(value);
+        } catch { /* The literal and lexical fragments above remain protected. */ }
+      }
+    }
+    for (const match of values.join("\n").matchAll(/"(?:\\.|[^"\\])*"|'(?:''|[^'])*'/g)) {
+      try {
+        const value: unknown = load(match[0], { schema: DEFAULT_SCHEMA });
+        if (typeof value === "string") add(value);
+      } catch { /* Incomplete values were collected above. */ }
+    }
+  }
+}
+
+/** Server-resolved service values only; never send this list to a client. */
+export function serviceLogSecrets(service: Service): string[] {
+  const values = new Set<string>();
+  const add = (value: unknown) => {
+    for (const secret of entryLogSecrets([["SECRET", value]])) values.add(secret);
+  };
+  const credentials = (value: string | null | undefined) => {
+    for (const secret of urlLogSecrets(value)) values.add(secret);
+  };
+  for (const value of entryLogSecrets(parseEnvironment(service.env ?? "").variables)) values.add(value);
+  credentials(service.dockerImage);
+  if (service.kind === "application") {
+    for (const url of [service.gitUrl, service.repository, service.registryUrl, service.webhookUrl]) credentials(url);
+  }
+  if (service.kind === "compose" && service.composeFile) {
+    // Inline compose environment and build args can contain values absent from env.
+    let document: Record<string, unknown>;
+    try {
+      document = record(load(service.composeFile, { schema: DEFAULT_SCHEMA }));
+    } catch {
+      collectMalformedComposeValues(service.composeFile, add);
+      return [...values];
+    }
+    const assignments = (value: unknown) => {
+      if (Array.isArray(value)) {
+        for (const assignment of value) {
+          if (typeof assignment !== "string" || !assignment.includes("=")) continue;
+          const separator = assignment.indexOf("=");
+          for (const secret of entryLogSecrets([[assignment.slice(0, separator), assignment.slice(separator + 1)]])) values.add(secret);
+        }
+      } else {
+        for (const secret of entryLogSecrets(Object.entries(record(value)))) values.add(secret);
+      }
+    };
+    for (const entry of Object.values(record(document.services))) {
+      const composeService = record(entry);
+      assignments(composeService.environment);
+      assignments(record(composeService.build).args);
+      if (typeof composeService.image === "string") credentials(composeService.image);
+    }
+    for (const secret of Object.values(record(document.secrets))) add(record(secret).content);
+  }
+  return [...values];
+}

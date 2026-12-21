@@ -1,0 +1,55 @@
+import "server-only";
+
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
+import type { Service } from "./dokploy";
+import { accessLogRoutes, selectAccessLogs, type DeploymentNetworkLogResult } from "./access-logs";
+import { deploymentRuntimeWindow } from "./deployment-runtime-logs";
+import { serviceLogSecrets } from "./deployment-log-secrets";
+
+export const ACCESS_LOG_MOUNT = "/var/log/switchyard-traefik/access.log";
+export const ACCESS_LOG_MAX_BYTES = 2 * 1024 * 1024;
+
+/** Fixed operator-mounted file only: no request-selected path and no shell/SSH. */
+async function readAccessLogTail(): Promise<{ lines: string[]; truncated: boolean }> {
+  const file = await open(ACCESS_LOG_MOUNT, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = await file.stat();
+    if (!stat.isFile()) throw new Error("Access log is not a regular file.");
+    const length = Math.min(stat.size, ACCESS_LOG_MAX_BYTES);
+    const start = Math.max(0, stat.size - length);
+    const buffer = Buffer.alloc(length);
+    const { bytesRead } = await file.read(buffer, 0, length, start);
+    let text = buffer.subarray(0, bytesRead).toString("utf8");
+    // Drop partial first/last records. Re-opening on each poll follows rotation.
+    if (start > 0) text = text.slice(text.indexOf("\n") + 1);
+    text = text.slice(0, text.lastIndexOf("\n") + 1);
+    return { lines: text.split("\n"), truncated: start > 0 };
+  } finally {
+    await file.close();
+  }
+}
+
+/** The route must authorize the full service/deployment pair before calling. */
+export async function readDeploymentNetworkLogs(service: Service, deploymentId: string): Promise<DeploymentNetworkLogResult> {
+  const window = deploymentRuntimeWindow(service.deployments ?? [], deploymentId);
+  const empty = {
+    entries: [], truncated: false, since: window ? new Date(window.since).toISOString() : null,
+    until: window?.until == null ? null : new Date(window.until).toISOString(), live: window?.live ?? false,
+  };
+  if (!window) return { ...empty, state: "unavailable", message: "Deployment timing is unavailable, so HTTP requests cannot be scoped safely." };
+  const deployment = service.deployments?.find((candidate) => candidate.deploymentId === deploymentId);
+  if (deployment && ["error", "failed", "cancelled", "canceled"].includes(deployment.status) && window.until === null) {
+    return { ...empty, state: "unavailable", message: "This failed deployment has no reliable end time, so HTTP requests cannot be scoped safely." };
+  }
+  if (service.serverId !== null) return { ...empty, state: "unsupported", message: "HTTP logs require a verified local Dokploy service. Remote or unknown servers are not read through the local log mount." };
+  const routes = accessLogRoutes(service);
+  if (!routes.length) return { ...empty, state: "unsupported", message: "No supported Dokploy HTTP routes are available for this service. Configure a domain in Dokploy; custom Traefik routes cannot be attributed safely." };
+  if (process.env.SWITCHYARD_NETWORK_LOGS !== "1") return { ...empty, state: "disabled", message: "HTTP request logging has not been connected to this dashboard." };
+  let tail;
+  try { tail = await readAccessLogTail(); } catch {
+    return { ...empty, state: "unavailable", message: "The read-only HTTP access log is unavailable. Check the opt-in configuration, file permissions and JSON log format." };
+  }
+  const selected = selectAccessLogs(tail.lines, routes, window, serviceLogSecrets(service));
+  return { ...empty, ...selected, state: "ready", truncated: tail.truncated || selected.truncated };
+}

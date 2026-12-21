@@ -2,10 +2,13 @@ import { stripUrlCredentials } from "./url-credentials";
 
 function stripErrorCredentials(message: string): string {
   // Error prose may contain several quoted URLs, unlike a URL input field.
-  return message.replace(
+  // These delimiters are necessary for every URL matched below. Avoid scanning
+  // long plain build-log lines for a scheme at each possible starting position.
+  const withoutUserinfo = message.includes("@") && (message.includes(":/") || message.includes("//")) ? message.replace(
     /(?:[a-z][a-z\d+.-]*:\/{1,2}|\/\/)[^/?#"'<>\\\r\n]*@[^/?#"'<>\\\s]*/gi,
     stripUrlCredentials,
-  ).replace(/\/api\/deploy\/[^/\s"'<>?\\#]+/gi, "/api/deploy/***")
+  ) : message;
+  return withoutUserinfo.replace(/\/api\/deploy\/[^/\s"'<>?\\#]+/gi, "/api/deploy/***")
     .replace(/(\b(?:(?:proxy-)?authorization|set-cookie|cookie|x-api-key)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\r\n"'<>]+)/gi, "$1***")
     .replace(/(\bBearer\s+)(?:"[^"]*"|'[^']*'|[^\s"'<>]+)/gi, "$1***")
     .replace(/([?&](?:[a-z\d_-]*[_-])?(?:token|secret|password|api[_-]?key|auth(?:orization)?)=)[^&#\s"'<>\\]*/gi, "$1***")

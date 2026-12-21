@@ -1,0 +1,61 @@
+import { describe, expect, it } from "vitest";
+import { parseAnsi } from "./ansi";
+import type { Service } from "./dokploy";
+import { redactDeploymentLog } from "./deployment-log-redaction";
+import { serviceLogSecrets } from "./deployment-log-secrets";
+
+describe("deployment log redaction", () => {
+  it("keeps inert colors but strips terminal titles, hyperlinks, cursor controls and NUL", () => {
+    const value = redactDeploymentLog("\u001b]0;secret title\u0007\u001b[31mfailed\u001b[0m\u001b[2J\u0000\u001b]8;;https://hidden.test/secret\u001b\\visible\u001b]8;;\u001b\\");
+    expect(value).not.toContain("secret");
+    expect(value).not.toContain("2J");
+    expect(value).not.toContain("\u0000");
+    expect(parseAnsi(value).text).toBe("failedvisible");
+    expect(parseAnsi(value).spans[0].style.color).toBe("rgb(248, 113, 113)");
+  });
+
+  it("redacts full visible credentials despite embedded ANSI and removes JSON and PEM secrets", () => {
+    expect(redactDeploymentLog("secret-\u001b[32mvalue\u001b[0m", ["secret-value"])).toBe("***");
+    expect(redactDeploymentLog("TOK\u001b[32mEN=private\u001b[0m")).toBe("TOKEN=***");
+    expect(redactDeploymentLog('{"api_key":"private","nested":{"password":"hidden"}}')).toBe('{"api_key":"***","nested":{"password":"***"}}');
+    expect(redactDeploymentLog("-----BEGIN PRIVATE KEY-----\nkey bytes\n-----END PRIVATE KEY-----")).toBe("***");
+    expect(redactDeploymentLog("truncated private bytes\n-----END PRIVATE KEY-----\nBuild complete")).toBe("***\nBuild complete");
+    expect(redactDeploymentLog("https://user:password@localhost/path?token=private")).toBe("https://localhost/path?token=***");
+  });
+
+  it("collects server env and URL credentials including multiline fragments", () => {
+    const service = {
+      kind: "application", env: 'TOKEN=fixture-token\nPRIVATE_CERT="first-line\\nsecond-line"',
+      gitUrl: "https://git-user:git-password@localhost/repo", webhookUrl: "https://localhost/api/deploy/webhook-secret",
+    } as Service;
+    expect(serviceLogSecrets(service)).toEqual(expect.arrayContaining([
+      "fixture-token", "first-line\nsecond-line", "first-line", "second-line", "git-user", "git-password", "webhook-secret",
+    ]));
+  });
+
+  it("redacts JSON structure before known secret values can disguise its field names", () => {
+    const result = redactDeploymentLog('{"password":"unknown-private-value","access_token":"other-private-value"}', ["password", "token"]);
+    expect(result).not.toContain("unknown-private-value");
+    expect(result).not.toContain("other-private-value");
+  });
+
+  it("collects inline compose variables, build args and secret content", () => {
+    const service = {
+      kind: "compose", env: null,
+      composeFile: "services:\n  app:\n    environment:\n      TOKEN: compose-token\n    build:\n      args: [BUILD_KEY=build-secret]\nsecrets:\n  private:\n    content: top-level-secret\n",
+    } as Service;
+    expect(serviceLogSecrets(service)).toEqual(expect.arrayContaining(["compose-token", "build-secret", "top-level-secret"]));
+  });
+
+  it.each([
+    ["services:\n  app:\n    environment:\n      - PASSWORD=first-private\n      - PRIVATE_NOTE=\"private phrase\"\n    broken: [\n", ["first-private", "private phrase"]],
+    ["services:\n  app:\n    environment: { PASSWORD: flow-private, PRIVATE_NOTE: 'second private'\n", ["flow-private", "second private"]],
+    ['services:\n  app:\n    environment:\n      PASSWORD: "\\u0073entinel escaped\n', ["sentinel escaped", "sentinel"]],
+  ])("keeps failed Compose diagnostics safe when YAML cannot be parsed", (composeFile, secrets) => {
+    const service = { kind: "compose", env: null, composeFile } as Service;
+    const collected = serviceLogSecrets(service);
+    const result = redactDeploymentLog(`Cannot parse YAML at line 7: ${secrets.join(" / ")}`, collected);
+    expect(result).toContain("Cannot parse YAML at line 7:");
+    for (const secret of secrets) expect(result).not.toContain(secret);
+  });
+});

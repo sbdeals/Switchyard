@@ -24,7 +24,7 @@ describe("deployment timestamp mapping", () => {
     const startedAt = "2026-10-26T10:00:05.000Z";
     const finishedAt = "2026-10-26T10:01:17.000Z";
     const deployments = [
-      { deploymentId: "timed", status: "done", createdAt, startedAt, finishedAt },
+      { deploymentId: "timed", status: "done", createdAt, startedAt, finishedAt, commitAuthor: "Ada", buildType: "nixpacks", trigger: "manual", dockerImage: "demo:historical" },
       { deploymentId: "legacy", status: "done", createdAt },
       { deploymentId: "cancelled", status: "cancelled", createdAt, startedAt, finishedAt: null },
     ];
@@ -43,7 +43,7 @@ describe("deployment timestamp mapping", () => {
         }]);
       }
       if (path === `/api/${kind}.one`) {
-        return Response.json({ name: "Test service", deployments });
+        return Response.json({ name: "Test service", serverId: null, domains: [{ domainId: "domain", host: "example.test", uniqueConfigKey: 42, customEntrypoint: "websecure" }], deployments });
       }
       throw new Error(`Unexpected API request: ${path}`);
     });
@@ -53,6 +53,10 @@ describe("deployment timestamp mapping", () => {
     const service = services[0];
     expect(service.kind).toBe(kind);
     if (service.kind === "database") throw new Error("Expected deployable service");
+    expect(service.serverId).toBeNull();
+    expect(service.domains[0]).toMatchObject({ uniqueConfigKey: 42, customEntrypoint: "websecure" });
+    expect(service.deployments[0].metadata).toMatchObject({ author: "Ada", builder: "Nixpacks", trigger: "manual", image: "demo:historical" });
+    expect(service.deployments[1]).not.toHaveProperty("metadata");
     expect(service.deployments).toMatchObject([
       { deploymentId: "timed", createdAt, startedAt, finishedAt },
       { deploymentId: "legacy", createdAt, startedAt: null, finishedAt: null },
