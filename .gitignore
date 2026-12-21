@@ -1,3 +1,6 @@
+# Tool caches such as node_modules/.vitest-cache land in the repo root
+node_modules/
+
 # CLI package build artifacts
 cli/node_modules/
 cli/dist/

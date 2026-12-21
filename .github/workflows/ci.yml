@@ -22,6 +22,8 @@ jobs:
           cache: npm
           cache-dependency-path: dashboard/package-lock.json
       - run: npm ci
+      - run: npm run lint
+      - run: npm test
       # `next build` runs the TypeScript check itself.
       - run: npm run build
 
