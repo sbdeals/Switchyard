@@ -26,7 +26,7 @@ export interface ControlPlaneResource {
 // legacy installs without labels. Never infer workload ownership from a name
 // prefix, a generic Compose/Swarm label, or membership of the shared network.
 const RESOURCES: ControlPlaneResource[] = [
-  ...[CONTAINER_NAME, LOCAL_INGRESS_CONTAINER, "dokploy-traefik"].map((name) => ({ kind: "container" as const, name })),
+  ...[CONTAINER_NAME, LOCAL_INGRESS_CONTAINER, "dokploy-traefik", "switchyard-http-logs"].map((name) => ({ kind: "container" as const, name })),
   ...["dokploy", "dokploy-postgres", "dokploy-redis", STORE_SERVICE].map((name) => ({ kind: "service" as const, name })),
   { kind: "network", name: NETWORK_NAME },
   ...["dokploy_postgres_password", "dokploy_auth_secret"].map((name) => ({ kind: "secret" as const, name })),

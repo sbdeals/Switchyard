@@ -100,6 +100,70 @@ test("hostIp adds SWITCHYARD_HOST_IP and changes the hash; empty is a no-op", ()
   assert.notEqual(base.hash, withIp.hash);
 });
 
+test("HTTP logs stay unmounted until provisioned, and opt-out removes the env and mount", () => {
+  const cfg = defaultConfig("linux");
+  const base = renderContainer(cfg, "1.0.0");
+  assert.ok(!base.runArgs.some((arg) => arg.startsWith("SWITCHYARD_NETWORK_LOGS")));
+  assert.ok(!base.runArgs.includes("--mount"));
+  const disabled = renderContainer({ ...cfg, httpLogs: false, httpLogsSource: "/etc/dokploy/traefik/dynamic/switchyard-access/access.log" }, "1.0.0");
+  assert.deepEqual(disabled, base);
+});
+
+test("HTTP logs use a read-only dedicated directory, with env and mount in a stable fingerprint", () => {
+  const cfg = { ...defaultConfig("linux"), httpLogsSource: "/etc/dokploy/traefik/dynamic/switchyard-access/access.log" };
+  const plan = renderContainer(cfg, "1.0.0");
+  assert.ok(plan.runArgs.includes("SWITCHYARD_NETWORK_LOGS=1"));
+  assert.ok(plan.runArgs.includes("SWITCHYARD_NETWORK_LOGS_PATH=/var/log/switchyard-traefik-access/access.log"));
+  assert.equal(plan.runArgs[plan.runArgs.indexOf("--mount") + 1], "type=bind,source=/etc/dokploy/traefik/dynamic/switchyard-access,target=/var/log/switchyard-traefik-access,readonly");
+  assert.ok(!plan.runArgs.some((arg) => arg.includes("source=/etc/dokploy/traefik/dynamic,")));
+  assert.ok(!plan.runArgs.some((arg) => arg.includes("acme.json")));
+  assert.equal(plan.hash, renderContainer(cfg, "1.0.0").hash);
+  assert.notEqual(plan.hash, renderContainer(defaultConfig("linux"), "1.0.0").hash);
+  assert.notEqual(plan.hash, renderContainer({ ...cfg, httpLogs: false }, "1.0.0").hash);
+  assert.deepEqual(plan.runEnv, renderContainer(defaultConfig("linux"), "1.0.0").runEnv);
+});
+
+test("legacy HTTP logs mount only access.log, never the dynamic directory containing keys", () => {
+  const cfg = { ...defaultConfig("linux"), httpLogsSource: "/etc/dokploy/traefik/dynamic/access.log" };
+  const plan = renderContainer(cfg, "1.0.0");
+  assert.equal(plan.runArgs[plan.runArgs.indexOf("--mount") + 1], "type=bind,source=/etc/dokploy/traefik/dynamic/access.log,target=/var/log/switchyard-traefik-access/access.log,readonly");
+  assert.ok(plan.runArgs.includes("SWITCHYARD_NETWORK_LOGS=1"));
+  assert.ok(!plan.runArgs.some((arg) => arg.includes("source=/etc/dokploy/traefik/dynamic,")));
+  const dedicated = renderContainer({ ...cfg, httpLogsSource: "/etc/dokploy/traefik/dynamic/switchyard-access/access.log" }, "1.0.0");
+  assert.notEqual(plan.hash, dedicated.hash);
+  assert.equal(plan.hash, renderContainer({ ...cfg, platform: "docker-desktop" }, "1.0.0").hash);
+});
+
+test("replacing a legacy log file recreates its bind while dedicated directory hashes stay stable", () => {
+  const cfg = { ...defaultConfig(), httpLogsSource: "/etc/dokploy/traefik/dynamic/access.log", httpLogsFileId: "1:123" };
+  const first = renderContainer(cfg, "1.0.0");
+  const replaced = renderContainer({ ...cfg, httpLogsFileId: "1:456" }, "1.0.0");
+  assert.notEqual(first.hash, replaced.hash);
+  const dedicated = { ...cfg, httpLogsSource: "/etc/dokploy/traefik/dynamic/switchyard-access/access.log" };
+  assert.equal(renderContainer(dedicated, "1.0.0").hash, renderContainer({ ...dedicated, httpLogsFileId: "1:456" }, "1.0.0").hash);
+  assert.equal(renderContainer({ ...cfg, httpLogs: false }, "1.0.0").hash, renderContainer(defaultConfig(), "1.0.0").hash);
+});
+
+test("HTTP logs reject arbitrary host paths or mount argument injection before Docker calls", async () => {
+  const spawn = mock.method(childProcess, "spawn", () => {
+    throw new Error("Unexpected Docker call");
+  });
+  syncBuiltinESMExports();
+  try {
+    for (const httpLogsSource of ["/etc", "/etc/dokploy/traefik/dynamic", "/etc/dokploy/traefik/dynamic/switchyard-access/access.log,readonly=false", "/etc/dokploy/traefik/dynamic/switchyard-access/access.log:/etc", "/etc/dokploy/traefik/dynamic/switchyard-access/../acme.json", null, []]) {
+      for (const httpLogs of [true, false]) {
+        const cfg = { ...defaultConfig(), httpLogsSource, httpLogs };
+        assert.throws(() => renderContainer(cfg, "1.0.0"), /httpLogsSource/);
+        await assert.rejects(ensureSwitchyard(cfg, "1.0.0", () => {}), /httpLogsSource/);
+      }
+    }
+    assert.equal(spawn.mock.callCount(), 0);
+  } finally {
+    spawn.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
 test("assumeHttps adds its env only when enabled and leaves the default container spec unchanged", () => {
   const cfg = defaultConfig("linux");
   const base = renderContainer(cfg, "1.0.0");

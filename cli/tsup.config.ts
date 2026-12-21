@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { defineConfig } from "tsup";
+import { httpLogsSource, rotationOnlySource } from "../scripts/http-logs-source.mjs";
 
 const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
 
@@ -20,5 +21,9 @@ export default defineConfig({
   banner: {
     js: 'import { createRequire as __cr } from "node:module"; const require = /* @__PURE__ */ __cr(import.meta.url);',
   },
-  define: { __CLI_VERSION__: JSON.stringify(pkg.version) },
+  define: {
+    __CLI_VERSION__: JSON.stringify(pkg.version),
+    __HTTP_LOGS_SCRIPT__: JSON.stringify(httpLogsSource()),
+    __HTTP_LOGS_ROTATE_SCRIPT__: JSON.stringify(rotationOnlySource()),
+  },
 });

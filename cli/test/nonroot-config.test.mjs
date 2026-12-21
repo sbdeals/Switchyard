@@ -283,7 +283,7 @@ test("non-root status uses Docker directly and discovers custom host ports witho
     });
     try {
       await statusCommand();
-      assert.equal(docker.calls.length, 5);
+      assert.equal(docker.calls.length, 6);
       assert.match(logs.join("\n"), /Dokploy services/);
       assert.match(logs.join("\n"), /http:\/\/localhost:3800/);
       assert.match(logs.join("\n"), /http:\/\/127.0.0.1:3801.*exposed on all interfaces/);

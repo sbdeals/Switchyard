@@ -6,15 +6,18 @@
 # - Otherwise runs the official Dokploy installer, forcing DNS round-robin
 #   endpoint mode (this kernel lacks IP_VS, so Swarm VIP routing does not work).
 #
-# Usage:  sudo scripts/dokploy-up.sh
+# Usage:  sudo scripts/dokploy-up.sh [--no-http-logs]
 # Env:    ADVERTISE_ADDR   override the Swarm advertise IP (auto-detected by default)
 #         DOKPLOY_VERSION  pin a Dokploy version (defaults to "latest")
 #         FORCE=1          reinstall even when leftover Dokploy data volumes exist
+#         SWITCHYARD_HTTP_LOGS=0  skip HTTP logging convergence for this invocation
 
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib.sh
 . "$SCRIPT_DIR/lib.sh"
+
+if [ "${1:-}" = "--no-http-logs" ]; then export SWITCHYARD_HTTP_LOGS=0; fi
 
 require_root
 ensure_docker
@@ -23,6 +26,7 @@ if service_exists dokploy; then
   ok "Dokploy is already deployed."
   # Converge the Traefik metrics config so existing installs pick it up too.
   converge_traefik_metrics
+  bash "$SCRIPT_DIR/http-logs.sh"
   # Via bash, not direct exec: the npm-bundled copy of these scripts has no
   # execute bit (packed on Windows, where the bit doesn't exist).
   exec bash "$SCRIPT_DIR/dokploy-status.sh"
@@ -83,5 +87,6 @@ fi
 # Turn on Traefik Prometheus metrics for the dashboard's HTTP panels (safe
 # no-op until Dokploy has generated traefik.yml).
 converge_traefik_metrics
+bash "$SCRIPT_DIR/http-logs.sh"
 
 exec bash "$SCRIPT_DIR/dokploy-status.sh"
