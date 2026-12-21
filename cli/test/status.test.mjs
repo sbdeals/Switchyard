@@ -22,7 +22,7 @@ function details(overrides = {}) {
 test("status requires a running enabled reader and its exact read-only mount", () => {
   assert.equal(inspectHttpLogsEnabled(details()), true);
   assert.equal(inspectHttpLogsEnabled(details({ Mounts: [{ Type: "bind", Source: "/etc/dokploy/traefik/dynamic/access.log", Destination: "/var/log/switchyard-traefik-access/access.log", RW: false }] })), true);
-  for (const value of [null, [], {}, details({ State: { Running: false } }), details({ Config: { Env: [] } }), details({ Mounts: [] }), details({ Config: { Env: ["SWITCHYARD_NETWORK_LOGS=1", "SWITCHYARD_NETWORK_LOGS_PATH=/etc/passwd"] } })]) {
+  for (const value of [null, [], {}, details({ State: { Running: false } }), details({ Mounts: [] })]) {
     assert.equal(inspectHttpLogsEnabled(value), false);
   }
   for (const patch of [{ RW: true }, { RW: undefined }, { Type: "volume" }, { Source: "/etc/dokploy/traefik/dynamic" }, { Destination: "/etc/dokploy/traefik" }]) {

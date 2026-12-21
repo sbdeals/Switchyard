@@ -18,16 +18,11 @@ export function inspectHttpLogsEnabled(value: unknown): boolean {
   if (!value || typeof value !== "object") return false;
   const inspected = value as {
     State?: { Running?: unknown };
-    Config?: { Env?: unknown };
     Mounts?: unknown;
   };
-  if (inspected.State?.Running !== true || !Array.isArray(inspected.Config?.Env) || !Array.isArray(inspected.Mounts)) return false;
-  const env = new Map(inspected.Config.Env.flatMap((entry: unknown) => {
-    if (typeof entry !== "string") return [];
-    const split = entry.indexOf("=");
-    return split < 0 ? [] : [[entry.slice(0, split), entry.slice(split + 1)] as const];
-  }));
-  if (env.get("SWITCHYARD_NETWORK_LOGS") !== "1" || env.get("SWITCHYARD_NETWORK_LOGS_PATH") !== HTTP_LOGS_CONTAINER_PATH) return false;
+  // The mount and the env flag are always set together (switchyard-container.ts),
+  // so the mount alone proves the reader is on and we never read container env.
+  if (inspected.State?.Running !== true || !Array.isArray(inspected.Mounts)) return false;
   return inspected.Mounts.some((value: unknown) => {
     if (!value || typeof value !== "object") return false;
     const mount = value as { Type?: unknown; Source?: unknown; Destination?: unknown; RW?: unknown };
@@ -90,7 +85,7 @@ export async function statusCommand(): Promise<void> {
   println(container.code === 0 && container.stdout.split("\n").length > 1 ? container.stdout.trimEnd() : pc.dim("  (not created)"));
   const details = await docker([
     "inspect", CONTAINER_NAME, "--format",
-    '{"State":{"Running":{{json .State.Running}}},"Config":{"Env":{{json .Config.Env}}},"Mounts":{{json .Mounts}}}',
+    '{"State":{"Running":{{json .State.Running}}},"Mounts":{{json .Mounts}}}',
   ]);
   let httpLogsEnabled = false;
   try {
