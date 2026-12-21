@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -12,6 +15,7 @@ vi.mock("./docker", () => ({}));
 import { ensureAutoDomain, generateHostFor, isAutoDomainHost } from "./dokploy";
 import { parseAutoDomainHost } from "./auto-domains";
 
+let pendingDir: string;
 const fetchMock = vi.fn<typeof fetch>();
 const respond = (value: unknown) => new Response(JSON.stringify(value));
 // ensureAutoDomain checks ownership first (project.all), then reads the app.
@@ -22,8 +26,11 @@ beforeEach(() => {
   fetchMock.mockReset();
   vi.stubGlobal("fetch", fetchMock);
   vi.stubEnv("SWITCHYARD_HOST_IP", "203.0.113.50");
+  pendingDir = mkdtempSync(path.join(tmpdir(), "auto-domain-"));
+  vi.stubEnv("SWITCHYARD_PENDING_CHANGES_DIR", pendingDir);
 });
 afterEach(() => {
+  rmSync(pendingDir, { recursive: true, force: true });
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
@@ -67,12 +74,15 @@ describe("automatic URL generation after host IP changes", () => {
       .mockResolvedValueOnce(respond(owned))
       .mockResolvedValueOnce(respond(app([{ host: custom }])))
       .mockResolvedValueOnce(respond("web-abcdef-192-0-2-10.sslip.io"))
-      .mockResolvedValueOnce(respond({}));
+      .mockResolvedValueOnce(respond(app([{ host: custom }]))) // pending-change baseline
+      .mockResolvedValueOnce(respond({}))
+      .mockResolvedValueOnce(respond(app([{ host: custom }])));
     await expect(ensureAutoDomain("web", 8080)).resolves.toBe("web-abcdef-203-0-113-50.sslip.io");
     expect(fetchMock.mock.calls.map(([url]) => String(url).split("/api/")[1])).toEqual([
-      "project.all", "application.one?applicationId=web", "domain.generateDomain", "domain.create",
+      "project.all", "application.one?applicationId=web", "domain.generateDomain",
+      "application.one?applicationId=web", "domain.create", "application.one?applicationId=web",
     ]);
-    expect(JSON.parse(String(fetchMock.mock.calls[3][1]?.body))).toEqual({
+    expect(JSON.parse(String(fetchMock.mock.calls[4][1]?.body))).toEqual({
       applicationId: "web", host: "web-abcdef-203-0-113-50.sslip.io", port: 8080,
       https: true, certificateType: "letsencrypt",
     });

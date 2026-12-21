@@ -35,7 +35,7 @@ afterEach(() => {
 
 describe("Dokploy request failures", () => {
   it("sends secret-bearing mutations only to the configured Dokploy endpoint", async () => {
-    mocks.fetch.mockResolvedValueOnce(Response.json({}));
+    mocks.fetch.mockImplementation(async () => Response.json({}));
     await request("application.saveEnvironment", {
       method: "POST", body: { applicationId: "app-1", env: "TOKEN=test", buildSecrets: "KEY=test" },
     });

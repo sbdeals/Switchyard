@@ -177,7 +177,11 @@ export function VariablesTab({ service }: { service: Service }) {
       {exported && <p role="status" className="text-xs text-[var(--color-ok)]">{exported}</p>}
       <p className="text-xs text-[var(--color-fg-muted)]">
         {reviewing ? "Review these changes, then confirm to save. Values are masked." : "Edit variables, then review before saving. Comments and formatting are preserved."}
-        {" "}Redeploy the service for changes to take effect.
+        {" "}Saving does not deploy. Use Deploy changes to apply saved variables when you are ready.
+      </p>
+      <p className="text-xs text-[var(--color-fg-muted)]">
+        Reference a managed database in this project and environment with <code>{"${{Postgres.DATABASE_URL}}"}</code> or its app name, such as <code>{"${{postgres-zd9k.DATABASE_URL}}"}</code>.
+        {" "}Service names ignore case. References are checked on save and refreshed before each Switchyard deploy or redeploy.
       </p>
       {providedPort !== undefined && (
         <p className="text-xs text-[var(--color-fg-muted)]">
@@ -193,7 +197,7 @@ export function VariablesTab({ service }: { service: Service }) {
         {shared?.error && <p role="alert" className="text-xs text-[var(--color-danger)]">{shared.error}</p>}
         {addingReference && !reviewing && shared?.keys && (
           <div className="space-y-2 rounded-lg border border-[var(--color-border)] p-3">
-            <p className="text-xs text-[var(--color-fg-muted)]">Manage shared values in Projects → project Settings → Shared variables.</p>
+            <p className="text-xs text-[var(--color-fg-muted)]">Manage shared values in Projects → the project&apos;s Shared variables button (sliders icon).</p>
             <div className="flex flex-wrap gap-2">
               <select aria-label="Shared reference scope" value={scope} onChange={(e) => { setScope(e.target.value as SharedScope); setReferenceKey(""); }} className="rounded border border-[var(--color-border-control)] bg-[var(--color-bg-elevated)] p-2 text-xs">
                 <option value="project">Project</option>

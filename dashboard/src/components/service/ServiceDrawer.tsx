@@ -34,6 +34,7 @@ import { lifecycleAction, updateDatabaseAction } from "@/lib/client-actions";
 import { StatusBadge } from "@/components/StatusBadge";
 import { PanelErrorBoundary } from "@/components/PanelErrorBoundary";
 import { VariablesTab } from "@/components/service/VariablesTab";
+import { PendingChangesBanner } from "@/components/service/PendingChangesBanner";
 import { BackupsTab } from "@/components/service/BackupsTab";
 import { VolumesTab } from "@/components/service/VolumesTab";
 import { MetricsTab } from "@/components/service/MetricsTab";
@@ -335,6 +336,7 @@ export function ServiceDrawer({ service, services, onSelectService, tab, session
           >
             <ResizeHandle width={width} apply={applyWidth} reset={resetWidth} />
             <Header service={service} onClose={onClose} onDuplicate={() => onDuplicate(service)} titleId={titleId} />
+            <PendingChangesBanner service={service} className="mx-4 my-3 shrink-0" />
             <nav
               role="tablist"
               aria-label="Service sections"

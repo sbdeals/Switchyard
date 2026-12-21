@@ -20,6 +20,12 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("server-only", () => ({}));
 vi.mock("./docker", () => ({}));
+// Persistence and its extra detail reads are covered by pending-change-actions.test.ts.
+// Keep these fixtures focused on the original authorization and secret-handling calls.
+vi.mock("./pending-changes-server", () => ({
+  readPendingChanges: async () => ({ count: 0, revision: "test" }),
+  withPendingChangeTracking: (_type: string, _id: string, _readDetail: unknown, mutate: () => Promise<unknown>) => mutate(),
+}));
 vi.mock("./session", () => ({ SESSION_COOKIE: "test-session", openSession: mocks.openSession }));
 vi.mock("next/headers", () => ({
   cookies: async () => ({ get: () => ({ value: "sealed-test-session" }) }),

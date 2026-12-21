@@ -2,6 +2,8 @@ import "server-only";
 
 import { createHash } from "node:crypto";
 import { request } from "./dokploy";
+import { readReferenceEnvironment } from "./reference-environment";
+import { setVariable, variableValues } from "./shared-variables";
 import {
   DuplicateValidationError,
   planEnvironmentDuplicate,
@@ -70,6 +72,40 @@ export function duplicateError(error: unknown): string {
     : "Could not duplicate the environment. Check your session and Dokploy connection, then review the services left in the new environment.";
 }
 
+/** New service appNames differ; preserved display names keep references local. */
+function duplicateVariableSource(stored: string, services: RawDuplicateService[]): string {
+  const source = readReferenceEnvironment(stored);
+  const local = variableValues(source);
+  let rewritten = source;
+  for (const [key, value] of Object.entries(local)) {
+    const next = value.replace(/\$\{\{([^{}\r\n]*)\}\}/g, (token, expression: string) => {
+      if (/^(project|environment|vault)\./.test(expression) || Object.hasOwn(local, expression)) return token;
+      const separator = expression.lastIndexOf(".");
+      if (separator < 1) return token;
+      const alias = expression.slice(0, separator).trim().toLowerCase();
+      const targets = services.filter(({ detail }) => [detail.name, detail.appName]
+        .some((name) => typeof name === "string" && name.toLowerCase() === alias));
+      if (targets.length !== 1 || typeof targets[0].detail.name !== "string") return token;
+      const name = targets[0].detail.name;
+      if (typeof targets[0].detail.appName !== "string" || targets[0].detail.appName.toLowerCase() !== alias) return token;
+      if (/[{}\r\n]/.test(name)) {
+        throw new DuplicateValidationError("Rename the referenced service to remove braces or line breaks before duplicating its environment.");
+      }
+      const reference = `${name}.${expression.slice(separator + 1).trim()}`;
+      // A space avoids reserved shared scopes and local dotted-key collisions;
+      // the cross-service resolver trims it after checking native references.
+      return /^(project|environment|vault)\./.test(reference) || Object.hasOwn(local, reference)
+        ? `\${{ ${reference} }}` : `\${{${reference}}}`;
+    });
+    if (next !== value) rewritten = setVariable(rewritten, key, next);
+  }
+  return rewritten;
+}
+
+function containsReferences(env: unknown): boolean {
+  return typeof env === "string" && Object.values(variableValues(env)).some((value) => value.includes("${{"));
+}
+
 export async function prepareEnvironmentDuplicate(input: DuplicateOptions) {
   const options = duplicateOptions(input);
   // Every read uses the caller's Dokploy session, including the project scope check.
@@ -94,9 +130,19 @@ export async function prepareEnvironmentDuplicate(input: DuplicateOptions) {
       services.push({ type, id, detail: service, mounts });
     }
   }
+  if (options.copyVariables !== false) {
+    for (const service of services) {
+      service.detail = {
+        ...service.detail,
+        env: duplicateVariableSource(typeof service.detail.env === "string" ? service.detail.env : "", services),
+      };
+    }
+  }
   const plan = planEnvironmentDuplicate({
     ...project,
-    environments: project.environments.map((e) => e.environmentId === source.environmentId ? { ...e, env: detail.env } : e),
+    environments: project.environments.map((e) => e.environmentId === source.environmentId
+      ? { ...e, env: options.copyVariables !== false ? duplicateVariableSource(detail.env ?? "", services) : detail.env }
+      : e),
   }, options, services);
   const fingerprint = createHash("sha256").update(JSON.stringify(plan)).digest("hex");
   return { plan, summary: summarizeEnvironmentDuplicate(plan), fingerprint };
@@ -140,6 +186,7 @@ async function copyPlan(plan: DuplicatePlan, emit: (event: DuplicateEvent) => vo
     }
   }
   const copied: { sourceId: string; type: DuplicateServiceType; id: string }[] = [];
+  const deferred: { sourceId: string; type: DuplicateServiceType; id: string; environment: Record<string, unknown> }[] = [];
   const volumes = new Map<string, string>();
   let failed = 0;
   for (const service of plan.services) {
@@ -157,7 +204,8 @@ async function copyPlan(plan: DuplicatePlan, emit: (event: DuplicateEvent) => vo
       await request(`${service.type}.update`, {
         method: "POST", body: { ...service.update, [idKey]: id },
       });
-      if (service.environment) {
+      const deferVariables = service.environment && containsReferences(service.environment.env);
+      if (service.environment && !deferVariables) {
         stage = "copy variables";
         await request(`${service.type}.saveEnvironment`, {
           method: "POST", body: { ...service.environment, [idKey]: id },
@@ -190,12 +238,31 @@ async function copyPlan(plan: DuplicatePlan, emit: (event: DuplicateEvent) => vo
           });
         }
       }
-      copied.push({ sourceId: service.sourceId, type: service.type, id });
-      emit({ type: "service", sourceId: service.sourceId, status: "copied", id });
+      if (deferVariables && service.environment) {
+        deferred.push({ sourceId: service.sourceId, type: service.type, id, environment: service.environment });
+      } else {
+        copied.push({ sourceId: service.sourceId, type: service.type, id });
+        emit({ type: "service", sourceId: service.sourceId, status: "copied", id });
+      }
     } catch {
       failed++;
       emit({ type: "service", sourceId: service.sourceId, status: "failed", id,
         error: `Could not ${stage}.${id ? " The created service remains in the new environment." : " Check the new environment before retrying."}` });
+    }
+  }
+  // Reference validation needs all destination database records to exist.
+  // Keep ordinary env saves in their original order for non-reference copies.
+  for (const service of deferred) {
+    try {
+      await request(`${service.type}.saveEnvironment`, {
+        method: "POST", body: { ...service.environment, [`${service.type}Id`]: service.id },
+      });
+      copied.push({ sourceId: service.sourceId, type: service.type, id: service.id });
+      emit({ type: "service", sourceId: service.sourceId, status: "copied", id: service.id });
+    } catch {
+      failed++;
+      emit({ type: "service", sourceId: service.sourceId, status: "failed", id: service.id,
+        error: "Could not copy variable references. The created service remains in the new environment; review its Variables before deploying." });
     }
   }
   if (plan.options.deploy) {

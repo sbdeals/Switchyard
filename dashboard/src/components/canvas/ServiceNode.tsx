@@ -9,6 +9,7 @@ import { resolveServiceDisplay, serviceAccent, serviceSubtitle } from "@/lib/ser
 import { serviceNotesSubtitle } from "@/lib/service-notes";
 import { resolveServiceIcon } from "@/lib/service-icon";
 import { ServiceIcon } from "@/components/ServiceIcon";
+import { PendingChangesBanner } from "@/components/service/PendingChangesBanner";
 
 export interface ServiceNodeData extends Record<string, unknown> {
   service: Service;
@@ -43,7 +44,18 @@ function ServiceNodeBase({ data, selected }: NodeProps & { data: ServiceNodeData
       <div className="flex items-center gap-2.5">
         <ServiceLogo service={service} logo={logo} accent={accent} />
         <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-medium">{service.name}</div>
+          {(service.pendingChanges?.count ?? 0) > 0 ? (
+            <button
+              type="button"
+              onClick={(event) => {
+                event.stopPropagation();
+                data.onSelect(service);
+              }}
+              className="nodrag nopan block max-w-full truncate rounded-sm text-left text-sm font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand)]"
+            >
+              {service.name}<span className="sr-only">, open service details</span>
+            </button>
+          ) : <div className="truncate text-sm font-medium">{service.name}</div>}
           <div
             title={notesSubtitle ? service.description ?? undefined : undefined}
             className="truncate text-[11px] text-[var(--color-fg-muted)]"
@@ -81,6 +93,7 @@ function ServiceNodeBase({ data, selected }: NodeProps & { data: ServiceNodeData
           {warningLabel}
         </span>
       )}
+      <PendingChangesBanner service={service} compact className="mt-2" />
     </div>
   );
 }

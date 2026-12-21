@@ -35,6 +35,10 @@ import { rewriteDataBindsToVolumes } from "./template-volumes";
 import { isGitSource, parseDeployTriggers, type DeployTriggerKind } from "./deploy-triggers";
 import { hasPublicLetsEncryptEmail } from "./domain-https";
 import { variableValues, type SharedScope, type SharedVariables, type SharedVariableKeys } from "./shared-variables";
+import { readReferenceEnvironment, ReferenceVariableError } from "./reference-environment";
+import { prepareReferenceDeployment, prepareReferenceEnvironment } from "./reference-variables-server";
+import { readPendingChanges, withPendingChangeTracking } from "./pending-changes-server";
+import { hasDeploySetting, type PendingChanges } from "./pending-changes";
 import { formatBackupError, validateS3Endpoint } from "./backup-errors";
 import {
   newestDeployment,
@@ -126,6 +130,8 @@ export interface ServiceBase {
   env: string | null;
   /** Server-derived onboarding milestone; contains no variable names or values. */
   hasVariables?: boolean;
+  /** Hash-derived summary only; configuration values stay on the server. */
+  pendingChanges?: PendingChanges;
   createdAt: string | null;
   // Dokploy v0.30.10 stores integer strings: CPU nanocpus and memory bytes.
   cpuLimit: string | null;
@@ -453,6 +459,51 @@ type ReqInit = { method?: "GET" | "POST"; body?: unknown; signal?: AbortSignal }
  * logic. Prefer the typed helpers where they exist.
  */
 export async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
+  const variables = /^(application|compose|postgres|mysql|mariadb|mongo|redis)\.(saveEnvironment|deploy|redeploy)$/.exec(path);
+  if (variables && init.method === "POST") {
+    const type = variables[1] as MountServiceType;
+    const body = init.body as Record<string, unknown> | undefined;
+    const id = body?.[`${type}Id`];
+    if (typeof id !== "string" || !id.trim()) throw new Error("Invalid service.");
+    try {
+      if (variables[2] === "saveEnvironment") {
+        if (typeof body?.env !== "string") throw new ReferenceVariableError("Variables must be text.");
+        const current = await requestDokploy<{ env?: string | null }>(`${type}.one?${type}Id=${encodeURIComponent(id)}`);
+        readReferenceEnvironment(current.env ?? "");
+        const env = await prepareReferenceEnvironment(requestDokploy, type, id, body.env);
+        return await trackServiceMutation(type, id, () =>
+          requestDokploy<T>(path, { ...init, body: { ...body, env } }));
+      }
+      await prepareReferenceDeployment(requestDokploy, type, id);
+      return await requestDokploy<T>(path, init);
+    } catch (error) {
+      unstable_rethrow(error);
+      if (error instanceof ReferenceVariableError) throw error;
+      // Saved and generated env values can appear in upstream error bodies.
+      throw new Error(variables[2] === "saveEnvironment"
+        ? "Could not save environment variables. Check your session and service access."
+        : "Could not deploy the service. Check your session, service access and deployment variables.");
+    }
+  }
+  // Observe a baseline before saving settings, including callers outside the
+  // drawer. Metadata and deploy-trigger preferences take effect immediately.
+  if (init.method === "POST" && init.body && typeof init.body === "object") {
+    const body = init.body as Record<string, unknown>;
+    const mutation = /^(application|compose|postgres|mysql|mariadb|mongo|redis)\.(update|saveBuildType|save(?:Docker|Git|Github|Gitlab|Bitbucket|Gitea)Provider)$/.exec(path);
+    if (mutation && (mutation[2] !== "update" || hasDeploySetting(body))) {
+      const type = mutation[1] as MountServiceType;
+      const id = body[`${type}Id`];
+      if (typeof id !== "string" || !id.trim()) throw new Error("Invalid service.");
+      return trackServiceMutation(type, id, () => requestDokploy<T>(path, init));
+    }
+    if (/^(domain|port|redirects|security)\.create$/.test(path)) {
+      const type = typeof body.composeId === "string" ? "compose" : "application";
+      const id = body[`${type}Id`];
+      if (typeof id === "string" && id.trim()) {
+        return trackServiceMutation(type, id, () => requestDokploy<T>(path, init));
+      }
+    }
+  }
   if (!/^(destination|backup)\./.test(path)) return requestDokploy<T>(path, init);
   const input = init.body && typeof init.body === "object" ? init.body : {};
   if (/^destination\.(testConnection|create|update)(?:\?|$)/.test(path)) {
@@ -460,6 +511,18 @@ export async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
     if (error) throw new Error(error);
   }
   return withBackupErrors(() => requestDokploy<T>(path, init), input);
+}
+
+function trackServiceMutation<T>(type: MountServiceType, id: string, mutate: () => Promise<T>): Promise<T> {
+  return withPendingChangeTracking(type, id, () => requestDokploy<Record<string, unknown>>(
+    `${type}.one?${type}Id=${encodeURIComponent(id)}`,
+  ), mutate);
+}
+
+function workspacePendingChanges(type: MountServiceType, id: string, detail: Record<string, unknown>, observedAt: number) {
+  // The background metrics collector needs no apply-flow metadata. A storage
+  // failure must not interrupt its independent metrics/log collection.
+  return systemSession.getStore() ? undefined : readPendingChanges(type, id, detail, observedAt);
 }
 
 async function withBackupErrors<T>(
@@ -478,7 +541,7 @@ async function withBackupErrors<T>(
   }
 }
 
-async function requestDokploy<T>(path: string, init: ReqInit): Promise<T> {
+async function requestDokploy<T>(path: string, init: ReqInit = {}): Promise<T> {
   const cookie = await userCookie();
   try {
     return await fetchDokploy<T>(cookie, path, init);
@@ -735,7 +798,14 @@ export async function getServiceEnvironment(type: MountServiceType, id: string):
   const detail = await request<{ env?: string | null }>(
     `${type}.one?${type}Id=${encodeURIComponent(id)}`
   );
-  return detail.env ?? "";
+  return readReferenceEnvironment(detail.env ?? "");
+}
+
+/** Keep graph/onboarding reads available when an external edit needs recovery. */
+function workspaceEnvironment(env: string | null | undefined): string | null {
+  if (env == null) return null;
+  try { return readReferenceEnvironment(env); }
+  catch { return env; }
 }
 
 export async function getServiceWebhook(id: string): Promise<string | null> {
@@ -886,9 +956,11 @@ async function listDatabases(tree: RawProject[], serviceIds?: ReadonlySet<string
   );
   const detailed = await Promise.all(
     summaries.map(async (s) => {
+      const observedAt = Date.now();
       const d = await getDetail(s.engine, s.id);
       return {
         ...s,
+        pendingChanges: await workspacePendingChanges(s.engine, s.id, { ...d }, observedAt),
         kind: "database",
         name: d.name ?? s.id,
         description: d.description ?? null,
@@ -902,7 +974,7 @@ async function listDatabases(tree: RawProject[], serviceIds?: ReadonlySet<string
         externalPort: d.externalPort ?? null,
         externalHost: databaseExternalHost(d),
         createdAt: d.createdAt ?? null,
-        env: d.env ?? null,
+        env: workspaceEnvironment(d.env),
         cpuLimit: d.cpuLimit ?? null,
         memoryLimit: d.memoryLimit ?? null,
         cpuReservation: d.cpuReservation ?? null,
@@ -1133,6 +1205,7 @@ async function listApplications(tree: RawProject[], serviceIds?: ReadonlySet<str
     .filter((ref) => !serviceIds || serviceIds.has(ref.id));
   return Promise.all(
     refs.map(async ({ id, ...scope }) => {
+      const observedAt = Date.now();
       const d = await request<RawApplicationDetail>(
         `application.one?applicationId=${encodeURIComponent(id)}`
       );
@@ -1142,6 +1215,7 @@ async function listApplications(tree: RawProject[], serviceIds?: ReadonlySet<str
       });
       return {
         ...scope,
+        pendingChanges: await workspacePendingChanges("application", id, { ...d }, observedAt),
         kind: "application",
         serverId: d.serverId,
         id,
@@ -1161,7 +1235,7 @@ async function listApplications(tree: RawProject[], serviceIds?: ReadonlySet<str
         registryUrl: d.registryUrl ?? null,
         registryUsername: d.username ?? null,
         hasRegistryPassword: Boolean(d.password),
-        env: d.env ?? null,
+        env: workspaceEnvironment(d.env),
         createdAt: d.createdAt ?? null,
         cpuLimit: d.cpuLimit ?? null,
         memoryLimit: d.memoryLimit ?? null,
@@ -1637,6 +1711,7 @@ async function writeApplicationEnvironment(
       applicationId: id, env, buildArgs: buildArgs ?? "", buildSecrets: buildSecrets ?? "", createEnvFile: createEnvFile ?? false,
     } };
     if (automatic) {
+      init.body = { ...(init.body as object), env: await prepareReferenceEnvironment(requestDokploy, "application", id, env) };
       // v0.30.10 returns 401 for denied role permissions as well as expired
       // sessions. An optional PORT write must not veto a separately authorized
       // deploy. Dokploy still authenticates each request with the user's cookie.
@@ -1648,6 +1723,7 @@ async function writeApplicationEnvironment(
     unstable_rethrow(error);
     if (automatic && error && typeof error === "object" && "status" in error &&
         (error.status === 401 || error.status === 403)) return;
+    if (error instanceof ReferenceVariableError) throw error;
     throw new Error("Could not save application variables.");
   }
 }
@@ -1674,8 +1750,11 @@ async function syncApplicationPort(id: string, current: RawApplicationDetail, po
   if (typeof current.env !== "string" && current.env !== null) {
     throw new Error("Could not load application port settings.");
   }
-  const env = applicationPortEnvironment(current, current.env ?? "", port);
-  if (env !== (current.env ?? "")) await writeApplicationEnvironment(id, env, current, {}, true);
+  // A stored env can end in the reference-source marker: edit the user's source,
+  // then re-materialize it, or the marker is no longer last and deploys fail.
+  const source = readReferenceEnvironment(current.env ?? "");
+  const env = applicationPortEnvironment(current, source, port);
+  if (env !== source) await writeApplicationEnvironment(id, env, current, {}, true);
 }
 
 async function ensureApplicationPort(id: string): Promise<void> {
@@ -2408,11 +2487,13 @@ async function listCompose(tree: RawProject[], serviceIds?: ReadonlySet<string>)
     .filter((ref) => !serviceIds || serviceIds.has(ref.id));
   return Promise.all(
     refs.map(async ({ id, ...scope }) => {
+      const observedAt = Date.now();
       const d = await request<RawComposeDetail>(
         `compose.one?composeId=${encodeURIComponent(id)}`
       );
       return {
         ...scope,
+        pendingChanges: await workspacePendingChanges("compose", id, { ...d }, observedAt),
         kind: "compose",
         serverId: d.serverId,
         id,
@@ -2425,7 +2506,7 @@ async function listCompose(tree: RawProject[], serviceIds?: ReadonlySet<string>)
         watchPaths: d.watchPaths ?? [],
         triggerType: d.triggerType ?? null,
         dockerImage: null,
-        env: d.env ?? null,
+        env: workspaceEnvironment(d.env),
         createdAt: d.createdAt ?? null,
         cpuLimit: null,
         memoryLimit: null,
