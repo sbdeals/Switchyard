@@ -1,0 +1,115 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { describe, expect, it } from "vitest";
+import type { AppDeployment, ServiceRuntime } from "./dokploy";
+import type { ServiceLifecycleAction } from "./service-lifecycle";
+import { StatusBadge } from "../components/StatusBadge";
+import {
+  isServiceTransitioning,
+  resolveLastDeployLabel,
+  resolveServiceAction,
+  resolveServiceDisplay,
+  resolveServiceState,
+} from "./service-meta";
+
+const deployment = (status: string, createdAt = "2026-11-29T12:00:00Z"): AppDeployment => ({
+  deploymentId: `${status}-${createdAt}`,
+  status,
+  createdAt,
+  title: "Deploy",
+  description: null,
+  startedAt: createdAt,
+  finishedAt: status === "done" ? createdAt : null,
+  commit: null,
+  rollbackId: null,
+});
+const running: ServiceRuntime = { health: "running", running: 1, total: 1, desired: 1 };
+const stopped: ServiceRuntime = { health: "not-running", running: 0, total: 0, desired: 0 };
+const empty: ServiceRuntime = { health: "not-running", running: 0, total: 0 };
+
+describe("shared service status", () => {
+  it("reconciles a finished deployment while applicationStatus still says running", () => {
+    const service = { deployments: [deployment("done")] };
+    expect(resolveServiceState("running", running, service)).toBe("running");
+    expect(resolveServiceDisplay("running", running, service).label).toBe("Running");
+    expect(resolveLastDeployLabel("running", service)).toBe("Succeeded");
+    expect(resolveServiceAction("running", running, service)).toBe("stop");
+    expect(isServiceTransitioning("running", running, service)).toBe(false);
+  });
+
+  it("uses newest deployment timestamps, not response array order", () => {
+    const service = { deployments: [deployment("running", "2026-11-28T12:00:00Z"), deployment("done")] };
+    expect(resolveServiceState("running", running, service)).toBe("running");
+    expect(resolveLastDeployLabel("running", service)).toBe("Succeeded");
+  });
+
+  it.each(["running", "queued"])("keeps latest %s transitional even with healthy old replicas", (status) => {
+    const service = { deployments: [deployment(status)] };
+    expect(isServiceTransitioning("done", running, service)).toBe(true);
+    expect(resolveServiceAction("done", running, service)).toBeNull();
+    expect(resolveServiceDisplay("done", running, service).label).toBe(status === "queued" ? "Queued" : "Deploying...");
+    expect(resolveLastDeployLabel("done", service)).toBe(status === "queued" ? "Queued" : "In progress");
+  });
+
+  it("shows a successful deployment with 0/0 Swarm replicas as stopped and offers Start", () => {
+    const service = { deployments: [deployment("done")] };
+    expect(resolveServiceState("done", stopped, service)).toBe("stopped");
+    expect(resolveServiceDisplay("running", stopped, service).label).toBe("Stopped");
+    expect(resolveServiceAction("done", stopped, service)).toBe("start");
+    expect(resolveLastDeployLabel("done", service)).toBe("Succeeded");
+  });
+
+  it("distinguishes missing containers from a service that has never deployed", () => {
+    expect(resolveServiceState("idle", empty, { deployments: [] })).toBe("idle");
+    expect(resolveServiceDisplay("idle", empty, { deployments: [] }).label).toBe("Idle");
+    expect(resolveServiceAction("idle", empty, { deployments: [] })).toBe("deploy");
+    expect(resolveLastDeployLabel("idle", { deployments: [] })).toBe("Never deployed");
+    expect(resolveServiceState("done", empty, { deployments: [deployment("done")] })).toBe("stopped");
+    // No existing Swarm service or container: Start cannot create one.
+    expect(resolveServiceAction("done", empty, { deployments: [deployment("done")] })).toBe("deploy");
+  });
+
+  it("does not call desired replicas with no healthy tasks intentionally stopped", () => {
+    const runtime: ServiceRuntime = { health: "not-running", running: 0, total: 2, desired: 2 };
+    expect(resolveServiceState("done", runtime)).toBe("not-running");
+    expect(resolveServiceDisplay("done", runtime)).toMatchObject({ label: "Not running", detail: "0/2 containers running" });
+  });
+
+  it("keeps runtime truth after failed deploys and stale idle status", () => {
+    expect(resolveServiceState("error", running, { deployments: [deployment("error")] })).toBe("running");
+    expect(resolveLastDeployLabel("done", { deployments: [deployment("error")] })).toBe("Failed");
+    expect(resolveServiceState("idle", running)).toBe("running");
+    expect(resolveServiceState("done", { health: "degraded", running: 1, total: 2, desired: 2 })).toBe("degraded");
+  });
+
+  it("falls back to lifecycle status when runtime and history are unavailable", () => {
+    expect(resolveServiceState("running")).toBe("deploying");
+    expect(resolveServiceState("done")).toBe("running");
+    expect(resolveServiceState("error")).toBe("error");
+    expect(resolveServiceState("idle")).toBe("idle");
+  });
+
+  it("respects Stop without runtime instead of treating an older successful deploy as Running", () => {
+    const service = { deployments: [deployment("done")] };
+    expect(resolveServiceState("idle", undefined, service)).toBe("stopped");
+    expect(resolveServiceDisplay("idle", undefined, service).label).toBe("Stopped");
+    expect(resolveServiceAction("idle", undefined, service)).toBe("start");
+    expect(resolveLastDeployLabel("idle", service)).toBe("Succeeded");
+    expect(resolveServiceState("running", undefined, service)).toBe("running");
+    expect(resolveServiceState("idle", undefined, { deployments: [] })).toBe("idle");
+  });
+
+  it.each<[ServiceLifecycleAction, string]>([
+    ["deploy", "Deploying..."], ["redeploy", "Deploying..."],
+    ["stop", "Stopping..."], ["start", "Starting..."],
+    ["restart", "Restarting..."], ["rollback", "Rolling back..."], ["delete", "Deleting..."],
+  ])("shows optimistic %s consistently and disables conflicting lifecycle controls", (pendingAction, label) => {
+    const service = { pendingAction, deployments: [deployment("done")] };
+    const display = resolveServiceDisplay("done", running, service);
+    expect(display).toMatchObject({ label, pulse: true, attention: true });
+    expect(resolveServiceAction("done", running, service)).toBeNull();
+    expect(isServiceTransitioning("done", running, service)).toBe(true);
+    const html = renderToStaticMarkup(createElement(StatusBadge, { status: "done", runtime: running, service }));
+    expect(html).toContain(label);
+  });
+});

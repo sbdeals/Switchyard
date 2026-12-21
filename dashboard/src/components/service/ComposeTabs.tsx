@@ -14,6 +14,7 @@ import { PortConflictWarning, type PortConflictProps } from "@/components/servic
 import { useDirtyGuard } from "@/components/DirtyGuard";
 import { hasDirtyFields } from "@/lib/dirty-guard";
 import { loadClientSecret } from "@/lib/client-secret-loader";
+import { isServiceTransitioning } from "@/lib/service-meta";
 import {
   composeLifecycleAction,
   saveComposeFileAction,
@@ -41,8 +42,8 @@ export function ComposeOverviewTab({ compose }: { compose: ComposeService }) {
   const { pending, error, run } = useComposeLifecycle(compose);
   return (
     <div className="space-y-5">
-      <PublicUrlBar domains={compose.domains} status={compose.status} runtime={compose.runtime} />
-      <LifecycleButtons status={compose.status} runtime={compose.runtime} pending={pending} error={error} run={run} />
+      <PublicUrlBar domains={compose.domains} status={compose.status} runtime={compose.runtime} service={compose} />
+      <LifecycleButtons status={compose.status} runtime={compose.runtime} service={compose} pending={pending} error={error} run={run} />
       <p className="text-xs text-[var(--color-fg-muted)]">
         A raw <code className="font-mono">docker-compose</code> stack. Edit the file in the Compose
         tab, then deploy.
@@ -81,6 +82,7 @@ export function ComposeEditorTab({ compose, services, onSelectService }: PortCon
 
   function save(redeploy: boolean) {
     if (baseline === null || loadError) return;
+    if (redeploy && isServiceTransitioning(compose.status, compose.runtime, compose)) return;
     setError(null);
     const issue = validateComposeFile(value, redeploy);
     if (redeploy && issue) {
@@ -125,7 +127,7 @@ export function ComposeEditorTab({ compose, services, onSelectService }: PortCon
         >
           {warnings.length ? "Save anyway" : "Save"}
         </button>
-        <SaveRow saving={pending} saved={saved && !error} error={error} onSave={() => save(true)} label={warnings.length ? "Save anyway & deploy" : "Save & deploy"} />
+        <SaveRow saving={pending} disabled={isServiceTransitioning(compose.status, compose.runtime, compose)} saved={saved && !error} error={error} onSave={() => save(true)} label={warnings.length ? "Save anyway & deploy" : "Save & deploy"} />
       </div>
     </div>
   );

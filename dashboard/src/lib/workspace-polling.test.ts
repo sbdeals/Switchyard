@@ -1,0 +1,259 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AppDeployment, Service } from "./dokploy";
+import type { ServiceLifecycleAction, ServiceLifecycleEvent } from "./service-lifecycle";
+import { mergeServiceSnapshot, startWorkspacePolling, type ServiceSnapshot, type WorkspaceData } from "./workspace-polling";
+const deployment = (status: string, id = "old") => ({ deploymentId: id, status, createdAt: id === "old" ? "2026-01-01" : "2026-01-02" }) as AppDeployment;
+const service = (patch: Partial<Service> = {}) => ({
+  id: "app", projectId: "one", kind: "application", status: "done",
+  runtime: { health: "running", running: 1, total: 1, desired: 1 }, deployments: [deployment("done")], ...patch,
+}) as Service;
+const workspace = (services = [service()]): WorkspaceData => ({
+  services, projects: [{ projectId: "one" }, { projectId: "two" }] as WorkspaceData["projects"], graph: { edges: [], warnings: {} },
+});
+function deferred<T>() {
+  let resolve!: (data: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((a, b) => { resolve = a; reject = b; });
+  return { promise, resolve, reject };
+}
+function setup(initial = workspace(), visible = true) {
+  const requests: (ReturnType<typeof deferred<WorkspaceData | ServiceSnapshot>> & { signal: AbortSignal; ids: string[] | null })[] = [];
+  const load = vi.fn((ids: string[] | null, signal: AbortSignal) => {
+    const request = { ...deferred<WorkspaceData | ServiceSnapshot>(), ids, signal };
+    requests.push(request);
+    return request.promise;
+  });
+  const onData = vi.fn();
+  const onError = vi.fn();
+  const poller = startWorkspacePolling({ initial, load, onData, onError, visible });
+  const action = (action: ServiceLifecycleAction, phase: ServiceLifecycleEvent["phase"] = "start", requestId = 1) =>
+    poller.lifecycle({ action, phase, serviceId: "app", requestId });
+  return { poller, requests, load, onData, onError, action };
+}
+beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date("2026-01-01")); });
+afterEach(() => vi.useRealTimers());
+
+describe("shared workspace polling", () => {
+  it("refreshes idle services slowly and never overlaps a slow request", async () => {
+    const { requests, load, poller } = setup();
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(load).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(requests[0].ids).toBeNull();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(load).toHaveBeenCalledTimes(1);
+    requests[0].resolve(workspace());
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(load).toHaveBeenCalledTimes(2);
+    poller.close();
+  });
+  it("polls only active services quickly, then returns to slow polling when done", async () => {
+    const { requests, load, poller } = setup(workspace([service({ deployments: [deployment("queued")] })]));
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(requests[0].ids).toEqual(["app"]);
+    requests[0].resolve({ serviceIds: ["app"], services: [service({ status: "running" })] });
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(load).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(requests[1].ids).toBeNull();
+    poller.close();
+  });
+  it("keeps the open drawer in fast scope outside the selected project", async () => {
+    const { requests, poller } = setup(workspace([service({ projectId: "two", deployments: [deployment("running")] })]));
+    poller.setScope("one", "app");
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(requests[0].ids).toEqual(["app"]);
+    poller.close();
+  });
+  it("shows Stopping immediately, ignores a pre-action response, and reconciles 0/0", async () => {
+    const { action, requests, onData, poller } = setup();
+    action("stop");
+    expect(onData.mock.lastCall?.[0].services[0].pendingAction).toBe("stop");
+    await vi.advanceTimersByTimeAsync(2500);
+    action("stop", "success");
+    expect(requests[0].signal.aborted).toBe(true);
+    requests[0].resolve(workspace());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests).toHaveLength(2);
+    expect(onData.mock.lastCall?.[0].services[0].pendingAction).toBe("stop");
+    requests[1].resolve({ serviceIds: ["app"], services: [service({ runtime: { health: "not-running", running: 0, total: 0, desired: 0 } })] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onData.mock.lastCall?.[0].services[0].pendingAction).toBeUndefined();
+    expect(onData.mock.lastCall?.[0].services[0].runtime.running).toBe(0);
+    poller.close();
+  });
+  it.each(["deploy", "redeploy", "rollback"] as const)("does not settle %s on an old succeeded row", async (kind) => {
+    const { action, requests, onData, poller } = setup();
+    action(kind);
+    action(kind, "success");
+    await vi.advanceTimersByTimeAsync(0);
+    requests[0].resolve({ serviceIds: ["app"], services: [service()] });
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(onData.mock.lastCall?.[0].services[0].pendingAction).toBe(kind);
+    requests[1].resolve({ serviceIds: ["app"], services: [service({ status: "running", deployments: [deployment("done", "new")] })] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onData.mock.lastCall?.[0].services[0].pendingAction).toBeUndefined();
+    poller.close();
+  });
+  it("reconciles action rejection without losing current server data", async () => {
+    const { action, onData, requests, poller } = setup();
+    action("stop");
+    action("stop", "error");
+    expect(onData.mock.lastCall?.[0].services[0].pendingAction).toBeUndefined();
+    expect(onData.mock.lastCall?.[0].services[0].runtime.running).toBe(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests).toHaveLength(1);
+    poller.close();
+  });
+  it("ignores old action completions and coalesces simultaneous refreshes", async () => {
+    const { action, onData, requests, poller } = setup();
+    action("stop");
+    action("start", "start", 2);
+    action("stop", "success");
+    expect(onData.mock.lastCall?.[0].services[0].pendingAction).toBe("start");
+    action("start", "success", 2);
+    poller.lifecycle({ serviceId: "second", action: "deploy", phase: "start", requestId: 3 });
+    poller.lifecycle({ serviceId: "second", action: "deploy", phase: "success", requestId: 3 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests).toHaveLength(1);
+    requests[0].resolve(workspace());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onData.mock.lastCall?.[0].services[0].pendingAction).toBeUndefined();
+    poller.close();
+  });
+  it("pauses hidden tabs, aborts stale responses, and refreshes once on return", async () => {
+    const { requests, load, onData, poller } = setup(workspace(), false);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(load).not.toHaveBeenCalled();
+    poller.setVisible(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests[0].ids).toBeNull();
+    poller.setVisible(false);
+    expect(requests[0].signal.aborted).toBe(true);
+    poller.setVisible(true);
+    requests[0].resolve(workspace([]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onData).not.toHaveBeenCalled();
+    expect(requests).toHaveLength(2);
+    requests[1].resolve(workspace());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onData).toHaveBeenCalledTimes(1);
+    poller.close();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(requests).toHaveLength(2);
+  });
+  it("preserves optimistic state across route refreshes and discards older requests", async () => {
+    const { action, poller, requests, onData } = setup();
+    action("stop");
+    action("stop", "success");
+    await vi.advanceTimersByTimeAsync(0);
+    poller.replace(workspace());
+    expect(onData.mock.lastCall?.[0].services[0].pendingAction).toBe("stop");
+    const count = onData.mock.calls.length;
+    requests[0].resolve(workspace([]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onData).toHaveBeenCalledTimes(count);
+    poller.close();
+  });
+  it("backs off failures while retaining data and resets after success", async () => {
+    const { action, poller, requests, onData, onError } = setup();
+    action("deploy");
+    action("deploy", "success");
+    await vi.advanceTimersByTimeAsync(0);
+    requests[0].reject(new Error("offline"));
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(requests).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(onData.mock.lastCall?.[0].services).toHaveLength(1);
+    requests[1].resolve(workspace([service({ deployments: [deployment("running", "new")] })]));
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(requests).toHaveLength(3);
+    poller.close();
+  });
+  it("removes deleted services only after the server confirms absence", async () => {
+    const { action, poller, requests, onData } = setup();
+    action("delete");
+    expect(onData.mock.lastCall?.[0].services).toHaveLength(1);
+    action("delete", "success");
+    await vi.advanceTimersByTimeAsync(0);
+    requests[0].resolve({ serviceIds: ["app"], services: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onData.mock.lastCall?.[0].services).toEqual([]);
+    poller.close();
+  });
+  it("expires accepted but unobservable actions", async () => {
+    const { action, poller, requests, onData } = setup();
+    action("deploy");
+    action("deploy", "success");
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.advanceTimersByTimeAsync(120_000);
+    requests[0].resolve(workspace());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onData.mock.lastCall?.[0].services[0].pendingAction).toBeUndefined();
+    poller.close();
+  });
+  it("preserves unrelated services and prunes deleted graph edges", () => {
+    const other = service({ id: "other" });
+    const current = workspace([service(), other]);
+    current.graph.edges = [{ source: "app", target: "other" }] as WorkspaceData["graph"]["edges"];
+    const next = mergeServiceSnapshot(current, { serviceIds: ["app"], services: [] });
+    expect(next.services).toEqual([other]);
+    expect(next.graph.edges).toEqual([]);
+    expect(current.services).toHaveLength(2);
+  });
+});
+
+describe("deployment and runtime reconciliation", () => {
+  it("keeps polling after deploy completion until Swarm replicas converge", async () => {
+    const { action, requests, onData, poller } = setup();
+    action("deploy");
+    action("deploy", "success");
+    await vi.advanceTimersByTimeAsync(0);
+    const starting = service({ deployments: [deployment("done", "new")], runtime: { running: 0, desired: 1, total: 1, health: "not-running" } });
+    requests[0].resolve({ serviceIds: ["app"], services: [starting] });
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(onData.mock.lastCall?.[0].services[0].pendingAction).toBe("deploy");
+    expect(requests[1].ids).toEqual(["app"]);
+    requests[1].resolve({ serviceIds: ["app"], services: [service({ deployments: [deployment("done", "new")] })] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onData.mock.lastCall?.[0].services[0].pendingAction).toBeUndefined();
+    poller.close();
+  });
+
+  it("also watches replicas for deployments started outside this tab, with a bounded convergence window", async () => {
+    const starting = service({ runtime: { running: 0, desired: 1, total: 1, health: "not-running" } });
+    const { requests, poller } = setup(workspace([starting]));
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(requests[0].ids).toEqual(["app"]);
+    await vi.advanceTimersByTimeAsync(120_000);
+    requests[0].resolve(workspace([starting]));
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(requests).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(requests[1].ids).toBeNull();
+    poller.close();
+  });
+
+  it.each(["start", "restart", "deploy", "redeploy", "rollback"] as const)("stops masking a new failed deployment after %s", async (kind) => {
+    const { action, requests, onData, poller } = setup();
+    action(kind);
+    action(kind, "success");
+    await vi.advanceTimersByTimeAsync(0);
+    requests[0].resolve(workspace([service({ deployments: [deployment("error", "new")], runtime: { running: 0, desired: 1, total: 1, health: "not-running" } })]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onData.mock.lastCall?.[0].services[0].pendingAction).toBeUndefined();
+    poller.close();
+  });
+
+  it("rechecks late route props immediately so stale server renders cannot linger", async () => {
+    const { requests, onData, poller } = setup();
+    poller.replace(workspace([service({ runtime: { running: 0, desired: 0, total: 0, health: "not-running" } })]));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests).toHaveLength(1);
+    requests[0].resolve(workspace());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onData.mock.lastCall?.[0].services[0].runtime.running).toBe(1);
+    poller.close();
+  });
+});

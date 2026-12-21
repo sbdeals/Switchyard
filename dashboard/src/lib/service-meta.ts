@@ -1,4 +1,6 @@
-import type { Service, ServiceRuntime, ServiceStatus } from "@/lib/dokploy";
+import type { AppDeployment, Service, ServiceRuntime, ServiceStatus } from "@/lib/dokploy";
+import type { ServiceLifecycleAction } from "@/lib/service-lifecycle";
+import { newestDeployment } from "@/lib/deployment-commit";
 import { ENGINE_META } from "@/lib/engines";
 
 /** Brand accent for applications (databases use their engine accent). */
@@ -87,39 +89,98 @@ export const LAST_DEPLOY_LABEL: Record<string, string> = {
   running: "In progress",
   error: "Failed",
   idle: "Never deployed",
+  queued: "Queued",
+  cancelled: "Cancelled",
 };
 
+export interface ServiceStatusContext {
+  deployments?: readonly AppDeployment[];
+  pendingAction?: ServiceLifecycleAction;
+}
+
+const ACTION_STATE = {
+  deploy: "deploying",
+  redeploy: "deploying",
+  stop: "stopping",
+  start: "starting",
+  restart: "restarting",
+  rollback: "rolling-back",
+  delete: "deleting",
+} as const;
+
+const TRANSITION_LABELS = {
+  deploying: "Deploying...",
+  queued: "Queued",
+  stopping: "Stopping...",
+  starting: "Starting...",
+  restarting: "Restarting...",
+  "rolling-back": "Rolling back...",
+  deleting: "Deleting...",
+} as const;
+
+/** Deployment history is more specific than Dokploy's coarse applicationStatus. */
+export function latestDeploymentStatus(status: string, context?: ServiceStatusContext): string {
+  return newestDeployment(context?.deployments ?? [])?.status ?? status;
+}
+
+export function resolveLastDeployLabel(status: string, context?: ServiceStatusContext): string {
+  const latest = latestDeploymentStatus(status, context);
+  return LAST_DEPLOY_LABEL[latest] ?? latest;
+}
+
 /** Runtime truth shared by badges and lifecycle controls. */
-export function resolveServiceState(status: string, runtime?: ServiceRuntime) {
-  if (status === "running") return "deploying";
-  if (!runtime) return status === "done" ? "running" : status === "error" ? "error" : "idle";
-  // Dokploy uses idle for new and stopped services; existing containers
-  // distinguish a stopped service from one that has never been deployed.
-  if (status === "idle") {
-    if (runtime.total === 0) return "idle";
-    if (runtime.health === "not-running") return "stopped";
+export function resolveServiceState(status: string, runtime?: ServiceRuntime, context?: ServiceStatusContext) {
+  if (context?.pendingAction) return ACTION_STATE[context.pendingAction];
+  const deployment = latestDeploymentStatus(status, context);
+  if (deployment === "running") return "deploying";
+  if (deployment === "queued") return "queued";
+  if (!runtime) {
+    // Stop changes the current lifecycle status without replacing the last
+    // successful deployment. Remote services have no local runtime evidence.
+    if (status === "idle" && context?.deployments?.length) return "stopped";
+    return deployment === "done" ? "running" : deployment === "error" ? "error" : "idle";
   }
-  return runtime.health;
+  // A completed/failed deployment says nothing about whether an existing
+  // container is still serving traffic. Runtime wins once deployment settles.
+  if (runtime.health === "running" || runtime.health === "degraded") return runtime.health;
+  if (runtime.desired === 0) return "stopped";
+  if (runtime.desired !== undefined && runtime.desired > 0) return "not-running";
+  // Zero desired Swarm replicas and an empty runtime after a successful deploy
+  // are stopped; an empty runtime on a never-deployed service remains idle.
+  if (runtime.total === 0) {
+    if (deployment === "done") return "stopped";
+    if (deployment === "idle") return "idle";
+  }
+  if (status === "idle") return "stopped";
+  return "not-running";
+}
+
+export function isServiceTransitioning(status: string, runtime?: ServiceRuntime, context?: ServiceStatusContext): boolean {
+  return resolveServiceState(status, runtime, context) in TRANSITION_LABELS;
 }
 
 /** No lifecycle action while a deployment is already in progress. */
-export function resolveServiceAction(status: ServiceStatus, runtime?: ServiceRuntime) {
-  const state = resolveServiceState(status, runtime);
-  if (state === "deploying") return null;
+export function resolveServiceAction(status: ServiceStatus, runtime?: ServiceRuntime, context?: ServiceStatusContext) {
+  const state = resolveServiceState(status, runtime, context);
+  if (state in TRANSITION_LABELS) return null;
   // No containers at all (never deployed, or removed): Start has nothing to
   // start, so offer a fresh deploy instead.
-  if (state === "idle" || runtime?.total === 0) return "deploy";
+  if (state === "idle" || (runtime?.total === 0 && runtime.desired === undefined)) return "deploy";
   if (state === "running" || state === "degraded") return "stop";
   return "start";
 }
 
 /** Display the same runtime state on the grid, canvas and drawer. */
-export function resolveServiceDisplay(status: string, runtime?: ServiceRuntime): StatusDisplay {
-  const state = resolveServiceState(status, runtime);
-  if (state === "deploying") return STATUS_META.running;
+export function resolveServiceDisplay(status: string, runtime?: ServiceRuntime, context?: ServiceStatusContext): StatusDisplay {
+  const state = resolveServiceState(status, runtime, context);
+  if (state in TRANSITION_LABELS) return {
+    ...STATUS_META.running,
+    label: TRANSITION_LABELS[state as keyof typeof TRANSITION_LABELS],
+    attention: true,
+  };
   if (state === "idle" || state === "error") return STATUS_META[state];
   if (state === "stopped") return { ...STATUS_META.idle, label: "Stopped" };
-  const meta = RUNTIME_META[state];
+  const meta = RUNTIME_META[state as ServiceRuntime["health"]];
   if (state === "running" || !runtime) return meta;
   return { ...meta, detail: `${runtime.running}/${runtime.total} containers running` };
 }

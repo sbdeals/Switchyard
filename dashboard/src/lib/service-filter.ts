@@ -1,4 +1,5 @@
 import type { Service } from "./dokploy";
+import { resolveServiceState } from "./service-meta";
 
 export const SERVICE_FILTERS = [
   { value: "all", label: "All" },
@@ -33,17 +34,15 @@ export function serviceFilterUrl(href: string, filter: ServiceFilter): string {
 }
 
 function serviceStatus(service: Service): Exclude<ServiceFilterStatus, "all"> {
-  // Match service-meta's precedence: deployment and idle override runtime.
-  if (service.status === "running") return "deploying";
-  if (service.status === "idle") return "stopped";
-  if (service.runtime) {
-    switch (service.runtime.health) {
-      case "running": return "running";
-      case "degraded": return "error";
-      case "not-running": return "stopped";
-    }
+  switch (resolveServiceState(service.status, service.runtime, service)) {
+    case "running": return "running";
+    case "error":
+    case "degraded": return "error";
+    case "idle":
+    case "stopped":
+    case "not-running": return "stopped";
+    default: return "deploying";
   }
-  return service.status === "done" ? "running" : "error";
 }
 
 export function filterServices(services: Service[], filter: ServiceFilter): {

@@ -67,10 +67,21 @@ describe("service matching", () => {
 });
 
 describe("status filtering and counts", () => {
+  it("uses the same latest deployment and optimistic status as service badges", () => {
+    const finished = application({
+      status: "running",
+      runtime: { health: "running", running: 1, total: 1 },
+      deployments: [{ deploymentId: "latest", status: "done", title: "Latest", createdAt: "2026-11-29T12:00:00Z", description: null, startedAt: null, finishedAt: null, commit: null, rollbackId: null }],
+    });
+    const stopping = application({ id: "stopping", pendingAction: "stop" });
+    expect(filterServices([finished, stopping], { q: "", status: "running" }).matches).toEqual([finished]);
+    expect(filterServices([finished, stopping], { q: "", status: "deploying" }).matches).toEqual([stopping]);
+  });
+
   const statuses: ServiceStatus[] = ["idle", "running", "done", "error"];
   const runtimes: (ServiceRuntime["health"] | undefined)[] = [undefined, "running", "degraded", "not-running"];
   const expected: Record<ServiceStatus, ServiceFilterStatus[]> = {
-    idle: ["stopped", "stopped", "stopped", "stopped"],
+    idle: ["stopped", "running", "error", "stopped"],
     running: ["deploying", "deploying", "deploying", "deploying"],
     done: ["running", "running", "error", "stopped"],
     error: ["error", "running", "error", "stopped"],

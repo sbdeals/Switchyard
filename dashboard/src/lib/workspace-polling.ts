@@ -1,0 +1,263 @@
+import type { ProjectNode, Service } from "./dokploy";
+import type { ServiceReferenceGraph } from "./service-references";
+import type { ServiceLifecycleEvent } from "./service-lifecycle";
+import { newestDeployment } from "./deployment-commit";
+import { pollingDelay, serviceNeedsFastRefresh } from "./deploy-polling";
+
+export interface WorkspaceData {
+  services: Service[];
+  projects: ProjectNode[];
+  graph: ServiceReferenceGraph;
+}
+export interface ServiceSnapshot {
+  services: Service[];
+  serviceIds: string[];
+}
+interface PendingAction {
+  event: ServiceLifecycleEvent;
+  acceptedAt?: number;
+  deploymentId?: string;
+  observedBusy: boolean;
+}
+const BACKGROUND_MS = 20_000;
+// If an accepted action never becomes observable, return to server truth.
+// A deployment still reported running/queued continues polling independently.
+const ACTION_TIMEOUT_MS = 120_000;
+const terminal = (status?: string) => !!status && ["done", "error", "cancelled", "canceled"].includes(status);
+
+export function mergeServiceSnapshot(current: WorkspaceData, next: ServiceSnapshot): WorkspaceData {
+  const requested = new Set(next.serviceIds);
+  const updates = new Map(next.services.map((service) => [service.id, service]));
+  const services = current.services.flatMap((service) => {
+    if (!requested.has(service.id)) return [service];
+    const update = updates.get(service.id);
+    updates.delete(service.id);
+    return update ? [update] : [];
+  });
+  services.push(...updates.values());
+  const ids = new Set(services.map((service) => service.id));
+  return { ...current, services, graph: {
+    edges: current.graph.edges.filter((edge) => ids.has(edge.source) && ids.has(edge.target)),
+    warnings: Object.fromEntries(Object.entries(current.graph.warnings).filter(([id]) => ids.has(id))),
+  } };
+}
+
+/** Timer/request owner shared by drawer, deployment history, grid and canvas. */
+export function startWorkspacePolling(options: {
+  initial: WorkspaceData;
+  load: (serviceIds: string[] | null, signal: AbortSignal) => Promise<WorkspaceData | ServiceSnapshot>;
+  onData: (snapshot: WorkspaceData) => void;
+  onError: (error: unknown) => void;
+  visible?: boolean;
+  projectId?: string | null;
+  selectedId?: string | null;
+}) {
+  let snapshot = options.initial;
+  let visible = options.visible ?? true;
+  let projectId = options.projectId ?? null;
+  let selectedId = options.selectedId ?? null;
+  let closed = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let active: AbortController | null = null;
+  let queued = false;
+  let forceFull = false;
+  let revision = 0;
+  let failures = 0;
+  let attempts = 0;
+  let lastFull = Date.now();
+  const pending = new Map<string, PendingAction>();
+  const convergence = new Map<string, { deploymentId?: string; until: number }>();
+
+  function replicasSettled(service: Service) {
+    const runtime = service.runtime;
+    return !runtime || runtime.desired === undefined || runtime.running === runtime.desired;
+  }
+  function trackConvergence() {
+    for (const service of snapshot.services) {
+      const latest = newestDeployment(service.deployments ?? []);
+      if ((latest?.status ?? service.status) !== "done" || replicasSettled(service)) {
+        convergence.delete(service.id);
+      } else if (!convergence.has(service.id) || convergence.get(service.id)?.deploymentId !== latest?.deploymentId) {
+        convergence.set(service.id, { deploymentId: latest?.deploymentId, until: Date.now() + ACTION_TIMEOUT_MS });
+      }
+    }
+    for (const id of convergence.keys()) {
+      if (!snapshot.services.some((service) => service.id === id)) convergence.delete(id);
+    }
+  }
+  trackConvergence();
+
+  function data(): WorkspaceData {
+    return { ...snapshot, services: snapshot.services.map((service) => {
+      const action = pending.get(service.id);
+      return action ? { ...service, pendingAction: action.event.action } : service;
+    }) };
+  }
+  function scopedServices() {
+    const validProject = snapshot.projects.some((project) => project.projectId === projectId) ? projectId : null;
+    return data().services.filter((service) => validProject === null || service.projectId === validProject
+      || service.id === selectedId || pending.has(service.id));
+  }
+  function fastServices() {
+    return scopedServices().filter((service) => serviceNeedsFastRefresh(service)
+      || (convergence.get(service.id)?.until ?? 0) > Date.now());
+  }
+  function fingerprint() {
+    return JSON.stringify(fastServices().map((service) => [
+      service.id, service.status, newestDeployment(service.deployments ?? []), service.runtime, service.pendingAction,
+    ]));
+  }
+  function reconcile() {
+    for (const [id, action] of pending) {
+      const service = snapshot.services.find((item) => item.id === id);
+      // A server action's route props can arrive before its success event.
+      if (action.acceptedAt === undefined) continue;
+      if (!service || Date.now() - action.acceptedAt >= ACTION_TIMEOUT_MS) {
+        pending.delete(id);
+        continue;
+      }
+      const latest = newestDeployment(service.deployments ?? []);
+      const busy = serviceNeedsFastRefresh(service);
+      const observedBusy = action.observedBusy;
+      action.observedBusy ||= busy;
+      const elapsed = Date.now() - action.acceptedAt;
+      const runtime = service.runtime;
+      // A new failed/cancelled attempt must immediately stop masking its result.
+      if ((latest?.deploymentId !== action.deploymentId || observedBusy) && terminal(latest?.status) && latest?.status !== "done") {
+        pending.delete(id);
+        continue;
+      }
+      let settled = false;
+      switch (action.event.action) {
+        case "stop":
+          settled = runtime ? runtime.running === 0 && (runtime.desired === undefined || runtime.desired === 0) : service.status === "idle";
+          break;
+        case "start":
+          settled = runtime ? runtime.health === "running" : service.status === "done" && elapsed >= 5000;
+          break;
+        case "restart":
+          // Restart endpoints may leave the previous deployment row unchanged.
+          settled = !busy && (observedBusy || elapsed >= 10_000) && (runtime ? runtime.health === "running" : service.status === "done");
+          break;
+        case "deploy":
+        case "redeploy":
+        case "rollback":
+          settled = !busy && replicasSettled(service) && ((latest?.deploymentId !== action.deploymentId && terminal(latest?.status))
+            || observedBusy || (!latest && elapsed >= 10_000 && terminal(service.status)));
+          break;
+        case "delete":
+          break;
+      }
+      if (settled) pending.delete(id);
+    }
+  }
+  function clearTimer() { clearTimeout(timer); timer = undefined; }
+  function schedule(immediate = false) {
+    clearTimer();
+    if (closed || !visible || active) return;
+    const delay = pollingDelay(fastServices().length > 0, failures, attempts);
+    const untilBackground = Math.max(0, BACKGROUND_MS - (Date.now() - lastFull));
+    timer = setTimeout(() => void refresh(), immediate ? 0 : failures ? delay : Math.min(delay, untilBackground));
+  }
+  function invalidate() {
+    revision++;
+    active?.abort();
+  }
+  async function refresh() {
+    clearTimer();
+    if (closed || !visible) return;
+    if (active) { queued = true; return; }
+    const ids = fastServices().map((service) => service.id);
+    // Full snapshots also discover external deploys, creates and deletes.
+    const serviceIds = forceFull || !ids.length || ids.length > 100 || Date.now() - lastFull >= BACKGROUND_MS ? null : ids.slice(0, 100);
+    forceFull = false;
+    const controller = new AbortController();
+    active = controller;
+    const version = revision;
+    const before = fingerprint();
+    try {
+      const next = await options.load(serviceIds, controller.signal);
+      if (closed || controller.signal.aborted || version !== revision) return;
+      snapshot = "serviceIds" in next ? mergeServiceSnapshot(snapshot, next) : next;
+      if (!("serviceIds" in next)) lastFull = Date.now();
+      reconcile();
+      trackConvergence();
+      failures = 0;
+      attempts = before === fingerprint() ? Math.min(8, attempts + 1) : 0;
+      options.onData(data());
+    } catch (error) {
+      if (!closed && !controller.signal.aborted && version === revision) {
+        failures = Math.min(8, failures + 1);
+        options.onError(error);
+      }
+    } finally {
+      active = null;
+      if (!closed) {
+        const immediate = queued;
+        queued = false;
+        schedule(immediate);
+      }
+    }
+  }
+
+  schedule();
+  return {
+    lifecycle(event: ServiceLifecycleEvent) {
+      if (closed) return;
+      const previous = pending.get(event.serviceId);
+      if (event.phase === "start") {
+        const service = snapshot.services.find((item) => item.id === event.serviceId);
+        pending.set(event.serviceId, { event,
+          deploymentId: newestDeployment(service?.deployments ?? [])?.deploymentId, observedBusy: false });
+      } else {
+        if (previous?.event.requestId !== event.requestId) return;
+        if (event.phase === "error") pending.delete(event.serviceId);
+        else previous.acceptedAt = Date.now();
+      }
+      invalidate();
+      attempts = 0;
+      failures = 0;
+      options.onData(data());
+      if (event.phase === "start") schedule();
+      else if (active) queued = true;
+      else schedule(true);
+    },
+    replace(next: WorkspaceData) {
+      if (closed) return;
+      invalidate();
+      snapshot = next;
+      trackConvergence();
+      // Route payloads can have started before the latest poll. Reconcile once
+      // immediately rather than letting an older payload reset the idle clock.
+      // Pending actions still require a post-acknowledgement poll to settle.
+      options.onData(data());
+      if (active) queued = true;
+      else schedule(true);
+    },
+    setScope(nextProjectId: string | null, nextSelectedId: string | null) {
+      if (projectId === nextProjectId && selectedId === nextSelectedId) return;
+      projectId = nextProjectId;
+      selectedId = nextSelectedId;
+      attempts = 0;
+      schedule();
+    },
+    setVisible(value: boolean) {
+      if (closed || visible === value) return;
+      visible = value;
+      clearTimer();
+      if (!visible) { queued = false; invalidate(); }
+      else {
+        forceFull = true;
+        if (active) queued = true;
+        else schedule(true);
+      }
+    },
+    close() {
+      closed = true;
+      queued = false;
+      clearTimer();
+      invalidate();
+      pending.clear();
+    },
+  };
+}
