@@ -1058,7 +1058,6 @@ interface RawDomain {
   uniqueConfigKey?: number;
   customEntrypoint?: string | null;
   domainId: string;
-  uniqueConfigKey?: number;
   enabled?: boolean;
   host: string;
   https?: boolean;
