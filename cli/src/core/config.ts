@@ -67,11 +67,13 @@ export interface SwitchyardConfig {
   dokployUrlInContainer: string;
   /**
    * Host advertise/public IP, handed to the dashboard as SWITCHYARD_HOST_IP so
-   * app deploys can mint an auto-URL with no manual DNS. Auto-detected on Linux
-   * (from scripts/host-ip.sh); "" disables auto-URL (the Docker Desktop / dev
-   * default, where Traefik isn't managed).
+   * app deploys can mint an auto-URL with no manual DNS. Refreshed on every
+   * Linux `up` unless hostIpSource is explicit. Empty is the Docker Desktop /
+   * dev default, where Traefik isn't managed.
    */
   hostIp: string;
+  /** Old configs had only an automatically cached hostIp; migrate them to auto. */
+  hostIpSource: "auto" | "explicit";
   /** Provision the switchyard-metrics Postgres for observability persistence. */
   store: boolean;
   /** CSPRNG password for the metrics store (generated once; 0600 with the file). */
@@ -124,6 +126,7 @@ export function defaultConfig(platform: Platform = detectPlatform()): Switchyard
     imageTag: "",
     dokployUrlInContainer: "http://dokploy:3000",
     hostIp: "",
+    hostIpSource: "auto",
     store: true,
     storePassword: "",
   };
@@ -149,6 +152,7 @@ export const CONFIG_KEY_TYPES = {
   imageTag: "string",
   dokployUrlInContainer: "string",
   hostIp: "string",
+  hostIpSource: "string",
   store: "boolean",
   storePassword: "string",
 } as const satisfies Partial<Record<keyof SwitchyardConfig, "number" | "boolean" | "string">>;
@@ -178,6 +182,12 @@ export const SECRET_KEYS = new Set<ConfigKey>(["adminPassword", "sessionSecret",
 
 export function coerceConfigValue(key: ConfigKey, raw: string): number | boolean | string {
   if (key === "dokployUrl") return normalizeDokployUrl(raw);
+  if (key === "hostIp" && raw !== "" && !isIPv4(raw)) {
+    throw new UserError("hostIp must be an IPv4 address (or empty to resume automatic detection).");
+  }
+  if (key === "hostIpSource" && raw !== "auto" && raw !== "explicit") {
+    throw new UserError("hostIpSource must be auto or explicit.");
+  }
   const kind = CONFIG_KEY_TYPES[key];
   if (kind === "number") {
     try {
@@ -353,6 +363,11 @@ export function loadConfig(path = configPath()): LoadedConfig {
     if (typeof config.dokployUrl !== "string") throw new UserError("dokployUrl must be a string.");
     config.dokployUrl = normalizeDokployUrl(config.dokployUrl);
     validateConfigHttpLogs(config);
+    if (typeof config.hostIp !== "string" || typeof config.hostIpSource !== "string") {
+      throw new UserError("hostIp and hostIpSource must be strings.");
+    }
+    coerceConfigValue("hostIp", config.hostIp);
+    coerceConfigValue("hostIpSource", config.hostIpSource);
   } catch (e) {
     throw new UserError(`Invalid config file ${path}: ${e instanceof Error ? e.message : e}`);
   }

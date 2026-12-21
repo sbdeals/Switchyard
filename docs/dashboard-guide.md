@@ -200,6 +200,17 @@ For local apps that ignore `PORT`, Overview can detect a different listener from
 
 Without `SWITCHYARD_HOST_IP` (Docker Desktop and a default manual/dev setup), deploy-time auto-URL is disabled. **Generate URL** in Networking can still attach an HTTP `.localhost` domain on the form's selected port. Routing requires a proxy: CLI/desktop installs support opt-in local ingress (`switchyard local-ingress up`, default HTTP port `8080`; open `http://<generated-host>:8080`). A manually run dashboard needs a separately configured proxy or that same local ingress.
 
+**Server IP changes.** After an ephemeral-IP host restarts, run `switchyard up`
+to refresh its detected address. Overview and Networking compare that address
+with the IPs embedded in generated domains and offer **Update N auto URLs**.
+Review the old and new addresses before clicking. The bulk action repairs
+recognized automatic domains on this host and updates Dokploy's saved server
+IP for future generated URLs. It preserves HTTPS, certificate, port, and path
+settings; custom domains and services on remote servers are excluded. Application
+routing updates immediately. Redeploy the Compose stacks listed after repair
+to apply their updated routing labels. See the
+[boot-time setup](cli.md#ephemeral-ip-hosts) for hosts with changing addresses.
+
 ### Deployment history
 
 The **Deploys** tab (applications and compose stacks) lists every deployment, newest first. Each row shows a status dot (green done, red error, amber in progress), the deployment title, its timestamp, and the status as text — so after a few redeploys you can see at a glance when the app last shipped cleanly and whether anything failed. A never-deployed app shows "No deployments yet."

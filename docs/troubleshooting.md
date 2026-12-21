@@ -18,7 +18,8 @@ and on the dashboard in [architecture.md](architecture.md).
 9. [switchyard up can't pull the dashboard image](#switchyard-up-cant-pull-the-dashboard-image)
 10. [Dashboard container can't talk to Dokploy (deep health check fails)](#dashboard-container-cant-talk-to-dokploy-deep-health-check-fails)
 11. [make is not found on Windows](#make-is-not-found-on-windows)
-12. [Still stuck](#still-stuck)
+12. [Auto URLs still contain the previous server IP](#auto-urls-still-contain-the-previous-server-ip)
+13. [Still stuck](#still-stuck)
 
 ## Swarm rejects the Dokploy task: bind source path does not exist
 
@@ -327,6 +328,42 @@ Docker daemon. Running them natively on Windows is not supported.
   [Path B in getting started](getting-started.md#path-b-windows-11-with-docker-desktop) —
   plain `docker` commands against Docker Desktop, no `make` or bash needed.
 - Run the Linux path unchanged inside a WSL2 distro.
+
+## Auto URLs still contain the previous server IP
+
+**Symptom.** After a cloud VM restarts, generated sslip.io or traefik.me URLs
+still embed its previous public IP and cannot be reached from outside.
+
+**Fix.** Run `switchyard up --headless --no-claude` on the host to refresh
+the detected IP and dashboard environment. Open **Overview** or **Networking**
+and review **Server IP changed (old → new)**, then click **Update N auto URLs**.
+This updates matching generated hostnames and Dokploy's saved server IP;
+custom domains and their DNS records require your usual DNS update.
+The repair preserves each domain's HTTPS, certificate, port, and path settings.
+Application routing applies immediately; redeploy any Compose stacks listed
+after the repair so their routing labels use the new hostnames.
+
+If the detected address is intentionally overridden, set the new address with
+`switchyard config set hostIp <IPv4>`, or resume detection with
+`switchyard config set hostIpSource auto` followed by `switchyard up`.
+Use a static public IP or the [boot-time systemd example](cli.md#ephemeral-ip-hosts)
+to handle future restarts. URLs and external bookmarks change when their
+embedded IP changes; check the new URLs from a machine outside the host.
+
+To verify on a Dokploy host after its public IP changes:
+
+1. Run `switchyard up`, then `switchyard config get hostIp`; confirm the result
+   is the new public IPv4. Run `up` again and confirm the dashboard container
+   is already up to date.
+2. Sign in and open an application's Overview or Networking tab. Confirm the
+   warning shows the old embedded IP, new host IP, and expected URL count.
+3. Click **Update N auto URLs**. Confirm custom domains, HTTPS/certificates,
+   ports, paths, and remote-server domains retain their settings. If an update
+   fails after saving a hostname, use **Retry updating auto URLs** to finish
+   applying routing. Redeploy any listed Compose stacks.
+4. Open each new URL from outside the host and check its configured path and
+   TLS. Generate another URL and confirm it embeds the new IP; also check
+   Dokploy's server IP setting. Recheck the notice: no stale URLs should remain.
 
 ## Still stuck
 

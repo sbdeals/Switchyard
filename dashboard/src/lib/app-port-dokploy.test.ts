@@ -18,7 +18,7 @@ import { redactServiceForClient } from "./service-redaction";
 import { runTool } from "./agent/tools";
 import { quickDeployGithubAction, quickDeployImageAction, quickDeployRepoAction, saveApplicationEnvAction } from "../app/actions";
 
-const host = "web.203.0.113.10.traefik.me";
+const host = "web-abcdef.203.0.113.10.traefik.me";
 type Domain = { domainId: string; host: string; port: number; applicationId?: string; uniqueConfigKey?: number; enabled?: boolean; https: boolean; certificateType: "none"; path: string };
 let detail: {
   appName: string; sourceType: string; buildType: string; env: string; dockerImage: string;

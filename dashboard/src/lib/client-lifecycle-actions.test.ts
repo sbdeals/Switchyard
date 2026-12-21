@@ -15,6 +15,7 @@ const server = vi.hoisted(() => new Proxy({} as Record<string, ReturnType<typeof
 }));
 vi.mock("@/app/actions", () => server);
 vi.mock("@/app/deploy-actions", () => ({ deployOptionsAction: server.deployOptionsAction }));
+vi.mock("@/app/auto-domain-actions", () => ({ getAutoDomainStatusAction: vi.fn(), repairAutoDomainsAction: vi.fn() }));
 vi.mock("@/app/port-diagnosis-actions", () => ({ applyDetectedApplicationPortAction: vi.fn() }));
 vi.mock("@/app/db-connect-actions", () => ({ getDatabaseConnectionAction: vi.fn() }));
 vi.mock("@/app/login/actions", () => ({ logoutAction: vi.fn() }));

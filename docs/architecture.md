@@ -90,10 +90,31 @@ Quick deploys route through `resolveTargetEnv()`: if no environment is picked an
 
 `quickDeployRepoAction` / `quickDeployImageAction` / `quickDeployGithubAction` attempt to mint a reachable URL right after kicking off the deploy, so an app has a Public URL with no manual DNS. `ensureAutoDomain()` (in `dokploy.ts`) is gated on the `SWITCHYARD_HOST_IP` env var — detected by the CLI on Linux where Dokploy's Traefik owns 80/443. Its logic:
 
-1. Prefer Dokploy's built-in `domain.generateDomain`, which returns a `*.traefik.me` host (`<appName>-<rand>.<hostIP>.traefik.me`) that resolves to the host IP with no DNS. traefik.me is served over a shared cert, so the domain is created with `certificateType: "none"`.
-2. Fall back to `<appName>.<SWITCHYARD_HOST_IP>.sslip.io` (sslip.io resolves any embedded IP) with a real Let's Encrypt cert, when Dokploy can't produce a usable host.
+1. Prefer Dokploy's built-in `domain.generateDomain`, which returns `<name>-<hex>-<dashed-IP>.sslip.io` on newer versions or a traefik.me host on older versions. A recognized generated candidate uses the current `SWITCHYARD_HOST_IP` even if Dokploy's saved address is stale. sslip.io uses Let's Encrypt; traefik.me uses its shared certificate (`certificateType: "none"`).
+2. Fall back to `<name>-<hex>-<dashed-IP>.sslip.io` with a real Let's Encrypt cert when Dokploy can't produce a usable host. The prefix is capped to keep the DNS label within 63 characters.
 
-It is idempotent — if the app already carries a `*.traefik.me`/`*.sslip.io` domain it returns that host instead of creating a second one — and best-effort: a failure to mint the URL never fails the deploy (the app is just left domain-less). The minted domain is created with HTTPS, so the Overview tab elects it as the Public URL. Without `SWITCHYARD_HOST_IP` (Docker Desktop and a default manual/dev setup), deploy-time auto-URL is a no-op. The separate **Generate URL** action in Networking uses `generateHostFor()` to attach an HTTP `.localhost` domain on the selected port instead. Routing still needs a proxy; CLI/desktop installs support opt-in local ingress (`switchyard local-ingress up`, default HTTP port `8080`).
+It is idempotent — if the app already carries a recognized auto domain it returns that host instead of creating a second one, leaving stale saved hosts for explicit repair — and best-effort: a failure to mint the URL never fails the deploy (the app is just left domain-less). The minted domain is created with HTTPS, so the Overview tab elects it as the Public URL. Without `SWITCHYARD_HOST_IP` (Docker Desktop and a default manual/dev setup), deploy-time auto-URL is a no-op. The separate **Generate URL** action in Networking uses `generateHostFor()` to attach an HTTP `.localhost` domain on the selected port instead. Routing still needs a proxy; CLI/desktop installs support opt-in local ingress (`switchyard local-ingress up`, default HTTP port `8080`).
+
+The CLI refreshes automatic host IPs on every Linux `up`, trying cloud metadata
+before host-interface detection. An explicit flag/config value takes precedence.
+`SWITCHYARD_HOST_IP` participates in the container config hash, so an IP change
+replaces the dashboard container while an unchanged IP leaves it running.
+
+Overview and Networking compare the current host IP with IPs embedded in
+recognized auto domains. Their explicit bulk repair re-reads the signed-in
+user's project tree and service details, excludes remote servers, and patches
+only each matching domain's `host` through Dokploy's `domain.update` API.
+Other routing fields are preserved. The same action updates Dokploy's stored
+server IP through its authenticated settings API so subsequent generated
+domains use the current address. An arbitrary sslip.io/traefik.me suffix alone
+is insufficient to mark a domain for repair; legacy dotted fallback hosts
+must also match the service's stored app name.
+
+Dokploy applies application routing in `domain.update`. Compose routing lives
+in container labels and takes effect on the stack's next deployment. The
+repair identifies affected Compose stacks for the operator to redeploy; it
+does not silently rebuild them. See the upstream [domain router](https://github.com/Dokploy/dokploy/blob/v0.30.10/apps/dokploy/server/api/routers/domain.ts)
+and [Compose builder](https://github.com/Dokploy/dokploy/blob/v0.30.10/packages/server/src/utils/builders/compose.ts).
 
 ## Live logs and metrics over SSE
 

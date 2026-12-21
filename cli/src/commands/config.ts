@@ -13,6 +13,7 @@ import {
 import { dockerOk, probeDocker } from "../core/docker.js";
 import { clearSession, withSessionLock } from "../core/dokploy-session.js";
 import { UserError } from "../core/errors.js";
+import { setHostIp } from "../core/host-ip.js";
 import { askPassword, p, pc } from "../core/prompts.js";
 import {
   CONTAINER_NAME,
@@ -80,6 +81,7 @@ export async function configCommand(
           throw new UserError("The configured Dokploy endpoint or email changed while setting the password. Check the account and enter the password again.");
         }
         const next = { ...current, [k]: coerced };
+        if (k === "hostIp") setHostIp(next, String(coerced));
         const endpointChanged = base !== dokployBaseUrl(next);
         if (endpointChanged && current.adminPassword && (k === "dokployUrl" || isUserConfig(path))) {
           throw new UserError("This config contains a password for the current Dokploy endpoint. Use a separate SWITCHYARD_CONFIG for the new endpoint, or clear adminPassword before switching.");
