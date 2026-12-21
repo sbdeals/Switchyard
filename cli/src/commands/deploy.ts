@@ -1,5 +1,5 @@
 import { basename, resolve } from "node:path";
-import { Command } from "commander";
+import { Command, Option } from "commander";
 
 import { configPath, dokployBaseUrl, isLocalDokployEndpoint, loadConfig, type SwitchyardConfig } from "../core/config.js";
 import { packDirectory } from "../core/deploy-pack.js";
@@ -17,7 +17,10 @@ export interface DeployFlags {
   detach?: boolean;
   includeEnv?: boolean;
   domain?: boolean;
+  builder?: string;
 }
+
+const BUILDERS = ["nixpacks", "dockerfile", "railpack", "static", "heroku_buildpacks", "paketo_buildpacks"] as const;
 
 export interface DeployClient {
   request<T>(path: string, init?: { method?: "GET" | "POST"; body?: unknown }): Promise<T>;
@@ -42,6 +45,7 @@ export function createDeployCommand(
     .option("--domain", "create a generated public domain, including for an existing private application")
     .option("--no-domain", "skip automatic public domain creation for a new application")
     .option("--include-env", "allow .env and .env.* files in the upload (ignore rules still apply)")
+    .addOption(new Option("--builder <builder>", "choose a builder (default: preserve the app's builder, otherwise detect Dockerfile)").choices(BUILDERS))
     .action(action);
 }
 
@@ -70,6 +74,9 @@ export async function deployDirectory(
   if (!name.trim() || (flags.project !== undefined && !flags.project.trim())) {
     throw new UserError("Service and project names must not be empty.");
   }
+  if (flags.builder !== undefined && !BUILDERS.some((builder) => builder === flags.builder)) {
+    throw new UserError(`Unknown builder. Choose one of: ${BUILDERS.join(", ")}.`);
+  }
   const link = flags.project === undefined ? await readLink(options.directory) : undefined;
   const configFile = options.configFilePath ?? configPath();
   const packed = await packDirectory(path, { includeEnv: flags.includeEnv, excludeFiles: [configFile, sessionPath(configFile)] });
@@ -77,11 +84,10 @@ export async function deployDirectory(
     log(`Excluded env files: ${packed.excludedEnvFiles.join(", ")}. Use --include-env to opt in (ignore rules still apply).`);
   }
   const nixpacksFiles = ["package.json", "requirements.txt", "pyproject.toml", "Pipfile", "go.mod"];
-  const buildType = packed.hasDockerfile ? "dockerfile" : "nixpacks";
-  if (!packed.hasDockerfile && !nixpacksFiles.some((file) => packed.files.includes(file))) {
+  if (flags.builder === undefined && !packed.hasDockerfile && !nixpacksFiles.some((file) => packed.files.includes(file))) {
     throw new UserError("No Dockerfile or supported buildpack manifest in the packed directory. Add a root Dockerfile, or a Node.js, Python, or Go manifest for Nixpacks; check your ignore rules.");
   }
-  log(`Packed ${packed.files.length} files (${packed.archive.length} bytes); build: ${buildType}.`);
+  log(`Packed ${packed.files.length} files (${packed.archive.length} bytes).`);
   if (packed.skippedSymlinks.length > 0) {
     log(`Skipped ${packed.skippedSymlinks.length} symbolic link(s); include real files if the build needs them.`);
   }
@@ -116,6 +122,22 @@ export async function deployDirectory(
   });
   name = application.name;
   const { applicationId } = application;
+  // Project summaries may be stale or omit build settings. Read the current
+  // application before deciding, so deploy never resets a Build-tab choice.
+  let existing: Application | undefined;
+  if (applications[0]) {
+    try {
+      existing = await client.request<Application>(`application.one?applicationId=${encodeURIComponent(applicationId)}`);
+    } catch (error) {
+      if (error instanceof DokployAuthError) throw error;
+      // The response can contain environment values. Do not echo its body.
+      throw new UserError("Could not prepare application variables and build settings. Check the dashboard before retrying the upload.");
+    }
+  }
+  const preserved = flags.builder === undefined && !!existing?.buildType;
+  const buildType = flags.builder ?? (existing?.buildType || (packed.hasDockerfile ? "dockerfile" : "nixpacks"));
+  const origin = flags.builder ? "chosen" : preserved ? "preserved" : packed.hasDockerfile ? "auto-detected" : "auto";
+  log(`Builder: ${buildType} (${origin}).`);
   const deploymentPath = `deployment.all?applicationId=${encodeURIComponent(applicationId)}`;
   const previous = await client.request<Deployment[]>(deploymentPath);
   const active = previous.find((d) => d.status === "running" || d.status === "queued");
@@ -150,12 +172,14 @@ export async function deployDirectory(
         env = before;
       }
     }
-    await client.request("application.update", {
+    if (!preserved) await client.request("application.update", {
       method: "POST",
       body: {
         applicationId,
         buildType,
-        ...(packed.hasDockerfile ? { dockerfile: "Dockerfile", dockerContextPath: ".", dockerBuildStage: null } : {}),
+        ...(buildType === "dockerfile" && existing?.buildType !== "dockerfile"
+          ? { dockerfile: "Dockerfile", dockerContextPath: ".", dockerBuildStage: null }
+          : {}),
       },
     });
   } catch (error) {

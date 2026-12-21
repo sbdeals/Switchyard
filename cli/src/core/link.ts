@@ -6,6 +6,7 @@ import { UserError } from "./errors.js";
 export interface Application {
   applicationId: string;
   name: string;
+  buildType?: string | null;
   env?: string | null;
   domains?: { host: string; port?: number | null; uniqueConfigKey?: number; enabled?: boolean | null; https?: boolean; path?: string | null }[];
   buildArgs?: string | null;

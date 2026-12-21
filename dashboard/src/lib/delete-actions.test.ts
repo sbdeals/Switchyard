@@ -31,6 +31,7 @@ const api = vi.hoisted(() => ({
 const revalidatePath = vi.hoisted(() => vi.fn());
 
 vi.mock("server-only", () => ({}));
+vi.mock("@/lib/builder-auto", () => ({ autoDetectAppBuilder: vi.fn(), saveChosenAppBuilder: vi.fn() }));
 vi.mock("@/lib/docker", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/docker")>()), listVolumeDiskUsage: vi.fn(async () => null) }));
 vi.mock("@/lib/dokploy", () => api);
 // Project deletion moved to the settings dialog's confirmed flow (#110); mirror
@@ -151,7 +152,11 @@ describe("service deletion scope", () => {
     await expect(appLifecycleAction("app-owned", action)).resolves.toEqual({ ok: true });
     await expect(composeLifecycleAction("compose-owned", action)).resolves.toEqual({ ok: true });
     await expect(lifecycleAction("postgres", "postgres-owned", action)).resolves.toEqual({ ok: true });
-    expect(api.loadWorkspace).not.toHaveBeenCalled();
+    if (action === "deploy") {
+      // Builder re-detection now requires ownership before probing a source.
+      expect(api.loadWorkspace).toHaveBeenCalledOnce();
+      expect(api.loadWorkspace.mock.invocationCallOrder[0]).toBeLessThan(api.applicationAction.mock.invocationCallOrder[0]);
+    } else expect(api.loadWorkspace).not.toHaveBeenCalled();
     expect(api.applicationAction).toHaveBeenCalledWith("app-owned", action);
     expect(api.composeAction).toHaveBeenCalledWith("compose-owned", action);
     expect(api.databaseAction).toHaveBeenCalledWith("postgres", "postgres-owned", action);

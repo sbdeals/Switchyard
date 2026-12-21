@@ -31,6 +31,8 @@ import { buildDeployOptionsPayload, getDeployOptionsState, type DeployOptionsReq
 import { environmentAppPort, parseAppPort, resolveAppPort } from "./app-port";
 import { managedAppPort, withManagedAppPort, withoutManagedAppPort } from "./app-port-env";
 import { isHostIpv4, parseAutoDomainHost, replaceAutoDomainIp } from "./auto-domains";
+import { isAutomaticBuilder, type BuilderSelection } from "./builder-selection";
+import { readBuilderSelection } from "./builder-selection-store";
 import { rewriteDataBindsToVolumes } from "./template-volumes";
 import { isGitSource, parseDeployTriggers, type DeployTriggerKind } from "./deploy-triggers";
 import { hasPublicLetsEncryptEmail } from "./domain-https";
@@ -272,6 +274,8 @@ export interface Application extends ServiceBase {
   kind: "application";
   sourceType: AppSource | null;
   buildType: BuildType | null;
+  /** Dashboard provenance; absent legacy settings are conservatively chosen. */
+  builderSelection?: BuilderSelection;
   /** Source repo/image reference for display (git URL or owner/repo). */
   repository: string | null;
   // Build configuration (used to prefill the Build settings tab).
@@ -1092,6 +1096,7 @@ interface RawApplicationDetail extends DeploymentSource {
   owner?: string | null;
   repository?: string | null;
   branch?: string | null;
+  buildPath?: string | null;
   dockerImage?: string | null;
   dockerfile?: string | null;
   dockerContextPath?: string | null;
@@ -1213,6 +1218,7 @@ async function listApplications(tree: RawProject[], serviceIds?: ReadonlySet<str
         port: primaryApplicationDomain(d)?.port,
         env: d.env, image: d.sourceType === "docker" ? d.dockerImage : null,
       });
+      const selection = await readBuilderSelection(id);
       return {
         ...scope,
         pendingChanges: await workspacePendingChanges("application", id, { ...d }, observedAt),
@@ -1224,6 +1230,7 @@ async function listApplications(tree: RawProject[], serviceIds?: ReadonlySet<str
         status: d.applicationStatus ?? "idle",
         sourceType: d.sourceType ?? null,
         buildType: d.buildType ?? null,
+        builderSelection: selection?.mode === "chosen" || isAutomaticBuilder(selection, d) ? selection : undefined,
         description: d.description ?? null,
         repository:
           d.customGitUrl ?? (d.owner && d.repository ? `${d.owner}/${d.repository}` : null),
@@ -1269,7 +1276,7 @@ async function listApplications(tree: RawProject[], serviceIds?: ReadonlySet<str
         triggerType: d.triggerType ?? null,
         cleanCache: d.cleanCache ?? false,
         branch: d.branch ?? d.customGitBranch ?? null,
-        buildPath: d.customGitBuildPath ?? null,
+        buildPath: d.sourceType === "github" ? d.buildPath ?? null : d.customGitBuildPath ?? null,
         gitUrl: d.customGitUrl ?? null,
         watchPaths: d.watchPaths ?? [],
         webhookUrl: d.refreshToken
@@ -1789,7 +1796,7 @@ export async function applyDeployOptions(id: string, input: DeployOptionsRequest
     (env.applications ?? []).map((app) => app.applicationId)
   );
   if (!applications.some((app) => app.id === id)) throw new Error("Unknown application.");
-  await withApplicationPortLock(id, async () => {
+  const readReady = async () => {
     const app = await request<RawApplicationDetail>(
       `application.one?applicationId=${encodeURIComponent(id)}`
     );
@@ -1813,9 +1820,19 @@ export async function applyDeployOptions(id: string, input: DeployOptionsRequest
     if (disabled) {
       throw new Error("Application is not ready.");
     }
+    return app;
+  };
+  await readReady();
+  if (input.kind !== "clean-cache") {
+    // Also notice source/build-root edits made in Dokploy before a manual build.
+    // Stay outside the port lock: saving a detected builder takes it itself.
+    const { autoDetectAppBuilder } = await import("./builder-auto");
+    await autoDetectAppBuilder(id);
+  }
+  await withApplicationPortLock(id, async () => {
     // cleanCache is persistent in Dokploy 0.30.10. Saving never queues a build;
     // temporarily toggling it around an asynchronous deploy would race the worker.
-    if (input.kind !== "clean-cache") await syncApplicationPort(id, app);
+    if (input.kind !== "clean-cache") await syncApplicationPort(id, await readReady());
     await request(procedure, { method: "POST", body });
   });
 }
@@ -2132,7 +2149,7 @@ async function createDomainRecord(
  * dev). Idempotent: if the app already carries an auto-domain the existing host
  * is returned without creating a second one.
  */
-export async function ensureAutoDomain(applicationId: string, explicitPort?: number): Promise<string | null> {
+export async function ensureAutoDomain(applicationId: string, explicitPort?: number, dockerfilePort?: number): Promise<string | null> {
   const hostIp = process.env.SWITCHYARD_HOST_IP?.trim();
   if (!hostIp || !isHostIpv4(hostIp)) return null; // Docker Desktop / dev: no-op.
 
@@ -2151,12 +2168,16 @@ export async function ensureAutoDomain(applicationId: string, explicitPort?: num
 
     // Inspect local images first, then bounded public registry metadata for cold images.
     const image = detail.sourceType === "docker" ? detail.dockerImage : null;
-    const env = image ? withoutManagedAppPort(detail.env ?? "") : detail.env;
+    // Saving a detected builder already wrote a managed default PORT; the
+    // Dockerfile's own EXPOSE is better evidence than that default.
+    const env = image || dockerfilePort !== undefined ? withoutManagedAppPort(detail.env ?? "") : detail.env;
     const configured = explicitPort ?? primary?.port ?? environmentAppPort(env);
     const privateRegistry = Boolean(detail.registryUrl || detail.username || detail.password);
     const port = resolveAppPort({
       port: configured, image,
-      exposedPorts: configured == null && image ? await readImageExposedPorts(image, !privateRegistry) : [],
+      exposedPorts: configured != null ? []
+        : dockerfilePort !== undefined ? [`${dockerfilePort}/tcp`]
+          : image ? await readImageExposedPorts(image, !privateRegistry) : [],
     });
     await syncApplicationPort(applicationId, detail, port);
     const generated = await generateDokployHost(appName, hostIp);
