@@ -151,7 +151,9 @@ jobs:
 
       # Docker Desktop runs Docker there too, but somebody has to accept its terms first.
       - name: Start Docker in Windows' virtual machine for Linux (WSL)
+        timeout-minutes: 10
         run: |
+          set -x
           # With IPv6, Windows would also pass on [::1], where nothing answers.
           printf '[wsl2]\nkernelCommandLine=ipv6.disable=1\n' > "$USERPROFILE/.wslconfig"
           wsl --install --distribution Ubuntu-24.04 --no-launch
@@ -212,6 +214,7 @@ jobs:
 
       - name: State of the machine
         if: failure()
+        timeout-minutes: 5
         run: |
           set +e -x
           docker service ls
@@ -226,7 +229,8 @@ jobs:
   tell:
     name: when the daily run fails, try again, then open an issue
     needs: [server-test, desktop-app]
-    if: failure() && (github.event_name == 'schedule' || inputs.second_try)
+    # A job that runs out of time counts as cancelled.
+    if: ${{ !cancelled() && (failure() || contains(needs.*.result, 'cancelled')) && (github.event_name == 'schedule' || inputs.second_try) }}
     runs-on: ubuntu-24.04
     permissions:
       actions: write
