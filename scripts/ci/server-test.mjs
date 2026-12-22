@@ -174,6 +174,13 @@ async function startsEmpty() {
     "Something uses a port that Switchyard needs. If it's part of GitHub's machine, run this job again to get another one.");
 }
 
+/** Holds the locks of apt, like a new server that installs its own updates. */
+const installsItsUpdates = (seconds) => run("sudo", ["python3", "-c", `
+import fcntl, time
+locks = [open(f"/var/lib/{name}", "w") for name in ("apt/lists/lock", "dpkg/lock-frontend")]
+for lock in locks: fcntl.lockf(lock, fcntl.LOCK_EX)
+time.sleep(${seconds})`], quiet);
+
 async function useGeneratedPassword() {
   password = JSON.parse((await run("sudo", ["cat", "/etc/switchyard/config.json"], quiet)).out).adminPassword;
 }
@@ -340,11 +347,15 @@ async function fresh() {
   await step("The machine is empty: no Docker, no Node, free ports", startsEmpty);
 
   await step("Install with the command from the README and answer its questions", async (note) => {
-    await inTerminal(`cat '${installScript}' | bash -s -- --tag ${options.tag}`, [
+    const updates = installsItsUpdates(20);
+    await sleep(2000);
+    const out = await inTerminal(`cat '${installScript}' | bash -s -- --tag ${options.tag}`, [
       ["Admin email", email],
       ["Admin password", "too-weak1"], ["Use at least 8 characters", "\x7f".repeat(9)], // Delete it: Switchyard generates one.
       ["Claude Code CLI not found", "n"],
     ], withThisCheckout);
+    await updates;
+    assert.match(out, /probably its own updates\. Waiting/);
     await useGeneratedPassword();
     assert.equal(await dashboardVersion(), options.tag);
     note(`Docker ${await docker("version", "--format", "{{.Server.Version}}")}, Dokploy ${await api("settings.getDokployVersion")}`);
