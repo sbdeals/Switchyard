@@ -458,8 +458,8 @@ type ReqInit = { method?: "GET" | "POST"; body?: unknown; signal?: AbortSignal }
  * a Dokploy 401 the user's session has expired -> redirect through the session
  * clearing route (we do NOT silently fall back to the admin session).
  *
- * Exported so the embedded agent module (`lib/agent/`) can reach Dokploy
- * procedures this file does not yet wrap without duplicating the per-user auth
+ * Exported so the assistant tools (`lib/agent/`) can reach Dokploy procedures
+ * this file does not yet wrap without duplicating the per-user auth
  * logic. Prefer the typed helpers where they exist.
  */
 export async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
@@ -579,7 +579,7 @@ async function fetchDokploy<T>(cookie: string, path: string, init: ReqInit = {})
         redirect: init.body !== undefined ? "error" : "follow",
         cache: "no-store",
         // Bound the call so an unresponsive Dokploy backend can't hang the caller
-        // indefinitely (e.g. the agent's tool loop, which awaits each tool inline).
+        // indefinitely.
         signal: init.signal
           ? AbortSignal.any([init.signal, AbortSignal.timeout(DOKPLOY_TIMEOUT_MS)])
           : AbortSignal.timeout(DOKPLOY_TIMEOUT_MS),

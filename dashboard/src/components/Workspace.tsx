@@ -15,7 +15,6 @@ import { FlowCanvas } from "@/components/canvas/FlowCanvas";
 import { ServiceDrawer } from "@/components/service/ServiceDrawer";
 import { DuplicateServiceDialog } from "@/components/service/DuplicateServiceDialog";
 import { PanelErrorBoundary } from "@/components/PanelErrorBoundary";
-import { AgentPanel } from "@/components/agent/AgentPanel";
 import { GettingStarted } from "@/components/GettingStarted";
 import { getWorkspaceScope, type OnboardingItem } from "@/lib/onboarding";
 import { KeyboardShortcuts } from "@/components/KeyboardShortcuts";
@@ -386,7 +385,6 @@ function WorkspaceContent({
           })}
         />
       )}
-      <AgentPanel />
     </div>
     </MotionConfig>
   );

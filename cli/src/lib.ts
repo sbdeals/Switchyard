@@ -48,7 +48,6 @@ export {
 } from "./core/control-plane.js";
 export { UserError } from "./core/errors.js";
 export { refreshHostIp, setHostIp } from "./core/host-ip.js";
-export { agentKeyMigrationPath, migrateAgentKey } from "./core/agent-key-migration.js";
 export { LOCAL_INGRESS_CONTAINER, renderLocalIngress } from "./core/local-ingress.js";
 export { nextFreePort, portFree } from "./core/ports.js";
 export {
@@ -59,7 +58,7 @@ export {
   type ContainerRow,
   type RepairResult,
 } from "./core/repair.js";
-export { ensureSwitchyard, MIGRATION_INSPECT_FORMAT, renderContainer } from "./core/switchyard-container.js";
+export { ensureSwitchyard, renderContainer } from "./core/switchyard-container.js";
 export { removeSwitchyardDataVolume } from "./core/switchyard-data.js";
 export { generatePassword, isValidEmail, parsePort, randomSecret, sha256 } from "./core/util.js";
 export { dockerDesktopPlatform } from "./platform/docker-desktop.js";

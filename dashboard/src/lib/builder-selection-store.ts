@@ -14,8 +14,7 @@ export function rememberBuilderFailure(id: string, selection: BuilderSelection):
 // Mount this directory for provenance across container replacements. If it is
 // lost, unknown applications are treated as chosen, never silently re-detected.
 function selectionFile(id: string): string {
-  // CLI-managed dashboards already persist agent settings in /app/data. Reuse
-  // that directory without reading any credential file.
+  // CLI-managed dashboards keep their files in this file's folder, /app/data.
   const dataDirectory = process.env.SWITCHYARD_AGENT_KEY_FILE
     ? dirname(process.env.SWITCHYARD_AGENT_KEY_FILE) : join(homedir(), ".switchyard");
   const directory = process.env.SWITCHYARD_BUILDER_STATE_DIR || join(dataDirectory, "builders");

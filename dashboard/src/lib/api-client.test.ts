@@ -38,7 +38,7 @@ describe("API error contract", () => {
     const response = new Response("<html>Sign in</html>");
     Object.defineProperties(response, { redirected: { value: true }, url: { value: "http://dashboard.test/login?next=%2F" } });
     fetchMock.mockResolvedValue(response);
-    await expect(apiFetch("/api/agent/config")).rejects.toThrow(SESSION_EXPIRED_MESSAGE);
+    await expect(apiFetch("/api/services/metrics")).rejects.toThrow(SESSION_EXPIRED_MESSAGE);
     expect(isSessionExpired()).toBe(true);
   });
 

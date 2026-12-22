@@ -86,20 +86,15 @@ the container's config hash unchanged; failed detection retains the last
 known address. Existing domains change only after you click **Update N auto
 URLs** in the dashboard. See [ephemeral-IP hosts](#ephemeral-ip-hosts).
 
-The CLI mounts the named Docker volume `switchyard-data` at `/app/data` and
-sets `SWITCHYARD_AGENT_KEY_FILE=/app/data/agent-key.json`. This explicit setting
-keeps the dashboard's development default unchanged. Saved agent provider,
-API key, and OAuth state, plus other files written under `/app/data` (including
-dashboard backups), survive container replacements. The desktop app calls the
-same launcher and inherits this storage.
+The CLI mounts the named Docker volume `switchyard-data` at `/app/data`. Files
+the dashboard writes there (how each app's builder was chosen, what each app was
+last deployed with, and any dashboard backups) survive container replacements.
+The desktop app calls the same launcher and inherits this storage.
 
-On the first replacement of an older container without this volume, the
-launcher migrates its saved agent key file before removing the old container.
-If migration fails, replacement aborts and the old container is retained so
-the settings can be recovered. An identical file already in the volume is safe
-to retry; conflicting contents abort instead of overwriting either copy.
-This migration does not recover files from a container that has already been
-deleted or copy other legacy files outside the agent key file.
+The container's `SWITCHYARD_AGENT_KEY_FILE=/app/data/agent-key.json` tells the
+dashboard where that folder is. The name comes from the chat that was built into
+the dashboard up to 0.2.0. If that chat saved an AI provider key, the first
+dashboard after it deletes the file when it starts.
 
 ## Commands
 

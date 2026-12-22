@@ -8,7 +8,6 @@ import {
   validateConfigHttpLogs,
   validateConfigPorts,
 } from "./config.js";
-import { agentKeyMigrationPath, migrateAgentKey, type AgentKeyContainer } from "./agent-key-migration.js";
 import { docker, dockerInherit, dockerOk } from "./docker.js";
 import { UserError } from "./errors.js";
 import { DATA_VOLUME_NAME } from "./switchyard-data.js";
@@ -17,8 +16,6 @@ import { sha256, sleep } from "./util.js";
 export const CONTAINER_NAME = "switchyard";
 export const NETWORK_NAME = "dokploy-network";
 const HASH_LABEL = "switchyard.config-hash";
-export const MIGRATION_INSPECT_FORMAT =
-  '{"Running":{{json .State.Running}},"Mounts":{{json .Mounts}},"Config":{"Env":{{json .Config.Env}},"User":{{json .Config.User}},"WorkingDir":{{json .Config.WorkingDir}}}}';
 
 export interface ContainerPlan {
   image: string;
@@ -57,7 +54,8 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
     // Empty when disabled → the dashboard runs persistence-off. Part of `env`,
     // so it is folded into the config-hash and keeps `up` idempotent.
     SWITCHYARD_STORE_URL: metricsStoreUrl(cfg),
-    // Explicit for container launches; local development keeps its home-dir default.
+    // The dashboard keeps its files in this file's folder, on the data volume.
+    // (The name is from the chat that was built in until 0.2.0.)
     SWITCHYARD_AGENT_KEY_FILE: "/app/data/agent-key.json",
   };
   // Host IP for auto-URL on app deploys. Only set on Linux (Traefik managed);
@@ -167,40 +165,8 @@ export async function ensureSwitchyard(
   }
 
   if (exists) {
-    const inspected = await docker([
-      "inspect", CONTAINER_NAME, "--format",
-      MIGRATION_INSPECT_FORMAT,
-    ]);
-    if (inspected.code !== 0) {
-      throw new UserError("Could not inspect Switchyard storage; the existing container has not been removed.");
-    }
-    let source: string | null;
-    let wasRunning: boolean;
-    try {
-      const details = JSON.parse(inspected.stdout) as AgentKeyContainer & { Running: boolean };
-      source = agentKeyMigrationPath(details);
-      wasRunning = details.Running;
-    } catch {
-      throw new UserError("Could not determine the existing agent settings path; the container has not been removed. Back up its settings before retrying.");
-    }
-    if (source !== null) {
-      // Quiesce writes (including OAuth refresh) before taking the snapshot.
-      // Stop even if inspect said stopped: a restarting container may come up.
-      if ((await docker(["stop", CONTAINER_NAME])).code !== 0) {
-        throw new UserError("Could not stop Switchyard for settings migration; the container has not been removed.");
-      }
-      try {
-        await migrateAgentKey(CONTAINER_NAME, source, plan.image, log);
-      } catch (error) {
-        if (wasRunning && (await docker(["start", CONTAINER_NAME])).code !== 0) {
-          log("Warning: could not restart the preserved Switchyard container. Run `docker start switchyard` after fixing Docker.");
-        }
-        throw error;
-      }
-    }
     const removed = await docker(["rm", "-f", CONTAINER_NAME]);
     if (removed.code !== 0) {
-      if (source !== null && wasRunning) await docker(["start", CONTAINER_NAME]);
       throw new UserError("Could not remove the existing Switchyard container; replacement aborted. Check `docker ps -a` before retrying.");
     }
   }

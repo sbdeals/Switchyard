@@ -33,7 +33,6 @@ rg -n '#[0-9a-fA-F]{3,8}\b|bg-black|text-white|bg-white' src/components
 | MetricsTab `#ffffff08`, DataTab white row stripe | `--color-chart-cursor` |
 | QuickDeployMenu `#2dd4bf`, `#a78bfa` and their `1a` backgrounds | `--color-teal`, `--color-violet` and their `-soft` tokens |
 | FlowCanvas `#a06bff`, `#ffffff2b`, `#0a0a0fcc` | `--color-brand`, `--color-canvas-dots`, `--color-canvas-mask` |
-| AgentPanel/ChangesBar `#000` shadows | `--color-shadow` |
 
 No hex colors remain in components. White text on purple action buttons,
 white switch knobs, and translucent black modal backdrops are intentional in

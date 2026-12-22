@@ -38,7 +38,6 @@ vi.mock("@/components/GettingStarted", async () => import("../components/Getting
 vi.mock("@/components/service/ServiceDrawer", async () => import("../components/service/ServiceDrawer"));
 vi.mock("@/components/GithubDeployModal", () => ({ GithubDeployModal: () => null }));
 vi.mock("@/components/ProjectsPanel", () => ({ ProjectsPanel: () => null }));
-vi.mock("@/components/agent/AgentPanel", () => ({ AgentPanel: () => null }));
 vi.mock("@/components/ServiceCard", () => ({ ServiceCard: () => null }));
 vi.mock("@/components/canvas/FlowCanvas", () => ({ FlowCanvas: () => "Service canvas" }));
 vi.mock("@/components/StatusBadge", () => ({ StatusBadge: () => null }));

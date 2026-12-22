@@ -68,10 +68,10 @@ stage inheritance is supported; variables and ports inherited from external
 base images are not guessed.
 
 Builder provenance is stored atomically under `SWITCHYARD_BUILDER_STATE_DIR`.
-By default it lives beside the configured agent settings file, in a `builders`
-directory (CLI-managed installations already persist this under `/app/data`).
-Without that setting, it uses `~/.switchyard/builders`. No credential file is
-read. Keep this directory writable and persistent. If state is lost, existing
+By default it's a `builders` directory next to the file that
+`SWITCHYARD_AGENT_KEY_FILE` names (`/app/data/builders` in CLI-managed
+installations). Without that setting, it uses `~/.switchyard/builders`. Keep
+this directory writable and persistent. If state is lost, existing
 builders remain protected as chosen. Failure to persist an explicit choice
 fails the save instead of risking a subsequent automatic override.
 

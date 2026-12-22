@@ -7,7 +7,6 @@ import {
   defaultConfig,
   ensureSwitchyard,
   metricsStoreUrl,
-  MIGRATION_INSPECT_FORMAT,
   renderContainer,
   sha256,
   UserError,
@@ -37,22 +36,6 @@ test("ensureSwitchyard rejects invalid replacement ports before any Docker calls
     spawn.mock.restore();
     syncBuiltinESMExports();
   }
-});
-
-test("migration inspect format renders a complete JSON object", () => {
-  const inspected = {
-    State: { Running: true },
-    Mounts: [{ Type: "bind", Source: "/var/run/docker.sock", Destination: "/var/run/docker.sock", RW: true }],
-    Config: { Env: ["HOME=/root"], User: "", WorkingDir: "/app" },
-  };
-  const rendered = MIGRATION_INSPECT_FORMAT.replace(/\{\{json (\.[\w.]+)\}\}/g, (_, field) =>
-    JSON.stringify(field.slice(1).split(".").reduce((value, key) => value[key], inspected)),
-  );
-  assert.deepEqual(JSON.parse(rendered), {
-    Running: inspected.State.Running,
-    Mounts: inspected.Mounts,
-    Config: inspected.Config,
-  });
 });
 
 test("hash is stable for identical config", () => {

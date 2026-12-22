@@ -38,21 +38,8 @@ export const SHORTCUTS = {
   submitField: {
     group: "Global",
     label: "Submit or save the focused field",
-    context: "Quick deploy, project/environment names, and copilot settings",
+    context: "Quick deploy, and project and environment names",
     keys: ["Enter"],
-  },
-  sendMessage: {
-    group: "Global",
-    label: "Send copilot message",
-    context: "Copilot message field",
-    keys: ["Enter"],
-  },
-  messageNewline: {
-    group: "Global",
-    label: "New line in copilot message",
-    context: "Copilot message field",
-    keys: ["Enter"],
-    modifier: "shift",
   },
   openService: {
     group: "Canvas",

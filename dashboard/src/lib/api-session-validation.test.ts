@@ -9,14 +9,6 @@ const mocks = vi.hoisted(() => ({
   store: { queryLogs: vi.fn(), queryMetrics: vi.fn(), storeEnabled: vi.fn(), storeAvailable: vi.fn() },
   postgres: { listTargets: vi.fn(), resolveTarget: vi.fn(), listTables: vi.fn(), fetchRows: vi.fn(), runUserQuery: vi.fn() },
   http: vi.fn(), tags: vi.fn(),
-  agent: { isAgentConfigured: vi.fn(), agentModel: vi.fn(), getOpenAI: vi.fn(), runAgentTurn: vi.fn() },
-  keys: {
-    resolveAgentKey: vi.fn(), resolveProvider: vi.fn(), resolveBaseUrl: vi.fn(), isLoginCredential: vi.fn(),
-    maskKey: vi.fn(), setRuntimeKey: vi.fn(), setRuntimeModel: vi.fn(), setProvider: vi.fn(), setBaseUrl: vi.fn(),
-    setOAuthCredential: vi.fn(), looksLikeAnthropicKey: vi.fn(),
-  },
-  oauth: { startLogin: vi.fn(), completeLogin: vi.fn() },
-  staged: { sessionKey: vi.fn(), listStaged: vi.fn(), removeStaged: vi.fn(), applyStaged: vi.fn() },
 }));
 vi.mock("server-only", () => ({}));
 vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => ({ value: mocks.cookie }) }) }));
@@ -25,12 +17,6 @@ vi.mock("./store", () => mocks.store);
 vi.mock("./postgres", () => mocks.postgres);
 vi.mock("./traefik-metrics", () => ({ getHttpMetrics: mocks.http }));
 vi.mock("./image-tags", () => ({ getImageTags: mocks.tags }));
-vi.mock("./agent/client", () => mocks.agent);
-vi.mock("./agent/run", () => ({ runAgentTurn: mocks.agent.runAgentTurn }));
-vi.mock("./agent/key-store", () => ({ ...mocks.keys, AGENT_MODELS: [{ id: "test-model", label: "Test" }] }));
-vi.mock("./agent/oauth", () => mocks.oauth);
-vi.mock("./agent/store", () => mocks.staged);
-vi.mock("./agent/ops", () => ({ applyStaged: mocks.staged.applyStaged }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("./environment-duplicate-server", () => ({
   duplicateOptions: (options: unknown) => options,
@@ -49,20 +35,13 @@ import { POST as postgres } from "../app/api/services/postgres/route";
 import { GET as httpMetrics } from "../app/api/services/http-metrics/route";
 import { GET as history } from "../app/api/services/metrics/history/route";
 import { GET as metrics } from "../app/api/services/metrics/route";
-import { GET as configRead, POST as configWrite } from "../app/api/agent/config/route";
-import { POST as chat } from "../app/api/agent/chat/route";
-import { GET as models } from "../app/api/agent/models/route";
-import { POST as oauthStart } from "../app/api/agent/oauth/start/route";
-import { POST as oauthComplete } from "../app/api/agent/oauth/complete/route";
-import { GET as changesRead, POST as changesWrite } from "../app/api/agent/changes/route";
 import { GET as imageTags } from "../app/api/images/tags/route";
 import { POST as duplicate } from "../app/api/environments/duplicate/route";
 import { executeEnvironmentDuplicate } from "./environment-duplicate-server";
 
 const effectMocks = [
   ...Object.values(mocks.docker), ...Object.values(mocks.store), ...Object.values(mocks.postgres),
-  ...Object.values(mocks.agent), ...Object.values(mocks.keys), ...Object.values(mocks.oauth),
-  ...Object.values(mocks.staged), mocks.http, mocks.tags, executeEnvironmentDuplicate,
+  mocks.http, mocks.tags, executeEnvironmentDuplicate,
 ];
 const tree = (user: string) => [{
   projectId: `${user}-project`, name: user,
@@ -90,17 +69,8 @@ const appRoutes: RouteCase[] = [
   { name: "services/metrics/history?app=alice-app", handler: history, scoped: true },
   { name: "services/metrics?app=alice-app", handler: metrics, scoped: true },
 ];
-// Agent endpoints have no app selector; access requires any verified session.
-// Service-specific agent tools resolve their target through the user's tree.
+// These have no app selector; access requires any verified session.
 const accountRoutes: RouteCase[] = [
-  { name: "agent/config", handler: configRead },
-  { name: "agent/config", handler: configWrite, body: { key: "sk-ant-test-only-key" } },
-  { name: "agent/chat", handler: chat, body: { messages: [{ role: "user", content: "List my services" }] } },
-  { name: "agent/models", handler: models },
-  { name: "agent/oauth/start", handler: oauthStart, body: {} },
-  { name: "agent/oauth/complete", handler: oauthComplete, body: { code: "test-code" } },
-  { name: "agent/changes", handler: changesRead },
-  { name: "agent/changes", handler: changesWrite, body: { action: "apply" } },
   { name: "images/tags?image=nginx", handler: imageTags },
 ];
 const duplicateRoute: RouteCase = {
@@ -152,17 +122,6 @@ beforeEach(() => {
   mocks.postgres.listTargets.mockResolvedValue([]);
   mocks.http.mockReturnValue({ available: true, points: [] });
   mocks.tags.mockResolvedValue({ tags: [], available: true });
-  mocks.agent.isAgentConfigured.mockReturnValue(true);
-  mocks.agent.agentModel.mockReturnValue("test-model");
-  mocks.agent.runAgentTurn.mockResolvedValue(undefined);
-  mocks.keys.resolveProvider.mockReturnValue("anthropic");
-  mocks.keys.resolveAgentKey.mockReturnValue({ key: "test-key", source: "runtime" });
-  mocks.keys.maskKey.mockReturnValue("masked");
-  mocks.keys.looksLikeAnthropicKey.mockReturnValue(true);
-  mocks.oauth.startLogin.mockReturnValue({ url: "https://provider.test/authorize" });
-  mocks.oauth.completeLogin.mockResolvedValue({ accessToken: "test-access", refreshToken: "test-refresh" });
-  mocks.staged.sessionKey.mockReturnValue("hashed-session");
-  mocks.staged.listStaged.mockReturnValue([]);
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.useRealTimers(); });
 
@@ -229,15 +188,8 @@ describe.each([...appRoutes, ...accountRoutes, duplicateRoute])("$name ($body)",
       : route.handler === httpMetrics ? mocks.http
       : route.handler === history ? mocks.store.queryMetrics
       : route.handler === metrics ? mocks.docker.readServiceStats
-      : route.handler === configRead ? mocks.keys.resolveAgentKey
-      : route.handler === configWrite ? mocks.keys.setRuntimeKey
-      : route.handler === chat ? mocks.agent.runAgentTurn
-      : route.handler === models ? mocks.keys.resolveProvider
-      : route.handler === oauthStart ? mocks.oauth.startLogin
-      : route.handler === oauthComplete ? mocks.keys.setOAuthCredential
       : route.handler === imageTags ? mocks.tags
-      : route.handler === duplicate ? executeEnvironmentDuplicate
-      : mocks.staged.listStaged;
+      : executeEnvironmentDuplicate;
     expect(expected).toHaveBeenCalled();
     const authOrder = mocks.fetch.mock.invocationCallOrder[0];
     for (const mock of effectMocks) {

@@ -36,8 +36,8 @@ const docker = new Docker({ socketPath });
  * Default ceiling for a one-shot Docker API call (list/logs/stats/inspect/exec
  * setup). These are single request/response round-trips over the socket; if the
  * daemon is wedged (mid-restart, socket stalled, host under load) they can
- * otherwise never settle and hang whatever awaits them — e.g. the agent's tool
- * loop, which awaits each tool inline. Overridable via DOCKER_OP_TIMEOUT_MS.
+ * otherwise never settle and hang whatever awaits them. Overridable via
+ * DOCKER_OP_TIMEOUT_MS.
  */
 const DOCKER_OP_TIMEOUT_MS = Number(process.env.DOCKER_OP_TIMEOUT_MS) || 12_000;
 

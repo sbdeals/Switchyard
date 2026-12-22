@@ -30,7 +30,7 @@ export function authorizationFailure(error: unknown): Response {
     { status: 503, headers: { "Cache-Control": "no-store" } });
 }
 
-/** For endpoints without a service target (agent credentials, models, etc.). */
+/** For endpoints without a service target (image tags, for example). */
 export async function requireApiSession(request: Request): Promise<Response | null> {
   try {
     await verifySessionForRequest(request);
