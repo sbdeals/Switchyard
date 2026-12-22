@@ -267,7 +267,7 @@ export async function upCommand(flags: UpFlags): Promise<void> {
   saveConfig(cfg, loaded.path);
 
   // ---- Switchyard container ----------------------------------------------
-  const result = await ensureSwitchyard(cfg, CLI_VERSION, log);
+  const result = await ensureSwitchyard(cfg, CLI_VERSION, log, warn);
   ok(
     result === "unchanged"
       ? "Switchyard container already up to date."

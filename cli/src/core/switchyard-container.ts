@@ -120,12 +120,23 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
   return { image, bindHost, runArgs, runEnv, hash };
 }
 
+/**
+ * Up to 0.2.0, the dashboard had a chat. The ones after it delete its AI key when they start.
+ * The key is in the data volume, and before 0.2.0 it was in the container.
+ */
+async function hasChatKey(image: string): Promise<boolean> {
+  const look = `grep -Eq '"(key|oauth)":'`;
+  return (await dockerOk(["exec", CONTAINER_NAME, "sh", "-c", `${look} "$HOME/.switchyard/agent-key.json"`])) ||
+    dockerOk(["run", "--rm", "-v", `${DATA_VOLUME_NAME}:/app/data:ro`, "--entrypoint", "sh", image, "-c", `${look} /app/data/agent-key.json`]);
+}
+
 export type EnsureResult = "unchanged" | "created" | "recreated";
 
 export async function ensureSwitchyard(
   cfg: SwitchyardConfig,
   cliVersion: string,
   log: (msg: string) => void,
+  warn = log,
 ): Promise<EnsureResult> {
   validateConfigPorts(cfg);
   const plan = renderContainer(cfg, cliVersion);
@@ -164,6 +175,8 @@ export async function ensureSwitchyard(
     }
   }
 
+  const image = await docker(["image", "inspect", plan.image, "--format", "{{.Config.Env}}"]);
+  const losesChatKey = image.code === 0 && !/SWITCHYARD_VERSION=0\.[0-2]\./.test(image.stdout) && (await hasChatKey(plan.image));
   if (exists) {
     const removed = await docker(["rm", "-f", CONTAINER_NAME]);
     if (removed.code !== 0) {
@@ -173,6 +186,9 @@ export async function ensureSwitchyard(
   const res = await docker(plan.runArgs, { env: { ...process.env, ...plan.runEnv } });
   if (res.code !== 0) {
     throw new UserError(`docker run for ${CONTAINER_NAME} failed:\n${res.stderr.trim()}`);
+  }
+  if (losesChatKey) {
+    warn("The built-in chat is gone, so Switchyard deletes the AI key or Claude sign-in that you saved for it. If nothing else uses it, cancel it at your AI provider too.");
   }
   return exists ? "recreated" : "created";
 }

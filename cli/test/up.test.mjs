@@ -369,6 +369,34 @@ test("`up` says when the settings keep the dashboard on an old version", async (
   }
 });
 
+test("`up` says once that the AI key of the old chat is deleted", async (t) => {
+  for (const [what, hash, key, version, said] of [
+    ["the old dashboard runs", "old", "volume", "0.3.0", 1],
+    ["the old dashboard was stopped, which removes its container", "", "volume", "0.3.0", 1],
+    ["before 0.2.0, the key was in the container", "old", "container", "0.3.0", 1],
+    ["no key was saved", "old", "", "0.3.0", 0],
+    ["it's a new install", "", "", "0.3.0", 0],
+    ["the settings keep the version with the chat", "old", "volume", "0.2.0", 0],
+  ]) {
+    await t.test(what, async (t) => {
+      const dashboard = { hash, key };
+      const { up } = setup(t, { ...working, version, docker: (args) => {
+        if (args[0] === "inspect" && args[1] === "switchyard") return dashboard.hash ? { stdout: `${dashboard.hash}|true` } : { code: 1 };
+        if (args[0] === "image") return { stdout: `[NODE_VERSION=22.23.4 SWITCHYARD_VERSION=${version}]` };
+        if (args[0] === "exec") return { code: dashboard.hash && dashboard.key === "container" ? 0 : 1 };
+        if (args.includes("switchyard-data:/app/data:ro")) return { code: dashboard.key === "volume" ? 0 : 1 };
+        if (args.includes("--name")) Object.assign(dashboard, { hash: args.at(-2).split("=")[1], key: version === "0.2.0" ? key : "" });
+        return network(args);
+      } });
+      const shown = terminal(t, []);
+      await up({ httpLogs: false });
+      await up({ httpLogs: false });
+      assert.notEqual(dashboard.hash, hash);
+      assert.equal(shown().split("The built-in chat is gone, so Switchyard deletes the AI key or Claude sign-in that you saved for it. If nothing else uses it, cancel it at your AI provider too.").length - 1, said, shown());
+    });
+  }
+});
+
 test("only without --force, a failed launcher is a reason to suggest --force", async (t) => {
   for (const force of [false, true]) {
     await t.test(String(force), async (t) => {
