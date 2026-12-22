@@ -90,6 +90,7 @@ test("explicit host IPs reject malformed addresses before mutating config", () =
 });
 
 const SCRIPT = fileURLToPath(new URL("../../scripts/host-ip.sh", import.meta.url));
+const needsBash = { skip: process.platform === "win32" };
 const CLI = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 
 test("CLI host IP config writes pin overrides, clear to auto, and reject invalid input before Docker", async () => {
@@ -183,7 +184,7 @@ printf '%s' "$result"
   }
 }
 
-test("GCP metadata public IP wins over the local interface address", async () => {
+test("GCP metadata public IP wins over the local interface address", needsBash, async () => {
   const { ip, requests } = await detectWithStubs({ HOST_IP_TEST_GCP: "203.0.113.10" });
   assert.equal(ip, "203.0.113.10");
   assert.equal(requests.length, 1);
@@ -191,7 +192,7 @@ test("GCP metadata public IP wins over the local interface address", async () =>
   assert.match(requests[0], /network-interfaces\/0\/access-configs\/0\/external-ip/);
 });
 
-test("AWS fallback gets an IMDSv2 token and uses it for the public IP", async () => {
+test("AWS fallback gets an IMDSv2 token and uses it for the public IP", needsBash, async () => {
   const { ip, requests } = await detectWithStubs({ HOST_IP_TEST_AWS_TOKEN: "test-token", HOST_IP_TEST_AWS: "203.0.113.20" });
   assert.equal(ip, "203.0.113.20");
   assert.equal(requests.length, 3);
@@ -199,7 +200,7 @@ test("AWS fallback gets an IMDSv2 token and uses it for the public IP", async ()
   assert.match(requests[2], /X-aws-ec2-metadata-token: test-token/);
 });
 
-test("Azure fallback asks for the text public IP after unavailable GCP/AWS metadata", async () => {
+test("Azure fallback asks for the text public IP after unavailable GCP/AWS metadata", needsBash, async () => {
   const { ip, requests } = await detectWithStubs({ HOST_IP_TEST_AZURE: "203.0.113.30" });
   assert.equal(ip, "203.0.113.30");
   assert.equal(requests.length, 3);
@@ -208,12 +209,12 @@ test("Azure fallback asks for the text public IP after unavailable GCP/AWS metad
   assert.match(requests[2], /publicIpAddress\?api-version=2021-02-01&format=text/);
 });
 
-test("metadata timeouts or invalid responses fall back to the existing interface detector", async () => {
+test("metadata timeouts or invalid responses fall back to the existing interface detector", needsBash, async () => {
   assert.equal((await detectWithStubs()).ip, "10.0.0.7");
   assert.equal((await detectWithStubs({ HOST_IP_TEST_GCP: "999.2.3.4", HOST_IP_TEST_AWS_TOKEN: "bad\ntoken", HOST_IP_TEST_AZURE: "<html>error</html>" })).ip, "10.0.0.7");
 });
 
-test("explicit ADVERTISE_ADDR retains priority over cloud metadata", async () => {
+test("explicit ADVERTISE_ADDR retains priority over cloud metadata", needsBash, async () => {
   const { ip, requests } = await detectWithStubs({ ADVERTISE_ADDR: "203.0.113.40", HOST_IP_TEST_GCP: "203.0.113.10" });
   assert.equal(ip, "203.0.113.40");
   assert.equal(requests.length, 0);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import test from "node:test";
 
 import { connectDeployClient, createDeployCommand, defaultConfig, deployDirectory, DokployAuthError } from "../dist/lib.js";
@@ -128,7 +128,7 @@ test("reuse: configure, upload once, ignore old success, track new deploy, print
 
 test("create project and application, default service basename, detach never polls", async (t) => {
   const path = await fixture(t);
-  const name = path.split("/").at(-1);
+  const name = basename(path);
   const client = clientFor([
     { path: "project.all", value: [] },
     { path: "project.create", method: "POST", body: { name: "Default" }, value: { project: { projectId: "p1" }, environment } },
@@ -553,7 +553,7 @@ test("--project bypasses even an invalid link and retains directory-name default
   const path = await fixture(t);
   await writeLink(path);
   await writeFile(join(path, ".switchyard/link.json"), "invalid");
-  const name = path.split("/").at(-1);
+  const name = basename(path);
   const steps = startSteps();
   steps[0].value = [{ ...project, environments: [{ ...environment, applications: [{ ...app, name }] }] }];
   const client = clientFor([...steps, { path: detail, value: app }]);

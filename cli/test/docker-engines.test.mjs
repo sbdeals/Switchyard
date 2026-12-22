@@ -38,7 +38,7 @@ test("engineFallbackHint: socket without a docker CLI suggests installing one", 
   const hint = engineFallbackHint([colima], false);
   assert.match(hint, /Colima/);
   assert.match(hint, /brew install docker/);
-  assert.match(hint, new RegExp(colima.socketPath.replaceAll(".", "\\.")));
+  assert.ok(hint.includes(colima.socketPath));
   // Must not send the user to install Docker Desktop.
   assert.doesNotMatch(hint, /Docker Desktop/);
 });
@@ -50,6 +50,6 @@ test("engineFallbackHint: dead socket with a CLI suggests starting the engine an
   assert.match(hint, /Colima/);
   assert.match(hint, /colima start/);
   // Precise DOCKER_HOST escape hatch, pointing at the first found socket.
-  assert.match(hint, new RegExp(`DOCKER_HOST=${dockerHostUrl(cands[0].socketPath).replaceAll(".", "\\.")}`));
+  assert.ok(hint.includes(`DOCKER_HOST=${dockerHostUrl(cands[0].socketPath)}`));
   assert.doesNotMatch(hint, /brew install/);
 });

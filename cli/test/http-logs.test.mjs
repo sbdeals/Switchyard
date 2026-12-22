@@ -125,10 +125,12 @@ test("configure makes one private backup, keeps config inode and retries pending
   assert.equal(first.fileId, "");
   assert.equal(statSync(configPath).ino, inode);
   assert.equal(readFileSync(first.backupPath, "utf8"), source);
-  assert.equal(statSync(first.backupPath).mode & 0o777, 0o600);
   assert.ok(existsSync(join(root, "dynamic/switchyard-access/access.log")));
-  assert.equal(statSync(join(root, "dynamic/switchyard-access")).mode & 0o777, 0o700);
-  assert.equal(statSync(join(root, "dynamic/switchyard-access/access.log")).mode & 0o777, 0o600);
+  if (process.platform !== "win32") {
+    assert.equal(statSync(first.backupPath).mode & 0o777, 0o600);
+    assert.equal(statSync(join(root, "dynamic/switchyard-access")).mode & 0o777, 0o700);
+    assert.equal(statSync(join(root, "dynamic/switchyard-access/access.log")).mode & 0o777, 0o600);
+  }
   const second = configureHttpLogs(root);
   assert.equal(second.changed, false);
   assert.equal(second.restartRequired, true);
@@ -282,7 +284,7 @@ test("rotation retains only a bounded tail archive and preserves the open log in
   rotateLog(path, { maxBytes: 8 });
   assert.equal(readFileSync(`${path}.1`, "utf8"), "ijklmnop");
   assert.ok(!existsSync(`${path}.2`));
-  assert.equal(lstatSync(`${path}.1`).mode & 0o777, 0o600);
+  if (process.platform !== "win32") assert.equal(lstatSync(`${path}.1`).mode & 0o777, 0o600);
 });
 
 test("legacy rotation needs only a single file mount and retains no archive", (t) => {

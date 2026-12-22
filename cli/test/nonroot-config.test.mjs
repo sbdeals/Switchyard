@@ -111,7 +111,9 @@ test("config permission errors are actionable instead of invalid JSON or missing
   const read = mock.method(fs, "readFileSync", () => { throw Object.assign(new Error("denied"), { code: "EACCES" }); });
   syncBuiltinESMExports();
   try {
-    assert.throws(() => loadConfig("/etc/switchyard/config.json"), /Cannot read.*EACCES[\s\S]*Run with sudo: needs to read \/etc\/switchyard/);
+    if (process.platform !== "win32") {
+      assert.throws(() => loadConfig("/etc/switchyard/config.json"), /Cannot read.*EACCES[\s\S]*Run with sudo: needs to read \/etc\/switchyard/);
+    }
     assert.throws(() => loadConfig("/tmp/user-config.json"), (error) => {
       assert.match(error.message, /Check the file permissions/);
       assert.doesNotMatch(error.message, /not valid JSON|sudo/);

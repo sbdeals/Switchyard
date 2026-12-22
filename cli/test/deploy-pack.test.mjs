@@ -94,7 +94,7 @@ test("packDirectory creates a root-relative ZIP with bytes, executable modes, an
   const entries = unzip(result.archive);
   assert.deepEqual([...entries.keys()].sort(), ["Dockerfile", "café.txt", "empty/", "scripts/", "scripts/start.sh"].sort());
   assert.equal(entries.get("café.txt").data.toString(), "hello ☕\n");
-  assert.equal(entries.get("scripts/start.sh").mode & 0o777, 0o755);
+  if (process.platform !== "win32") assert.equal(entries.get("scripts/start.sh").mode & 0o777, 0o755);
   assert.equal(entries.get("empty/").mode & 0o170000, 0o040000);
   assert.equal(result.totalBytes, [...entries.values()].reduce((sum, entry) => sum + entry.data.length, 0));
   assert.equal(result.hasDockerfile, true);
