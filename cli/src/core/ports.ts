@@ -1,16 +1,25 @@
 import net from "node:net";
 
 /**
- * Can we bind this port? Binding 0.0.0.0 collides with anything already
- * listening on the port for any interface, which is the conflict we care
- * about for published container ports.
+ * Can we bind this port? Binding 0.0.0.0 alone doesn't tell: Windows and macOS
+ * allow it next to a program that only listens on localhost, and no system
+ * notices one that only uses IPv6.
  */
-export function portFree(port: number, host = "0.0.0.0"): Promise<boolean> {
+export async function portFree(port: number): Promise<boolean> {
+  for (const host of ["0.0.0.0", "127.0.0.1", "::", "::1"]) {
+    if (!(await canListen(port, host))) return false;
+  }
+  return true;
+}
+
+function canListen(port: number, host: string): Promise<boolean> {
   return new Promise((resolve) => {
     const srv = net.createServer();
     srv.unref();
-    // Without root, Linux refuses low ports even when nobody uses them.
-    srv.once("error", (error: NodeJS.ErrnoException) => resolve(process.platform === "linux" && error.code === "EACCES"));
+    srv.once("error", ({ code }: NodeJS.ErrnoException) => resolve(
+      code === "EAFNOSUPPORT" || code === "EADDRNOTAVAIL" || // This computer doesn't use IPv6.
+      (process.platform === "linux" && code === "EACCES"), // Without root, low ports are refused even when they're free.
+    ));
     srv.listen({ port, host, exclusive: true }, () => {
       srv.close(() => resolve(true));
     });
