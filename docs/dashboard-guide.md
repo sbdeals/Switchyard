@@ -350,7 +350,7 @@ All three kinds share the same verbs. The buttons on Overview change with the cu
 | Start | Overview (when Stopped, Not running or Error) | Start it again without a full redeploy |
 | Destroy | Settings → Danger zone | Remove the service and its container(s), after a confirmation — irreversible |
 
-By status: **Idle** shows Deploy; **Running**, **Degraded** and **Starting... · checking its health** show Stop and Redeploy; **Stopped**, **Not running** and **Error** show Start and Redeploy, or only Deploy if its containers are gone. While a deployment or another action is in progress, Redeploy and Destroy are greyed out.
+By status: **Idle** shows Deploy; **Running**, **Degraded** and **Starting... · checking its health** show Stop and Redeploy; **Stopped**, **Not running** and **Error** show Start and Redeploy (a stopped app: Start and Deploy). Without containers there is nothing to start: an app whose containers are gone shows only Redeploy, a stack or database only Deploy. While a deployment or another action is in progress, Redeploy and Destroy are greyed out.
 
 ## Tips and limits
 

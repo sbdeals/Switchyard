@@ -66,11 +66,18 @@ describe("shared service status", () => {
     expect(resolveLastDeployLabel("idle", { deployments: [] })).toBe("Never deployed");
     const live = { deployments: [deployment("done")] };
     expect(resolveServiceState("done", empty, live)).toBe("not-running");
-    expect(resolveServiceDisplay("done", empty, live)).toMatchObject({ label: "Not running", attention: true, detail: "0/0 containers running" });
+    expect(resolveServiceDisplay("done", empty, live)).toMatchObject({ label: "Not running", attention: true, detail: "containers are gone" });
     // Stopping a stack removes its containers and sets the status to idle.
     expect(resolveServiceDisplay("idle", empty, live).label).toBe("Stopped");
     // No existing Swarm service or container: Start cannot create one.
     expect(resolveServiceAction("done", empty, { deployments: [deployment("done")] })).toBe("deploy");
+  });
+
+  it("says that the deployment failed when no container exists after it", () => {
+    // Databases have no list of deployments.
+    for (const service of [undefined, { deployments: [deployment("error")] }]) {
+      expect(resolveServiceDisplay("error", empty, service)).toMatchObject({ label: "Not running", attention: true, detail: "deployment failed" });
+    }
   });
 
   it("does not call desired replicas with no healthy tasks intentionally stopped", () => {

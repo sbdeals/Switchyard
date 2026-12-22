@@ -183,5 +183,7 @@ export function resolveServiceDisplay(status: string, runtime?: ServiceRuntime, 
   if (!runtime) return { ...STATUS_META.idle, label: "Deployed", detail: "live status unknown", attention: true };
   const meta = RUNTIME_META[state as ServiceRuntime["health"]];
   if (state === "running" || state === "checking") return meta;
-  return { ...meta, detail: `${runtime.running}/${runtime.total} containers running` };
+  if (runtime.total > 0) return { ...meta, detail: `${runtime.running}/${runtime.total} containers running` };
+  // Without a successful deployment there may never have been containers.
+  return { ...meta, detail: latestDeploymentStatus(status, context) === "error" ? "deployment failed" : "containers are gone" };
 }
