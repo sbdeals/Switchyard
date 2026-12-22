@@ -2,6 +2,7 @@ import "server-only";
 import { unstable_rethrow } from "next/navigation";
 import type { Engine, MountServiceType } from "./dokploy";
 import { buildDatabaseReferenceVariables } from "./database-reference-variables";
+import { entryLogSecrets } from "./log-secret-policy";
 import { readReferenceEnvironment, storeReferenceEnvironment, ReferenceVariableError } from "./reference-environment";
 import { resolveReferenceVariables, type ReferenceTarget } from "./resolve-reference-variables";
 import { variableValues } from "./shared-variables";
@@ -120,19 +121,23 @@ export async function prepareReferenceEnvironment(
   }
 }
 
-/** Persist before queuing: Dokploy's asynchronous worker reads the env later. */
-export async function prepareReferenceDeployment(request: Request, type: MountServiceType, id: string): Promise<void> {
+/**
+ * Persist before queuing: Dokploy's asynchronous worker reads the env later.
+ * Returns the service's secret values, which an error message must not show.
+ */
+export async function prepareReferenceDeployment(request: Request, type: MountServiceType, id: string): Promise<string[]> {
   try {
     const detail = await request<Detail>(`${type}.one?${type}Id=${encodeURIComponent(id)}`);
     const stored = detail.env ?? "";
     const env = await prepareReferenceEnvironment(request, type, id, stored);
-    if (env === stored) return;
-    await request(`${type}.saveEnvironment`, { method: "POST", body: {
+    if (env !== stored) await request(`${type}.saveEnvironment`, { method: "POST", body: {
       [`${type}Id`]: id, env,
       ...(type === "application" ? {
         buildArgs: detail.buildArgs ?? "", buildSecrets: detail.buildSecrets ?? "", createEnvFile: detail.createEnvFile ?? false,
       } : {}),
     } });
+    const values = [env, detail.buildArgs, detail.buildSecrets].flatMap((text) => Object.values(variableValues(text ?? "")));
+    return entryLogSecrets([...Object.entries(detail), ...values.map((value) => ["SECRET", value] as const)]);
   } catch (error) {
     unstable_rethrow(error);
     if (error instanceof ReferenceVariableError) throw error;

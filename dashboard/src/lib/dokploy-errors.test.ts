@@ -99,4 +99,41 @@ describe("Dokploy request failures", () => {
     expect(error).toBeInstanceOf(SyntaxError);
     expect(classifyWorkspaceError(error)).toBe("unknown");
   });
+
+  describe("of a deployment", () => {
+    const reason = "Error on deploy postgresError: (HTTP code 400) unexpected - rpc error: code = InvalidArgument desc = "
+      + "port '5432' is already in use by service 'other-x1' (w2s0jq0aq4y9gk0n0a4m9f4zr) as an ingress port";
+    const deploy = (type: string, action: string, answer: () => Promise<Response>) => {
+      mocks.fetch.mockImplementation(async (url: string) => url.includes(`${type}.one?`) ? Response.json({
+        databaseUser: "appuser", databasePassword: "db-password-1", password: "registry-password-1",
+        env: "API=token-value-1\nURL=postgresql://user:linked-password-1@other/app\nPORT=5432",
+      }) : answer());
+      return request(`${type}.${action}`, { method: "POST", body: { [`${type}Id`]: "service-1" } })
+        .then(() => null, (error: Error) => error.message);
+    };
+
+    it.each([["postgres", "deploy"], ["application", "redeploy"], ["compose", "deploy"]])("shows Dokploy's reason for %s.%s without secrets", async (type, action) => {
+      const answer = (message: string) => async () => Response.json({ message, code: "INTERNAL_SERVER_ERROR",
+        data: { code: "INTERNAL_SERVER_ERROR", httpStatus: 500, path: `${type}.${action}`, zodError: null } }, { status: 500 });
+
+      expect(await deploy(type, action, answer(reason))).toBe(`Could not deploy the service. Dokploy says: ${reason}`);
+      expect(await deploy(type, action, answer("db-password-1, registry-password-1, token-value-1, linked-password-1, appuser")))
+        .toBe("Could not deploy the service. Dokploy says: ***, ***, ***, ***, appuser");
+    });
+
+    it("says when Dokploy did not answer in time", async () => {
+      expect(await deploy("postgres", "deploy", async () => { throw new DOMException("Request deadline reached", "TimeoutError"); }))
+        .toMatch(/^Dokploy postgres.deploy timed out after \d+ms\.$/);
+    });
+
+    it("shows a short answer in another format as it is", async () => {
+      expect(await deploy("postgres", "deploy", async () => Response.json({ error: "db-password-1 refused" }, { status: 502 })))
+        .toBe('Dokploy postgres.deploy failed (502): {"error":"*** refused"}');
+    });
+
+    it("does not show a long answer in another format", async () => {
+      expect(await deploy("postgres", "deploy", async () => new Response(`<html>${"x".repeat(400)}</html>`, { status: 502 })))
+        .toBe("Could not deploy the service. Check your session, service access and deployment variables.");
+    });
+  });
 });

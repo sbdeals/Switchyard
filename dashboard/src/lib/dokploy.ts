@@ -42,6 +42,7 @@ import { prepareReferenceDeployment, prepareReferenceEnvironment } from "./refer
 import { readPendingChanges, withPendingChangeTracking } from "./pending-changes-server";
 import { hasDeploySetting, type PendingChanges } from "./pending-changes";
 import { formatBackupError, validateS3Endpoint } from "./backup-errors";
+import { redactErrorMessage } from "./error-redaction";
 import {
   newestDeployment,
   normalizeDeploymentCommit,
@@ -484,6 +485,7 @@ export async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
     const body = init.body as Record<string, unknown> | undefined;
     const id = body?.[`${type}Id`];
     if (typeof id !== "string" || !id.trim()) throw new Error("Invalid service.");
+    let secrets: string[] | undefined;
     try {
       if (variables[2] === "saveEnvironment") {
         if (typeof body?.env !== "string") throw new ReferenceVariableError("Variables must be text.");
@@ -491,15 +493,16 @@ export async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
         return await trackServiceMutation(type, id, () =>
           requestDokploy<T>(path, { ...init, body: { ...body, env } }));
       }
-      await prepareReferenceDeployment(requestDokploy, type, id);
+      secrets = await prepareReferenceDeployment(requestDokploy, type, id);
       return await requestDokploy<T>(path, init);
     } catch (error) {
       unstable_rethrow(error);
       if (error instanceof ReferenceVariableError) throw error;
+      if (secrets) throw new Error(deployErrorMessage(error, secrets));
       // Saved and generated env values can appear in upstream error bodies.
       throw new Error(variables[2] === "saveEnvironment"
         ? "Could not save environment variables. Check your session and service access."
-        : "Could not deploy the service. Check your session, service access and deployment variables.");
+        : DEPLOY_ERROR);
     }
   }
   // Observe a baseline before saving settings, including callers outside the
@@ -528,6 +531,18 @@ export async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
     if (error) throw new Error(error);
   }
   return withBackupErrors(() => requestDokploy<T>(path, init), input);
+}
+
+const DEPLOY_ERROR = "Could not deploy the service. Check your session, service access and deployment variables.";
+
+/** Dokploy keeps no log of a database's deployment, so pass its reason on. */
+function deployErrorMessage(error: unknown, secrets: string[]): string {
+  let reason = error instanceof Error ? error.message : "";
+  try {
+    const { message } = JSON.parse(reason.slice(reason.indexOf("{")));
+    if (message) reason = `Could not deploy the service. Dokploy says: ${message}`;
+  } catch { /* No answer from Dokploy itself, for example a timeout. */ }
+  return redactErrorMessage(reason, DEPLOY_ERROR, secrets).slice(0, 1000);
 }
 
 function trackServiceMutation<T>(type: MountServiceType, id: string, mutate: () => Promise<T>): Promise<T> {
@@ -611,9 +626,9 @@ async function fetchDokploy<T>(cookie: string, path: string, init: ReqInit = {})
   if (res.status === 401) throw Object.assign(new Error("Dokploy session expired."), { status: 401 });
   if (!res.ok) {
     const body = await res.text();
-    // Backup errors are sanitized and summarized by withBackupErrors first;
-    // truncating here could expose a partial secret or discard rclone's cause.
-    const detail = /^(destination|backup)\./.test(path) ? body : body.slice(0, 300);
+    // Backup and deploy errors are sanitized and summarized by their callers first;
+    // truncating here could expose a partial secret or discard the cause.
+    const detail = /^(destination|backup)\.|\.(re)?deploy$/.test(path) ? body : body.slice(0, 300);
     throw Object.assign(new Error(`Dokploy ${path} failed (${res.status}): ${detail}`), {
       status: res.status,
     });
