@@ -8,12 +8,12 @@ export const dynamic = "force-dynamic";
 
 // Server Components cannot delete cookies during render, so recover here.
 export function GET(request: Request) {
-  const requestUrl = new URL(request.url);
-  const loginUrl = new URL("/login?expired=1", requestUrl);
-  if (requestUrl.searchParams.has("next")) {
-    loginUrl.searchParams.set("next", safeNextPath(requestUrl.searchParams.get("next")));
-  }
-  const response = NextResponse.redirect(loginUrl);
+  const next = new URL(request.url).searchParams.get("next");
+  const query = new URLSearchParams({ expired: "1" });
+  if (next !== null) query.set("next", safeNextPath(next));
+  // Only the path: in the container, request.url begins with http://0.0.0.0:3001 and not
+  // with the address that people open.
+  const response = new NextResponse(null, { status: 307, headers: { Location: `/login?${query}` } });
   response.cookies.set(SESSION_COOKIE, "", {
     httpOnly: true,
     sameSite: "lax",

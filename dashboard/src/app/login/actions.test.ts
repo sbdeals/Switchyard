@@ -362,7 +362,7 @@ describe.each([
       value: "", httpOnly: true, sameSite: "lax", path: "/", secure, maxAge: 0,
     });
     expect(response.headers.get("set-cookie")).toContain("Expires=Thu, 01 Jan 1970");
-    expect(response.headers.get("location")).toBe("http://dashboard.test/login?expired=1");
+    expect(response.headers.get("location")).toBe("/login?expired=1");
     expect(response.headers.get("cache-control")).toBe("no-store");
   });
 });
@@ -384,7 +384,7 @@ describe.each(secureCases)("session clearing attributes ($proto, $env)", ({ prot
       value: "", httpOnly: true, sameSite: "lax", path: "/", secure, maxAge: 0,
     });
     expect(response.headers.get("set-cookie")).toContain("Expires=Thu, 01 Jan 1970");
-    expect(response.headers.get("location")).toBe("http://dashboard.test/login?expired=1");
+    expect(response.headers.get("location")).toBe("/login?expired=1");
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(fetchMock).not.toHaveBeenCalled();
   });

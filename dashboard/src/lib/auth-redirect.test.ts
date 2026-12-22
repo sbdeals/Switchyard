@@ -215,7 +215,8 @@ describe("session recovery redirects", () => {
   it.each([deepLink, "//evil.com", "https://evil.com"])("clears the stale cookie and validates next: %s", (nextPath) => {
     const request = new Request(`http://localhost:3067/api/session/expired?next=${encodeURIComponent(nextPath)}`);
     const response = expireSession(request);
-    const location = new URL(response.headers.get("location")!);
+    expect(response.status).toBe(307);
+    const location = new URL(response.headers.get("location")!, "http://localhost:3067");
     expect(location.origin).toBe("http://localhost:3067");
     expect(location.pathname).toBe("/login");
     expect(location.searchParams.get("expired")).toBe("1");
@@ -231,13 +232,13 @@ describe("session recovery redirects", () => {
     expect(href.pathname).toBe("/api/session/expired");
     expect(href.searchParams.get("next")).toBe(nextPath);
     const response = expireSession(new Request(href));
-    const location = new URL(response.headers.get("location")!);
+    const location = new URL(response.headers.get("location")!, href);
     expect(location.searchParams.get("next")).toBe(nextPath);
   });
 
-  it("preserves main's expiry redirect when no return path is supplied", () => {
-    const response = expireSession(new Request("http://localhost:3067/api/session/expired"));
-    expect(response.headers.get("location")).toBe("http://localhost:3067/login?expired=1");
+  it("keeps the address that people use, which the server doesn't know in its container", () => {
+    const response = expireSession(new Request("http://0.0.0.0:3001/api/session/expired"));
+    expect(response.headers.get("location")).toBe("/login?expired=1");
   });
 });
 
