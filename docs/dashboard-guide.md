@@ -8,45 +8,52 @@ Behind HTTPS, session cookies are `Secure` when the proxy sends `X-Forwarded-Pro
 
 > **Login required — but a login is not TLS.** Switchyard gates every page, action, and log/metric stream behind a per-user Dokploy login (`/login`). What a login can do depends on the role that person has in Dokploy. The first account can do everything. The dashboard can create and delete services and show database passwords and logs, and traffic is plain HTTP — keep it on localhost (the default) or put an HTTPS proxy in front before exposing it. See the [security note in getting-started](getting-started.md#set-up-switchyard-both-platforms) and the security model in [architecture.md](architecture.md).
 
-The screenshots use two running local demo services: `ogs-web` (`nginx:alpine`) and `ogs-redis` (`redis:7`), deployed as separate Compose stacks in `ogs-guide-r1 / ogs-demo`. Compose works on this test host's bridge network without Swarm. All service drawers show **Running** and **Last deploy: Succeeded**; the guide describes native application and managed-database controls separately where they differ from Compose.
-
-Captured from dashboard revision `608d7cb` on localhost:3009 at 1440×900 with 2× device scale (2880×1800 PNGs). Both containers passed health checks, and the web container could reach Redis over their private network. The throwaway services were deleted after capture. The **Agent** button on the right edge belonged to a built-in chat, which 0.3.0 removed.
+The screenshots show a small shop: the apps `storefront`, `api` and `worker`, the databases `orders-db` (PostgreSQL) and `cache` (Redis), and `mail`, a Compose stack.
 
 ## The workspace
 
-Open http://localhost:3001. The header reads **Services** ("Apps and databases across your Dokploy projects") and carries four controls on the right: a **Canvas | Grid** view toggle, **Projects**, **Refresh**, and the purple **New service** button. On a fresh install the workspace shows a "No services yet" placeholder with a New service button; once you have services, the canvas is the default view.
+Open http://localhost:3001. The header has, from left to right:
 
-![Canvas view centered on the running ogs-web and ogs-redis Compose nodes in ogs-guide-r1 / ogs-demo, joined by an inferred dependency edge, with minimap and zoom controls](images/canvas-overview.png)
+- the **project** to show,
+- a **bell** with recent deployments,
+- the views **Canvas**, **Grid** and **Logs** (the logs of all services of a project),
+- **Projects**, **Activity** (all deployments, with filters), **Refresh**, and **?** for keyboard shortcuts,
+- the purple **New service** button.
+
+Below it you can search for services and filter them by status. On a fresh install the workspace shows a "No services yet" placeholder with a New service button; once you have services, the canvas is the default view.
+
+![Canvas with the seven services of the shop project. Solid, labeled arrows lead from api to orders-db and cache, dashed arrows show guessed connections, and api shows "1 change not deployed" with a Deploy changes button](images/canvas-overview.png)
 
 ### Canvas view
 
-Each service is a draggable card: an icon and accent color per kind (purple box for applications, engine-colored database icon for databases, teal layers for compose stacks), the service name, a subtitle with its Docker image or kind, and a status dot on the right. Each card also shows its project and environment, such as `ogs-guide-r1 / ogs-demo` above.
+Each service is a draggable card: an icon and accent color per kind (purple box for applications, engine-colored database icon for databases, teal layers for compose stacks), the service name, a subtitle with its Docker image or kind, and a status dot on the right. Each card also shows its project and environment, such as `shop / production` above. A service with saved changes that are not in effect yet shows how many there are, and **Deploy changes** ([details](pending-changes.md)).
 
-The dashed line from `ogs-web` to `ogs-redis` in the screenshot is an inferred connection from a connection string. The canvas distinguishes inferred hints with muted dashed arrows from explicit variable references with solid, labeled arrows. [How canvas connections work](#how-canvas-connections-work) explains both types and their hover tooltips.
+The solid, labeled arrows from `api` come from variables that name another service, such as `${{orders-db.DATABASE_URL}}`. The dashed arrows are guesses: a variable mentions the name of another service. [How canvas connections work](#how-canvas-connections-work) explains both types and their hover tooltips.
 
 - Click a node to open its drawer.
-- Drag nodes to arrange them; positions are remembered in your browser's localStorage (not on the server), so the layout is per-browser.
+- Drag nodes to arrange them, or let **Tidy up** do it; positions are remembered in your browser's localStorage (not on the server), so the layout is per-browser.
 - Zoom controls sit bottom-left; the minimap bottom-right pans and zooms the viewport.
 
 ### Grid view
 
-Click **Grid** in the header toggle for a flat card list — handy once the canvas gets busy or on narrow windows.
+Click **Grid** in the header for a flat card list — handy once the canvas gets busy or on narrow windows.
 
-![Grid view including ogs-redis and ogs-web Compose cards with Running badges and their ogs-guide-r1 / ogs-demo scope, alongside other local demo services](images/grid-view.png)
+![Grid of the same seven services as cards with their status, and checkboxes to select several](images/grid-view.png)
 
-The two `ogs-*` cards are Running. The shared local test workspace also contains unrelated Idle and Error cards.
-
-Each card shows the same identity, status badge, and project/environment scope; click a card to open the drawer. Services that have never been deployed show a one-click **Deploy** button directly on the card.
+Each card shows the same identity, status badge, and project/environment scope; click a card to open the drawer. Services that have never been deployed show a one-click **Deploy** button on the card, stopped ones **Start**. With the checkboxes you can redeploy, restart, stop or start several services at once.
 
 ### Projects and environments
 
 Dokploy organizes services under **project → environment** (for example `My Project / production`). Click **Projects** in the header to manage that tree.
 
-![Projects & environments panel showing ogs-guide-r1 with ogs-demo and the default production environment, rename and delete controls, Add env, and the new-project input](images/projects-view.png)
+<img src="images/projects-view.png" width="480" alt="Projects & environments panel with the project shop, its environments production and staging, and the fields for new ones">
 
 - Create a project with the **new project name** input at the bottom.
 - Add an environment to a project with its inline **new environment** input and **Add env**.
-- The pencil icon renames a project or environment (a browser prompt asks for the new name); the trash icon deletes it after a confirmation. Deleting a project deletes everything in it.
+- **Duplicate** copies an environment. A project with two or more environments also has **Compare environments**.
+- **Project settings** renames the project and its environments, and deletes the project with everything in it.
+- The trash icon deletes an environment with all its services. Type its name to confirm.
+- The sliders icon holds the project's [shared variables](#managed-database-references).
 
 You don't have to set this up before deploying: if no project exists, the first quick deploy creates "My Project" with a default environment automatically. When more than one environment exists, the New service menu grows a selector at the top so you can pick where the service lands.
 
@@ -73,9 +80,11 @@ Badges refresh by themselves while the page is visible: every 20 seconds, and ev
 
 Click **New service** to open the creation menu. Everything here is one click (or one field) away from a deployed service; all details are editable afterward in the drawer.
 
-![New service menu targeting ogs-guide-r1 / ogs-demo: application inputs, From GitHub, Compose stack, App catalog, and the five managed database engines](images/new-service-menu.png)
+<img src="images/new-service-menu.png" width="560" alt="New service menu for shop / production: a Docker image with an optional port, a Git URL, From GitHub, Compose stack, App catalog, and the five databases">
 
-The **Application** section offers four ways in: deploy from a Docker image, deploy from a public Git URL, deploy through a GitHub App (including private repositories), or create a Compose stack. The **Database** section lists the five managed engines with the exact image each would deploy: `postgres:18`, `mysql:8.4`, `mariadb:11`, `mongo:8`, `redis:7`.
+- **Application** — from a Docker image, from a public Git URL, from GitHub (including private repositories), or as a Compose stack.
+- **Templates** — the **App catalog** lists Dokploy's templates of ready-made apps.
+- **Database** — the five managed engines with the exact image each would deploy: `postgres:18`, `mysql:8.4`, `mariadb:11`, `mongo:8`, `redis:7`.
 
 ### One-click databases
 
@@ -91,15 +100,15 @@ For PostgreSQL, MySQL, and MariaDB the user defaults to `admin` and the database
 
 Type any public image reference into the **docker image** field — `nginx:alpine`, `traefik/whoami`, `ghcr.io/org/app:tag` — and click **Deploy** (or press Enter).
 
-![New service menu targeting ogs-guide-r1 / ogs-demo with nginx:alpine in the docker image field and the Deploy button enabled](images/deploy-image-filled.png)
+<img src="images/deploy-image-filled.png" width="560" alt="New service menu with nginx:alpine in the Docker image field, and Deploy enabled">
 
-Switchyard creates an application named after the image plus a random suffix (for example `nginx-ab12`), points it at the image, and deploys it. The drawer opens on the new service. There are no registry-credential fields in this menu, so the image must be publicly pullable. The screenshot shows the form before submission; the running demo uses Compose instead.
+Switchyard creates an application named after the image plus a random suffix (for example `nginx-ab12`), points it at the image, and deploys it. The drawer opens on the new service. There are no registry-credential fields in this menu, so the image must be publicly pullable.
 
 ### Deploy from a Git repository
 
-Paste a public clone URL (for example `https://github.com/you/my-app.git`) into the **git repo url** field and click **Deploy**. Switchyard creates an application named after the repository, sets it to build from the `main` branch at the repo root with **Nixpacks** (Dokploy's default buildpack — it detects the language and produces an image without a Dockerfile), and starts the first deployment.
+Paste a public clone URL (for example `https://github.com/you/my-app.git`) into the **git repo url** field and click **Deploy**. Switchyard creates an application named after the repository and builds its default branch: with the repository's `Dockerfile` if there is one at its root, otherwise with **Nixpacks**, which detects the language ([details](builder-detection.md)). You can change both on the **Build** tab.
 
-The clone-URL field uses a direct public clone without a GitHub App. Builds take longer than image deploys; the service shows **Deploying** while Nixpacks works, and the [Deploys tab](#deployment-history) records the attempt and lets you change the branch.
+The clone-URL field uses a direct public clone without a GitHub App. Builds take longer than image deploys; the service shows **Deploying** meanwhile, and the [Deploys tab](#deployment-history) records the attempt and lets you change the branch.
 
 For **private GitHub repositories**, use **New service → From GitHub**. This requires a GitHub App created and installed in Dokploy with access to the repository. App creation happens in Dokploy's Git-provider settings and requires a public callback URL.
 
@@ -121,11 +130,11 @@ services:
       - 8080:80
 ```
 
-Replace it with your own stack, then click **Save & deploy** to store the file and deploy it in one step (**Save** stores it without deploying). Until you deploy, the stack stays Idle — if you close the drawer without saving, the idle service still exists and can be deployed or destroyed later. Compose stacks have a **Variables** tab for their environment variables; save there and redeploy for changes to take effect.
+Replace it with your own stack, then click **Save & deploy** to store the file and deploy it in one step (**Save** stores it without deploying). Until you deploy, the stack stays Idle — if you close the drawer without saving, the idle service still exists and can be deployed or destroyed later. Compose stacks have a **Variables** tab for their environment variables; save there and deploy for changes to take effect.
 
-The running `ogs-web` example below uses a customized file: nginx, a health check, a 128 MB memory limit, a `REDIS_URL` variable, and a shared bridge network. It publishes no host ports.
+The stack below runs Mailpit, keeps its mails in a volume, and takes its login from the variable `MAIL_LOGIN`.
 
-![ogs-web Compose editor: Running and Last deploy: Succeeded, saved nginx:alpine configuration with REDIS_URL, health check and shared network, plus Save and Save & deploy controls](images/compose-editor.png)
+<img src="images/compose-editor.png" width="480" alt="Compose tab of the stack mail: the docker-compose.yml with one service and one volume, and the buttons Save and Save & deploy">
 
 ## Working with a service
 
@@ -135,36 +144,47 @@ The tab row depends on the service kind:
 
 | Kind | Tabs |
 |---|---|
-| Application | Overview · Variables · Deploy · Build · Networking · Deploys · Schedules · Volumes · Metrics · Logs · Console · Settings |
-| Database (PostgreSQL, MySQL, MariaDB, MongoDB, Redis) | Overview · Variables · Volumes · Metrics · Logs · Console · Backups · Settings |
-| Compose stack | Overview · Variables · Networking · Deploys · Compose · Volumes · Metrics · Logs · Console · Settings |
+| Application | Overview · Variables · Deploy · Build · Networking · Deploys · Schedules · Volumes & mounts · Metrics · Logs · Console · Settings |
+| Database (PostgreSQL, MySQL, MariaDB, MongoDB, Redis) | Overview · Connect · Variables · Volumes & mounts · Metrics · Logs · Console · Backups · Settings |
+| Compose stack | Overview · Variables · Networking · Deploys · Compose · Volumes & mounts · Metrics · Logs · Console · Settings |
 
 **Data** also appears immediately after **Overview** for databases whose engine is `postgres` or whose image contains `postgres`, and for compose stacks with an `image:` value containing `postgres` (case-insensitive).
 
-There is no separate "Source" tab — an application's source (Docker image or Git repository) is shown on its Overview tab.
+Most tabs have a section below. The others:
+
+- **Deploy** — number of containers, restart policy and health check.
+- **Build** — the image or repository, how it is built, and the start command.
+- **Schedules** — cron jobs that run a command inside the app's container.
+- **Volumes & mounts** — storage that survives deployments, and its size on disk.
+- **Console** — runs a command inside the container.
+- **Data** — browses the tables of a PostgreSQL database and runs SQL.
+- **Backups** — scheduled backups to an S3-compatible bucket.
 
 ### Overview and lifecycle
 
-Overview shows lifecycle buttons for the service's current state (see the [lifecycle reference](#lifecycle-reference)) and the service's key facts. The web service below runs as a Compose stack:
+Overview shows lifecycle buttons for the service's current state (see the [lifecycle reference](#lifecycle-reference)) and the service's key facts. For an application:
 
-![ogs-web Compose Overview: Running and Last deploy: Succeeded, Public URL empty state pointing at Networking, Stop and Redeploy buttons, Type and App name fields](images/app-overview.png)
+<img src="images/app-overview.png" width="480" alt="Overview of the app storefront: its public URL, Stop and Redeploy, its private name, source, image, builder and number of containers">
 
-Compose Overview shows **Public URL**, **Type**, and **App name**, with a pointer to the Compose editor. Native application Overview also includes source and build details:
-
+- **Server IP and auto URLs** — compares the server's address with the one in generated URLs ([details](#domains)).
 - **Public URL** — an attached domain, as a clickable link; before you attach one it reads "No domain yet — add one under Networking."
+- **Private networking** — the name under which other services reach this one.
 - **Source** — where the app comes from (`docker` for image deploys, the Git provider for repo deploys), with the **Image** or **Repository** next to it.
-- **Build** — Dokploy's build type. It defaults to `nixpacks`, which is what actually builds Git deploys; for image-based apps the field is informational only.
-- **Replicas** — how many task instances run.
+- **Builder** — how Git deploys are built. It has no effect on apps from a Docker image.
+- **Replicas** — how many containers of it run.
+- **Image updates** — **Check now** tells you whether a newer image was published under the same tag.
 
-A managed database Overview shows the connection string (next section) plus image, internal port, replicas, database/user names, and resource limits. The Redis example here runs in Compose, so it has the same Compose Overview fields as the web stack:
-
-![ogs-redis Compose Overview: Running and Last deploy: Succeeded, Stop and Redeploy controls, Public URL empty state, Type and App name fields](images/db-overview.png)
+A Compose stack shows **Public URL**, **Type** and **App name**. A managed database shows its image, internal port, database and user names, and resource limits.
 
 ### Database connection strings
 
-For a native managed database, open **Overview** to copy its connection string. Compose stacks do not generate this field; use the database's configured credentials and its service name or network alias on a shared Docker network.
+Open a managed database's **Connect** tab to copy its password, its address, or a complete command for its command-line client:
 
-A managed database's string is the **internal** address: its host is the service's *app name* (the generated identifier shown in Settings) and its port is the engine's default port. Once the database is running, that name resolves on the Dokploy overlay network, so the string works from other services deployed on the same stack — it will not work from your laptop. To reach a managed database from outside, set an **External port** in Settings instead, which publishes the engine's port on the host.
+<img src="images/db-connect.png" width="480" alt="Connect tab of the PostgreSQL database orders-db: host, port, user, database, and the hidden password, internal URI and psql command with buttons to show and copy them">
+
+The **internal** address works from other services on the same server — not from your laptop. Its host is the service's *app name* (the generated identifier shown in Settings) and its port is the engine's default port. To reach a database from outside, set an **External port** in Settings, which publishes the engine's port on the host. Connect then also shows the external address.
+
+Compose stacks do not have this tab; use the credentials you configured, and the service name or network alias on a shared Docker network.
 
 The format per engine:
 
@@ -172,14 +192,14 @@ The format per engine:
 |---|---|
 | PostgreSQL | `postgresql://user:password@app-name:5432/database` |
 | MySQL / MariaDB | `mysql://user:password@app-name:3306/database` |
-| MongoDB | `mongodb://user:password@app-name:27017` |
-| Redis | `redis://default:password@app-name:6379` |
-
-The copy button at the end of the field copies the full string.
+| MongoDB | `mongodb://user:password@app-name:27017/?authSource=admin` |
+| Redis | `redis://default:password@app-name:6379/0` |
 
 ### Environment variables
 
-The **Variables** tab (applications, databases, and compose stacks) supports row and raw editors. Raw syntax is one `KEY=value` per line, with `#` lines treated as comments. Comments and formatting are preserved. Choose **Review changes**, then **Confirm changes** to save; the review masks values. Redeploy the service for changes to take effect.
+The **Variables** tab (applications, databases, and compose stacks) supports row and raw editors. Raw syntax is one `KEY=value` per line, with `#` lines treated as comments. Comments and formatting are preserved. Choose **Review changes**, then **Confirm changes** to save; the review masks values. Saved changes take effect with the next deployment: the drawer counts them and offers **Deploy changes** ([details](pending-changes.md)).
+
+<img src="images/app-variables.png" width="480" alt="Variables tab of the app api: DATABASE_URL and REDIS_URL refer to the databases orders-db and cache, CURRENCY is a plain value, and a bar says 1 change not deployed">
 
 #### Managed database references
 
@@ -209,15 +229,11 @@ Manage project and environment shared values in **Projects → the project's “
 
 Deployments triggered directly through Dokploy or a Git webhook reuse the values from the last Switchyard save/deploy; they do not refresh database references. After rotating database credentials, redeploy the consumer through Switchyard. You can also change variables with `switchyard variables` or in Dokploy. Variables then shows them as they are now and keeps each `${{…}}` reference whose filled-in value you left alone; where you changed the value, your value replaces the reference. The comment beginning `# switchyard:reference-source:v1:` remembers the references, so leave it in place. See [the storage decision](architecture.md#server-side-variable-references) for the source/runtime distinction.
 
-![ogs-web Compose Variables: Running and Last deploy: Succeeded, saved REDIS_URL=redis://ogs-redis:6379, the 1 variable counter, and disabled Save variables button](images/app-variables.png)
-
-Here `ogs-web` carries one saved variable, `REDIS_URL=redis://ogs-redis:6379`. The two Compose stacks share a private bridge network where `ogs-redis` is the Redis service's alias. This password-free URL belongs to the isolated throwaway demo; use your database's configured credentials in your own connection string. The reference also draws a canvas edge because its value contains the Redis service's display name. Nginx does not consume Redis itself; this variable demonstrates passing configuration to a container, and connectivity was checked separately.
-
 ### Domains
 
 The **Networking** tab attaches hostnames. Enter the **Host** (for example `app.example.com`), confirm the container **Port**, and click **Add**. For an application, the form suggests its primary route's port, then its numeric `PORT`, then the default of `80` for Docker images or `3000` for repo builds. For compose stacks, choose the target **Service** and its listening port (default `80`). The application form also lets you change HTTPS and certificate settings.
 
-![ogs-web Compose Networking: Running and Last deploy: Succeeded, No domains attached, Service set to ogs-web, Host and Port fields, Generate URL and Add buttons](images/app-domains.png)
+<img src="images/app-domains.png" width="480" alt="Networking tab of the app worker: Add a domain with host shop.example.com, container port 80 and the certificate, Generate URL, and below it the published ports">
 
 For custom public hostnames:
 
@@ -248,7 +264,7 @@ to apply their updated routing labels. See the
 
 ### Deployment history
 
-The **Deploys** tab (applications and compose stacks) lists every deployment, newest first. Each row shows a status dot (green done, red error, amber in progress), the deployment title, its timestamp, and the status as text — so after a few redeploys you can see at a glance when the app last shipped cleanly and whether anything failed. A never-deployed app shows "No deployments yet."
+The **Deploys** tab (applications and compose stacks) lists every deployment, newest first. Each row shows a status dot (green done, red error, amber in progress), the deployment title, when it ran, how long it took, and the status as text. Above the list are the share of successful deployments and their usual duration. A never-deployed app shows "No deployments yet."
 
 The tab also carries the **push-to-deploy** controls for apps created from a public clone URL (`git` source): the branch, an auto-deploy toggle, watch paths, and the app's copyable Dokploy webhook URL — add it as a push webhook on your Git host and every push to the configured branch redeploys. GitHub App deployments use the App's webhook instead. Rows whose deployment produced a registry image snapshot show a **Roll back** button (Dokploy records these only when the app deploys to a registry with rollbacks enabled).
 
@@ -258,49 +274,46 @@ Click **View deployment** to open one. **Build Logs** shows how it was built, **
 
 Every kind has a **Logs** tab that streams the service's container output live — no page reloads. It opens with the last 300 lines and then follows:
 
-![ogs-redis Compose Logs: Running and Last deploy: Succeeded, real timestamped Redis startup lines ending with Ready to accept connections, Filter logs field and green Live indicator](images/db-logs.png)
+<img src="images/db-logs.png" width="480" alt="Logs tab of orders-db: PostgreSQL's startup lines up to database system is ready to accept connections, a filter, buttons to copy and download, and a green Live dot">
 
 - The green **Live** dot confirms the stream is connected.
 - Each line is prefixed with its timestamp in your local time.
 - The text is exactly what the service prints. Read it before you share it.
 - **Filter logs…** narrows the view to lines containing your text (case-insensitive, applied live).
+- **Copy visible**, **Download .log** and **Download .json** save the lines. Downloads ignore the filter.
 - The view sticks to the bottom as lines arrive; scroll up to pause following, scroll back down to resume. The buffer is capped at a couple thousand lines, so very chatty services roll off the top.
 
 If the service isn't running you'll get a placeholder line instead of a stream. For a dashboard run manually/from source on Windows, check the Docker socket configuration if Logs and Metrics are empty — see [troubleshooting](troubleshooting.md#logs-and-metrics-tabs-are-empty-on-windows). CLI/desktop-managed dashboard containers mount the Docker socket automatically.
 
 ### Live metrics
 
-The **Metrics** tab samples the container's CPU and memory roughly once a second while the tab is open:
+The **Metrics** tab reads the container's CPU and memory every 5 seconds while the tab is open:
 
-![ogs-redis Compose Metrics: Running and Last deploy: Succeeded, live CPU and memory readings with a 128 MB memory limit, populated CPU and Memory charts, and history off](images/db-metrics.png)
+<img src="images/db-metrics.png" width="480" alt="Metrics tab of orders-db: CPU and memory now, and a chart of the last five minutes for each">
 
-The two cards show the latest sample — CPU percentage, and memory used "of" the container's limit (128 MB in this example; when no limit is set, Docker reports the host's total). Below them, area charts fill with real samples while the tab is open; hover for exact values. History is off on this test dashboard, and HTTP metrics are unavailable because no Traefik metrics endpoint is configured. A stopped service shows "No metrics — the service isn't running."
+The two cards show the latest sample — CPU percentage, and memory used "of" the container's limit (without a limit, the server's total). Below them, charts show the last five minutes; hover for exact values. The buttons **15m** to **24h** show recorded history. If it says **history off**, run `switchyard up` again, which sets up the store for it. **HTTP** shows the requests of the last minutes or hours. A stopped service shows "No metrics — the service isn't running."
 
 ### Settings and the danger zone
 
-The **Settings** tab depends on the service kind. A Compose stack shows its app name, creation date, and Danger zone; edit its image, environment, and resource limits in Compose or Variables. Here is the running Redis stack:
+The **Settings** tab depends on the service kind. A database has these:
 
-![ogs-redis Compose Settings: Running and Last deploy: Succeeded, App name, Created timestamp, and Danger zone with Destroy ogs-redis](images/db-settings.png)
-
-Native managed databases have additional Settings controls:
+<img src="images/db-settings.png" width="480" alt="Settings tab of orders-db: name, version, external port, and the resource limits">
 
 - **Name** — rename the service (display name only; the app name is fixed).
 - **Version** — a dropdown of curated tags per engine (PostgreSQL 18/17/16/15, MySQL 8.4/8.0, MariaDB 11/10, MongoDB 8/7/6, Redis 7/6). As the hint warns, changing it redeploys.
 - **External port** — publish the database on the host to reach it from outside the stack; "blank = internal only".
-- **CPU limit / Memory limit** — Docker-format strings, e.g. `0.5` CPUs and `256m` of memory; blank means unlimited.
-- **Save changes** applies the edits; version, port, and resource changes are pushed to the running container.
-- **Password** — masked by default, with reveal and copy buttons (rotation is "coming soon").
+- **Resources** — limits and reservations for CPU cores and memory (`512 MiB` or `1 GiB`), with presets. They take effect with the next deployment.
 - **App name** and **Created** — the generated Swarm identity (the hostname other services use) and the creation timestamp.
 
-Application Settings offer name and CPU/memory limits (saving a resource change triggers a redeploy) plus the app name; compose Settings show only the app name and creation date.
+An application has redirects and basic logins for its domains (they apply right away), name, resources and app name. A Compose stack shows its app name and creation date; set its limits under `deploy.resources` in the Compose file.
 
-Every Settings tab ends in the red **Danger zone**: a **Destroy** button that removes the service and its container(s) — for compose stacks, the whole stack and all its containers. A browser confirmation stands between you and the click, but there is no undo.
+Every Settings tab ends in the red **Danger zone**: a **Destroy** button that removes the service and its container(s) — for compose stacks, the whole stack and all its containers. You have to type the service's name first, because there is no undo.
 
 ## How canvas connections work
 
 Switchyard shows two types of connections from the consumer to its dependency. A small legend appears whenever the canvas has edges:
 
-- **Reference — solid arrow.** An explicit `${{ServiceName.VAR}}` in saved env values creates an edge in the target's accent color. For example, `DB_HOST=${{cre-db.HOST}}` on `cre-api` draws **cre-api → cre-db**, labeled `HOST`. Multiple variables for the same target share one edge; the hover tooltip says "references" and lists their names.
+- **Reference — solid arrow.** An explicit `${{ServiceName.VAR}}` in saved env values creates an edge in the target's accent color. For example, `DATABASE_URL=${{orders-db.DATABASE_URL}}` on `api` draws **api → orders-db**, labeled `DATABASE_URL`. Multiple variables for the same target share one edge; the hover tooltip says "references" and lists their names.
 - **Inferred — muted dashed arrow.** Existing connection strings still produce hints through case-insensitive substring matches against another service's name or internal app name (longer than two characters). For example, a `DATABASE_URL` containing `postgres-xyz` can connect to that service. Inferred edges have no variable label; their tooltip says "inferred" and identifies the heuristic. Tooltips never display env values.
 
 Practical consequences:
