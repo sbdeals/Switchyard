@@ -237,7 +237,7 @@ The dashboard cookie is `Secure` when the first `X-Forwarded-Proto` value is `ht
 
 Logout opens a valid envelope and posts its own Dokploy cookie to better-auth's `/api/auth/sign-out`, with one three-second deadline across origin retries. It evicts that session's SHA-256-keyed app-name cache entries even on failure, then expires the browser cookie and redirects to `/login`. Errors are logged generically, without tokens or response bodies. Successful revocation makes copied envelopes fail the existing per-request Dokploy validation with a 401 on sensitive APIs. If revocation fails, only local sign-out is guaranteed. App-name caching never bypasses that validation: every request validates `project.all` before looking up cached names or touching Docker/the store.
 
-> **Warning — a login gate is not TLS.** The dashboard speaks plain HTTP, and any signed-in Dokploy user holds full admin (the drawer shows database passwords). Keep it bound to localhost (the default), or put an HTTPS reverse proxy in front before exposing it to any network you don't fully trust. See [Troubleshooting](troubleshooting.md) for network/exposure issues.
+> **Warning — a login gate is not TLS.** The dashboard speaks plain HTTP, and the drawer shows database passwords. What a login can do depends on the role that person has in Dokploy. The first account can do everything. Keep it bound to localhost (the default), or put an HTTPS reverse proxy in front before exposing it to any network you don't fully trust. See [Troubleshooting](troubleshooting.md) for network/exposure issues.
 
 ## Bundling note: `serverExternalPackages`
 

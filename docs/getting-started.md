@@ -4,7 +4,7 @@ This guide takes you from a clean machine to a working stack: **Dokploy** (the
 upstream PaaS engine) plus **Switchyard** (this repo's Railway-style dashboard
 in [`dashboard/`](../dashboard/)).
 
-**On Windows or macOS, the easiest route is the [desktop app](../README.md#windows--macos--the-desktop-app-easiest-no-terminal)**
+**On Windows or macOS, the easiest route is the [desktop app](../README.md#windows--macos-the-desktop-app-easiest-no-terminal)**
 — download, double-click, done (it installs Docker Desktop for you if needed).
 Everything below is for Linux, for terminal users, and for contributors.
 
@@ -418,9 +418,10 @@ Notes:
 - Restart `npm run dev` after changing `.env.local`.
 
 > **Security note:** Switchyard requires signing in with a Dokploy account at
-> `/login`. That login gate is not TLS, and a signed-in user holds full Dokploy
-> admin (database passwords, container logs, service lifecycle) — keep it on
-> localhost, or put an HTTPS proxy in front before exposing it.
+> `/login`. That login gate is not TLS. What a login can do depends on the role
+> that person has in Dokploy. The first account can do everything (database
+> passwords, container logs, service lifecycle) — keep it on localhost, or put
+> an HTTPS proxy in front before exposing it.
 
 ## Verification checklist
 

@@ -60,9 +60,9 @@ export async function upCommand(flags: UpFlags): Promise<void> {
   if (!cfg.sessionSecret) cfg.sessionSecret = randomSecret();
 
   // The dashboard now requires a Dokploy login, but exposing it is still a real
-  // decision — a login gate is not TLS, and it fronts full Dokploy admin.
+  // decision — a login gate is not TLS, and the first account can do everything.
   if (cfg.expose) {
-    warn("--expose publishes the dashboard on ALL interfaces. It requires a Dokploy login, but there's no TLS and a valid login grants full Dokploy admin — only expose it on a trusted network or behind an HTTPS proxy.");
+    warn("--expose publishes the dashboard on ALL interfaces. It requires a Dokploy login, but there's no TLS, and someone who gets hold of the first account can do everything on this server — only expose it on a trusted network or behind an HTTPS proxy.");
     if (interactive && !flags.yes) {
       if (!(await askConfirm({ message: "Expose the dashboard anyway?", initialValue: false }))) {
         cfg.expose = false;

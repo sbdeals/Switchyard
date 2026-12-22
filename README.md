@@ -1,38 +1,50 @@
 # Switchyard
 
-**Switchyard** is an open-source, Railway-style PaaS built on top of
-[Dokploy](https://dokploy.com) and driven by
-[Claude Code](https://claude.com/claude-code): deploy databases, apps, and
-compose stacks onto your own machine or server, manage them from one canvas,
-and let Claude Code operate the platform through MCP.
+**Run your apps on your own server. See how they connect.**
 
-Five pieces live here:
+Switchyard is a free, open-source dashboard for your own server or the PC you
+already have. You deploy Docker images, Git repos and databases, and each one
+becomes a box on one canvas. Switchyard reads each app's variables and draws an
+arrow to the databases and services they mention. It's for people who like
+Railway but want to own the machine.
 
-- **The dashboard** (`dashboard/`): a Railway-style UI over the Dokploy API,
-  with one canvas for every service, one-click databases, app deploys from a
-  Docker image / Git repo / GitHub App / 476-template catalog, a per-service
-  management drawer, and live + persisted logs/metrics, all behind a per-user
-  Dokploy login.
-- **The desktop app** (`desktop/`): the one-click install for Windows/macOS.
-  Double-click, and the window becomes your dashboard with the stack running
-  underneath. Installs Docker Desktop for you if it's missing.
-- **The CLI** (`cli/`, npm **`switchyard-cli`**): the one-command installer
-  that converges the whole stack, deploys local directories, and manages
-  application variables.
-- **Launch tooling** (`Makefile` + `scripts/`): idempotent install of the
-  Dokploy stack (Swarm + Traefik) on Linux hosts, including workarounds for
-  hostile environments (no systemd, no IPVS, registry rate limits).
-- **The MCP server** (`mcp/`): Dokploy operations as Model Context Protocol
-  tools, so Claude Code can deploy apps, provision databases, and read logs
-  without dashboard clicks.
+It runs on top of [Dokploy](https://dokploy.com). Everything you deploy is an
+ordinary Dokploy service, and Dokploy's own dashboard stays available on port
+3000, so you can stop using Switchyard without moving anything.
+
+**[Download for Windows](https://github.com/sbdeals/Switchyard/releases/latest/download/Switchyard-Setup-Windows.exe)**
+· **[Download for Mac (Apple Silicon)](https://github.com/sbdeals/Switchyard/releases/latest/download/Switchyard-Mac-AppleSilicon.dmg)**
+· **[Install on Linux](#linux-server-or-desktop)**
+
+![A web app, an API and a worker, with arrows to the Postgres and Redis they use](docs/images/hero-canvas.png)
 
 https://github.com/user-attachments/assets/60ac31d6-b5f5-452b-a597-b0219133c061
 
-<p align="center">30-second showreel · <a href="https://github.com/sbdeals/Switchyard/releases/download/v0.2.0/Switchyard-showreel.mp4">full quality</a></p>
+<p align="center">30-second showreel · <a href="https://github.com/sbdeals/Switchyard/releases/download/v0.2.0/Switchyard-showreel.mp4">full quality</a> · <sub>Music: <a href="https://pixabay.com/music/house-house-lounge-592610/">&quot;House Lounge&quot; by VelarioMusic (Pixabay)</a></sub></p>
 
-<p align="center"><sub>Music: <a href="https://pixabay.com/music/house-house-lounge-592610/">&quot;House Lounge&quot; by VelarioMusic (Pixabay)</a></sub></p>
+## What to expect
 
-![Switchyard canvas with connected services](docs/images/canvas-overview.png)
+- **There's plenty to run.** The catalog has more than 850 ready-made apps,
+  including Immich, Paperless-ngx, n8n and Plex.
+- **A Linux server is where it works best.** On a computer at home, web apps
+  you deploy don't get a link that opens properly yet
+  ([#170](https://github.com/sbdeals/Switchyard/issues/170)).
+- **Windows and Mac need Docker Desktop.** The app can install it for you. The
+  installers aren't signed, so your computer will warn you
+  ([how to get past it](#windows--macos-the-desktop-app-easiest-no-terminal)).
+  Nobody has tried the Mac version on a real Mac yet.
+- **It's young.** One developer makes it, mostly with Claude Code. Keep your own
+  backups of anything you'd miss.
+- **It isn't NVIDIA's Switchyard.** Theirs routes requests between AI models.
+  This one runs your apps.
+
+## Switchyard, Dokploy or Coolify?
+
+- **Switchyard** if you want to see your whole setup and how it fits together.
+- **[Dokploy](https://dokploy.com)** on its own if you don't need the arrows.
+  It's the same engine with fewer moving parts.
+- **[Coolify](https://coolify.io)** if you want the one with the largest
+  community.
 
 ## Quick setup
 
@@ -49,13 +61,6 @@ everything.
    Prefer browsing the [release page](https://github.com/sbdeals/Switchyard/releases/latest)?
    Its notes open with a "which file do I download" table — everything else
    under Assets is auto-updater plumbing you can ignore.
-
-   On Windows you can skip the download **and** the SmartScreen warning in
-   one move by installing from a terminal instead:
-
-   ```powershell
-   winget install sbdeals.Switchyard
-   ```
 2. **Run it.** The build isn't code-signed yet, so both OSes will warn you the
    first time:
    - **Windows:** SmartScreen may warn; click **More info → Run anyway**.
@@ -81,7 +86,7 @@ everything.
    ordinary broadband); every run after that takes seconds.
 5. **That's it.** The window becomes your dashboard, already signed in. Deploy
    your first app from the canvas: one-click databases, Docker images, Git
-   repos, or the 476-template catalog.
+   repos, or one of the more than 850 ready-made apps.
 
 Day to day it lives in the system tray: open the dashboard, stop/start the
 control plane, reset control-plane data, launch at login (on by default, so
@@ -152,10 +157,8 @@ Then:
 npx switchyard-cli up
 ```
 
-On desktop machines, deployed apps get local URLs like
-`http://<app>.localhost`; browsers resolve `*.localhost` to your machine with
-no DNS setup. (Public wildcard-DNS names like sslip.io often *don't* work on
-home networks: many routers block DNS answers that point at 127.0.0.1.)
+On these machines, web apps you deploy don't get a link that opens properly yet
+([#170](https://github.com/sbdeals/Switchyard/issues/170)).
 
 ### What you get
 
@@ -175,10 +178,12 @@ Re-running `up` is safe: it converges, and upgrades when a newer version is
 out. Settings are changed *after* setup with
 `switchyard config set <key> <value>`. Full reference: [docs/cli.md](docs/cli.md).
 
-The CLI and desktop app keep saved agent settings and dashboard files in the
-`switchyard-data` Docker volume, mounted at `/app/data`, across upgrades and
-container replacements. `switchyard down` keeps it; `switchyard down --purge`
-deletes it, including agent credentials and any dashboard backups.
+The CLI and desktop app keep the dashboard's own files in the `switchyard-data`
+Docker volume, mounted at `/app/data`, across upgrades and container
+replacements. `switchyard down` keeps it; `switchyard down --purge` deletes it,
+including any dashboard backups. On Linux, `switchyard up` can't undo a
+`switchyard down` yet, so read
+[starting again](docs/cli.md#starting-again-after-down-on-linux) first.
 
 Deploy a local directory with `switchyard deploy` (the Railway `up`
 equivalent), or `switchyard deploy ./my-app --service web --project demos`.
@@ -221,7 +226,7 @@ Claude Code here), `make doctor` (check prerequisites).
   **backups** (S3 destinations, cron schedules, back-up-now, restore).
 - **Applications**: deploy from a Docker image, a public Git repo, or a
   **private repo via the GitHub App**; browse and one-click deploy Dokploy's
-  **template catalog** (476 apps: Supabase, n8n, Grafana, WordPress, ...);
+  **template catalog** (more than 850 apps: Supabase, n8n, Grafana, WordPress, ...);
   configurable **builds** (Nixpacks / Dockerfile / Railpack / Static /
   buildpacks, start command, private registry); public URLs on deploy;
   **custom domains** with edit/delete + auto-SSL; variables; **cron
@@ -251,13 +256,15 @@ Claude Code here), `make doctor` (check prerequisites).
 - **Login required**: users sign in at `/login` with their Dokploy account
   (sign-up supported); every route, Server Action, and log/metric stream is
   gated.
-- **MCP server** (`mcp/`) lets Claude Code drive the platform directly:
-  deploy images/repos/compose, provision databases, manage env/domains, read
-  logs/metrics. Registered in `.mcp.json`, so `make claude` picks it up.
+- **MCP server** (`mcp/`), for developers working in this repo: lets Claude
+  Code drive the platform directly. It deploys images/repos/compose, provisions
+  databases, manages env/domains and reads logs/metrics. Registered in
+  `.mcp.json`, so `make claude` picks it up.
 
 > **Security note:** the dashboard requires a Dokploy login, but a login gate
-> is not TLS, and a valid login still grants full Dokploy admin. Keep it on
-> localhost (the default) or put an HTTPS proxy in front before `--expose`.
+> is not TLS. What a login can do depends on the role that person has in
+> Dokploy. The first account can do everything. Keep the dashboard on localhost
+> (the default) or put an HTTPS proxy in front before `--expose`.
 
 *(Some screenshots predate the newest tabs; refreshing them is a TODO.)*
 
@@ -319,22 +326,20 @@ can't route service VIPs). Details and symptoms live in
 - [x] Private-repo deploys via the Dokploy **GitHub App**
 - [x] Dokploy **template catalog** in the New-service menu
 - [x] **Build config**, **cron schedules**, and **volume mounts** per service
-- [x] **Custom-domain management** + local ingress for Docker Desktop
-      (`<app>.localhost` URLs, Traefik v3.6.7)
+- [x] **Custom-domain management** + opt-in local ingress for Docker Desktop
+      (HTTP only, Traefik v3.6.7)
 - [x] Railway-parity drawer: **Networking** (redirects/ports/basic-auth),
       **Deploy** (replicas/restart/healthcheck), **Console** (in-container
       commands), full **compose parity** (variables/domains/deploys/metrics)
 - [ ] HTTP metrics (traffic / requests / error rate / latency percentiles)
       from Traefik
-- [ ] In-dashboard Claude agent with staged-approval for destructive actions
 - [ ] Per-deployment build logs in the dashboard
 - [ ] TLS for the dashboard itself (today: localhost default / HTTPS proxy for
       exposure); real Let's Encrypt custom domains need a Linux host on 80/443
 
 ## License
 
-[MIT](LICENSE) — free for any use; SignPath Foundation signs the Windows
-builds under their free open-source program.
+[MIT](LICENSE) — free for any use.
 
 ## Disclosure
 

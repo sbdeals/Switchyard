@@ -450,9 +450,10 @@ switchyard local-ingress down    # stop it
 ## Security: login required, but no TLS
 
 The dashboard requires signing in with a **Dokploy account** at `/login` (the
-first admin the CLI registers works). A signed-in user holds full Dokploy admin
-— database passwords, container logs, service lifecycle — and the dashboard
-itself speaks plain HTTP. Because of that:
+first admin the CLI registers works). What a login can do depends on the role
+that person has in Dokploy. The first account can do everything, including
+reading database passwords and container logs, and the dashboard itself speaks
+plain HTTP. Because of that:
 
 - The container binds **127.0.0.1** by default. On a server, reach it with an
   SSH tunnel:
