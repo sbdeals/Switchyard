@@ -1,4 +1,5 @@
 import type { Service } from "./dokploy";
+import { parseComposeVolumes } from "./compose-volumes";
 import { parseComposePorts } from "./port-conflicts";
 import { stripUrlCredentials } from "./url-credentials";
 import { variableCount } from "./delete-impact";
@@ -43,6 +44,7 @@ export function redactServiceForClient(service: Service): Service {
       ...base,
       composeFile: null,
       publishedPorts: parseComposePorts(base.composeFile),
+      declaredVolumes: parseComposeVolumes(base.composeFile),
       serviceNames: composeServiceNames(base.composeFile),
       hasPostgres: /^[ \t]*image:[ \t]*["']?[^\n#"']*postgres/im.test(base.composeFile ?? ""),
     };
@@ -50,7 +52,6 @@ export function redactServiceForClient(service: Service): Service {
   if (base.kind === "application") {
     return {
       ...base,
-      description: null,
       webhookUrl: null,
       hasWebhook: Boolean(base.webhookUrl),
       repository: redactUrl(base.repository),

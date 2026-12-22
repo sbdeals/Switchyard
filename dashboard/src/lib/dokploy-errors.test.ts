@@ -20,7 +20,7 @@ vi.mock("./docker", () => ({
   listRuntimeStates: vi.fn(),
 }));
 
-import { request } from "./dokploy";
+import { listProjects, request, updateDatabase } from "./dokploy";
 import { classifyWorkspaceError } from "./workspace-error";
 
 beforeEach(() => {
@@ -41,6 +41,34 @@ describe("Dokploy request failures", () => {
     });
     expect(mocks.fetch).toHaveBeenCalledWith(expect.stringContaining("/api/application.saveEnvironment"),
       expect.objectContaining({ redirect: "error" }));
+  });
+
+  it.each([
+    [{ externalPort: 5433 }, ["postgres.saveExternalPort"]],
+    [{ externalPort: null }, ["postgres.saveExternalPort"]],
+    [{ externalPort: 5433, name: "Orders" }, ["postgres.update", "postgres.saveExternalPort"]],
+    [{ memoryLimit: null }, ["postgres.update"]],
+    [{ memoryLimit: undefined }, []],
+  ])("sends %j of a database only where Dokploy accepts it", async (patch, paths) => {
+    // Like Dokploy: an update without a value fails.
+    mocks.fetch.mockImplementation(async (url: string, init: RequestInit) => {
+      const values = Object.keys(JSON.parse(String(init.body))).filter((key) => key !== "postgresId");
+      return values.length ? Response.json({}) : Response.json({ message: "No values to set" }, { status: 500 });
+    });
+    await updateDatabase("postgres", "db-1", patch);
+    expect(mocks.fetch.mock.calls.map(([url]) => String(url).split("/api/")[1])).toEqual(paths);
+  });
+
+  it("lists the environments in the same order after one of them was changed", async () => {
+    const environments = [
+      { environmentId: "env-3", name: "staging", isDefault: false },
+      { environmentId: "env-1", name: "production", isDefault: true },
+      { environmentId: "env-2", name: "preview", isDefault: false },
+    ];
+    for (const order of [environments, [...environments].reverse()]) {
+      mocks.fetch.mockResolvedValueOnce(Response.json([{ projectId: "p", name: "Shop", environments: order }]));
+      expect((await listProjects())[0].environments).toEqual([environments[1], environments[2], environments[0]]);
+    }
   });
 
   it.each(["TimeoutError", "AbortError"])("preserves %s as a classifiable cause", async (name) => {

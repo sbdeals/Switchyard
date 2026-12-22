@@ -347,6 +347,7 @@ export interface ComposeService extends ServiceBase {
   serviceNames?: string[];
   publishedPorts?: { port: number; protocol: "tcp" | "udp" }[];
   hasPostgres?: boolean;
+  declaredVolumes?: ComposeVolumesResult;
   /** Public domains routed to the stack's services (Dokploy `domains`). */
   domains: AppDomain[];
   /** Deploy history for the stack (Dokploy `deployments`). */
@@ -1101,10 +1102,13 @@ export async function updateDatabase(
   patch: DatabasePatch
 ): Promise<void> {
   const { externalPort, ...rest } = patch;
-  await request(`${engine}.update`, {
-    method: "POST",
-    body: { [idKey(engine)]: id, ...rest },
-  });
+  // Dokploy refuses an update without any value.
+  if (Object.values(rest).some((value) => value !== undefined)) {
+    await request(`${engine}.update`, {
+      method: "POST",
+      body: { [idKey(engine)]: id, ...rest },
+    });
+  }
   // External port lives on a dedicated endpoint.
   if (externalPort !== undefined) {
     await request(`${engine}.saveExternalPort`, {

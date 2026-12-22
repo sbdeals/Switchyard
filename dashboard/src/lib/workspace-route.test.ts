@@ -24,7 +24,7 @@ const base = {
 };
 const services = [
   {
-    ...base, id: "app", kind: "application", description: "DESCRIPTION_POLL_SENTINEL",
+    ...base, id: "app", kind: "application", description: "Ask Anna before a restart.",
     webhookUrl: "https://example.test/api/deploy/WEBHOOK_POLL_SENTINEL",
     command: "TOKEN=COMMAND_POLL_SENTINEL node server.js",
     healthCheckSwarm: { Test: ["CMD-SHELL", "TOKEN=HEALTH_POLL_SENTINEL check"] },

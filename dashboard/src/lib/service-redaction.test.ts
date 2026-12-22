@@ -5,6 +5,7 @@ import { ENGINES, inferEdges, type Application, type ComposeService, type Servic
 import { redactServiceForClient } from "./service-redaction";
 import { getPortWarnings } from "./port-conflicts";
 import { ComposeDomainsTab, ComposeEditorTab } from "../components/service/ComposeTabs";
+import { VolumesTab } from "../components/service/VolumesTab";
 import { DirtyGuardProvider } from "../components/DirtyGuard";
 import { serviceDeleteImpact } from "./delete-impact";
 
@@ -125,21 +126,21 @@ describe("redactServiceForClient", () => {
     expect(source.env).toBe("DATABASE_URL=postgres://target-db:5432/app");
   });
 
-  it("removes webhook, inline commands and unused description without changing server data", () => {
+  it("removes webhook and inline commands, but not the notes, without changing server data", () => {
     const service: Application = {
       ...services[0] as Application,
       webhookUrl: "http://localhost:3000/api/deploy/webhook-sentinel",
       command: "TOKEN=command-sentinel node server.js",
       healthCheckSwarm: { Test: ["CMD-SHELL", "curl -H 'Authorization: health-sentinel' localhost"], Retries: 3 },
-      description: "description-sentinel",
+      description: "Ask Kim before changing this",
     };
     const original = structuredClone(service);
     const redacted = redactServiceForClient(service) as Application;
 
     expect(redacted).toMatchObject({
-      webhookUrl: null, hasWebhook: true, command: null, healthCheckSwarm: null, description: null,
+      webhookUrl: null, hasWebhook: true, command: null, healthCheckSwarm: null, description: "Ask Kim before changing this",
     });
-    expect(JSON.stringify(redacted)).not.toMatch(/webhook-sentinel|command-sentinel|health-sentinel|description-sentinel/);
+    expect(JSON.stringify(redacted)).not.toMatch(/webhook-sentinel|command-sentinel|health-sentinel/);
     expect(service).toEqual(original);
     expect(redactServiceForClient(services[0])).toHaveProperty("hasWebhook", false);
   });
@@ -220,6 +221,19 @@ describe("redactServiceForClient", () => {
     expect(getPortWarnings([redacted], "another-service", [{ port: 3072, protocol: "udp" }])).toEqual([]);
     expect(getPortWarnings([redacted], compose.id, [{ port: 3072, protocol: "tcp" }])).toEqual([]);
     expect(compose.composeFile).toContain("compose-secret-sentinel");
+  });
+
+  it("lists the mounts from the Compose file without sending the file", () => {
+    const compose: ComposeService = {
+      ...services[1] as ComposeService,
+      composeFile: "services:\n  db:\n    image: postgres\n    environment:\n      TOKEN: mounts-sentinel\n    volumes:\n      - data:/var/lib/postgresql/data\n      - ./init:/docker-entrypoint-initdb.d\n",
+    };
+    const render = (service: ComposeService) => renderToStaticMarkup(createElement(VolumesTab, { service }));
+
+    const html = render(redactServiceForClient(compose) as ComposeService);
+    for (const text of ["data", "/var/lib/postgresql/data", "./init"]) expect(html).toContain(text);
+    expect(html).not.toMatch(/mounts-sentinel|role="alert"/);
+    expect(render(redactServiceForClient({ ...compose, composeFile: "services: [" }) as ComposeService)).toContain("Some compose mounts could not be read");
   });
 
   it("keeps the compose editor unavailable until its lazy fetch completes", () => {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
+import { useCallback, useEffect, useState, useTransition } from "react";
 import {
   Database as VolumeIcon,
   FolderTree,
@@ -20,7 +20,7 @@ import {
   type MountsResult,
 } from "@/lib/client-actions";
 import { inputCls, Field } from "@/components/service/primitives";
-import { parseComposeVolumes, type ComposeVolume } from "@/lib/compose-volumes";
+import type { ComposeVolume } from "@/lib/compose-volumes";
 import { cn } from "@/lib/utils";
 import { formatVolumeBytes, type VolumeUsage } from "@/lib/volume-usage";
 import { MAX_FILE_CONTENT_BYTES, validateMount } from "@/lib/mounts";
@@ -41,11 +41,7 @@ function mountSource(m: Mount): string {
 export function VolumesTab({ service }: { service: Service }) {
   const serviceType: MountServiceType =
     service.kind === "database" ? service.engine : service.kind;
-  const composeFile = service.kind === "compose" ? service.composeFile : undefined;
-  const declared = useMemo(
-    () => composeFile === undefined ? { volumes: [], error: null } : parseComposeVolumes(composeFile),
-    [composeFile]
-  );
+  const declared = service.kind === "compose" ? service.declaredVolumes : undefined;
   const [mounts, setMounts] = useState<Mount[] | null>(null);
   const [usage, setUsage] = useState<VolumeUsage[]>([]);
   const [usageAvailable, setUsageAvailable] = useState(true);
@@ -90,9 +86,9 @@ export function VolumesTab({ service }: { service: Service }) {
 
       {loadError && <p role="alert" className="text-xs text-[var(--color-danger)]">{loadError}</p>}
       {!usageAvailable && <p className="text-xs text-[var(--color-fg-subtle)]">Volume disk usage: unknown. Docker usage is unavailable.</p>}
-      {declared.error && <p role="alert" className="text-xs text-[var(--color-danger)]">{declared.error}</p>}
+      {declared?.error && <p role="alert" className="text-xs text-[var(--color-danger)]">{declared.error}</p>}
 
-      {declared.volumes.length > 0 && (
+      {declared && declared.volumes.length > 0 && (
         <div className="space-y-2">
           {declared.volumes.map((volume, i) => (
             <ComposeVolumeRow key={`${volume.serviceName}:${volume.target}:${i}`} volume={volume} />
@@ -141,7 +137,7 @@ export function VolumesTab({ service }: { service: Service }) {
           )}
         </div>
       ) : (
-        mounts && !loadError && !declared.error && declared.volumes.length === 0 && usage.length === 0 && (
+        mounts && !loadError && !declared?.error && !declared?.volumes.length && usage.length === 0 && (
           <p className="text-xs text-[var(--color-fg-subtle)]">No mounts attached.</p>
         )
       )}

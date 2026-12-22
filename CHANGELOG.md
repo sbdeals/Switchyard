@@ -63,6 +63,8 @@ stopped at "registration was rejected".
   correct the value once.
 - The trash icon of an environment works again: it deletes the services in it
   too.
+- A database's external port can be opened and closed again, and an app's notes
+  and a stack's mounts are shown again.
 - The map is laid out from left to right.
 
 Accounts with two-factor sign-in still can't be used to sign in to Switchyard.
