@@ -145,12 +145,9 @@ export function resolveServiceState(status: string, runtime?: ServiceRuntime, co
   if (runtime.health === "running" || runtime.health === "degraded") return runtime.health;
   if (runtime.desired === 0) return "stopped";
   if (runtime.desired !== undefined && runtime.desired > 0) return "not-running";
-  // Zero desired Swarm replicas and an empty runtime after a successful deploy
-  // are stopped; an empty runtime on a never-deployed service remains idle.
-  if (runtime.total === 0) {
-    if (deployment === "done") return "stopped";
-    if (deployment === "idle") return "idle";
-  }
+  // An empty runtime on a never-deployed service remains idle. Dokploy's Stop sets
+  // the status to idle; without that, missing containers are a failure.
+  if (runtime.total === 0 && deployment === "idle") return "idle";
   if (status === "idle") return "stopped";
   return "not-running";
 }
