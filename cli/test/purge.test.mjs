@@ -33,7 +33,7 @@ function fixture(t, platform, failures = {}, extraState = {}, extraConfig = {}) 
   chmodSync(join(bin, "docker"), 0o755);
   for (const [name, body] of Object.entries({
     id: "printf '0\\n'",
-    sudo: 'exec "$@"',
+    sudo: 'exec env "$@"', // sudo NAME=value command
     sleep: ":",
   })) {
     writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
