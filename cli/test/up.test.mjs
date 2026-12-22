@@ -29,7 +29,7 @@ function update(ports, args) {
  * `account` the stored one, and `newAccount` says that Dokploy has none yet.
  * `docker` answers a command in another way than below. `version` is the running dashboard's.
  */
-function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboard = false, accepts, volume, account = { adminEmail: "admin@example.test", adminPassword: "Fixture-1" }, dockerOff = false, newAccount = false, docker = () => undefined, version }) {
+function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboard = false, accepts, volume, account = { adminEmail: "admin@example.test", adminPassword: "Fixture-1" }, dockerOff = false, newAccount = false, docker = () => undefined, version, hostIp = "" }) {
   const dir = mkdtempSync(join(tmpdir(), "switchyard-ports-"));
   const original = process.env.SWITCHYARD_CONFIG;
   process.env.SWITCHYARD_CONFIG = join(dir, "config.json");
@@ -46,7 +46,7 @@ function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboar
 
   const state = { ports, updates: 0, requests: [] };
   const run = (command, args) => {
-    if (command !== "docker") return { code: launcher };
+    if (command !== "docker") return { code: launcher, stdout: args[0]?.endsWith("host-ip.sh") ? hostIp : "" };
     if (dockerOff) return { code: 1 };
     const answer = docker(args);
     if (answer) return answer;
@@ -324,6 +324,15 @@ test("`up` goes on without HTTP logs when Docker Hub refuses their helper", asyn
   assert.match(shown(), /Ready/);
   assert.equal(state.dashboard, "switchyard");
   assert.deepEqual([stored().httpLogs, stored().httpLogsSource], [true, ""]);
+});
+
+test("`up` says how app links get a private address: Dokploy has to know it too", async (t) => {
+  const account = { adminEmail: "admin@example.test", adminPassword: "Fixture-1", hostIp: "35.1.1.1" };
+  const { up, stored } = setup(t, { ...working, docker: network, account, hostIp: "10.0.0.4" });
+  const shown = terminal(t, []);
+  await up({ httpLogs: false });
+  assert.equal(stored().hostIp, "35.1.1.1");
+  assert.ok(shown().includes("Only the private address 10.0.0.4 was found, so app URLs keep using 35.1.1.1. If that's not right any more, run `switchyard config set hostIp <ip>`. A private address has to be set in Dokploy too: Web Server, Server, Update Server IP."), shown());
 });
 
 test("`up` doesn't say Ready while Traefik is down, because no site can be reached then", async (t) => {

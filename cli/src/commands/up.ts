@@ -257,7 +257,8 @@ export async function upCommand(flags: UpFlags): Promise<void> {
         ? `Auto-URL enabled — app deploys get a URL on the public address that Dokploy knows, or on ${hostIp.currentIp} if it knows none.`
         : `Auto-URL enabled — app deploys get a URL on ${hostIp.currentIp}.`);
   } else if (hostIp.ignoredIp) {
-    info(`Only the private address ${hostIp.ignoredIp} was found, so app URLs keep using ${hostIp.currentIp}. If that's not right any more, run \`switchyard config set hostIp <ip>\`.`);
+    info(`Only the private address ${hostIp.ignoredIp} was found, so app URLs keep using ${hostIp.currentIp}. If that's not right any more, run \`switchyard config set hostIp <ip>\`. ` +
+      "A private address has to be set in Dokploy too: Web Server, Server, Update Server IP.");
   } else if (hostIp.detectionFailed) {
     warn(cfg.hostIp
       ? `Could not detect a host IP — keeping the last detected address ${cfg.hostIp}. Re-run \`switchyard up\` once networking is ready.`

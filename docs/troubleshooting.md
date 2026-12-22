@@ -413,8 +413,10 @@ contain the router's public address, and they don't open.
 
 **Fix.** Forward ports 80 and 443 in the router to this server. If the links
 should only work in your own network, set the server's private address in Dokploy
-instead: on the **Web Server** page, choose **Server → Update Server IP**. New
-apps then get links with that address. Existing links stay as they are.
+instead: on the **Web Server** page, choose **Server → Update Server IP**. If
+`switchyard config get hostIp` shows the public address, also run
+`switchyard config set hostIp <private address>`. New apps then get links with
+the private address. Existing links stay as they are.
 
 ## Still stuck
 
