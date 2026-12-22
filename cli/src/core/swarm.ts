@@ -1,4 +1,5 @@
 import { docker, dockerOk, parseJsonLines, type RunResult } from "./docker.js";
+import { UserError } from "./errors.js";
 import { sleep } from "./util.js";
 
 export interface PublishedPort {
@@ -54,9 +55,11 @@ export async function waitServicesConverged(
   onTick?: (pending: string[]) => void,
 ): Promise<boolean> {
   const start = Date.now();
+  let answered = start;
   for (;;) {
     const res = await docker(["service", "ls", "--format", "json"]);
     if (res.code === 0) {
+      answered = Date.now();
       const rows = parseJsonLines<ServiceLsRow>(res.stdout);
       const pending = names.filter((n) => {
         const row = rows.find((r) => r.Name === n);
@@ -66,6 +69,8 @@ export async function waitServicesConverged(
       });
       if (pending.length === 0) return true;
       onTick?.(pending);
+    } else if (Date.now() - answered >= 60_000) {
+      throw new UserError(`Docker has stopped answering: ${res.stderr.trim()}\nStart it again, then re-run \`switchyard up\`.`);
     }
     if (Date.now() - start >= timeoutMs) return false;
     await sleep(3000);

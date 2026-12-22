@@ -80,3 +80,29 @@ esac
       ["swarm init", ...(retried ? ["swarm init --advertise-addr 127.0.0.1"] : [])]);
   });
 }
+
+for (const [situation, failures] of [["is back within a minute", 15], ["has stopped", 1000]]) {
+  test(`install during which Docker ${situation}`, { skip: process.platform === "win32" }, async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-stopped-"));
+    const path = process.env.PATH;
+    t.after(() => { process.env.PATH = path; rmSync(dir, { recursive: true, force: true }); });
+    writeFileSync(join(dir, "docker"), `#!/bin/sh
+case "$*" in
+  "info "*) echo active ;;
+  "service ls --format json")
+    echo >> "${dir}/polls"; polls=$(wc -l < "${dir}/polls"); ready=1
+    if [ $polls -eq 1 ]; then ready=0
+    elif [ $polls -le ${failures} ]; then echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" >&2; exit 1; fi
+    for name in dokploy dokploy-postgres dokploy-redis; do echo "{\\"Name\\":\\"$name\\",\\"Replicas\\":\\"$ready/1\\"}"; done ;;
+esac
+`, { mode: 0o755 });
+    process.env.PATH = `${dir}${delimiter}${path}`;
+    let now = 0;
+    t.mock.method(Date, "now", () => now);
+    t.mock.method(globalThis, "setTimeout", (resume, ms) => setImmediate(() => { now += ms; resume(); }));
+    const install = dockerDesktopPlatform.ensureDokploy({ ...defaultConfig("docker-desktop"), store: false }, { force: false }, () => {});
+    if (failures < 1000) await install;
+    else await assert.rejects(install, /Docker has stopped answering: Cannot connect to the Docker daemon.*\nStart it again, then re-run `switchyard up`\./);
+    assert.ok(now < 90_000, `${now} ms`);
+  });
+}
