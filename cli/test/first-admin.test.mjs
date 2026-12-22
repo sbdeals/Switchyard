@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { ensureAdmin, generatePassword, isStrongPassword } from "../dist/lib.js";
+import { ensureAdmin, generatePassword, isStrongPassword, isValidEmail } from "../dist/lib.js";
 
 // Dokploy's own rule for the password of a new account, since 0.31.13.
 const dokploysRule = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/;
@@ -21,8 +21,14 @@ function dokploy(t, account = null) {
     }
     const { email, password } = JSON.parse(init.body);
     const refuse = (status, message) => Response.json({ message }, { status });
+    if (!isValidEmail(email)) return refuse(400, "[body.email] Invalid email address");
     if (url.endsWith("/sign-in/email")) {
       if (state.account?.email !== email || state.account.password !== password) return refuse(401, "Invalid email or password");
+      if (state.account.twoFactor) {
+        return Response.json({ twoFactorRedirect: true }, { headers: {
+          "set-cookie": "better-auth.session_token=; Max-Age=0; Path=/, better-auth.two_factor=a.b; Max-Age=600; Path=/",
+        } });
+      }
       return new Response("{}", { headers: { "set-cookie": "session=one; Max-Age=3600; Path=/" } });
     }
     assert.ok(url.endsWith("/sign-up/email"));
@@ -107,6 +113,32 @@ for (const password of [oldPassword, "Not-the-right-1"]) {
     });
   }
 }
+
+test("an account of one's own is stored before Dokploy creates it, so it can't get a second one", async (t) => {
+  const state = dokploy(t);
+  const { cfg, signIn, stored } = await setup(t, "My-own-1", true);
+  cfg.adminEmail = "me@example.test";
+  state.answerGetsLost = true;
+  await assert.rejects(signIn(), /stopped answering during registration/);
+  const next = await stored();
+  assert.deepEqual([next.adminEmail, next.adminPassword], ["me@example.test", "My-own-1"]);
+});
+
+test("an email address that Dokploy refuses is named, and a good password stays", async (t) => {
+  const state = dokploy(t);
+  const { cfg, signIn } = await setup(t, "Good-one-1");
+  cfg.adminEmail = "admin@localhost";
+  await assert.rejects(signIn(), /didn't create an account for admin@localhost \(HTTP 400\)\. Check the email address/);
+  assert.equal(cfg.adminPassword, "Good-one-1");
+  assert.equal(state.account, null);
+});
+
+test("two-factor sign-in isn't taken for a wrong password", async (t) => {
+  dokploy(t, { email, password: "Good-one-1", twoFactor: true });
+  const { signIn, stored } = await setup(t, "Good-one-1");
+  await assert.rejects(signIn(), /admin@example\.test uses two-factor sign-in in Dokploy.* Turn it off in Dokploy under Profile/);
+  await assert.rejects(stored(), { code: "ENOENT" });
+});
 
 test("a password from --password is never replaced, and the message says what Dokploy wants", async (t) => {
   const state = dokploy(t);

@@ -139,6 +139,17 @@ describe.each(["loginAction", "signupAction"] as const)("%s session cookie", (na
   });
 });
 
+it("doesn't take two-factor sign-in for a session", async () => {
+  fetchMock.mockImplementationOnce(async () => Response.json({ twoFactorRedirect: true }, { headers: {
+    "set-cookie": "better-auth.session_token=; Max-Age=0; Path=/, better-auth.two_factor=a.b; Max-Age=600; Path=/",
+  } }));
+  const form = new FormData();
+  form.set("email", "user@example.test");
+  form.set("password", "synthetic-user-password");
+  expect((await actions.loginAction({}, form)).error).toMatch(/^This account uses two-factor sign-in in Dokploy/);
+  expect(ctx.set).not.toHaveBeenCalled();
+});
+
 describe("Dokploy's limit of three sign-ins in ten seconds", () => {
   const limited = () => new Response("{}", { status: 429, headers: { "x-retry-after": "4" } });
   const login = () => {

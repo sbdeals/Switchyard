@@ -4,7 +4,7 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { safeNextPath } from "@/lib/deeplink";
-import { signInToDokploy, signOutOfDokploy, signUpToDokploy } from "@/lib/dokploy";
+import { signInToDokploy, signOutOfDokploy, signUpToDokploy, TwoFactorError } from "@/lib/dokploy";
 import { PASSWORD_HINT, PASSWORD_PATTERN } from "@/lib/password-rule";
 import { SESSION_COOKIE, SESSION_MAX_AGE, openSession, sealSession } from "@/lib/session";
 import { shouldSecureCookie } from "@/lib/session-cookie";
@@ -39,6 +39,7 @@ async function establishSession(email: string, password: string, nextPath: unkno
     dokployCookie = await signInToDokploy(email, password);
   } catch (e) {
     if (tooMany(e)) return { error: TOO_MANY };
+    if (e instanceof TwoFactorError) return { error: e.message };
     // Deliberately vague — don't distinguish "no such user" from "bad password".
     return { error: "Sign-in failed. Check your Dokploy email and password." };
   }

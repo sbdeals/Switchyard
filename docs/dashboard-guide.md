@@ -333,6 +333,7 @@ By status: **Idle** shows Deploy; **Running** shows Stop and Redeploy; **Deployi
 ## Tips and limits
 
 - **A login, but no encryption.** You sign in with your Dokploy account, and the dashboard speaks plain HTTP. Keep it local (the default) or put an HTTPS proxy in front ([details](getting-started.md#set-up-switchyard-both-platforms)).
+- **No two-factor sign-in yet.** Switchyard can't sign in to a Dokploy account that uses it. Turn it off in Dokploy under **Profile**, or use another account.
 - **Canvas layout is per-browser.** Node positions live in your browser's localStorage — another browser or machine sees the default column layout, and clearing site data resets yours.
 - **Edges show references and inferred hints.** Solid labeled arrows describe explicit env references; muted dashed arrows come from substring matches and may be false positives. Neither proves runtime connectivity.
 - **Statuses don't auto-refresh.** Click **Refresh** to see a background deployment finish; only Logs and Metrics stream live.

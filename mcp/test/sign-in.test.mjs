@@ -51,6 +51,15 @@ test("a short sign-in limit is waited out once", async (t) => {
   assert(signIns[1] - signIns[0] >= 1990, `waited ${signIns[1] - signIns[0]} ms`);
 });
 
+test("two-factor sign-in is named as the reason", async (t) => {
+  t.mock.method(globalThis, "fetch", async (input) => new URL(input).pathname === "/api/auth/sign-in/email"
+    ? new Response("{}", { headers: { "set-cookie": "better-auth.session_token=; Max-Age=0; Path=/, better-auth.two_factor=a.b; Max-Age=600; Path=/" } })
+    : new Response("{}", { status: 401 }));
+  const { isError, content } = await TOOLS.find(({ name }) => name === "list_projects").handler({});
+  assert.equal(isError, true);
+  assert.match(content[0].text, /two-factor sign-in/);
+});
+
 test("a failed sign-in is forgotten, and none may take forever", async (t) => {
   const signIns = [];
   t.mock.method(globalThis, "fetch", async (input, init) => {

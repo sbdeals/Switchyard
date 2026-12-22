@@ -297,7 +297,7 @@ export class Orchestrator extends EventEmitter {
           : /\((429|5\d\d)\)/.test(err)
             ? "Dokploy is busy or had an error. Wait a minute, then try again."
             : /sign-in|401|403|credential/i.test(err)
-              ? "Dokploy rejected the stored admin credentials — retry and enter the correct ones when asked."
+              ? "Dokploy accepts the password, but doesn't let the dashboard in. If this Dokploy is new, it may still be creating the account: wait two minutes, then try again. Otherwise, check that this account is an admin in Dokploy."
               : `The container could not reach Dokploy at ${cfg.dokployUrlInContainer}.`;
         throw new UserError(`The dashboard is running but can't talk to Dokploy (${err}).\n${remedy}`);
       }
@@ -467,6 +467,8 @@ export class Orchestrator extends EventEmitter {
         log(`Signed into Dokploy as ${email}.`);
         return true;
       }
+      // The account can exist even if Dokploy's answer gets lost. The next start must know it.
+      if (await hasNoAdmin(base)) saveConfig({ ...cfg, adminEmail: email, adminPassword: password }, configFilePath);
       const su = await signUp(base, cfg.adminName || "Admin", email, password);
       if (su.status === "created") {
         cfg.adminEmail = email;

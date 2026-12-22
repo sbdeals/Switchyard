@@ -77,7 +77,7 @@ async function signInSession(base: string, email: string, password: string, pati
     await sleep((seconds + 1) * 1000);
     return signInSession(base, email, password, false);
   }
-  if (res.status === 401 || res.status === 403) {
+  if ([400, 401, 403].includes(res.status)) { // 400: not an email address, says Dokploy.
     throw new DokployAuthError("Not logged in: Dokploy rejected the configured credentials. Check the admin email and password in your CLI config.", "invalid");
   }
   if (!res.ok) {
@@ -104,6 +104,9 @@ async function signInSession(base: string, email: string, password: string, pati
     if (expires !== undefined && expires <= Date.now()) continue;
     cookies.push(pair.trim());
     if (expires !== undefined) expiries.push(expires);
+  }
+  if (cookies.some((cookie) => /^[^=]*two_factor=/.test(cookie))) {
+    throw new DokployAuthError(`${email} uses two-factor sign-in in Dokploy, which Switchyard doesn't support yet. Turn it off in Dokploy under Profile, then try again.`, "session");
   }
   if (cookies.length === 0) {
     throw new DokployAuthError("Dokploy sign-in did not return a usable session cookie. Check the Dokploy authentication configuration.", "session");
@@ -431,7 +434,7 @@ export async function signUp(
       headers: headers(base),
       body: JSON.stringify({ name, email, password }),
       redirect: "manual",
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(120_000), // Dokploy looks up its address first. That takes 80 s where outside DNS is blocked.
     });
     void res.body?.cancel().catch(() => {});
     if (res.ok) return { status: "created" };

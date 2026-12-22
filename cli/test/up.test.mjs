@@ -190,9 +190,16 @@ test("--email and --password replace the stored ones once Dokploy has accepted t
   });
 });
 
-test("a --password that Dokploy won't accept is refused before a new install", async (t) => {
+test("an empty --email or --password counts as not given", async (t) => {
+  const { up, stored } = setup(t, { ports: [host(3000)], busy: [3000], accepts: "Fixture-1" });
+  await assert.rejects(up({ email: "", password: "" }), (error) => !/admin/.test(error.message));
+  assert.deepEqual([stored().adminEmail, stored().adminPassword], ["admin@example.test", "Fixture-1"]);
+});
+
+test("an --email or --password that Dokploy won't accept is refused before a new install", async (t) => {
   const { up, state } = setup(t, {});
   await assert.rejects(up({ password: "sunshine1" }), /Dokploy won't accept this password\. Use at least 8 characters, including a capital letter/);
+  await assert.rejects(up({ email: "admin@localhost" }), /Dokploy needs an email address like you@example\.com, not admin@localhost\./);
   assert.deepEqual(state.requests, []);
 });
 

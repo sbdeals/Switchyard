@@ -95,10 +95,11 @@ async function signIn(): Promise<string> {
   }
   const setCookie = res.headers.get("set-cookie");
   if (!setCookie) throw new Error("Dokploy sign-in returned no session cookie");
-  cookieCache = setCookie
-    .split(/,(?=[^;]+=[^;]+)/)
-    .map((c) => c.split(";")[0]!.trim())
-    .join("; ");
+  const cookies = setCookie.split(/,(?=[^;]+=[^;]+)/).map((c) => c.split(";")[0]!.trim());
+  if (cookies.some((c) => /^[^=]*two_factor=./.test(c))) {
+    throw new Error("This account uses two-factor sign-in in Dokploy, which Switchyard doesn't support yet. Turn it off in Dokploy under Profile, or use another account.");
+  }
+  cookieCache = cookies.join("; ");
   return cookieCache;
 }
 

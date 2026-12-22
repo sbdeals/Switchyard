@@ -160,7 +160,9 @@ On Windows, the desktop app does the same once it has updated itself. On a Mac,
 download the new version and replace the app.
 
 If a newer Switchyard still says this although you never created an account,
-remove the install with `switchyard down --purge` and set it up again.
+somebody else did. Remove the install with `switchyard down --purge` and set it
+up again. If the server can be reached from the internet, set up the whole server
+again: an admin of Dokploy controls it completely.
 
 ## Traefik crash-loops: traefik.yml is a directory
 
@@ -322,17 +324,14 @@ switchyard config set imageTag dev
 ## Dashboard container can't talk to Dokploy (deep health check fails)
 
 **Symptom.** `switchyard up` reports the dashboard running but failing the
-`/api/health?deep=1` probe — with either a credentials or a network message.
+`/api/health?deep=1` probe.
 
 **Cause & fix, by message:**
 
-- **Credentials** (`sign-in failed`, 401/403): the stored admin credentials no
-  longer match Dokploy (password changed, database restored). Update them:
-
-  ```bash
-  switchyard config set adminEmail you@example.com
-  switchyard config set adminPassword <current-password>
-  ```
+- **Dokploy doesn't let the dashboard in** (`sign-in failed`, 401/403): the
+  stored password is right, because `switchyard up` has just signed in with it. A
+  new Dokploy may still be creating the account: wait two minutes, then run
+  `switchyard up` again. Otherwise, check that the account is an admin in Dokploy.
 
 - **Dokploy is busy or had an error** (`(429)`, `(500)`, `(502)`): it allows
   three sign-ins in ten seconds, for everybody together. Wait a minute, then run

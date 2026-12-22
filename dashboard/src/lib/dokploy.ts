@@ -406,10 +406,16 @@ export async function signInToDokploy(email: string, password: string): Promise<
   const setCookie = res.headers.get("set-cookie");
   if (!setCookie) throw new Error("Dokploy sign-in returned no session cookie");
   // Keep just the cookie name=value pairs (drop attributes like Path/HttpOnly).
-  return setCookie
-    .split(/,(?=[^;]+=[^;]+)/)
-    .map((c) => c.split(";")[0].trim())
-    .join("; ");
+  const cookies = setCookie.split(/,(?=[^;]+=[^;]+)/).map((c) => c.split(";")[0].trim());
+  if (cookies.some((c) => /^[^=]*two_factor=./.test(c))) throw new TwoFactorError();
+  return cookies.join("; ");
+}
+
+/** The password was right, but Dokploy also wants a code. */
+export class TwoFactorError extends Error {
+  constructor() {
+    super("This account uses two-factor sign-in in Dokploy, which Switchyard doesn't support yet. Turn it off in Dokploy under Profile, or use another account.");
+  }
 }
 
 /** Best-effort caller: one short deadline covers all better-auth origin retries. */
