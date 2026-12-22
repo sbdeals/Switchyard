@@ -6,6 +6,7 @@
 #   4. beginner-facing polish on that release: stable-named installer aliases
 #      (the README's evergreen download buttons) and a "which file do I
 #      download" intro prepended to the generated notes
+# Nothing is published before all tests of the tagged commit have passed.
 # The image job runs first so the CLI's default tag (its own version) always
 # has a matching image by the time the package is installable.
 # The publish job promotes both latest channels only for the newest stable.
@@ -37,6 +38,44 @@ jobs:
               exit 1
             fi
           done
+      - name: CHANGELOG.md must say what is new
+        run: |
+          grep -qxF "## ${GITHUB_REF_NAME#v}" CHANGELOG.md || {
+            echo "::error::CHANGELOG.md has no section \"## ${GITHUB_REF_NAME#v}\""
+            exit 1
+          }
+
+  # A bad version can't be taken back: desktop apps install it by themselves.
+  tests:
+    name: all tests of this commit passed
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      actions: read # look up the test runs
+    steps:
+      - name: Wait for the tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for workflow in ci.yml server-test.yml; do
+            started=$SECONDS
+            while true; do
+              run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?event=push&head_sha=$GITHUB_SHA&per_page=1" \
+                --jq '.workflow_runs[] | "\(.conclusion // "running") \(.html_url)"') || run="running (GitHub didn't answer)"
+              case $run in
+                "success "*) echo "$workflow passed: ${run#* }"; break ;;
+                "running "*) echo "$workflow is still running: ${run#* }" ;;
+                "") # A push starts them a moment later.
+                  if ((SECONDS - started > 300)); then
+                    echo "::error::$workflow never ran for this commit. Is it on main?"
+                    exit 1
+                  fi ;;
+                *) echo "::error::$workflow: $run. Once it's green, run this job again."; exit 1 ;;
+              esac
+              sleep 30
+            done
+          done
 
   # Create the tag's release up front so both desktop legs attach assets to
   # the SAME release object. When none exists, electron-builder's publisher
@@ -49,11 +88,12 @@ jobs:
   # The existence check replaces a blanket `|| true`, which would also have
   # swallowed real failures and quietly resurrected the duplicate race.
   release:
-    needs: check
+    needs: tests
     runs-on: ubuntu-latest
     permissions:
       contents: write # create the draft release
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Create draft release for the tag (skip if one already exists)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -65,12 +105,15 @@ jobs:
           if [ "$existing" -gt 0 ]; then
             echo "release for $GITHUB_REF_NAME already exists — reusing it"
           else
+            # Our own words first, then GitHub's list of pull requests.
+            awk -v version="${GITHUB_REF_NAME#v}" '/^## /{ found = $2 == version; next } found' \
+              CHANGELOG.md > "$RUNNER_TEMP/notes.md"
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-              --draft --title "${GITHUB_REF_NAME#v}" --generate-notes
+              --draft --title "${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
           fi
 
   image:
-    needs: check
+    needs: tests
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.meta.outputs.tags }}
@@ -318,7 +361,8 @@ jobs:
   # and the image's latest tag cannot regress). Runs even if
   # a desktop leg failed: a broken macOS build must not strand the release as
   # an invisible draft, but a missing Windows installer fails loudly here and
-  # leaves the draft for inspection.
+  # leaves the draft for inspection. Without the npm package, Linux would stay
+  # on the old version, so the release stays a draft until that is repaired.
   #
   # Before flipping it live, make the release page beginner-readable — the raw
   # Assets list (blockmaps, yml feeds, mac zip) is electron-updater plumbing
@@ -329,10 +373,10 @@ jobs:
   #   - prepend a "which file do I download" table to the generated notes so
   #     the first thing a visitor sees answers exactly that
   publish:
-    needs: [release, desktop, image]
+    needs: [release, desktop, image, npm]
     outputs:
       is_newest: ${{ steps.latest.outputs.is_newest }}
-    if: ${{ !cancelled() && needs.release.result == 'success' && needs.image.result == 'success' }}
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.image.result == 'success' && needs.npm.result == 'success' }}
     runs-on: ubuntu-latest
     # Serialize the decision and both promotions across tags. An early check
     # could become stale while a newer release finishes building.
@@ -436,7 +480,7 @@ jobs:
           | --- | --- |
           | 🪟 **Windows** 10 / 11 | **[Switchyard-Setup-Windows.exe]($base/Switchyard-Setup-Windows.exe)** |
           $mac_row
-          | 🐧 **Linux** / a server | no download — run \`npx switchyard-cli up\` |
+          | 🐧 **Linux** / a server | no download — run \`curl -fsSL https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/install.sh \| bash\` |
 
           One download, one double-click. The setup wizard installs everything it needs (including Docker), and when it finishes the window **is** your dashboard, already signed in.
 

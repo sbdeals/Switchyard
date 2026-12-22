@@ -62,10 +62,11 @@ PNGs for docs/design review: `npx electron scripts/ui-shot-main.cjs`.
 
 ## Releasing
 
-Tag `vX.Y.Z` (must equal `cli/package.json` AND `desktop/package.json`
-versions — CI enforces both). The release workflow builds NSIS + DMG/zip on
-Windows/macOS runners and uploads them with the auto-update feed to the
-GitHub release.
+Add a section `## X.Y.Z` to [CHANGELOG.md](../CHANGELOG.md), then tag a commit
+on `main` with `vX.Y.Z` (must equal `cli/package.json` AND `desktop/package.json`
+versions — CI enforces both). The release workflow waits until all tests of that
+commit have passed. Then it builds NSIS + DMG/zip on Windows/macOS runners and
+uploads them with the auto-update feed to the GitHub release.
 
 ### macOS signing & notarization
 

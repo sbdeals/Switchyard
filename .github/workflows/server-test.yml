@@ -8,6 +8,8 @@ name: server-test
 # of Docker Desktop. On a Mac, only the CLI's own tests run, once a day.
 
 on:
+  push:
+    branches: [main] # A release waits for this.
   pull_request:
     paths:
       - "install.sh"
@@ -241,8 +243,8 @@ jobs:
 
   cli-on-mac:
     name: the CLI's own tests on macos-latest
-    # Not for pull requests: too often, GitHub has no Mac and gives up after 15 minutes.
-    if: github.event_name != 'pull_request'
+    # Only once a day: too often, GitHub has no Mac and gives up after 15 minutes.
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 15
     defaults:

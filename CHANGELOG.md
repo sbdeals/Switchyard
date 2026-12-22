@@ -1,0 +1,57 @@
+# Changelog
+
+What is new in each version, for the people who use it. The text of a version
+also opens its page under [Releases](https://github.com/sbdeals/switchyard/releases),
+where older versions are described too.
+
+## 0.3.0
+
+**New installs work again.** Since its version 0.31.5 (November 30, 2026),
+Dokploy wants stronger passwords than Switchyard 0.2.0 made up, so new installs
+stopped at "registration was rejected".
+
+### Updating from 0.2.0
+
+- Run `sudo npx switchyard-cli@latest up` (on Windows and macOS without `sudo`).
+  The Windows app updates itself. On a Mac, download the new version and replace
+  the app.
+- The same command finishes an install that stopped at the password. Do that
+  right away on a server that can be reached from the internet, or remove the
+  install with `switchyard down --purge`.
+- On Linux, the links of your apps don't answer for a few seconds while the
+  update restarts Traefik.
+- On Linux, Switchyard now records the visits to your apps, so that the dashboard
+  can show them: the time, the full address and the visitor's IP address. It keeps
+  about 20 MB. `switchyard up --no-http-logs` stops that.
+- The chat in the dashboard is gone, and the update deletes the AI key you saved
+  for it. If you don't use this key anywhere else, cancel it at the provider too.
+  Claude Code still works with Switchyard.
+- An app that answers "Bad Gateway" may have a link to the wrong port: open it in
+  the dashboard and click "Use port …".
+- Scripts that run `switchyard down` on Linux need `--yes`, because it asks now.
+
+### New
+
+- Click a deployment to see its build log, what the app prints, and the requests
+  it gets.
+- Status changes show up without reloading the page.
+- Variables can use the values of a database, such as
+  `${{Postgres.DATABASE_URL}}`. A bar shows which changes aren't deployed yet.
+- When the address of the server changes, one click repairs the links.
+- `switchyard deploy` finds a Dockerfile by itself and shows the build log.
+  Commands that only talk to Dokploy need no `sudo` and stay signed in.
+- An app from a Docker image gets a link to the port of its web page.
+- `--dokploy-port` also moves Dokploy on a server where it already runs.
+
+### Better
+
+- Installing waits while a new server still installs its own updates, notices
+  ports in use before it starts, and says what is wrong when it stops.
+- Signing in waits for its turn when Dokploy allows no more attempts, and a
+  password that works is never replaced by one that doesn't.
+- `switchyard up --force` keeps stored variables readable and two-factor codes
+  working.
+- Passwords and tokens are hidden in more places in the logs of a deployment.
+- The map is laid out from left to right.
+
+Accounts with two-factor sign-in still can't be used to sign in to Switchyard.
