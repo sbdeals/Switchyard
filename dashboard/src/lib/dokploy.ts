@@ -1716,16 +1716,17 @@ function primaryApplicationDomain(detail: RawApplicationDetail): RawDomain | und
 /**
  * A repo build receives PORT before its first build and, if it has a URL, before
  * every explicit deploy. An app that has been deployed with neither keeps the
- * port it chose itself: other apps may call it there.
+ * port it chose itself: other apps may call it there. For the same reason, an app
+ * stays on the PORT it received when somebody replaces all its variables.
  */
 function applicationPortEnvironment(detail: RawApplicationDetail, env: string, port?: number): string {
   if (detail.sourceType === "docker") return withoutManagedAppPort(env);
   if (detail.sourceType !== "drop" && !isGitSource(detail.sourceType) && !detail.buildType) return env;
-  const routed = port ?? primaryApplicationDomain(detail)?.port;
+  const known = port ?? primaryApplicationDomain(detail)?.port ?? managedAppPort(detail.env);
   // A stopped app is idle again, and somebody can delete an app's deployments.
   const deployed = Boolean(detail.deployments?.length) || (detail.applicationStatus ?? "idle") !== "idle";
-  if (routed == null && deployed && !("PORT" in variableValues(env))) return env;
-  return withManagedAppPort(env, resolveAppPort({ port: routed, env }));
+  if (known == null && deployed && !("PORT" in variableValues(env))) return env;
+  return withManagedAppPort(env, resolveAppPort({ port: known, env }));
 }
 
 async function readApplicationPortSettings(id: string): Promise<RawApplicationDetail> {

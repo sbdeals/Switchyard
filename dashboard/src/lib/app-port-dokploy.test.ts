@@ -446,6 +446,22 @@ describe("apps that have been deployed before", () => {
     expect(detail.env).toBe(env);
   });
 
+  it.each([3000, 8080])("keeps an app without a URL on its PORT %i when somebody replaces its variables", async (port) => {
+    Object.assign(detail, deployed, { env: withManagedAppPort("OTHER=keep-me", port) });
+    const replaced = withManagedAppPort("OTHER=changed\nNEW=1", port);
+    await expect(saveApplicationEnvironment("app-1", "OTHER=changed\nNEW=1")).resolves.toBe(replaced);
+    await applicationAction("app-1", "deploy");
+    expect(detail.env).toBe(replaced);
+  });
+
+  it("lets somebody replace or delete a PORT of their own", async () => {
+    Object.assign(detail, deployed, { env: withManagedAppPort("", 3000) });
+    await expect(saveApplicationEnvironment("app-1", "PORT=5006")).resolves.toBe("PORT=5006");
+    await expect(saveApplicationEnvironment("app-1", "OTHER=changed")).resolves.toBe("OTHER=changed");
+    await applicationAction("app-1", "deploy");
+    expect(detail.env).toBe("OTHER=changed");
+  });
+
   it("leaves a PORT to somebody who has edited it", async () => {
     Object.assign(detail, deployed, { env: withManagedAppPort("", 3000) });
     const saved = await saveApplicationEnvironment("app-1", detail.env.replace("PORT=3000", "PORT=5006"));
