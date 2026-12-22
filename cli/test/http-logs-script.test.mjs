@@ -39,7 +39,13 @@ else if (args[0] === 'inspect' && args[1] === 'switchyard-http-logs') {
   if (process.env.HTTP_TEST_EXISTING) console.log(process.env.HTTP_TEST_EXISTING);
   else process.exitCode = 1;
 } else if (args[0] === 'inspect') console.log('true');
+else if (args[0] === 'container') {
+  const calls = readFileSync(process.env.HTTP_TEST_RECORD, 'utf8'); // This one is in it already.
+  const recording = calls.lastIndexOf('"configure"') > calls.lastIndexOf('"remove"');
+  console.log(process.env.HTTP_TEST_CRASHES === 'always' || (process.env.HTTP_TEST_CRASHES && recording) ? 'restarting start' : 'running start');
+}
 `, { mode: 0o700 });
+    await writeFile(join(dir, "sleep"), "#!/bin/sh\n", { mode: 0o700 });
     const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, HTTP_TEST_RECORD: record, SWITCHYARD_HTTP_LOGS: "1" };
     const calls = async () => {
       try { return (await readFile(record, "utf8")).trim().split("\n").map(JSON.parse); }
@@ -95,13 +101,48 @@ test("without the container that limits the log, Traefik doesn't record", { skip
   });
 });
 
+for (const [name, crashes, message, steps] of [
+  ["when Traefik doesn't stay up with HTTP logs, it gets its old settings back", "recording",
+    /HTTP logs are off, because Traefik didn't keep running with them\. Its old settings are back, and it runs again\./,
+    ["configure", "restart", "restart", "remove", "restart", "restart", "acknowledge", "rm"]],
+  ["when Traefik doesn't restart properly without HTTP logs either, the script says so", "always",
+    /Traefik, which serves your sites, didn't restart properly\. 'docker logs dokploy-traefik' says why\./,
+    ["configure", "restart", "restart", "remove", "restart", "restart"]],
+]) {
+  test(name, { skip: process.platform === "win32" }, async () => {
+    await fixture(async (env, calls) => {
+      Object.assign(env, { HTTP_TEST_RESULT: JSON.stringify({ enabled: true, changed: true, sourcePath: dedicated }), HTTP_TEST_CRASHES: crashes });
+      const result = await run([], env);
+      assert.equal(result.code, 1);
+      assert.match(result.output, message);
+      const step = (args) => ["configure", "remove", "acknowledge"].find((action) => args.includes(action)) ?? args[0];
+      assert.deepEqual((await calls()).map(step).filter((name) => ["configure", "remove", "acknowledge", "restart", "rm"].includes(name)), steps);
+    });
+  });
+}
+
+/** Runs a script that would otherwise change this machine's Docker. */
+async function runCopy(name, args, env, dir) {
+  const copy = join(dir, "scripts");
+  await cp(scripts, copy, { recursive: true });
+  await appendFile(join(copy, "lib.sh"), "\nrequire_root() { :; }\nensure_docker() { :; }\ndockerd_running() { :; }\nconverge_traefik_metrics() { :; }\n");
+  return run(args, env, join(copy, name));
+}
+
+test("dokploy-status.sh says when Traefik is down, because no site can be reached then", { skip: process.platform !== "linux" }, async () => {
+  await fixture(async (env, calls, dir) => {
+    for (const crashes of ["", "always"]) {
+      const result = await runCopy("dokploy-status.sh", [], { ...env, HTTP_TEST_CRASHES: crashes }, dir);
+      assert.equal(result.code, 0, result.output);
+      assert.equal(/Traefik isn't running, so your sites can't be reached\./.test(result.output), Boolean(crashes), result.output);
+    }
+  });
+});
+
 for (const [name, args, last] of [["dokploy-up.sh", [], "ps"], ["local-ingress.sh", ["up"], "switchyard-traefik"]]) {
   test(`${name} goes on when the helper for HTTP logs can't be downloaded`, { skip: process.platform !== "linux" }, async () => {
     await fixture(async (env, calls, dir) => {
-      const copy = join(dir, "scripts");
-      await cp(scripts, copy, { recursive: true });
-      await appendFile(join(copy, "lib.sh"), "\nrequire_root() { :; }\nensure_docker() { :; }\ndockerd_running() { :; }\nconverge_traefik_metrics() { :; }\n");
-      const result = await run(args, { ...env, HTTP_TEST_FAILS: "configure" }, join(copy, name));
+      const result = await runCopy(name, args, { ...env, HTTP_TEST_FAILS: "configure" }, dir);
       assert.equal(result.code, 0, result.output);
       assert.match(result.output, /toomanyrequests/);
       assert.match(result.output, /HTTP logs are off for now \(see above\)\. Everything else goes on\./);

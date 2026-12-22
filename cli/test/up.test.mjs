@@ -318,6 +318,28 @@ test("`up` goes on without HTTP logs when Docker Hub refuses their helper", asyn
   assert.deepEqual([stored().httpLogs, stored().httpLogsSource], [true, ""]);
 });
 
+test("`up` doesn't say Ready while Traefik is down, because no site can be reached then", async (t) => {
+  let looks = 0;
+  for (const [what, ready, traefik, flags] of [
+    ["it runs", true, () => "running 0"],
+    ["there is none", true, undefined],
+    ["it failed once, long ago", true, () => "running 1"],
+    ["it has stopped", false, () => "exited 0"],
+    ["Docker starts it again and again", false, () => `running ${++looks}`],
+    ["this machine works without it", true, () => "exited 0", { skipTraefik: true }],
+  ]) {
+    await t.test(what, async (t) => {
+      t.mock.method(globalThis, "setTimeout", (done) => setImmediate(done)); // Don't wait for real.
+      const { up } = setup(t, { ...working, docker: (args) => args[0] === "container" && args[2] === "dokploy-traefik" ? traefik ? { stdout: traefik() } : { code: 1 } : network(args) });
+      const shown = terminal(t, []);
+      if (ready) await up({ httpLogs: false, ...flags });
+      else await assert.rejects(up({ httpLogs: false, ...flags }), /^UserError: The dashboard works, but your sites can't be reached, because Traefik isn't running\..*docker logs dokploy-traefik.*--skip-traefik/s);
+      assert.equal(/Ready/.test(shown()), ready, shown());
+      assert.match(shown(), /Switchyard +http:\/\/127\.0\.0\.1:3001/);
+    });
+  }
+});
+
 test("only without --force, a failed launcher is a reason to suggest --force", async (t) => {
   for (const force of [false, true]) {
     await t.test(String(force), async (t) => {

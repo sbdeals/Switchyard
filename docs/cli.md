@@ -66,6 +66,8 @@ curl -fsSL .../install.sh | bash -s -- --headless --email you@example.com
    visitor's IP address. It keeps about 20 MB in
    `/etc/dokploy/traefik/dynamic/switchyard-access`. When this is switched on or
    off, Traefik restarts once, and your sites can't be reached for a moment.
+   If Traefik doesn't stay up with these settings, `up` puts the old ones back,
+   leaves the logs off and says so.
    `--no-http-logs` stops the recording. See [network-logs.md](network-logs.md).
 6. **Runs the dashboard as a managed container** —
    `ghcr.io/sbdeals/switchyard`, attached to `dokploy-network` (it reaches
@@ -79,6 +81,8 @@ curl -fsSL .../install.sh | bash -s -- --headless --email you@example.com
    before declaring success.
 7. **Offers Claude Code** — installs `@anthropic-ai/claude-code` globally if
    missing; `switchyard claude` launches it (its own first run signs you in).
+8. **Checks that Traefik runs** — it serves all your sites. If it's down, `up`
+   ends with an error that says how to find the reason, not with "Ready".
 
 Re-running `up` converges: same config → no-op; changed config or a newer CLI
 version → the container is recreated (that's also the upgrade path:

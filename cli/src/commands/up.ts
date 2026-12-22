@@ -1,11 +1,11 @@
 import { isPrivateIpv4 } from "../../../dashboard/src/lib/auto-domains.js";
 import type { SwitchyardConfig } from "../core/config.js";
 import { assertHostConfigWritable, assertLocalDokployEndpoint, DATABASE_VOLUMES, hostConfigPath, loadHostConfig, saveConfig } from "../core/config.js";
-import { dockerOk, probeDocker, run, runInherit } from "../core/docker.js";
+import { docker, dockerOk, probeDocker, run, runInherit } from "../core/docker.js";
 import { DokployAuthError, hasNoAdmin, replaceWeakPassword, signInProbe, signUp, waitHttpReady } from "../core/dokploy-api.js";
 import { UserError } from "../core/errors.js";
 import { refreshHostIp, setHostIp } from "../core/host-ip.js";
-import { ensureHttpLogs } from "../core/http-logs.js";
+import { ensureHttpLogs, staysUp } from "../core/http-logs.js";
 import { nextFreePort, portFree } from "../core/ports.js";
 import { askConfirm, askPassword, askText, p, pc } from "../core/prompts.js";
 import { repairComposeStacks } from "../core/repair.js";
@@ -315,6 +315,9 @@ export async function upCommand(flags: UpFlags): Promise<void> {
   }
 
   // ---- summary -------------------------------------------------------------
+  // Traefik serves every site. While it's down, this server isn't ready.
+  const traefik = await docker(["container", "inspect", "dokploy-traefik", "--format", "{{.State.Status}} {{.RestartCount}}"]);
+  const sitesDown = !cfg.skipTraefik && traefik.code === 0 && traefik.stdout.trim() !== "running 0" && !(await staysUp("dokploy-traefik"));
   const dashHost = cfg.expose ? "<this-machine's-ip>" : "127.0.0.1";
   p.note(
     [
@@ -327,8 +330,15 @@ export async function upCommand(flags: UpFlags): Promise<void> {
       `Upgrade            npx switchyard-cli@latest up`,
       `Claude Code        switchyard claude`,
     ].join("\n"),
-    "Ready",
+    sitesDown ? "Dashboard" : "Ready",
   );
+  if (sitesDown) {
+    throw new UserError(
+      "The dashboard works, but your sites can't be reached, because Traefik isn't running.\n" +
+        "`docker logs dokploy-traefik` says why. When that's fixed, run `docker restart dokploy-traefik`.\n" +
+        "If another program serves your sites, run `switchyard up --skip-traefik`.",
+    );
+  }
   p.outro(
     cfg.expose
       ? pc.yellow(`The dashboard is exposed on all interfaces. Sign in at /login with your Dokploy account — ${cfg.adminEmail} works. There's no TLS; put an HTTPS proxy in front for untrusted networks.`)

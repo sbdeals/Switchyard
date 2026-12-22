@@ -147,6 +147,27 @@ test("log settings that Switchyard didn't write stay", () => {
   }
 });
 
+test("switching off gives back what was there before the first change", (t) => {
+  for (const source of [
+    "accessLog: {} # to Docker's log\napi: true\n",
+    `accessLog:\n  filePath: ${LEGACY_LOG_PATH}\n  format: json\n  bufferingSize: 100\n`,
+  ]) {
+    const root = fixture(t, source);
+    const config = join(root, "traefik.yml");
+    const off = () => configureHttpLogs(root, removeAccessLog);
+    assert.equal(configureHttpLogs(root).changed, true);
+    assert.deepEqual([off().enabled, readFileSync(config, "utf8")], [true, source]);
+    assert.equal(off().changed, false);
+
+    // Somebody has changed the file in the meantime, so the backup is too old.
+    configureHttpLogs(root);
+    const changed = `${readFileSync(config, "utf8")}log: {}\n`;
+    writeFileSync(config, changed);
+    off();
+    assert.ok(readFileSync(config, "utf8").includes("log: {}\n"));
+  }
+});
+
 test("fully configured aliases remain unchanged while incomplete aliases are refused", () => {
   const source = `defaults: &logs\n  filePath: ${DEFAULT_LOG_PATH}\n  format: json\n  bufferingSize: 20\n  fields:\n    headers:\n      defaultMode: drop\naccessLog: *logs\n`;
   const result = mergeAccessLog(source);

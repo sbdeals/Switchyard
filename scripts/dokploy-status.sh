@@ -32,6 +32,11 @@ if [ "$health" = "healthy" ]; then
 else
   warn "Dokploy health: $health"
 fi
+traefik="$(docker container inspect dokploy-traefik --format '{{.State.Status}}' 2>/dev/null || echo none)"
+case "$traefik" in
+  running*|none) ;;
+  *) warn "Traefik isn't running, so your sites can't be reached. 'docker logs dokploy-traefik' says why." ;;
+esac
 port="${DOKPLOY_PORT:-3000}"
 log "Dashboard: http://${addr:-<server-ip>}:${port}  (also http://localhost:${port} on this host)"
 http_logs="$(docker inspect switchyard --format '{{range .Config.Env}}{{if eq . "SWITCHYARD_NETWORK_LOGS=1"}}on{{end}}{{end}}' 2>/dev/null || true)"

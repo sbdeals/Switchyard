@@ -10,14 +10,18 @@ const DEDICATED = "/etc/dokploy/traefik/dynamic/switchyard-access/access.log";
 const LEGACY = "/etc/dokploy/traefik/dynamic/access.log";
 const success = (stdout = "") => ({ code: 0, stdout, stderr: "" });
 const failure = { code: 1, stdout: "", stderr: "private-operator-secret" };
-const steps = (fake) => fake.calls.map(({ args }) => ["configure", "remove", "acknowledge"].find((action) => args.includes(action)) ?? `${args[0]} ${args[0] === "inspect" ? args[1] : args.at(-1)}`);
+const ensure = (cfg, fake) => ensureHttpLogs(cfg, fake.log, fake.run, 0);
+const steps = (fake) => fake.calls.map(({ args }) => ["configure", "remove", "acknowledge"].find((action) => args.includes(action)) ?? (args[0] === "container" ? "look" : undefined) ?? `${args[0]} ${args[0] === "inspect" ? args[1] : args.at(-1)}`);
 
 function scenario(result = { enabled: true, changed: false, sourcePath: DEDICATED }, options = {}) {
   const calls = [];
   const messages = [];
+  let recording = false;
+  let starts = 0;
   const run = async (args, opts) => {
     calls.push({ args, opts });
     if (args[0] === "run" && (args.includes("configure") || args.includes("remove"))) {
+      recording = args.includes("configure");
       return options.configureFailure ? failure : success(options.raw ?? JSON.stringify(result));
     }
     if (args[0] === "run" && args.includes("acknowledge")) {
@@ -34,7 +38,11 @@ function scenario(result = { enabled: true, changed: false, sourcePath: DEDICATE
       const running = options.proxies?.[args[1]];
       return running === undefined ? failure : success(String(running));
     }
-    if (args[0] === "restart") return options.restartFailure === args.at(-1) ? failure : success();
+    if (args[0] === "restart") {
+      starts++;
+      return options.restartFails?.(recording) ? failure : success();
+    }
+    if (args[0] === "container" && args[1] === "inspect") return success(options.traefik?.(recording) ?? `running start-${starts}`);
     assert.fail(`Unexpected Docker operation: ${args.slice(0, 4).join(" ")}`);
   };
   return { calls, messages, run, log: (message) => messages.push(message) };
@@ -54,7 +62,7 @@ test("with HTTP logs off from the start, or somebody else's log, `up` changes no
 
 test("switching HTTP logs off stops the recording that Switchyard switched on", async () => {
   const proxies = { "dokploy-traefik": true };
-  const stop = ["remove", "inspect dokploy-traefik", "restart dokploy-traefik", "inspect switchyard-traefik", "acknowledge", "rm switchyard-http-logs"];
+  const stop = ["remove", "inspect dokploy-traefik", "inspect switchyard-traefik", "restart dokploy-traefik", "look", "look", "acknowledge", "rm switchyard-http-logs"];
   for (const [what, before, options, expected] of [
     ["after `up`", { httpLogsSource: DEDICATED }, { proxies, existing: true }, stop],
     ["after `down`, which removes the container", { httpLogsSource: DEDICATED }, { proxies }, stop],
@@ -62,7 +70,7 @@ test("switching HTTP logs off stops the recording that Switchyard switched on", 
   ]) {
     const cfg = { ...defaultConfig(), httpLogs: false, ...before };
     const fake = scenario({ enabled: true, changed: true, restartRequired: true, sourcePath: DEDICATED }, options);
-    assert.deepEqual(await ensureHttpLogs(cfg, fake.log, fake.run), { enabled: false, changed: false }, what);
+    assert.deepEqual(await ensure(cfg, fake), { enabled: false, changed: false }, what);
     assert.deepEqual(steps(fake), expected, what);
     assert.equal(cfg.httpLogsSource, "", what);
     assert.match(fake.messages.at(-1), /HTTP logs are off\. What was recorded before is still in \/etc\/dokploy\/traefik\/dynamic\/switchyard-access/);
@@ -171,8 +179,8 @@ test("Docker failing before it has read the helper gives its reason, not a crash
 test("without the container that limits the log, Traefik doesn't record", async () => {
   const cfg = defaultConfig();
   const fake = scenario({ enabled: true, changed: true, restartRequired: true, sourcePath: DEDICATED }, { retentionFailure: true, proxies: { "dokploy-traefik": true } });
-  await assert.rejects(ensureHttpLogs(cfg, fake.log, fake.run), /^UserError: HTTP logs are off for now, because the container that limits their size didn't start\./);
-  assert.deepEqual(steps(fake).slice(3), ["remove", "inspect dokploy-traefik", "restart dokploy-traefik", "inspect switchyard-traefik", "acknowledge", "rm switchyard-http-logs"]);
+  await assert.rejects(ensure(cfg, fake), /^UserError: HTTP logs are off for now, because the container that limits their size didn't start\./);
+  assert.deepEqual(steps(fake).slice(3), ["remove", "inspect dokploy-traefik", "inspect switchyard-traefik", "restart dokploy-traefik", "look", "look", "acknowledge", "rm switchyard-http-logs"]);
   assert.equal(cfg.httpLogs, true);
   assert.equal(cfg.httpLogsSource, "");
 });
@@ -236,7 +244,7 @@ for (const pending of [false, true]) {
   test(`${pending ? "pending restart" : "changed config"} restarts only running proxies and acknowledges after success`, async () => {
     const cfg = defaultConfig();
     const fake = scenario({ enabled: true, changed: !pending, restartRequired: pending, sourcePath: DEDICATED }, { existing: true, proxies: { "dokploy-traefik": true, "switchyard-traefik": false } });
-    await ensureHttpLogs(cfg, fake.log, fake.run);
+    await ensure(cfg, fake);
     assert.deepEqual(fake.calls.filter(({ args }) => args[0] === "restart").map(({ args }) => args), [["restart", "-t", "3", "dokploy-traefik"]]);
     const acknowledged = fake.calls.findIndex(({ args }) => args.includes("acknowledge"));
     assert.ok(acknowledged > fake.calls.findIndex(({ args }) => args[0] === "restart"));
@@ -244,17 +252,43 @@ for (const pending of [false, true]) {
   });
 }
 
-test("failed proxy restart preserves the pending marker and keeps dashboard reader off", async () => {
-  const cfg = defaultConfig();
-  const fake = scenario({ enabled: true, changed: false, restartRequired: true, sourcePath: DEDICATED }, { existing: true, proxies: { "dokploy-traefik": true }, restartFailure: "dokploy-traefik" });
-  await assert.rejects(ensureHttpLogs(cfg, fake.log, fake.run), /could not restart/);
-  assert.equal(cfg.httpLogsSource, "");
-  assert.ok(!fake.calls.some(({ args }) => args.includes("acknowledge")));
+test("when Traefik doesn't stay up with HTTP logs, it gets its old settings back", async () => {
+  let starts = 0;
+  for (const [what, options] of [
+    ["Docker starts it again and again", { traefik: (recording) => recording ? `running start-${++starts}` : "running start" }],
+    ["Docker waits before the next start", { traefik: (recording) => recording ? "restarting start" : "running start" }],
+    ["it can't start", { traefik: (recording) => recording ? "exited start" : "running start", restartFails: (recording) => recording }],
+  ]) {
+    const cfg = defaultConfig();
+    const fake = scenario({ enabled: true, changed: true, restartRequired: true, sourcePath: DEDICATED }, { existing: true, proxies: { "dokploy-traefik": true }, ...options });
+    await assert.rejects(ensure(cfg, fake), (error) => error instanceof UserError &&
+      error.message === "HTTP logs are off, because Traefik didn't keep running with them. Its old settings are back, and it runs again. To try once more: `switchyard up --http-logs`.", what);
+    assert.deepEqual(steps(fake).filter((step) => step !== "look").slice(4), ["restart dokploy-traefik", "remove", "restart dokploy-traefik", "acknowledge", "rm switchyard-http-logs"], what);
+    assert.equal(cfg.httpLogsSource, "", what);
+    assert.equal(cfg.httpLogs, false, "The next `up` would take the sites down again.");
+  }
+});
+
+test("when Traefik doesn't restart properly without HTTP logs either, `up` says so and tries again next time", async () => {
+  for (const [what, options] of [
+    ["it doesn't stay up", { traefik: () => "restarting start" }],
+    ["the old one keeps running, and recording", { traefik: () => "running start", restartFails: () => true }],
+  ]) {
+    for (const httpLogs of [true, false]) {
+      const cfg = { ...defaultConfig(), httpLogs, httpLogsSource: DEDICATED };
+      const fake = scenario({ enabled: true, changed: true, sourcePath: DEDICATED }, { existing: true, proxies: { "dokploy-traefik": true }, ...options });
+      await assert.rejects(ensure(cfg, fake), (error) => error instanceof UserError &&
+        error.message === "Traefik, which serves your sites, didn't restart properly. `docker logs dokploy-traefik` says why.", what);
+      const after = steps(fake).slice(steps(fake).indexOf("remove"));
+      assert.ok(!after.includes("acknowledge") && !after.some((step) => step.startsWith("rm")), `${what}: ${after}`);
+      assert.equal(cfg.httpLogs, false);
+    }
+  }
 });
 
 test("failed restart acknowledgement does not enable the dashboard reader", async () => {
   const cfg = defaultConfig();
   const fake = scenario({ enabled: true, changed: true, restartRequired: true, sourcePath: DEDICATED }, { existing: true, proxies: { "dokploy-traefik": true }, acknowledgeFailure: true });
-  await assert.rejects(ensureHttpLogs(cfg, fake.log, fake.run), UserError);
+  await assert.rejects(ensure(cfg, fake), UserError);
   assert.equal(cfg.httpLogsSource, "");
 });

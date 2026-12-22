@@ -27,7 +27,7 @@ accessLog:
       defaultMode: drop
 ```
 
-The merge preserves existing configuration, comments where possible, and compatible `accessLog` settings. It backs up the original static configuration to `traefik.yml.switchyard-http-logs.bak` before the first change, and restarts Traefik only when that configuration changes. A pending marker retries a failed restart on the next `up`. Repeating a successful `up` does not append another block, restart Traefik, or overwrite the backup. Existing incompatible custom paths or non-JSON formats are preserved; setup reports why it could not connect the reader instead of replacing the operator's choices.
+The merge preserves existing configuration, comments where possible, and compatible `accessLog` settings. It backs up the original static configuration to `traefik.yml.switchyard-http-logs.bak` before the first change, and restarts Traefik only when that configuration changes. Then it checks for five seconds that Traefik stays up. If it doesn't, `up` puts the previous configuration back, restarts Traefik again, saves HTTP logs as off and says so; `switchyard up --http-logs` tries once more. A pending marker retries an interrupted restart on the next `up`. Repeating a successful `up` does not append another block, restart Traefik, or overwrite the backup. Existing incompatible custom paths or non-JSON formats are preserved; setup reports why it could not connect the reader instead of replacing the operator's choices.
 
 Before each change, a private `traefik.yml.switchyard-http-logs.pending` snapshot also captures the latest operator configuration. A failed write attempts to restore those bytes in place. If restoration fails, setup reports the recovery path; restore that snapshot before restarting Traefik. The first backup may predate later operator edits. Successful updates remove the temporary snapshot.
 
@@ -56,9 +56,9 @@ switchyard up --no-http-logs
 switchyard status
 ```
 
-The opt-out is saved, so a later plain `switchyard up` keeps HTTP logs off. It takes Switchyard's `accessLog` block out of `traefik.yml` again, restarts Traefik once and removes the retention helper, so Traefik no longer records requests. The dashboard loses its reader environment and log mount. What was recorded before stays in `/etc/dokploy/traefik/dynamic/switchyard-access`; delete that folder if you don't need it.
+The opt-out is saved, so a later plain `switchyard up` keeps HTTP logs off. It takes Switchyard's `accessLog` block out of `traefik.yml` again, or puts back what was there before, restarts Traefik once and removes the retention helper, so Traefik no longer records requests. The dashboard loses its reader environment and log mount. What was recorded before stays in `/etc/dokploy/traefik/dynamic/switchyard-access`; delete that folder if you don't need it.
 
-Only the exact block that Switchyard wrote is removed. If somebody changed it, `up` leaves it and the retention helper in place, and says how to stop the recording by hand. A log that was set up in another way, for example with Dokploy's Requests page, stays as it is.
+Only settings that are exactly as Switchyard wrote them are removed. If somebody changed it, `up` leaves it and the retention helper in place, and says how to stop the recording by hand. A log that was set up in another way, for example with Dokploy's Requests page, stays as it is.
 
 To connect the reader again:
 

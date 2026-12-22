@@ -169,8 +169,10 @@ export function mergeAccessLog(source) {
 }
 
 /** Take out the settings that mergeAccessLog wrote. Anything else that logs stays as it is. */
-export function removeAccessLog(source) {
+export function removeAccessLog(source, backup) {
   const result = { enabled: true, changed: false, source, sourcePath: DEFAULT_LOG_PATH, mountKind: "directory" };
+  // The backup is what was there before, unless somebody has changed the file since.
+  if (backup && backup !== source && mergeAccessLog(backup).source === source) return { ...result, changed: true, source: backup };
   try {
     const { value, root } = parseDocument(source);
     if (value?.accessLog?.filePath !== DEFAULT_LOG_PATH) return result;
@@ -220,7 +222,8 @@ export function configureHttpLogs(root = TRAEFIK_ROOT, edit = mergeAccessLog) {
     const configStat = requireRegular(configPath);
     if (configStat.size > 1024 * 1024) return unsupported("Traefik YAML must be no larger than 1 MiB.");
     const source = readFileSync(configPath, "utf8");
-    const result = edit(source);
+    if (existsSync(backupPath)) requireRegular(backupPath);
+    const result = edit(source, existsSync(backupPath) && readFileSync(backupPath, "utf8"));
     if (!result.enabled) return result;
     const relativePath = result.sourcePath.slice(TRAEFIK_ROOT.length + 1);
     const logPath = join(root, relativePath);
@@ -237,8 +240,7 @@ export function configureHttpLogs(root = TRAEFIK_ROOT, edit = mergeAccessLog) {
     closeSync(logFd);
     const markerPath = join(root, RESTART_MARKER);
     if (result.changed) {
-      if (existsSync(backupPath)) requireRegular(backupPath);
-      else createRegular(backupPath, source);
+      if (!existsSync(backupPath)) createRegular(backupPath, source);
       if (existsSync(markerPath)) requireRegular(markerPath);
       else createRegular(markerPath, "Traefik restart required for its HTTP log settings.\n");
       const fd = openSync(configPath, constants.O_RDWR | constants.O_NOFOLLOW);

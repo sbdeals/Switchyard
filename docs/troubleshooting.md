@@ -167,7 +167,8 @@ again: an admin of Dokploy controls it completely.
 
 ## Traefik crash-loops: traefik.yml is a directory
 
-**Symptom.** The `dokploy-traefik` container restart-loops and
+**Symptom.** `switchyard up` says that your sites can't be reached, because
+Traefik isn't running. The `dokploy-traefik` container restart-loops and
 `docker logs dokploy-traefik` shows it failing to read its configuration. On
 the host, the config "file" turns out to be a directory:
 

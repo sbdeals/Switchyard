@@ -22,13 +22,37 @@ helper() {
     -v "$root:$root" \
     "$image" node --input-type=module - "$@" --root "$root"
 }
+state_of() { docker container inspect "$1" --format '{{.State.Status}} {{.State.StartedAt}}' 2>/dev/null || true; }
+# Docker starts a program that fails again and again, so one look isn't enough.
+stays_up() {
+  local before
+  before="$(state_of "$1")"
+  [[ "$before" == "running "* ]] || return 1
+  sleep 5
+  [ "$(state_of "$1")" = "$before" ]
+}
+# Restart Traefik, so that it reads its settings. Fails if it doesn't stay up.
+proxies=""
 restart_proxies() {
-  local proxy running
-  for proxy in dokploy-traefik switchyard-traefik; do
-    running="$(docker inspect "$proxy" --format '{{.State.Running}}' 2>/dev/null || true)"
-    if [ "$running" = "true" ]; then docker restart -t 3 "$proxy" >/dev/null; fi
-  done
+  if [ -z "$proxies" ]; then # The second time, it may be down.
+    for proxy in dokploy-traefik switchyard-traefik; do
+      [ "$(docker inspect "$proxy" --format '{{.State.Running}}' 2>/dev/null || true)" != "true" ] || proxies+=" $proxy"
+    done
+  fi
+  failed=""
+  for proxy in $proxies; do docker restart -t 3 "$proxy" >/dev/null || failed="${failed:-$proxy}"; done
+  for proxy in $proxies; do [ -n "$failed" ] || stays_up "$proxy" || failed="$proxy"; done
+  [ -z "$failed" ]
+}
+# Put Traefik's old settings back, and end with the reason.
+stop_recording() {
+  result="$(helper remove)"
+  [[ "$result" == *'"enabled":true'* ]] || { echo "Traefik still records visits to your sites: $result" >&2; exit 1; }
+  restart_proxies || { echo "Traefik, which serves your sites, didn't restart properly. 'docker logs $failed' says why." >&2; exit 1; }
   helper acknowledge >/dev/null
+  docker rm -f "$name" >/dev/null 2>&1 || true
+  echo "$1" >&2
+  exit 1
 }
 result="$(helper configure)" || { echo "The helper for HTTP logs ($image) didn't run. Docker's message above says why." >&2; exit 1; }
 # The helper emits a single JSON object with fixed keys and validated paths.
@@ -55,18 +79,13 @@ hash="$(printf '%s\n' "$image" "${isolation[@]}" "$mount" "${command[@]}" "$file
 existing="$(docker inspect "$name" --format '{{ index .Config.Labels "switchyard.config-hash" }}|{{ .State.Running }}' 2>/dev/null || true)"
 if [ "$existing" != "$hash|true" ]; then
   if [ -n "$existing" ]; then docker rm -f "$name" >/dev/null; fi
-  if ! docker run -d --name "$name" --restart unless-stopped "${isolation[@]}" \
+  docker run -d --name "$name" --restart unless-stopped "${isolation[@]}" \
     --mount "$mount" -l switchyard.managed=true -l "switchyard.config-hash=$hash" \
-    "$image" "${command[@]}" >/dev/null
-  then
-    helper remove >/dev/null
-    restart_proxies
-    docker rm -f "$name" >/dev/null 2>&1 || true
-    echo "The container that limits the size of the HTTP logs didn't start, so Traefik doesn't record them." >&2
-    exit 1
-  fi
+    "$image" "${command[@]}" >/dev/null \
+    || stop_recording "The container that limits the size of the HTTP logs didn't start, so Traefik doesn't record them."
 fi
 if [[ "$result" == *'"changed":true'* || "$result" == *'"restartRequired":true'* ]]; then
-  restart_proxies
+  restart_proxies || stop_recording "HTTP logs are off, because Traefik didn't keep running with them. Its old settings are back, and it runs again."
+  helper acknowledge >/dev/null
 fi
 echo 'HTTP logs configured with bounded retention (10 MiB; checked every second).'

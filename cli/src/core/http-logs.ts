@@ -1,7 +1,7 @@
 import type { SwitchyardConfig } from "./config.js";
 import { docker, type RunOptions, type RunResult } from "./docker.js";
 import { UserError } from "./errors.js";
-import { sha256 } from "./util.js";
+import { sha256, sleep } from "./util.js";
 
 declare const __HTTP_LOGS_SCRIPT__: string;
 declare const __HTTP_LOGS_ROTATE_SCRIPT__: string;
@@ -85,26 +85,45 @@ async function changeTraefikConfig(action: "configure" | "remove", runDocker: Ru
   return result;
 }
 
-async function restartProxies(log: (message: string) => void, runDocker: Runner): Promise<void> {
-  for (const container of ["dokploy-traefik", "switchyard-traefik"]) {
-    const inspected = await runDocker(["inspect", container, "--format", "{{.State.Running}}"]);
-    if (inspected.code === 0 && inspected.stdout.trim() === "true") {
-      log(`Restarting ${container} to apply HTTP logging.`);
-      // While it waits for open connections, Traefik lets no new visitors in. Docker's default is ten seconds.
-      if ((await runDocker(["restart", "-t", "3", container])).code !== 0) {
-        throw new UserError(`HTTP logging is configured but ${container} could not restart. Restart it to apply the static config.`);
-      }
-    }
+async function runningProxies(runDocker: Runner): Promise<string[]> {
+  const running = [];
+  for (const name of ["dokploy-traefik", "switchyard-traefik"]) {
+    const inspected = await runDocker(["inspect", name, "--format", "{{.State.Running}}"]);
+    if (inspected.code === 0 && inspected.stdout.trim() === "true") running.push(name);
   }
-  const acknowledged = await runHelper("acknowledge", runDocker);
-  if (acknowledged.code !== 0) throw new UserError("Could not acknowledge HTTP log configuration; retry switchyard up.");
+  return running;
+}
+
+/** Docker starts a program that fails again and again, so one look isn't enough. */
+export async function staysUp(name: string, runDocker: Runner = docker, waitMs = 5_000): Promise<boolean> {
+  const look = async () => (await runDocker(["container", "inspect", name, "--format", "{{.State.Status}} {{.State.StartedAt}}"])).stdout.trim();
+  const before = await look();
+  if (!before.startsWith("running ")) return false;
+  await sleep(waitMs);
+  return (await look()) === before;
+}
+
+/** Restarts Traefik, so that it reads its settings. Returns its name if that fails, or if it doesn't stay up. */
+async function restartProxies(names: string[], log: (message: string) => void, runDocker: Runner, waitMs?: number): Promise<string | undefined> {
+  let failed: string | undefined;
+  for (const name of names) {
+    log(`Restarting ${name}. Your sites can't be reached for a moment.`);
+    // While it waits for open connections, Traefik lets no new visitors in. Docker's default is ten seconds.
+    if ((await runDocker(["restart", "-t", "3", name])).code !== 0) failed ??= name;
+  }
+  for (const name of names) if (!failed && !(await staysUp(name, runDocker, waitMs))) failed = name;
+  return failed;
 }
 
 /** Stops what `ensureHttpLogs` has switched on. A log that somebody else set up stays. */
-async function stopRecording(log: (message: string) => void, runDocker: Runner): Promise<void> {
+async function stopRecording(log: (message: string) => void, runDocker: Runner, waitMs?: number, proxies?: string[]): Promise<void> {
   const result = await changeTraefikConfig("remove", runDocker);
   if (!result.enabled) throw new UserError(`Couldn't stop Traefik from recording visits to your sites. ${result.reason}`);
-  if (result.changed || result.restartRequired) await restartProxies(log, runDocker);
+  if (result.changed || result.restartRequired) {
+    const failed = await restartProxies(proxies ?? await runningProxies(runDocker), log, runDocker, waitMs);
+    if (failed) throw new UserError(`Traefik, which serves your sites, didn't restart properly. \`docker logs ${failed}\` says why.`);
+    await runHelper("acknowledge", runDocker);
+  }
   // Last: it limits the size of the log for as long as Traefik writes to it.
   await runDocker(["rm", "-f", HTTP_LOGS_CONTAINER]);
 }
@@ -119,6 +138,7 @@ export async function ensureHttpLogs(
   cfg: SwitchyardConfig,
   log: (message: string) => void,
   runDocker: Runner = docker,
+  waitMs?: number,
 ): Promise<HttpLogsResult> {
   const wasOn = cfg.httpLogsSource === DEDICATED;
   cfg.httpLogsSource = "";
@@ -126,7 +146,7 @@ export async function ensureHttpLogs(
   if (!cfg.httpLogs) {
     // Its container is there for as long as Traefik records, except after `switchyard down`.
     if (wasOn || (await runDocker(["inspect", HTTP_LOGS_CONTAINER])).code === 0) {
-      await stopRecording(log, runDocker);
+      await stopRecording(log, runDocker, waitMs);
       log(`HTTP logs are off. What was recorded before is still in ${ROOT}/dynamic/switchyard-access on the server. Delete that folder if you don't need it.`);
     } else log("HTTP logs are off.");
     return { enabled: false, changed: false };
@@ -143,11 +163,20 @@ export async function ensureHttpLogs(
       throw new UserError(`HTTP logs are off for now, because Docker couldn't replace the container ${HTTP_LOGS_CONTAINER}. Switchyard tries again next time.`);
     }
     if ((await runDocker(plan.runArgs)).code !== 0) {
-      await stopRecording(log, runDocker);
+      await stopRecording(log, runDocker, waitMs);
       throw new UserError("HTTP logs are off for now, because the container that limits their size didn't start. Switchyard tries again next time.");
     }
   }
-  if (result.changed || result.restartRequired) await restartProxies(log, runDocker);
+  if (result.changed || result.restartRequired) {
+    const proxies = await runningProxies(runDocker);
+    if (await restartProxies(proxies, log, runDocker, waitMs)) {
+      cfg.httpLogs = false; // Or the next `up` would take the sites down again.
+      await stopRecording(log, runDocker, waitMs, proxies);
+      throw new UserError("HTTP logs are off, because Traefik didn't keep running with them. Its old settings are back, and it runs again. To try once more: `switchyard up --http-logs`.");
+    }
+    const acknowledged = await runHelper("acknowledge", runDocker);
+    if (acknowledged.code !== 0) throw new UserError("Could not acknowledge HTTP log configuration; retry switchyard up.");
+  }
   cfg.httpLogsSource = result.sourcePath!;
   cfg.httpLogsFileId = result.fileId || "";
   log(result.changed && result.sourcePath === DEDICATED
