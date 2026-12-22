@@ -23,6 +23,15 @@ describe("literal log secret policy", () => {
     expect(entryLogSecrets([["TOKEN", "opaque:credential"], ["API_KEY", "real-key-value"]])).toEqual(["opaque:credential", "real-key-value"]);
   });
 
+  it("tells without delay whether a very long part of a webhook address consists of words", () => {
+    const words = "Order-Created-2024-".repeat(16 * 1024);
+    const started = performance.now();
+    expect(environmentLogSecrets([`HOOK=https://localhost/hooks/${words}End`])).toEqual([]);
+    expect(environmentLogSecrets([`HOOK=https://localhost/hooks/${words}x9y`])).toEqual([`${words}x9y`]);
+    // A few milliseconds on a quiet machine; the limit is for slow ones.
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
   it("tells without delay whether a very long value is a number", () => {
     const digits = "1".repeat(256 * 1024);
     const started = performance.now();
@@ -37,7 +46,7 @@ describe("literal log secret policy", () => {
   it.each([
     "PGPASSWORD", "DB_PASS", "DB_PASSWD", "MYSQL_PWD", "SMTP_PASS", "RABBITMQ_DEFAULT_PASS", "GITEA__mailer__PASSWD", "smtpPass", "PASSWORD2",
     "SSH_PASSPHRASE", "JWT", "SERVICE_JWT", "GITHUB_PAT", "GH_PAT", "AUTHTOKEN", "CLIENTSECRET", "APIKEY", "apikey", "SECRETKEY", "ENCRYPTIONKEY",
-    "WORDPRESS_NONCE_SALT",
+    "WORDPRESS_NONCE_SALT", "DBPASS", "MYSQL_ROOTPASS", "userPass", "USERPASS", "ADMINPASS2", "PASSCODE", "OTP_SEED", "WALLET_MNEMONIC", "SMTP_CREDS",
   ])("hides the value of the common secret name %s", (name) => {
     expect(environmentLogSecrets([`${name}=example-value`])).toEqual(["example-value"]);
   });
@@ -48,6 +57,10 @@ describe("literal log secret policy", () => {
     "USE_JWT=true", "SALT_ROUNDS=12", "SECRETARY=Ada Lovelace", "TOKENIZER=bpe-large", "HOTKEY=ctrl-shift-p", "PROXY_PASS=http://backend:3000",
     "WEBHOOK_PATH=/hooks/incoming", "WEBHOOK_URL=https://localhost/api/webhooks/incoming-deployments",
     "REPOSITORY=https://localhost/example/Webhook-Relay-Service-2024.git",
+    "BYPASS=sometimes", "COMPASS=midnight", "SEED_FILE=./prisma/demo.json", "MNEMONIC_LANGUAGE=english", "CREDS_STORE=desktop",
+    "NOTIFY_URL=https://example.com/webhooks/stripe-2024-payments", "NOTIFY_URL=https://example.com/hooks/Order-Created-Event-V2",
+    "NOTIFY_URL=https://example.com/hooks/payment-succeeded-v2", "MENU_URL=https://www.hookahlounge.example/Menu-Winter-2024-Edition",
+    "REPOSITORY=https://git.example.com/hooks/My-Long-Repository-2024.git",
   ])("keeps the ordinary setting %s", (assignment) => {
     expect(environmentLogSecrets([assignment])).toEqual([]);
   });
@@ -63,9 +76,11 @@ describe("literal log secret policy", () => {
   });
 
   it.each([
-    ["https://hooks.slack.com/services/T01234567/B01234567/not-a-real-webhook-0", "https://hooks.slack.com/services/T01234567/B01234567/***"],
+    ["https://hooks.slack.com/services/T01234567/B01234567/NotARealWebhook0", "https://hooks.slack.com/services/T01234567/B01234567/***"],
     ["https://discord.com/api/webhooks/123456789012345678/aBcDeFgHiJkLmNoPqRsTuVwXyZ-0123456789_", "https://discord.com/api/webhooks/123456789012345678/***"],
     ["https://localhost/hooks/abcdefgh1jklmnopqrstuvwxyz", "https://localhost/hooks/***"],
+    ["https://localhost/webhook/6f1b3a2e-90ab-4c1d-8e2f-1234567890ab", "https://localhost/webhook/***"],
+    ["https://localhost/hooks/orders-2024/whk_5f3K9vQ2mZxT8bLr", "https://localhost/hooks/orders-2024/***"],
   ])("hides the random part of a webhook address (%s)", (address, expected) => {
     expect(redactDeploymentLog(`POST ${address} 200`, environmentLogSecrets([`SLACK_WEBHOOK=${address}`]))).toBe(`POST ${expected} 200`);
   });

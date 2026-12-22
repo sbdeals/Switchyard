@@ -9,7 +9,9 @@ const COMMON_VALUES = new Set([
 /** Secret anywhere in a name, some of them also glued to another word: PGPASSWORD, apikey. */
 const SECRET_WORD = /^(?:KEYS?|PRIVATE|AUTH|AUTHORIZATION|AUTHENTICATION)$|(?:PASSWORDS?|PASSWD|PASSPHRASE|SECRETS?|TOKENS?|CREDENTIALS?|(?:API|ACCESS|ENCRYPTION|MASTER|PRIVATE|SECRET)KEYS?)\d*$/i;
 /** Secret only at the end of a name: DB_PASS and JWT, but not PASS_THROUGH and JWT_ISSUER. */
-const SECRET_LAST_WORD = /^(?:PASS|PAT|PWD|JWT|SALT)\d*$/i;
+const SECRET_LAST_WORD = /^(?:(?:DB|ROOT|USER|ADMIN)?PASS|PASSCODE|PAT|PWD|JWT|SALT|SEED|MNEMONIC|CREDS)\d*$/i;
+/** Words and numbers with separators, such as Order-Created-2024: a name, not a random part. */
+const WORDS = /^(?:[A-Z]?[a-z]+|[A-Za-z]?\d+)(?:[-_.](?:[A-Z]?[a-z]+|[A-Za-z]?\d+))+$/;
 
 export function isSecretLogKey(key: string): boolean {
   const components = key.replace(/([a-z\d])([A-Z])/g, "$1_$2")
@@ -59,7 +61,9 @@ export function urlLogSecrets(value: string | null | undefined): string[] {
   if (webhook) credential(webhook);
   // Webhook addresses, such as Slack's and Discord's, contain a long random part.
   if (/^\w+:\/\/[^/]*hook|\/(?:web)?hooks?\//i.test(value)) {
-    for (const part of url.pathname.split("/")) if (part.length >= 16 && /[A-Z\d]/.test(part)) credential(part);
+    for (const part of url.pathname.split("/")) {
+      if (part.length >= 16 && /[A-Z\d]/.test(part) && !WORDS.test(part)) credential(part);
+    }
   }
   return [...values];
 }
