@@ -17,7 +17,7 @@ export async function GET(request: Request) {
   }
   try {
     // Re-check visibility under the current user's Dokploy session for each poll.
-    const { services } = await loadWorkspace({ includeRuntime: false });
+    const { services } = await loadWorkspace({ includeRuntime: false, serviceIds: [serviceId] });
     const service = services.find((candidate) => candidate.id === serviceId);
     if (!service || !deploymentForService(services, serviceId, deploymentId)) {
       return Response.json({ error: "Deployment unavailable.", code: "forbidden" }, { status: 403, headers });

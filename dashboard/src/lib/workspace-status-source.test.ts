@@ -13,6 +13,10 @@ vi.mock("./docker", async (original) => ({
   listRuntimeStates: mocks.runtime,
 }));
 
+import { GET as buildLogs } from "../app/api/services/deployment-logs/route";
+import { GET as httpLogs } from "../app/api/services/deployment-network-logs/route";
+import { GET as currentSettings } from "../app/api/services/deployment-runtime-config/route";
+import { GET as deployLogs } from "../app/api/services/deployment-runtime-logs/route";
 import { loadWorkspace } from "./dokploy";
 
 function tree(owner = "alice") {
@@ -71,6 +75,22 @@ describe("scoped workspace status snapshots", () => {
   it("preserves the full workspace inventory when no selection is supplied", async () => {
     expect((await loadWorkspace({ includeRuntime: false })).services).toHaveLength(4);
     expect(mocks.fetch).toHaveBeenCalledTimes(5);
+  });
+
+  it.each([
+    ["build logs", buildLogs], ["deploy logs", deployLogs], ["HTTP logs", httpLogs], ["current settings", currentSettings],
+  ])("refreshes the %s of a deployment without asking for the other services", async (_name, read) => {
+    mocks.fetch.mockImplementation(async (url: string) => {
+      const { pathname, searchParams } = new URL(url);
+      if (pathname.endsWith("project.all")) return Response.json(tree());
+      if (pathname.endsWith("readLogs")) return Response.json("Build finished");
+      return Response.json({ appName: searchParams.get("applicationId"), deployments: [{ deploymentId: "build", status: "done" }] });
+    });
+    const refresh = (id: string) => read(new Request(`http://localhost/api?serviceId=${id}&deploymentId=build`));
+    expect((await refresh("alice-app")).status).toBe(200);
+    const asked = mocks.fetch.mock.calls.map(([url]) => new URL(url).pathname.split("/").pop());
+    expect(asked.filter((path) => path !== "deployment.readLogs")).toEqual(["project.all", "application.one"]);
+    expect((await refresh("bob-app")).status).toBe(403);
   });
 });
 

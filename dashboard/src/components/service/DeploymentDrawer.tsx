@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { useRouter } from "next/navigation";
 import { X } from "lucide-react";
 import type { AppDeployment, Service } from "@/lib/dokploy";
 import { useDialogFocus } from "@/components/use-focus-trap";
@@ -30,16 +29,8 @@ export function DeploymentDrawer({ service, deploymentId, onClose, initialTab = 
 }) {
   const ref = useDialogFocus<HTMLDivElement>(onClose);
   const id = useId();
-  const router = useRouter();
   const [tab, setTab] = useState(initialTab);
   const deployment = deploymentForService([service], service.id, deploymentId);
-  const building = isBuildInProgress(deployment?.status);
-
-  useEffect(() => {
-    if (!building) return;
-    const timer = window.setInterval(() => router.refresh(), 5000);
-    return () => window.clearInterval(timer);
-  }, [building, router]);
 
   return (
     <div className="fixed inset-0 z-[60]">

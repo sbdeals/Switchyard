@@ -3,7 +3,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { Application } from "./dokploy";
 
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
+const useRouter = vi.hoisted(() => vi.fn(() => ({ refresh: vi.fn() })));
+vi.mock("next/navigation", () => ({ useRouter }));
 vi.mock("@/components/use-focus-trap", () => ({ useDialogFocus: () => () => {} }));
 vi.mock("@/components/service/DeploymentLogs", () => ({ DeploymentLogs: ({ deploymentId }: { deploymentId: string }) => `Build output for ${deploymentId}` }));
 vi.mock("@/components/service/DeploymentRuntimeLogs", () => ({ DeploymentRuntimeLogs: () => "Runtime output" }));
@@ -36,6 +37,15 @@ describe("deployment drawer", () => {
     const html = renderToStaticMarkup(createElement(DeploymentDrawer, { service: scoped, deploymentId: "selected", initialTab: 1, onClose: () => {} }));
     expect(html).toContain("Build output for selected");
     expect(html).not.toContain("Runtime output");
+  });
+
+  it("follows a running build with the workspace's data, without refreshing the page itself", () => {
+    const at = (status: string) => renderToStaticMarkup(createElement(DeploymentDrawer, {
+      service: { ...service, deployments: [{ ...service.deployments[0], status }] }, deploymentId: "selected", onClose: () => {},
+    }));
+    expect(at("running")).toContain(">running</dd>");
+    expect(at("done")).toContain(">done</dd>");
+    expect(useRouter).not.toHaveBeenCalled();
   });
 
   it("does not mount log readers for an unknown deployment", () => {

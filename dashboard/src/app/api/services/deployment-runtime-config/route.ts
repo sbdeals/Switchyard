@@ -19,7 +19,7 @@ export async function GET(request: Request) {
   try {
     // Resolve the engine target from the current user's visible workspace on
     // every request. No browser-provided appName or container identifier is used.
-    const { services } = await loadWorkspace({ includeRuntime: false });
+    const { services } = await loadWorkspace({ includeRuntime: false, serviceIds: [serviceId] });
     const service = services.find((candidate) => candidate.id === serviceId);
     if (!service || !deploymentForService(services, serviceId, deploymentId)) {
       return Response.json({ error: "Deployment unavailable.", code: "forbidden" }, { status: 403, headers });

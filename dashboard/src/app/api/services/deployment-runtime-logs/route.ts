@@ -26,7 +26,7 @@ export async function GET(request: Request) {
   try {
     // The user's visible service and deployment are resolved on every request.
     // Never accept a container id, appName, log path, or time bound from a client.
-    const { services } = await loadWorkspace({ includeRuntime: false });
+    const { services } = await loadWorkspace({ includeRuntime: false, serviceIds: [serviceId] });
     const deployment = deploymentForService(services, serviceId, deploymentId);
     const service = services.find((candidate) => candidate.id === serviceId);
     if (!service || !deployment) {

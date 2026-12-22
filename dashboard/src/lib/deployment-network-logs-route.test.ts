@@ -20,7 +20,7 @@ describe("deployment network logs authorization", () => {
   it("revalidates the current workspace before reading the exact service and deployment", async () => {
     const response = await GET(request());
     expect(response.status).toBe(200);
-    expect(loadWorkspace).toHaveBeenCalledWith({ includeRuntime: false });
+    expect(loadWorkspace).toHaveBeenCalledWith({ includeRuntime: false, serviceIds: ["app"] });
     expect(readDeploymentNetworkLogs).toHaveBeenCalledWith(service, "mine");
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
     loadWorkspace.mockResolvedValue({ services: [] });

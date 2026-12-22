@@ -25,7 +25,7 @@ export async function GET(request: Request) {
   // across sessions or accept a browser-supplied log path.
   let services;
   try {
-    ({ services } = await loadWorkspace({ includeRuntime: false }));
+    ({ services } = await loadWorkspace({ includeRuntime: false, serviceIds: [serviceId] }));
   } catch (error) {
     const denied = apiSessionFailure(error);
     if (denied) return denied;
