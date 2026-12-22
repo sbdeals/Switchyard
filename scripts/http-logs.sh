@@ -3,8 +3,10 @@
 # companion spec after Dokploy is ready; this path needs only Bash and Docker.
 set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [ "${1:-}" = "--no-http-logs" ] || [ "${SWITCHYARD_HTTP_LOGS:-1}" = "0" ]; then
-  echo 'HTTP logs off; existing Traefik logging and retention are preserved.'
+# `switchyard up` sets this. It takes care of the logs itself, later, and says so.
+if [ "${SWITCHYARD_HTTP_LOGS:-1}" = "0" ]; then exit 0; fi
+if [ "${1:-}" = "--no-http-logs" ]; then
+  echo "HTTP logs stay as they are. To stop a recording: \`switchyard up --no-http-logs\`."
   exit 0
 fi
 # `switchyard up --no-http-logs` saves this.

@@ -56,9 +56,23 @@ else if (args[0] === 'container') {
 }
 
 test("standalone opt-out never invokes Docker", { skip: process.platform === "win32" }, async () => {
-  await fixture(async (env, calls) => {
-    assert.equal((await run(["--no-http-logs"], env)).code, 0);
-    assert.deepEqual(await calls(), []);
+  for (const [args, value, output] of [
+    [["--no-http-logs"], "1", "HTTP logs stay as they are. To stop a recording: `switchyard up --no-http-logs`.\n"],
+    [[], "0", ""], // `switchyard up` sets this. It takes care of the logs itself, later, and says so.
+  ]) {
+    await fixture(async (env, calls) => {
+      assert.deepEqual(await run(args, { ...env, SWITCHYARD_HTTP_LOGS: value }), { code: 0, output });
+      assert.deepEqual(await calls(), []);
+    });
+  }
+});
+
+test("dokploy-up.sh --no-http-logs leaves HTTP logs as they are, and says so", { skip: process.platform !== "linux" }, async () => {
+  await fixture(async (env, calls, dir) => {
+    const result = await runCopy("dokploy-up.sh", ["--no-http-logs"], env, dir);
+    assert.equal(result.code, 0, result.output);
+    assert.ok(!(await calls()).some((args) => args.includes("configure")));
+    assert.match(result.output, /^HTTP logs stay as they are\. /m);
   });
 });
 

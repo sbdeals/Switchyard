@@ -17,7 +17,6 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib.sh
 . "$SCRIPT_DIR/lib.sh"
 
-if [ "${1:-}" = "--no-http-logs" ]; then export SWITCHYARD_HTTP_LOGS=0; fi
 NO_HTTP_LOGS="HTTP logs are off for now (see above). Everything else goes on."
 
 require_root
@@ -27,7 +26,7 @@ if service_exists dokploy; then
   ok "Dokploy is already deployed."
   # Converge the Traefik metrics config so existing installs pick it up too.
   converge_traefik_metrics
-  bash "$SCRIPT_DIR/http-logs.sh" || warn "$NO_HTTP_LOGS"
+  bash "$SCRIPT_DIR/http-logs.sh" "$@" || warn "$NO_HTTP_LOGS"
   # Via bash, not direct exec: the npm-bundled copy of these scripts has no
   # execute bit (packed on Windows, where the bit doesn't exist).
   exec bash "$SCRIPT_DIR/dokploy-status.sh"
@@ -185,6 +184,6 @@ fi
 # Turn on Traefik Prometheus metrics for the dashboard's HTTP panels (safe
 # no-op until Dokploy has generated traefik.yml).
 converge_traefik_metrics
-bash "$SCRIPT_DIR/http-logs.sh" || warn "$NO_HTTP_LOGS"
+bash "$SCRIPT_DIR/http-logs.sh" "$@" || warn "$NO_HTTP_LOGS"
 
 exec bash "$SCRIPT_DIR/dokploy-status.sh"
