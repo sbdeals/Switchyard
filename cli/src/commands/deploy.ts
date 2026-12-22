@@ -291,4 +291,8 @@ export async function deployDirectory(
     else log("Could not display a configured domain. Check its hostname in the dashboard.");
   }
   if (!domains.length) log("No domain configured. Add one in the dashboard or use --domain to expose this application.");
+  // Say this once: until a deployment has worked, nobody can have opened the URL.
+  else if (!previous.some((d) => d.status === "done")) {
+    log("This address is public: anyone who can reach your server can open it. To remove it, use the Networking tab in the dashboard. With --no-domain, a new app gets no address.");
+  }
 }

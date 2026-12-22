@@ -681,6 +681,24 @@ test("redeploying an existing private app leaves it private by default and with 
   }
 });
 
+for (const [label, previous, current, noted] of [
+  ["before the first success", [{ deploymentId: "old", status: "error" }], { ...app, domains }, true],
+  ["not after it", [{ deploymentId: "old", status: "done" }], { ...app, domains }, false],
+  ["not without a URL", [], app, false],
+]) {
+  test(`says that a URL is public and how to get none: ${label}`, async (t) => {
+    const path = await fixture(t);
+    const client = clientFor([...startSteps(previous, "dockerfile", current), { path: detail, value: current }]);
+    const output = [];
+    await deployDirectory(path, { service: "web", detach: true }, client, { ...quiet, log: (line) => output.push(line) });
+    client.done();
+    const url = output.indexOf("URL: https://web.203.0.113.10.traefik.me");
+    assert.equal(url >= 0, !!current.domains);
+    assert.equal(output.some((line) => /This address is public.*--no-domain/.test(line)), noted);
+    if (noted) assert.match(output[url + 1], /^This address is public/);
+  });
+}
+
 test("new applications respect --no-domain and local installations without managed Traefik", async (t) => {
   const path = await fixture(t);
   for (const [flags, options] of [[{ domain: false }, {}], [{}, { autoDomain: false }]]) {
