@@ -10,7 +10,7 @@ Behind HTTPS, session cookies are `Secure` when the proxy sends `X-Forwarded-Pro
 
 The screenshots use two running local demo services: `ogs-web` (`nginx:alpine`) and `ogs-redis` (`redis:7`), deployed as separate Compose stacks in `ogs-guide-r1 / ogs-demo`. Compose works on this test host's bridge network without Swarm. All service drawers show **Running** and **Last deploy: Succeeded**; the guide describes native application and managed-database controls separately where they differ from Compose.
 
-Captured from dashboard revision `608d7cb` on localhost:3009 at 1440×900 with 2× device scale (2880×1800 PNGs). Both containers passed health checks, and the web container could reach Redis over their private network. The throwaway services were deleted after capture.
+Captured from dashboard revision `608d7cb` on localhost:3009 at 1440×900 with 2× device scale (2880×1800 PNGs). Both containers passed health checks, and the web container could reach Redis over their private network. The throwaway services were deleted after capture. The **Agent** button on the right edge belonged to a built-in chat, which 0.3.0 removed.
 
 ## The workspace
 

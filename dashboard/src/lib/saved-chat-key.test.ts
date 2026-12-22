@@ -5,7 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const home = vi.hoisted(() => ({ directory: "" }));
 vi.mock("server-only", () => ({}));
-vi.mock("node:os", async (original) => ({ ...(await original<typeof import("node:os")>()), homedir: () => home.directory }));
+vi.mock("node:os", async (original) => ({ ...(await original<typeof import("node:os")>()), homedir: () => {
+  if (!home.directory) throw new Error("This user ID has no account.");
+  return home.directory;
+} }));
 
 import { removeSavedChatKey } from "./saved-chat-key";
 import { register } from "../instrumentation";
@@ -60,6 +63,12 @@ describe("the key saved by the chat that was built in until 0.2.0", () => {
 
     expect(warn).toHaveBeenCalledOnce();
     expect(readdirSync(directory)).toEqual(["agent-key.json"]);
+  });
+
+  it("lets the dashboard start for a user ID without an account", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    home.directory = "";
+    await expect(register()).resolves.toBeUndefined();
   });
 
   it("stays when the app is only being built", async () => {

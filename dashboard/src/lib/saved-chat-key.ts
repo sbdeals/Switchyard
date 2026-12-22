@@ -8,8 +8,10 @@ import { join } from "node:path";
  * this file. Nothing reads it any more, so it shouldn't stay on the server.
  */
 export async function removeSavedChatKey(): Promise<void> {
-  const file = process.env.SWITCHYARD_AGENT_KEY_FILE?.trim() || join(homedir(), ".switchyard", "agent-key.json");
+  let file = "the AI key that the old chat saved";
   try {
+    // homedir() throws for a user ID without an account when HOME is missing, too.
+    file = process.env.SWITCHYARD_AGENT_KEY_FILE?.trim() || join(homedir(), ".switchyard", "agent-key.json");
     await rm(file, { force: true });
   } catch {
     console.warn(`[startup] Could not remove ${file}. Nothing uses it any more; you can delete it yourself.`);
