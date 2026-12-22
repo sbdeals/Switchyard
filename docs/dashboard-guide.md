@@ -226,7 +226,7 @@ For dashboard repo builds and CLI directory uploads, Switchyard supplies `PORT` 
 
 For local apps that ignore `PORT`, Overview can detect a different listener from container sockets or startup logs and offer **Use port X**. This updates the URL without rebuilding the app, including static sites whose nginx listener stays on `80`.
 
-Without `SWITCHYARD_HOST_IP` (Docker Desktop and a default manual/dev setup), deploy-time auto-URL is disabled. **Generate URL** in Networking can still attach an HTTP `.localhost` domain on the form's selected port. Routing requires a proxy: CLI/desktop installs support opt-in local ingress (`switchyard local-ingress up`, default HTTP port `8080`; open `http://<generated-host>:8080`). A manually run dashboard needs a separately configured proxy or that same local ingress.
+Without `SWITCHYARD_HOST_IP` (Docker Desktop and a default manual/dev setup), deploy-time auto-URL is disabled. **Generate URL** in Networking can still attach an HTTP `.localhost` domain on the form's selected port, which starts as the one that a pulled image exposes. Routing requires a proxy: CLI/desktop installs support opt-in local ingress (`switchyard local-ingress up`, default HTTP port `8080`; open `http://<generated-host>:8080`). A manually run dashboard needs a separately configured proxy or that same local ingress.
 
 **Server IP changes.** After an ephemeral-IP host restarts, run `switchyard up`
 to refresh its detected address. Overview and Networking compare that address

@@ -7,7 +7,10 @@ vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => ({ value: "s
 vi.mock("./session", () => ({
   SESSION_COOKIE: "session", openSession: () => ({ dokployCookie: "test-user-session" }),
 }));
-vi.mock("./docker", () => ({ readImageExposedPorts: vi.fn(async () => []), readLocalImagePorts: vi.fn(async () => null) }));
+vi.mock("./docker", () => ({
+  readImageExposedPorts: vi.fn(async () => []), readLocalImagePorts: vi.fn(async () => null),
+  listRuntimeStates: vi.fn(async () => ({ compose: new Map(), swarm: new Map() })),
+}));
 
 import { after } from "next/server";
 import { readImageExposedPorts, readLocalImagePorts } from "./docker";
@@ -101,6 +104,19 @@ describe("new domain port defaults", () => {
     expect(services[0]).toMatchObject({ suggestedDomainPort: 8000 });
   });
 
+  it.each([
+    ["without a link", {}, 5678],
+    ["with a link", { domains: [domain(8000)] }, 8000],
+    ["with a PORT", { env: "PORT=5006" }, 5006],
+    ["on another server", { serverId: "server-1" }, 80],
+  ])("goes by a pulled image's own port for an app %s", async (_, settings, port) => {
+    // With Docker Desktop, an app gets its first link from this form.
+    Object.assign(detail, { sourceType: "docker", dockerImage: "n8nio/n8n" }, settings);
+    vi.mocked(readLocalImagePorts).mockImplementation(async (image) => image === "n8nio/n8n" ? ["5678/tcp"] : null);
+    const { services } = await loadWorkspace();
+    expect(services[0]).toMatchObject({ suggestedDomainPort: port });
+  });
+
   it("keeps malformed existing route metadata from breaking the workspace", async () => {
     detail.env = "PORT=5006";
     detail.domains = [domain(0)];
@@ -185,9 +201,12 @@ describe("port preparation before the first deployment", () => {
       expect(domainUpdates()).toEqual([]);
     });
 
-    it("keeps a port that somebody has set meanwhile", async () => {
+    it.each([true, false])("keeps a port that somebody has set meanwhile (Dokploy answers: %s)", async (answers) => {
+      const answer = fetchMock.getMockImplementation()!;
+      if (!answers) fetchMock.mockImplementation(async () => new Response("Bad Gateway", { status: 502 }));
       const done = afterResponse();
-      await vi.advanceTimersByTimeAsync(5000);
+      await vi.advanceTimersByTimeAsync(1000);
+      fetchMock.mockImplementation(answer);
       detail.domains[0].port = 3000;
       vi.mocked(readLocalImagePorts).mockResolvedValue(["8080/tcp"]);
       await vi.advanceTimersByTimeAsync(5000);

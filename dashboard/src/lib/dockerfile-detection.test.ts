@@ -90,6 +90,9 @@ describe("Dockerfile port and build root", () => {
     ["FROM node\nEXPOSE \\\n# comment\n 9090", 9090],
     ["# escape=`\nFROM node\nEXPOSE `\n 9090", 9090],
     ["FROM node\nEXPOSE $PORT 53/udp", undefined],
+    ["FROM alpine\nEXPOSE 22 3000", 3000],
+    ["FROM alpine\nEXPOSE 22 443 80", 443],
+    ["FROM alpine\nEXPOSE 25", 25],
     ["FROM node\nRUN <<EOF\nEXPOSE 4444\nFROM scratch\nEOF\nEXPOSE 9090", 9090],
     ["FROM node\nCOPY <<-'EOF' /file\nEXPOSE 4444\n\tEOF\nEXPOSE 9090", 9090],
   ])("parses final-stage TCP ports: %s", (text, expected) => {

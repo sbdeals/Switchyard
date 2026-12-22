@@ -229,11 +229,11 @@ Existing domains are preserved. For a newly created application on a remote
 endpoint or a local installation with Traefik enabled, deploy requests a public
 URL after success (after upload acceptance with `--detach`). The URL and the
 injected `PORT` use your own `PORT` variable if you set one, then the first port
-the root `Dockerfile` exposes, then 3000. An existing private
-application requires `--domain` to opt in. A configured `hostIp` is used in the
-generated address, as in dashboard quick deploy. If automatic domain
-creation is unavailable, deployment continues with guidance to attach a
-domain in the dashboard. Use `--no-domain` to skip creation.
+the root `Dockerfile` exposes (80, 443 or from 1024 up, if it has one), then
+3000. An existing private application requires `--domain` to opt in. A configured
+`hostIp` is used in the generated address, as in dashboard quick deploy. If
+automatic domain creation is unavailable, deployment continues with guidance to
+attach a domain in the dashboard. Use `--no-domain` to skip creation.
 
 ### Link a directory
 

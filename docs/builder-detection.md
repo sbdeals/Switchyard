@@ -63,9 +63,9 @@ time/size limits still apply. The exception affects repository inspection only;
 it does not change Dokploy's clone configuration or supply Git credentials.
 
 The generated domain prefers an explicit port, an existing domain port, or env
-`PORT` over the Dockerfile's first literal TCP `EXPOSE` in the final stage. Named
-stage inheritance is supported; variables and ports inherited from external
-base images are not guessed.
+`PORT` over the Dockerfile's first literal TCP `EXPOSE` in the final stage (80,
+443 or from 1024 up, if it has one). Named stage inheritance is supported;
+variables and ports inherited from external base images are not guessed.
 
 Builder provenance is stored atomically under `SWITCHYARD_BUILDER_STATE_DIR`.
 By default it's a `builders` directory next to the file that

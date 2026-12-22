@@ -81,7 +81,7 @@ describe("Dockerfile port for generated domains", () => {
     // Saving the detected builder has already written Switchyard's default PORT.
     const app = respondApp({ appName: "demo", domains: [], env: withManagedAppPort("", 3000) });
 
-    await expect(ensureAutoDomain("app-1", undefined, 9090)).resolves.toBe(generatedHost);
+    await expect(ensureAutoDomain("app-1", undefined, 9090)).resolves.toMatchObject({ host: generatedHost });
     expect(requests().filter(({ body }) => body).map(({ path }) => path)).toEqual([
       "/api/application.saveEnvironment", "/api/domain.generateDomain", "/api/domain.create",
     ]);
@@ -98,14 +98,14 @@ describe("Dockerfile port for generated domains", () => {
   ])("preserves the $name over Dockerfile EXPOSE", async ({ env, domains, explicit, port }) => {
     respondApp({ appName: "demo", domains, env });
 
-    await expect(ensureAutoDomain("app-1", explicit, 9090)).resolves.toBe(generatedHost);
+    await expect(ensureAutoDomain("app-1", explicit, 9090)).resolves.toMatchObject({ host: generatedHost });
     expect(requests().find(({ path }) => path === "/api/domain.create")?.body).toMatchObject({ port });
   });
 
   it("reuses an existing automatic domain without replacing its port", async () => {
     const app = respondApp({ appName: "demo", domains: [{ domainId: "domain-1", host: generatedHost, port: 4040 }] });
 
-    await expect(ensureAutoDomain("app-1", 5050, 9090)).resolves.toBe(generatedHost);
+    await expect(ensureAutoDomain("app-1", 5050, 9090)).resolves.toMatchObject({ host: generatedHost });
     expect(requests().some(({ path }) => path.startsWith("/api/domain."))).toBe(false);
     expect(managedAppPort(String(app.env))).toBe(4040);
     expect(mocks.readImageExposedPorts).not.toHaveBeenCalled();

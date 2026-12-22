@@ -62,7 +62,7 @@ describe("automatic URL generation after host IP changes", () => {
   it.each(["web-abcdef-192-0-2-10.sslip.io", "web-runtime.192.0.2.10.sslip.io"])(
     "leaves an existing stale automatic URL unchanged until explicit repair: %s", async (host) => {
       fetchMock.mockResolvedValueOnce(respond(owned)).mockResolvedValueOnce(respond(app([{ host }])));
-      await expect(ensureAutoDomain("web", 8080)).resolves.toBe(host);
+      await expect(ensureAutoDomain("web", 8080)).resolves.toMatchObject({ host: host });
       expect(fetchMock).toHaveBeenCalledTimes(2);
     },
   );
@@ -77,7 +77,7 @@ describe("automatic URL generation after host IP changes", () => {
       .mockResolvedValueOnce(respond(app([{ host: custom }]))) // pending-change baseline
       .mockResolvedValueOnce(respond({}))
       .mockResolvedValueOnce(respond(app([{ host: custom }])));
-    await expect(ensureAutoDomain("web", 8080)).resolves.toBe("web-abcdef-203-0-113-50.sslip.io");
+    await expect(ensureAutoDomain("web", 8080)).resolves.toMatchObject({ host: "web-abcdef-203-0-113-50.sslip.io" });
     expect(fetchMock.mock.calls.map(([url]) => String(url).split("/api/")[1])).toEqual([
       "project.all", "application.one?applicationId=web", "domain.generateDomain",
       "application.one?applicationId=web", "domain.create", "application.one?applicationId=web",

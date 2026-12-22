@@ -213,7 +213,9 @@ function toInput(d: AppDomain): DomainDraft {
 /** One attached domain: display row that expands into an inline editor. */
 function DomainRow({ d, appId }: { d: AppDomain; appId: string }) {
   const [editing, setEditing] = useState(false);
-  const [draft, setDraft] = useState<DomainDraft>(() => toInput(d));
+  // Only what has been typed. The rest follows the link: its port can still get corrected.
+  const [typed, setTyped] = useState<Partial<DomainDraft>>({});
+  const draft: DomainDraft = { ...toInput(d), ...typed };
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
   useDirtyGuard("Domains", editing && hasDirtyFields(draft, toInput(d)));
@@ -242,12 +244,11 @@ function DomainRow({ d, appId }: { d: AppDomain; appId: string }) {
   if (editing) {
     return (
       <div className="space-y-3 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] p-3">
-        <DomainFields value={draft} onChange={(patch) => setDraft((v) => ({ ...v, ...patch }))} />
+        <DomainFields value={draft} onChange={(patch) => setTyped((v) => ({ ...v, ...patch }))} />
         {error && <p role="alert" className="text-xs text-[var(--color-danger)]">{error}</p>}
         <div className="flex items-center justify-end gap-2">
           <button
             onClick={() => {
-              setDraft(toInput(d));
               setEditing(false);
               setError(null);
             }}
@@ -288,7 +289,7 @@ function DomainRow({ d, appId }: { d: AppDomain; appId: string }) {
         </span>
         <button
           onClick={() => {
-            setDraft(toInput(d));
+            setTyped({});
             setEditing(true);
           }}
           disabled={pending}
@@ -327,11 +328,12 @@ export function DomainsTab({ app }: { app: Application }) {
     ...NEW_DOMAIN,
     port: String(app.suggestedDomainPort ?? (app.sourceType === "docker" ? 80 : 3000)),
   };
-  // Untouched forms follow the resolved app port. Capture the baseline when
+  // An untouched port follows the resolved app port. Capture the baseline when
   // editing begins so a background workspace refresh never dirties the form
   // or replaces a user's in-progress edits.
   const [editedDraft, setEditedDraft] = useState<{ value: DomainDraft; baseline: DomainDraft } | null>(null);
-  const draft = editedDraft?.value ?? emptyDraft;
+  const portTyped = editedDraft && editedDraft.value.port !== editedDraft.baseline.port;
+  const draft = { ...(editedDraft?.value ?? emptyDraft), ...(portTyped ? {} : { port: emptyDraft.port }) };
   const httpsOptions = useDomainHttps(draft.host);
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);

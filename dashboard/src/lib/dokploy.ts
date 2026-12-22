@@ -2159,12 +2159,14 @@ async function createDomainRecord(
 }
 
 /**
- * Mint a public URL for a freshly-deployed application and return its host, or
- * null when auto-URL isn't available (no SWITCHYARD_HOST_IP → Docker Desktop /
- * dev). Idempotent: if the app already carries an auto-domain the existing host
- * is returned without creating a second one.
+ * Mint a public URL for a freshly-deployed application and return its host and
+ * port, or null when auto-URL isn't available (no SWITCHYARD_HOST_IP → Docker
+ * Desktop / dev). Idempotent: if the app already carries an auto-domain the
+ * existing one is returned without creating a second one.
  */
-export async function ensureAutoDomain(applicationId: string, explicitPort?: number, dockerfilePort?: number): Promise<string | null> {
+export async function ensureAutoDomain(
+  applicationId: string, explicitPort?: number, dockerfilePort?: number
+): Promise<{ host: string; port?: number | null } | null> {
   const hostIp = process.env.SWITCHYARD_HOST_IP?.trim();
   if (!hostIp || !isHostIpv4(hostIp)) return null; // Docker Desktop / dev: no-op.
 
@@ -2178,7 +2180,7 @@ export async function ensureAutoDomain(applicationId: string, explicitPort?: num
     const existingAuto = (detail.domains ?? []).find((domain) => isAutoDomainHost(domain.host, appName));
     if (existingAuto) {
       await syncApplicationPort(applicationId, detail);
-      return existingAuto.host;
+      return { host: existingAuto.host, port: existingAuto.port };
     }
 
     // Inspect local images first, then bounded public registry metadata for cold images.
@@ -2198,11 +2200,11 @@ export async function ensureAutoDomain(applicationId: string, explicitPort?: num
     const generated = await generateDokployHost(appName, hostIp);
     if (generated) {
       await createDomainRecord(applicationId, generated, port, generatedCertificateType(generated));
-      return generated;
+      return { host: generated, port };
     }
     const host = fallbackAutoHost(appName, hostIp);
     await createDomainRecord(applicationId, host, port, "letsencrypt");
-    return host;
+    return { host, port };
   });
 }
 
@@ -2210,18 +2212,16 @@ export async function ensureAutoDomain(applicationId: string, explicitPort?: num
  * Before the first pull, an image's port can be a guess: its registry may be
  * private, one we don't ask, or refuse because of too many requests. So look at
  * the image once Dokploy has pulled it, and correct the port of the app's URLs,
- * unless somebody has changed it by then.
+ * unless somebody has changed the guess by then.
  */
-export async function correctImagePort(applicationId: string, minutes = 15): Promise<void> {
-  let guess: number | null | undefined;
+export async function correctImagePort(applicationId: string, guess: number, minutes = 15): Promise<void> {
   for (const end = Date.now() + minutes * 60_000; Date.now() < end; await new Promise((next) => setTimeout(next, 5000))) {
     try {
       // Read again each time: somebody may correct the image's name, set PORT or add a URL.
       const detail = await readApplicationPortSettings(applicationId);
       const { sourceType, dockerImage: image, serverId, env } = detail;
-      guess ??= primaryApplicationDomain(detail)?.port;
       // An app on another server never has its image here.
-      if (!guess || sourceType !== "docker" || !image || serverId) return;
+      if (sourceType !== "docker" || !image || serverId) return;
       const exposedPorts = await readLocalImagePorts(image);
       if (!exposedPorts) continue;
       const port = resolveAppPort({ env, image, exposedPorts });
@@ -3058,6 +3058,16 @@ export async function updateServiceNotes(
  * services of all kinds (enriched with per-service detail) plus the
  * project/environment tree.
  */
+/** Without a link or a PORT, the port of an image that's on this machine is the best guess. */
+async function suggestImagePorts(services: Service[]): Promise<void> {
+  await Promise.all(services.map(async (service) => {
+    if (service.kind !== "application" || service.sourceType !== "docker" || !service.dockerImage) return;
+    if (service.serverId || service.domains.length) return;
+    const exposedPorts = await readLocalImagePorts(service.dockerImage);
+    if (exposedPorts) service.suggestedDomainPort = resolveAppPort({ env: service.env, image: service.dockerImage, exposedPorts });
+  }));
+}
+
 export async function loadWorkspace({ includeRuntime = true, serviceIds }: {
   includeRuntime?: boolean;
   serviceIds?: readonly string[];
@@ -3079,7 +3089,7 @@ export async function loadWorkspace({ includeRuntime = true, serviceIds }: {
   // Runtime lookup is best-effort and never substitutes for user authorization.
   if (!includeRuntime || services.length === 0) return { services, projects: projectsFromTree(tree) };
   try {
-    const runtime = await listRuntimeStates();
+    const [runtime] = await Promise.all([listRuntimeStates(), suggestImagePorts(services)]);
     for (const s of services) {
       if (s.serverId || !s.appName) continue;
       const stack = s.kind === "compose" && s.composeType === "stack";

@@ -465,10 +465,10 @@ export async function quickDeployImageAction(
       await resolveTargetEnv(environmentId)
     );
     await setAppDockerSource(id, trimmed);
-    await mintAutoDomain(id, explicitPort);
+    const guess = await mintAutoDomain(id, explicitPort);
     await applicationAction(id, "deploy");
     // If this fails, the app's page still offers to change the port.
-    if (explicitPort === undefined) after(() => correctImagePort(id).catch(() => {}));
+    if (explicitPort === undefined && guess) after(() => correctImagePort(id, guess).catch(() => {}));
     return id;
   });
 }
@@ -512,11 +512,12 @@ export async function quickDeployRepoAction(
 /**
  * Best-effort: prepare a new app's public URL before deploying (no-op off the
  * Linux/Traefik path — see `ensureAutoDomain`). Never fails the deploy over
- * domain creation; the user can always add one in the Domains tab.
+ * domain creation; the user can always add one in the Domains tab. Returns the
+ * URL's port.
  */
-async function mintAutoDomain(applicationId: string, port?: number, dockerfilePort?: number): Promise<void> {
+async function mintAutoDomain(applicationId: string, port?: number, dockerfilePort?: number): Promise<number | null | undefined> {
   try {
-    await ensureAutoDomain(applicationId, port, dockerfilePort);
+    return (await ensureAutoDomain(applicationId, port, dockerfilePort))?.port;
   } catch {
     /* leave the app domain-less rather than failing the deploy */
   }

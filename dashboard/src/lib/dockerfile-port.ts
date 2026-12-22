@@ -1,4 +1,7 @@
-/** First literal TCP port exposed by the final stage (including named-stage inheritance). */
+/**
+ * First literal TCP port exposed by the final stage (including named-stage inheritance).
+ * As in resolveAppPort, only 80 and 443 are for web pages below 1024, unless there's nothing else.
+ */
 export function parseDockerfileExposedPort(text: string): number | undefined {
   const stages = new Map<string, number[]>();
   let ports: number[] = [];
@@ -48,5 +51,5 @@ export function parseDockerfileExposedPort(text: string): number | undefined {
       if (port > 0 && port <= 65535 && !ports.includes(port)) ports.push(port);
     }
   }
-  return ports[0];
+  return ports.find((port) => port === 80 || port === 443 || port >= 1024) ?? ports[0];
 }
