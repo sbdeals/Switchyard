@@ -94,18 +94,18 @@ test("an existing admin keeps an old password that Dokploy would refuse today", 
 
 // The stored password can be the only copy of one that works, for example with
 // another email. So nothing may write to the file, not even for a moment.
-for (const tellsAboutAdmin of [true, false]) {
-  test(`wrong credentials for an existing admin change nothing${tellsAboutAdmin ? "" : ", also if Dokploy doesn't say that there is one"}`, async (t) => {
-    const state = dokploy(t, { email, password: "Someone-elses-1" });
-    state.tellsAboutAdmin = tellsAboutAdmin;
-    for (const password of [oldPassword, "Not-the-right-1"]) {
+for (const password of [oldPassword, "Not-the-right-1"]) {
+  for (const tellsAboutAdmin of [true, false]) {
+    test(`the wrong password ${password} changes nothing for an existing admin${tellsAboutAdmin ? "" : ", also if Dokploy doesn't say that there is one"}`, async (t) => {
+      const state = dokploy(t, { email, password: "Someone-elses-1" });
+      state.tellsAboutAdmin = tellsAboutAdmin;
       const { cfg, signIn, stored } = await setup(t, password);
       await assert.rejects(signIn(), /already has an admin/);
       assert.equal(cfg.adminPassword, password);
       await assert.rejects(stored(), { code: "ENOENT" });
-    }
-    assert.equal(state.account.password, "Someone-elses-1");
-  });
+      assert.equal(state.account.password, "Someone-elses-1");
+    });
+  }
 }
 
 test("a password from --password is never replaced, and the message says what Dokploy wants", async (t) => {

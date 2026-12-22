@@ -72,7 +72,8 @@ async function signInSession(base: string, email: string, password: string, pati
     const limit = rateLimitError(res, "sign-ins");
     const seconds = limit.retryAfterSeconds ?? 60;
     if (!patient || seconds > 15) throw limit;
-    // Dokploy allows three sign-ins in ten seconds. `up` and the new dashboard already need two.
+    // `up` and the new dashboard already need two.
+    console.error(`Dokploy allows three sign-ins in ten seconds. Trying again in ${seconds + 1} s.`);
     await sleep((seconds + 1) * 1000);
     return signInSession(base, email, password, false);
   }

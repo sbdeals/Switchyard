@@ -325,6 +325,10 @@ switchyard config set imageTag dev
   switchyard config set adminPassword <current-password>
   ```
 
+- **Dokploy is busy or had an error** (`(429)`, `(500)`, `(502)`): it allows
+  three sign-ins in ten seconds, for everybody together. Wait a minute, then run
+  `switchyard up` again. If it stays, check `docker service logs dokploy`.
+
 - **Network** (timeouts, DNS errors): the container reaches Dokploy at
   `http://dokploy:3000` over `dokploy-network` by default. If service DNS
   doesn't resolve in your setup, go through the host instead:

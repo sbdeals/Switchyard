@@ -273,8 +273,8 @@ export async function upCommand(flags: UpFlags): Promise<void> {
     const err = health.deepError ?? "unknown error";
     const remedy = /origin/i.test(err)
       ? `Dokploy rejected the request origin. The container presents http://localhost:${cfg.dokployPort} — if you changed Dokploy's port or domain, re-run \`switchyard up\` so it converges.`
-      : /\(429\)/.test(err)
-        ? "Dokploy got too many sign-ins in a short time. Wait a minute, then run `switchyard up` again."
+      : /\((429|5\d\d)\)/.test(err)
+        ? "Dokploy is busy or had an error. Wait a minute, then run `switchyard up` again. If it stays, check `docker service logs dokploy`."
         : /sign-in|401|403|credential/i.test(err)
           ? `Dokploy rejected the stored admin credentials.\nFix them with: switchyard config set adminEmail <email> && switchyard config set adminPassword <password>`
           : `The container could not reach Dokploy at ${cfg.dokployUrlInContainer}.\nIf service DNS doesn't resolve in your setup, point it at the host instead:\n  switchyard config set dokployUrlInContainer http://host.docker.internal:${cfg.dokployPort}`;
