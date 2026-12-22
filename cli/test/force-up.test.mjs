@@ -62,7 +62,7 @@ esac`,
     const { stdout, stderr } = spawnSync("bash", [script], {
       env: { PATH: `${dir}:${process.env.PATH}`, ADVERTISE_ADDR: "192.0.2.1", FORCE: force }, encoding: "utf8", timeout: 30_000,
     });
-    assert.deepEqual(readdirSync(dokploy).filter((file) => file !== "encryption.key"), [], "The secret is still there.");
+    assert.deepEqual(readdirSync(dokploy).filter((file) => file.startsWith(".keep-")), [], "The secret is still there.");
     return { output: stdout + stderr, secret: existsSync(installed) ? readFileSync(installed, "utf8").trim() : undefined };
   }
   const keys = () => readFileSync(join(dokploy, "encryption.key"), "utf8").split("\n").filter(Boolean);
@@ -112,6 +112,27 @@ test("Dokploy's database is found and kept under its older name too", linux, (t)
   assert.equal(secret, "the-old-secret", output);
   assert.deepEqual(readdirSync(volumes).sort(), ["dokploy-postgres", "dokploy-postgres-database"]);
   assert.equal(readFileSync(join(volumes, "dokploy-postgres", "PG_VERSION"), "utf8"), "16");
+});
+
+test("a copy of Dokploy's database that was cut off is made again, and a complete one stays", linux, (t) => {
+  const { forceUp, volumes } = server(t);
+  const [old, copy] = ["dokploy-postgres-database", "dokploy-postgres"].map((name) => join(volumes, name));
+  renameSync(copy, old);
+  writeFileSync(join(old, "PG_VERSION"), "16");
+  const cutOff = forceUp({ secret: "the-old-secret", copies: `rm '${copy}/PG_VERSION'; kill -9 $PPID` });
+  assert.equal(cutOff.secret, undefined, cutOff.output);
+  assert.deepEqual(readdirSync(copy), []);
+
+  const again = forceUp({ secret: "the-old-secret" });
+  assert.equal(again.secret, "the-old-secret", again.output);
+  assert.deepEqual(readdirSync(copy), ["PG_VERSION"]);
+  assert.doesNotMatch(again.output, /older Dokploy/);
+
+  writeFileSync(join(copy, "new-project"), "");
+  const next = forceUp({ secret: "the-old-secret" });
+  assert.equal(next.secret, "the-old-secret", next.output);
+  assert.deepEqual(readdirSync(copy).sort(), ["PG_VERSION", "new-project"]);
+  assert.match(next.output, /also the database of an older Dokploy, in the volume dokploy-postgres-database/);
 });
 
 test("up --force keeps every key when the installer has to make a new secret", linux, (t) => {

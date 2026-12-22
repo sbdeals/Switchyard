@@ -133,6 +133,7 @@ for (const platform of ["linux", "docker-desktop"]) {
     const first = f.run();
     assert.equal(first.status, 0, output(first));
     assert.match(output(first), /Control plane removed/);
+    assert.doesNotMatch(output(first), /older Dokploy/);
     for (const key of Object.keys(credentials)) assert.equal(f.config()[key], "");
     assert.equal(f.sessionExists(), false);
     assert.equal(f.state().attempts["volume/dokploy"], 3);
@@ -167,8 +168,10 @@ for (const platform of ["linux", "docker-desktop"]) {
     const stuck = fixture(t, platform, { "volume/dokploy-postgres-database": -1 }, structuredClone(old));
     const failed = stuck.run();
     assert.equal(failed.status, 1, output(failed));
-    assert.match(output(failed), /dokploy-postgres-database/);
+    assert.match(output(failed), /also deletes the database of an older Dokploy \(the dokploy-postgres-database volume\)/);
+    assert.match(output(failed), /still present:\s+volume: dokploy-postgres-database/);
     assert.equal(stuck.config().adminPassword, credentials.adminPassword);
+    if (platform === "linux") assert.equal(stuck.runScript().status, 1);
 
     const f = fixture(t, platform, {}, old);
     const result = f.run();
@@ -283,12 +286,17 @@ test("shell stop without purge leaves all resources alone", unix, (t) => {
   assert.equal(f.state().resources.volume.length, 4);
 });
 
-test("shell stop waits until the containers are gone, so that port 3000 is free for the next up", unix, (t) => {
-  const f = fixture(t, "linux", {}, { servicePolls: 1, containerPolls: 2 });
-  const result = f.runScript(false);
-  assert.equal(result.status, 0, output(result));
-  assert.equal(f.state().containerPolls, 0, "It didn't wait for the containers.");
-});
+for (const slowService of ["dokploy", "dokploy-traefik"]) { // Dokploy's proxy was a service until 2025.
+  test(`shell stop waits until ${slowService} and its containers are gone, so that their ports are free for the next up`, unix, (t) => {
+    for (const polls of ["servicePolls", "containerPolls"]) {
+      const f = fixture(t, "linux", {}, { services: ["dokploy", "dokploy-traefik", "someones-app"], slowService, [polls]: 2 });
+      const result = f.runScript(false);
+      assert.equal(result.status, 0, output(result));
+      assert.deepEqual(f.state().services, ["someones-app"]);
+      assert.equal(f.state()[polls], 0, "It didn't wait.");
+    }
+  });
+}
 
 for (const purge of [false, true]) {
   test(`shell ${purge ? "purge" : "stop"} deletes nothing and says so when Dokploy doesn't stop`, unix, (t) => {

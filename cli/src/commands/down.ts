@@ -1,6 +1,6 @@
 import { assertHostConfigWritable, DATABASE_VOLUMES, hostConfigPath, loadHostConfig, saveConfig, STORE_VOLUME } from "../core/config.js";
 import { CONTROL_PLANE_RESET_NOTICE, CONTROL_PLANE_STOP_NOTICE } from "../core/control-plane.js";
-import { docker, probeDocker } from "../core/docker.js";
+import { docker, dockerOk, probeDocker } from "../core/docker.js";
 import { clearSession } from "../core/dokploy-session.js";
 import { UserError } from "../core/errors.js";
 import { LOCAL_INGRESS_CONTAINER } from "../core/local-ingress.js";
@@ -35,6 +35,9 @@ export async function downCommand(flags: DownFlags): Promise<void> {
   const linux = cfg.platform === "linux";
   p.log.warn(flags.purge ? CONTROL_PLANE_RESET_NOTICE : CONTROL_PLANE_STOP_NOTICE);
   if (linux) p.log.warn(flags.purge ? LINUX_RESET_NOTICE : LINUX_STOP_NOTICE);
+  if (flags.purge && (await dockerOk(["volume", "inspect", "dokploy-postgres-database"]))) {
+    p.log.warn("This also deletes the database of an older Dokploy (the dokploy-postgres-database volume).");
+  }
 
   if (!flags.yes && process.stdin.isTTY) {
     const message = flags.purge

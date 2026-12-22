@@ -110,15 +110,26 @@ FORCE=1 installs Dokploy again. It keeps your projects, settings and stored data
 then have to deploy every app and database again.
 To delete Dokploy's data and start fresh: scripts/dokploy-down.sh --purge"
   keep_auth_secret
+  # Still here if the copy was cut off, by a power cut for example. Then it isn't complete.
+  copying=/etc/dokploy/.copying-database
+  if [ -e "$copying" ] && has_volume dokploy-postgres && has_volume dokploy-postgres-database; then
+    docker volume rm dokploy-postgres >/dev/null
+  fi
   if ! has_volume dokploy-postgres; then
     log "Copying Dokploy's database to the volume that the installer uses..."
     [ -z "$(docker ps --quiet --filter volume=dokploy-postgres-database)" ] \
       || die "It's still running, so nothing was changed. Stop it first: scripts/dokploy-down.sh"
+    mkdir -p /etc/dokploy
+    touch "$copying"
     docker run --rm --network none --entrypoint cp \
       -v dokploy-postgres-database:/from:ro -v dokploy-postgres:/to \
       "dokploy/dokploy:${DOKPLOY_VERSION:-latest}" -a /from/. /to/ \
       || { docker volume rm dokploy-postgres >/dev/null 2>&1 || true; die "Couldn't copy it, so nothing was changed."; }
+    sync
+  elif has_volume dokploy-postgres-database; then
+    warn "There's also the database of an older Dokploy, in the volume dokploy-postgres-database. It isn't used. Missing projects may be in there."
   fi
+  rm -f "$copying"
   # Still here if the Swarm went away without dokploy-down.sh. The installer can't replace it.
   docker rm -f dokploy-traefik >/dev/null 2>&1 || true
 fi
