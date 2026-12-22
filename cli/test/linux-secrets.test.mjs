@@ -141,3 +141,24 @@ test("direct script callers can still export secrets without an env file", needs
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, password);
 });
+
+test("--dokploy-port moves Dokploy's port instead of opening a second one", needsBash, async (t) => {
+  await withFakeSudo(t, async ({ dir }) => {
+    process.env.SWITCHYARD_TEST_CAPTURE_ONLY = "1";
+    const calls = join(dir, "docker.jsonl");
+    writeFileSync(join(dir, "docker"), `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+const args = process.argv.slice(2);
+appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + "\\n");
+if (args[1] === "inspect") console.log(JSON.stringify([{ Protocol: "tcp", TargetPort: 3000, PublishedPort: 3000, PublishMode: "host" }]));
+`, { mode: 0o755 });
+    await linuxPlatform.ensureDokploy({ ...defaultConfig(), dokployPort: 3300, store: false }, {}, () => {});
+    const update = readFileSync(calls, "utf8").trim().split("\n").map((line) => JSON.parse(line)).find((args) => args[1] === "update");
+    assert.deepEqual(update, [
+      "service", "update",
+      "--publish-rm", "mode=host,target=3000",
+      "--publish-add", "mode=host,published=3300,target=3000",
+      "dokploy",
+    ]);
+  });
+});

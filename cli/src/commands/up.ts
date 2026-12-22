@@ -123,7 +123,9 @@ export async function upCommand(flags: UpFlags): Promise<void> {
         if (flags.dokployPort !== undefined) {
           warn(
             `Existing install publishes Dokploy on :${pub.PublishedPort}; ignoring --dokploy-port ${flags.dokployPort}. ` +
-              `(Tear down with \`switchyard down\` to change it.)`,
+              (cfg.platform === "linux"
+                ? `To change it, run \`docker service update --publish-rm mode=host,target=3000 --publish-add mode=host,published=${flags.dokployPort},target=3000 dokploy\`, then \`switchyard up\`.`
+                : "(Tear down with `switchyard down` to change it.)"),
           );
         } else {
           info(`Existing Dokploy install found — adopting its published port :${pub.PublishedPort}.`);

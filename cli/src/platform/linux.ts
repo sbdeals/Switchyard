@@ -121,7 +121,8 @@ export const linuxPlatform: PlatformModule = {
       if (!current || current.PublishedPort !== cfg.dokployPort) {
         log(`Re-publishing Dokploy on port ${cfg.dokployPort} ...`);
         const args = ["service", "update"];
-        if (current) args.push("--publish-rm", String(current.PublishedPort));
+        // Docker only removes a published port when the mode matches too.
+        if (current) args.push("--publish-rm", `mode=${current.PublishMode},target=${current.TargetPort}`);
         args.push("--publish-add", `mode=host,published=${cfg.dokployPort},target=3000`, "dokploy");
         const res = await docker(args);
         if (res.code !== 0) {
