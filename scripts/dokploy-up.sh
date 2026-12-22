@@ -36,16 +36,57 @@ ADVERTISE_ADDR="$(detect_advertise_addr)"
 [ -n "$ADVERTISE_ADDR" ] || die "Could not detect an advertise address; set ADVERTISE_ADDR."
 log "Using Swarm advertise address: $ADVERTISE_ADDR"
 
+# Dokploy encrypts the variables and passwords it stores with a key made from its
+# auth secret, and the installer replaces that secret. Dokploy also tries the keys
+# in /etc/dokploy/encryption.key, so add the old one there first. Swarm shows a
+# secret only to a service, so a short-lived one does it.
+keep_encryption_key() {
+  local state=""
+  docker secret inspect dokploy_auth_secret >/dev/null 2>&1 || return 0
+  log "Keeping the key for the variables and passwords Dokploy has stored..."
+  mkdir -p /etc/dokploy
+  docker service rm switchyard-key >/dev/null 2>&1 || true
+  # shellcheck disable=SC2016 # The script is JavaScript.
+  if docker service create --detach --quiet --name switchyard-key --restart-condition none \
+    --constraint "node.id==$(docker info --format '{{.Swarm.NodeID}}')" \
+    --secret dokploy_auth_secret \
+    --mount type=bind,source=/etc/dokploy,target=/etc/dokploy \
+    "dokploy/dokploy:${DOKPLOY_VERSION:-latest}" node -e '
+      const { createHmac } = require("node:crypto");
+      const { existsSync, readFileSync, writeFileSync } = require("node:fs");
+      const file = "/etc/dokploy/encryption.key";
+      const secret = readFileSync("/run/secrets/dokploy_auth_secret", "utf8").trim();
+      const key = createHmac("sha256", secret).update("dokploy:db-encryption:v1").digest("hex");
+      const keys = existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean) : [];
+      writeFileSync(file, [...new Set([...keys, key])].join("\n") + "\n", { mode: 0o600 });
+    ' >/dev/null
+  then
+    for _ in $(seq 1 300); do
+      state="$(docker service ps switchyard-key --no-trunc --format '{{.CurrentState}} {{.Error}}' 2>/dev/null || true)"
+      case "$state" in Complete*|Failed*|Rejected*) break ;; esac
+      sleep 2
+    done
+    docker service rm switchyard-key >/dev/null 2>&1 || true
+  fi
+  case "$state" in
+    Complete*) ;;
+    *) die "Couldn't keep the key for the variables and passwords Dokploy has stored${state:+ ($state)}.
+Installing Dokploy again would make them unreadable, so nothing was changed. To go on without
+them, run 'docker swarm leave --force' first." ;;
+  esac
+}
+
 # Re-install trap: the installer runs `docker swarm leave --force`, which removes
 # the service of every app and database Dokploy has deployed, along with the
 # Swarm secrets. Docker *volumes* survive, and the installer gives a leftover
 # dokploy-postgres volume the new password, so projects and settings come back.
 # The apps don't. Refuse to walk into that unless the caller explicitly opts in.
-if [ "${FORCE:-0}" != "1" ] && docker volume inspect dokploy-postgres >/dev/null 2>&1; then
-  die "Found Dokploy's data from an earlier install (the dokploy-postgres volume).
+if docker volume inspect dokploy-postgres >/dev/null 2>&1; then
+  [ "${FORCE:-0}" = "1" ] || die "Found Dokploy's data from an earlier install (the dokploy-postgres volume).
 FORCE=1 installs Dokploy again and keeps that data: your projects and settings come back,
 but every app and database you've deployed stops until you deploy it again. Their stored
 data is kept. To delete Dokploy's data and start fresh: scripts/dokploy-down.sh --purge"
+  keep_encryption_key
 fi
 
 # Cleanup trap: if a previous install created the Traefik container before the
