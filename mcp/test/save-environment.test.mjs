@@ -95,6 +95,8 @@ for (const { name, database, current, env, expected, error, note = /^Env replace
   { name: "leaves other text alone", current: "URL=a\n# note", env: "URL=b", expected: "URL=b" },
   { name: "keeps the port that the app got from Switchyard", current: `A=1\n${port}\n`, env: "A=2", expected: `${port}\nA=2`, note: /except for PORT=8080/ },
   { name: "keeps that port when everything else is removed", current: port, env: "", expected: `${port}\n`, note: /except for PORT=8080/ },
+  { name: "accepts a link to that port", current: port, env: "URL=http://localhost:${{PORT}}", expected: `${port}\nURL=http://localhost:\${{PORT}}`, note: /except for PORT=8080/ },
+  { name: "refuses a link to a port that isn't kept", current: "PORT=8080", env: "URL=http://localhost:${{PORT}}", error: "Error: The service has no variable for ${{PORT}}, so nothing was saved. Check the name." },
   { name: "takes a new port", current: port, env: "PORT=80", expected: "PORT=80" },
   { name: "can remove a port that somebody has set", current: "PORT=8080", env: "A=2", expected: "A=2" },
   {

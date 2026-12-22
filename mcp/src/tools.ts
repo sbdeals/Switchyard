@@ -251,6 +251,10 @@ export const TOOLS: ToolDef[] = [
       // also its name, user and password. Any other name would make the next
       // deployment fail.
       const names = new Set([...env.matchAll(/^\s*(?:export\s+)?([\w.-]+)\s*[=:]/gm)].map(([, name]) => name!));
+      // Like the dashboard, keep an app on the port that its address and other apps use.
+      const port = svc.kind === "application" && !names.has("PORT")
+        ? svc.env?.match(/^PORT=(\d+) # Switchyard-provided PORT \(managed:\1\)$/m) : undefined;
+      if (port) names.add("PORT");
       const known = (name: string) => names.has(name) || /^(project|environment|vault)\..*\S$|^DOKPLOY_DEPLOY_URL$/.test(name)
         || (svc.kind === "database" && name.startsWith(`${svc.engine!.toUpperCase()}_`));
       const link = [...env.replace(/^\s*#.*$/gm, "").matchAll(/\$\{\{(.*?)\}\}/g)].find(([, name]) => !known(name!));
@@ -263,9 +267,6 @@ export const TOOLS: ToolDef[] = [
       // The dashboard remembers links such as ${{Postgres.DATABASE_URL}} in this line.
       const links = svc.env?.match(/^# switchyard:reference-source.*$/m)?.[0];
       let next = links && env.trim() && !env.includes(links) ? `${env}\n${links}\n` : env;
-      // Like the dashboard, keep an app on the port that its address and other apps use.
-      const port = svc.kind === "application" && !names.has("PORT")
-        ? svc.env?.match(/^PORT=(\d+) # Switchyard-provided PORT \(managed:\1\)$/m) : undefined;
       if (port) next = `${port[0]}\n${next}`;
       if (svc.kind === "database") await saveDatabaseEnvironment(svc.engine!, svc.id, next);
       else if (svc.kind === "application") await saveApplicationEnvironment(svc.id, next);

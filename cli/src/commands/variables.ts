@@ -111,6 +111,10 @@ export async function variables(
       : name.includes(".") ? `${link[0]} is a link to another service. Only the dashboard can fill it in, so nothing was saved. Set ${key} in the app's Variables tab instead.`
       : `The app has no variable for ${link[0]}, so nothing was saved. Check the name.`);
   }
+  for (const { key, valueStart, valueEnd } of action === "unset" ? entries : []) {
+    const link = [...env.slice(valueStart, valueEnd).matchAll(/\$\{\{(.*?)\}\}/g)].find(([, name]) => updates.has(name!) && present.has(name!));
+    if (link && !updates.has(key)) throw new UserError(`${key} uses ${link[0]}, so nothing was saved. Change ${key} first, or unset both.`);
+  }
   // Work backwards so replacing a multiline value cannot invalidate offsets.
   for (const entry of entries.reverse()) {
     if (!updates.has(entry.key)) continue;

@@ -146,6 +146,25 @@ test("set on empty environment uses the last value supplied for a duplicate key"
   client.done();
 });
 
+test("unset refuses a variable that another one still uses", async () => {
+  const env = "NAME=a\nSHARED=${{project.NAME}}\nCOPY=\"x ${{NAME}}\"\n# ${{OTHER}}\nOTHER=b\n";
+  const client = clientFor(env);
+  await assert.rejects(variables("unset", ["NAME"], { ...selected, deploy: true }, client, quiet), (error) => {
+    assert.equal(error.message, "COPY uses ${{NAME}}, so nothing was saved. Change COPY first, or unset both.");
+    return true;
+  });
+  client.done();
+  for (const [names, left] of [
+    [["NAME", "COPY"], "SHARED=${{project.NAME}}\n# ${{OTHER}}\nOTHER=b\n"],
+    [["OTHER"], env.replace("OTHER=b\n", "")],
+    [["MISSING"], env],
+  ]) {
+    const client = clientFor(env, [save(left)]);
+    await variables("unset", names, selected, client, quiet);
+    client.done();
+  }
+});
+
 for (const link of ["${{Postgres.DATABASE_URL}}", "${{ My DB.DATABASE_URL }}", "${{web-1.MODE}}"]) {
   test(`set refuses ${link}, which only the dashboard can fill in`, async () => {
     const client = clientFor("A=old\n");
