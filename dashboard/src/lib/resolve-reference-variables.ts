@@ -18,7 +18,10 @@ export interface ReferenceContext {
   nativeSelfKeys?: readonly string[];
   /** The app name behind each linked name at the last save. This run adds its own. */
   appNames?: Map<string, string>;
-  /** What links stand for now. For people who may not see every service. */
+  /**
+   * What each link stands for, by app name. Starts with the values of the last
+   * save for people who may not see every service. This run adds its own.
+   */
   filledIn?: Map<string, string>;
 }
 
@@ -106,7 +109,7 @@ export function resolveReferenceVariables(source: string, context: ReferenceCont
       // Renamed since the last save, or another service got the same name.
       const appName = context.appNames?.get(name.toLowerCase());
       if (candidates.length !== 1 && appName) candidates = named(appName);
-      const filledIn = context.filledIn?.get(expression);
+      const filledIn = context.filledIn?.get(`${appName ?? name}.${key}`);
       if (!candidates.length && filledIn !== undefined) {
         crossService = true;
         return filledIn;
@@ -118,7 +121,9 @@ export function resolveReferenceVariables(source: string, context: ReferenceCont
       const service = candidates[0];
       context.appNames?.set(name.toLowerCase(), service.appName);
       crossService = true;
-      return lookup(service.variables, key, service.appName, service.database);
+      const result = lookup(service.variables, key, service.appName, service.database);
+      context.filledIn?.set(`${service.appName}.${key}`, result);
+      return result;
     });
   }
 

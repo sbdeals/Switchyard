@@ -226,6 +226,19 @@ describe("resolveReferenceVariables", () => {
     expect(diagnostic("A=${{Twin.URL}}", context({
       services: [target({ name: "Twin" }), target({ id: "second", name: "Twin", appName: "twin-2" })], filledIn: new Map([["Twin.URL", "x"]]),
     }))).toContain('Ambiguous service "Twin"');
+    // The app name of the last save tells which service a name stands for.
+    expect(resolveReferenceVariables("A=${{Old name.URL}}", context({
+      appNames: new Map([["old name", "cache-1"]]), filledIn: new Map([["Old name.URL", "other"], ["cache-1.URL", "right"]]),
+    }))).toBe("A=right");
+  });
+
+  it("tells what every link to a service stands for, by app name", () => {
+    const filledIn = new Map<string, string>();
+    const api = target({ id: "api", name: "API", appName: "api-private", database: false, variables: { URL: "tcp://${{Postgres.PGHOST}}" } });
+    resolveReferenceVariables("A=${{API.URL}}:${{POSTGRES.PGPORT}}\nB=${{A}}", context({ services: [target(), api], filledIn }));
+    expect(Object.fromEntries(filledIn)).toEqual({
+      "postgres-zd9k.PGHOST": "postgres-zd9k", "api-private.URL": "tcp://postgres-zd9k", "postgres-zd9k.PGPORT": "5432",
+    });
   });
 
   it("rejects an alias shared by one service's display name and another's appName", () => {

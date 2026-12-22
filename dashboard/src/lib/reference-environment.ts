@@ -72,16 +72,17 @@ export function linkedAppNames(stored: string): Map<string, string> {
   }
 }
 
-/** What each link stands for in the text as it is now. Works where a variable has a single link. */
+/** What each link stood for at the last save, unless the variables that contain it have changed since. */
 export function filledInLinks(stored: string): Map<string, string> {
   const filled = variableValues(stored);
-  const links = new Map<string, string>();
-  for (const [key, value] of Object.entries(variableValues(readReferenceEnvironment(stored)))) {
-    const [before, name, after, ...more] = value.split(/\$\{\{(.*?)\}\}/);
-    if (!name || more.length || filled[key] === value) continue;
-    links.set(name, filled[key].slice(before.length, filled[key].length - after.length));
-  }
-  return links;
+  const found = new Map<string, string>();
+  try {
+    const { values, links } = decode(markerLines(stored).at(-1)![1]);
+    for (const [link, key, start, length] of links) {
+      if (Object.hasOwn(filled, key) && digest(filled[key]) === values[key]) found.set(link, filled[key].slice(start, start + length));
+    }
+  } catch { /* No comment, or none that can be used. */ }
+  return found;
 }
 
 /**
@@ -89,16 +90,22 @@ export function filledInLinks(stored: string): Map<string, string> {
  * raw editor source in a dotenv comment. Base64url is encoding, not encryption:
  * this entire env block must retain the existing secret access restrictions.
  */
-export function storeReferenceEnvironment(source: string, resolved: string, appNames = new Map<string, string>()): string {
+export function storeReferenceEnvironment(
+  source: string, resolved: string, appNames = new Map<string, string>(), filledIn = new Map<string, string>(),
+): string {
   if (markerLines(source).length > 0 || markerLines(resolved).length > 0) {
     throw new ReferenceVariableError("The switchyard:reference-source comment is reserved. Remove it from the variable source before saving.");
   }
   if (source === resolved) return source;
   const original = variableValues(source);
-  const values = Object.fromEntries(Object.entries(variableValues(resolved))
+  const filled = variableValues(resolved);
+  const values = Object.fromEntries(Object.entries(filled)
     .filter(([key, value]) => value !== original[key]).map(([key, value]) => [key, digest(value)]));
+  // Where the value of each link is: in which variables, from which character, how long.
+  const links = [...filledIn].flatMap(([link, value]) => Object.keys(values).filter((key) => filled[key].includes(value))
+    .map((key) => [link, key, filled[key].indexOf(value), value.length]));
   const metadata = Buffer.from(JSON.stringify({
-    source, sha256: digest(resolved), values, appNames: Object.fromEntries(appNames),
+    source, sha256: digest(resolved), values, appNames: Object.fromEntries(appNames), links,
   }), "utf8").toString("base64url");
   return `${resolved}\n${MARKER_PREFIX}${metadata}\n`;
 }

@@ -33,10 +33,10 @@ describe("reference environment persistence", () => {
     expect(readReferenceEnvironment(stored)).toBe(source);
   });
 
-  it("stores only the user's source, checksums and app names in the manifest, without resolved secrets", () => {
+  it("stores only the user's source, checksums, app names and places in the manifest, without resolved secrets", () => {
     const source = "URL=${{Postgres.DATABASE_URL}}\nPASSWORD=${{Postgres.PGPASSWORD}}\nMODE=plain";
     const resolved = "URL=postgresql://db:resolved-only-password@internal/app\nPASSWORD=resolved-only-password\nMODE=plain";
-    const stored = storeReferenceEnvironment(source, resolved, new Map([["postgres", "postgres-zd9k"]]));
+    const stored = storeReferenceEnvironment(source, resolved, new Map([["postgres", "postgres-zd9k"]]), new Map([["postgres-zd9k.PGPASSWORD", "resolved-only-password"]]));
     const payload = stored.slice(stored.indexOf(prefix) + prefix.length).trim();
     const decoded = Buffer.from(payload, "base64url").toString("utf8");
     const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -46,6 +46,7 @@ describe("reference environment persistence", () => {
       sha256: sha256(resolved),
       values: { URL: sha256("postgresql://db:resolved-only-password@internal/app"), PASSWORD: sha256("resolved-only-password") },
       appNames: { postgres: "postgres-zd9k" },
+      links: [["postgres-zd9k.PGPASSWORD", "URL", 16, 22], ["postgres-zd9k.PGPASSWORD", "PASSWORD", 0, 22]],
     });
     expect(decoded).not.toContain("resolved-only-password");
     expect(readReferenceEnvironment(stored)).not.toContain("resolved-only-password");
@@ -176,15 +177,16 @@ describe("variables changed outside the dashboard", () => {
       .toEqual({ HOST: "mine", URL: "http://${{HOST}}/${{db.PGUSER}}", MODE: "a" });
   });
 
-  it("tells what each link stands for now", () => {
-    const source = "URL='${{Postgres.DATABASE_URL}}'\nCACHE=redis://:${{Cache.PASSWORD}}@cache:6379/0\nBOTH=${{A.X}}-${{B.Y}}\nMODE=plain\nOWN=${{MODE}}\nEMPTY=${{Postgres.NOTHING}}";
-    const filled = "URL='postgresql://db:pass word@internal/app'\nCACHE=redis://:p@ss:6379@cache:6379/0\nBOTH=1-2\nMODE=plain\nOWN=${{MODE}}\nEMPTY=";
-    const stored = storeReferenceEnvironment(source, filled);
-    expect(filledInLinks(stored)).toEqual(new Map([
-      ["Postgres.DATABASE_URL", "postgresql://db:pass word@internal/app"], ["Cache.PASSWORD", "p@ss:6379"], ["Postgres.NOTHING", ""],
-    ]));
+  it("tells what each link stood for, as long as a variable still has that value", () => {
+    const source = "URL=redis://${{Cache.USER}}:${{Cache.PASSWORD}}@cache\nPASSWORD='${{Cache.PASSWORD}}'\nMODE=plain\nOWN=${{MODE}}\nEMPTY=${{Cache.NOTHING}}";
+    const filled = "URL=redis://app:p@ss word@cache\nPASSWORD='p@ss word'\nMODE=plain\nOWN=${{MODE}}\nEMPTY=";
+    const links = new Map([["cache-1.USER", "app"], ["cache-1.PASSWORD", "p@ss word"], ["cache-1.NOTHING", ""]]);
+    const stored = storeReferenceEnvironment(source, filled, new Map(), links);
+    expect(filledInLinks(stored)).toEqual(links);
+    expect(filledInLinks(`# moved\n${stored}ADDED=1\n`)).toEqual(links);
     // A value that somebody changed is no longer what the link stands for.
-    expect(filledInLinks(stored.replace("pass word", "changed")).has("Postgres.DATABASE_URL")).toBe(false);
-    for (const text of ["", source, filled]) expect(filledInLinks(text)).toEqual(new Map());
+    expect([...filledInLinks(stored.replace("//app:", "//changed:")).keys()]).toEqual(["cache-1.PASSWORD", "cache-1.NOTHING"]);
+    expect([...filledInLinks(stored.replaceAll("p@ss word", "changed")).keys()]).toEqual(["cache-1.NOTHING"]);
+    for (const text of ["", source, filled, stored.slice(0, -20), storeReferenceEnvironment(source, filled)]) expect(filledInLinks(text)).toEqual(new Map());
   });
 });

@@ -113,9 +113,9 @@ export async function prepareReferenceEnvironment(
     })) : [];
     const services = targets.filter((target): target is ReferenceTarget => target !== null);
     const appNames = linkedAppNames(current);
-    const fillIn = (filledIn?: Map<string, string>) => storeReferenceEnvironment(source, resolveReferenceVariables(source, {
+    const fillIn = (filledIn = new Map<string, string>()) => storeReferenceEnvironment(source, resolveReferenceVariables(source, {
       services, project: project.env ?? "", environment: shared.env ?? "", nativeSelfKeys: nativeSelfKeys[type], appNames, filledIn,
-    }), appNames);
+    }), appNames, filledIn);
     try {
       return fillIn();
     } catch (error) {
