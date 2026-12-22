@@ -160,6 +160,23 @@ for (const platform of ["linux", "docker-desktop"]) {
     for (const key of Object.keys(credentials)) assert.equal(f.config()[key], "");
   });
 
+  test(`${platform}: purge finds the data of an older Dokploy under its old names`, unix, (t) => {
+    const old = { resources: {
+      network: ["dokploy-network"], secret: ["dokploy_postgres_password", "dokploy-auth-secret"], volume: ["dokploy", "dokploy-postgres-database"],
+    } };
+    const stuck = fixture(t, platform, { "volume/dokploy-postgres-database": -1 }, structuredClone(old));
+    const failed = stuck.run();
+    assert.equal(failed.status, 1, output(failed));
+    assert.match(output(failed), /dokploy-postgres-database/);
+    assert.equal(stuck.config().adminPassword, credentials.adminPassword);
+
+    const f = fixture(t, platform, {}, old);
+    const result = f.run();
+    assert.equal(result.status, 0, output(result));
+    assert.deepEqual(f.state().resources, { network: [], secret: [], volume: [] });
+    assert.equal(f.config().adminPassword, "");
+  });
+
   for (const [description, attachments] of [
     ["local containers", { containerAttachments: [{ name: "dokploy-user-app" }] }],
     ["remote Swarm services", { serviceAttachments: { "dokploy-user-service": ["dokploy-network-id"] } }],

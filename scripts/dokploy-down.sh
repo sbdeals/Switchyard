@@ -31,6 +31,7 @@ fi
 
 log "Removing Dokploy services and Traefik..."
 docker service rm dokploy dokploy-postgres dokploy-redis 2>/dev/null || true
+docker service rm dokploy-traefik >/dev/null 2>&1 || true # Dokploy's proxy was a service until 2025.
 docker service rm switchyard-key >/dev/null 2>&1 || true # Left when dokploy-up.sh was killed. It holds a secret.
 docker rm -f dokploy-traefik 2>/dev/null || true
 docker rm -f switchyard-http-logs 2>/dev/null || true
@@ -46,10 +47,10 @@ tasks_drained() {
   services=$(docker service ls --format '{{.Name}}' 2>/dev/null) || services="" # No Swarm, no services.
   for service in $services; do
     case "$service" in
-      dokploy|dokploy-postgres|dokploy-redis|switchyard-metrics|switchyard-key) return 1 ;;
+      dokploy|dokploy-postgres|dokploy-redis|dokploy-traefik|switchyard-metrics|switchyard-key) return 1 ;;
     esac
   done
-  for service in dokploy dokploy-postgres dokploy-redis switchyard-metrics switchyard-key; do
+  for service in dokploy dokploy-postgres dokploy-redis dokploy-traefik switchyard-metrics switchyard-key; do
     containers=$(docker ps -a -q --filter "label=com.docker.swarm.service.name=$service" 2>/dev/null) || return 1
     [ -z "$containers" ] || return 1
   done
@@ -105,10 +106,11 @@ if [ "$PURGE" = "1" ]; then
 
   warn "Purging network, secrets, and data volumes..."
   remove_resource network dokploy-network
-  for name in dokploy_postgres_password dokploy_auth_secret; do
+  # The names with "-auth-" and "-database" are from older versions of Dokploy.
+  for name in dokploy_postgres_password dokploy_auth_secret dokploy-auth-secret; do
     remove_resource secret "$name"
   done
-  for name in dokploy dokploy-postgres dokploy-redis switchyard-metrics; do
+  for name in dokploy dokploy-postgres dokploy-postgres-database dokploy-redis switchyard-metrics; do
     remove_resource volume "$name"
   done
 
@@ -125,8 +127,8 @@ if [ "$PURGE" = "1" ]; then
         continue
       fi
       case "$kind:$name" in
-        network:dokploy-network|secret:dokploy_postgres_password|secret:dokploy_auth_secret|\
-        volume:dokploy|volume:dokploy-postgres|volume:dokploy-redis|volume:switchyard-metrics)
+        network:dokploy-network|secret:dokploy_postgres_password|secret:dokploy[_-]auth[_-]secret|\
+        volume:dokploy|volume:dokploy-postgres|volume:dokploy-postgres-database|volume:dokploy-redis|volume:switchyard-metrics)
           warn "Still present: $kind $name"
           failed=1
           ;;

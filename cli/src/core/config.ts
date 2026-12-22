@@ -84,6 +84,10 @@ export interface SwitchyardConfig {
 // dokploy-network, reached from the dashboard container by service DNS.
 export const STORE_SERVICE = "switchyard-metrics";
 export const STORE_VOLUME = "switchyard-metrics";
+/** The volume of Dokploy's database, and its name up to Dokploy 0.25. */
+export const DATABASE_VOLUMES = ["dokploy-postgres", "dokploy-postgres-database"];
+/** Dokploy's Swarm secrets. Its own security update for older installs called the last one that. */
+export const DOKPLOY_SECRETS = ["dokploy_postgres_password", "dokploy_auth_secret", "dokploy-auth-secret"];
 const STORE_USER = "switchyard";
 const STORE_DB = "switchyard";
 const STORE_PORT = 5432;

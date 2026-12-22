@@ -1,4 +1,4 @@
-import { STORE_VOLUME } from "./config.js";
+import { DATABASE_VOLUMES, DOKPLOY_SECRETS, STORE_VOLUME } from "./config.js";
 import { docker } from "./docker.js";
 import { networkHasWorkloads } from "./network-workloads.js";
 
@@ -7,8 +7,8 @@ import { networkHasWorkloads } from "./network-workloads.js";
 export async function inspectPurgeResources(): Promise<{ removedVolumes: string[]; error?: string }> {
   const resources = {
     network: ["dokploy-network"],
-    secret: ["dokploy_postgres_password", "dokploy_auth_secret"],
-    volume: ["dokploy", "dokploy-postgres", "dokploy-redis", STORE_VOLUME],
+    secret: DOKPLOY_SECRETS,
+    volume: ["dokploy", ...DATABASE_VOLUMES, "dokploy-redis", STORE_VOLUME],
   };
   const remaining: string[] = [];
   const unverified: string[] = [];

@@ -51,7 +51,8 @@ To go on without them, run 'docker swarm leave --force' first. That deletes the 
     secrets="$(docker secret ls --format '{{.Name}}')" || die "Docker can't show Dokploy's secret (see above). $lost"
   fi
   # Dokploy's own security update for older installs writes the name with hyphens.
-  if ! secret="$(grep -xE -m1 'dokploy[_-]auth[_-]secret' <<<"$secrets")"; then
+  # If both exist, that one isn't used any more.
+  if ! secret="$(grep -x dokploy_auth_secret <<<"$secrets" || grep -x dokploy-auth-secret <<<"$secrets")"; then
     warn "Dokploy's old secret isn't on this machine. If variables look like \"enc:v1:...\" afterwards, enter them again.
 If two-factor sign-in keeps you out: https://github.com/sbdeals/Switchyard/blob/main/docs/troubleshooting.md"
     return 0
@@ -101,12 +102,25 @@ If two-factor sign-in keeps you out: https://github.com/sbdeals/Switchyard/blob/
 # dokploy-postgres volume the new password, so projects and settings come back.
 # The apps don't, and Compose stacks keep running without a working link. Refuse
 # to walk into that unless the caller explicitly opts in.
-if docker volume inspect dokploy-postgres >/dev/null 2>&1; then
+# Up to version 0.25, Dokploy called the volume dokploy-postgres-database.
+has_volume() { docker volume inspect "$1" >/dev/null 2>&1; }
+if has_volume dokploy-postgres || has_volume dokploy-postgres-database; then
   [ "${FORCE:-0}" = "1" ] || die "Found Dokploy's data from an earlier install (the dokploy-postgres volume).
 FORCE=1 installs Dokploy again. It keeps your projects, settings and stored data, but you
 then have to deploy every app and database again.
 To delete Dokploy's data and start fresh: scripts/dokploy-down.sh --purge"
   keep_auth_secret
+  if ! has_volume dokploy-postgres; then
+    log "Copying Dokploy's database to the volume that the installer uses..."
+    [ -z "$(docker ps --quiet --filter volume=dokploy-postgres-database)" ] \
+      || die "It's still running, so nothing was changed. Stop it first: scripts/dokploy-down.sh"
+    docker run --rm --network none --entrypoint cp \
+      -v dokploy-postgres-database:/from:ro -v dokploy-postgres:/to \
+      "dokploy/dokploy:${DOKPLOY_VERSION:-latest}" -a /from/. /to/ \
+      || { docker volume rm dokploy-postgres >/dev/null 2>&1 || true; die "Couldn't copy it, so nothing was changed."; }
+  fi
+  # Still here if the Swarm went away without dokploy-down.sh. The installer can't replace it.
+  docker rm -f dokploy-traefik >/dev/null 2>&1 || true
 fi
 
 # Cleanup trap: if a previous install created the Traefik container before the

@@ -1,5 +1,5 @@
 import type { SwitchyardConfig } from "../core/config.js";
-import { assertHostConfigWritable, assertLocalDokployEndpoint, hostConfigPath, loadHostConfig, saveConfig } from "../core/config.js";
+import { assertHostConfigWritable, assertLocalDokployEndpoint, DATABASE_VOLUMES, hostConfigPath, loadHostConfig, saveConfig } from "../core/config.js";
 import { dockerOk, probeDocker, run, runInherit } from "../core/docker.js";
 import { hasNoAdmin, replaceWeakPassword, signInProbe, signUp, waitHttpReady } from "../core/dokploy-api.js";
 import { UserError } from "../core/errors.js";
@@ -155,7 +155,8 @@ export async function upCommand(flags: UpFlags): Promise<void> {
   // Adopting an existing service or resolving a conflict can change the port.
   assertLocalDokployEndpoint(cfg);
   // With data from before there can be an account, with a weaker password than Dokploy accepts now.
-  const newDokploy = daemonUp && !dokployExists && !(await dockerOk(["volume", "inspect", "dokploy-postgres"]));
+  const oldData = await Promise.all(DATABASE_VOLUMES.map((name) => dockerOk(["volume", "inspect", name])));
+  const newDokploy = daemonUp && !dokployExists && !oldData.includes(true);
   if (flags.email && !isValidEmail(flags.email)) throw new UserError(`${EMAIL_HINT}, not ${flags.email}.`);
   if (newDokploy && flags.password && !isStrongPassword(flags.password)) {
     throw new UserError(`Dokploy won't accept this password. Use ${PASSWORD_RULE}.`);

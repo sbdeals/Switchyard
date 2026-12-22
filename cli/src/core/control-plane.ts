@@ -1,4 +1,4 @@
-import { STORE_SERVICE, STORE_VOLUME } from "./config.js";
+import { DATABASE_VOLUMES, DOKPLOY_SECRETS, STORE_SERVICE, STORE_VOLUME } from "./config.js";
 import { docker, type RunResult } from "./docker.js";
 import { UserError } from "./errors.js";
 import { LOCAL_INGRESS_CONTAINER } from "./local-ingress.js";
@@ -29,8 +29,8 @@ const RESOURCES: ControlPlaneResource[] = [
   ...[CONTAINER_NAME, LOCAL_INGRESS_CONTAINER, "dokploy-traefik", "switchyard-http-logs"].map((name) => ({ kind: "container" as const, name })),
   ...["dokploy", "dokploy-postgres", "dokploy-redis", STORE_SERVICE].map((name) => ({ kind: "service" as const, name })),
   { kind: "network", name: NETWORK_NAME },
-  ...["dokploy_postgres_password", "dokploy_auth_secret"].map((name) => ({ kind: "secret" as const, name })),
-  ...["dokploy", "dokploy-postgres", "dokploy-redis", STORE_VOLUME].map((name) => ({ kind: "volume" as const, name })),
+  ...DOKPLOY_SECRETS.map((name) => ({ kind: "secret" as const, name })),
+  ...["dokploy", ...DATABASE_VOLUMES, "dokploy-redis", STORE_VOLUME].map((name) => ({ kind: "volume" as const, name })),
 ];
 
 /** Pure inventory -> removals. Workloads and their volumes are never included. */

@@ -24,10 +24,10 @@ function update(ports, args) {
 
 /**
  * `up` with a fake Docker, up to the sign-in. `ports` are the ones in the settings
- * of an existing Dokploy, `busy` the ones in use, `launcher` its exit code, and
- * `accepts` the admin's password.
+ * of an existing Dokploy, `busy` the ones in use, `launcher` its exit code,
+ * `accepts` the admin's password, and `volume` one that's already there.
  */
-function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboard = false, accepts }) {
+function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboard = false, accepts, volume }) {
   const dir = mkdtempSync(join(tmpdir(), "switchyard-ports-"));
   const original = process.env.SWITCHYARD_CONFIG;
   process.env.SWITCHYARD_CONFIG = join(dir, "config.json");
@@ -54,6 +54,7 @@ function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboar
       state.updates++;
     }
     if (args[0] === "container" && args.includes("switchyard")) return { code: dashboard ? 0 : 1 };
+    if (args[0] === "volume" && args[1] === "inspect") return { code: args[2] === volume ? 0 : 1 };
     return args.includes("inspect") ? { code: 1 } : { stdout: "active" };
   };
   t.mock.method(childProcess, "spawn", (command, args) => {
@@ -201,6 +202,25 @@ test("an --email or --password that Dokploy won't accept is refused before a new
   await assert.rejects(up({ password: "sunshine1" }), /Dokploy won't accept this password\. Use at least 8 characters, including a capital letter/);
   await assert.rejects(up({ email: "admin@localhost" }), /Dokploy needs an email address like you@example\.com, not admin@localhost\./);
   assert.deepEqual(state.requests, []);
+});
+
+test("an account from before can have a password that Dokploy won't accept any more", async (t) => {
+  for (const volume of ["dokploy-postgres", "dokploy-postgres-database"]) {
+    await t.test(volume, async (t) => {
+      const { up, stored } = setup(t, { volume, accepts: "sunshine1" });
+      await assert.rejects(up({ password: "sunshine1" }), (error) => !/password/.test(error.message));
+      assert.equal(stored().adminPassword, "sunshine1");
+    });
+  }
+});
+
+test("only without --force, a failed launcher is a reason to suggest --force", async (t) => {
+  for (const force of [false, true]) {
+    await t.test(String(force), async (t) => {
+      const { up } = setup(t, { launcher: 1 });
+      await assert.rejects(up({ force }), (error) => /launcher failed/.test(error.message) && /up --force/.test(error.message) !== force);
+    });
+  }
 });
 
 test("a port that only root may open isn't in use", { skip: process.platform !== "linux" }, async (t) => {

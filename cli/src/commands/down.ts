@@ -1,4 +1,4 @@
-import { assertHostConfigWritable, hostConfigPath, loadHostConfig, saveConfig, STORE_VOLUME } from "../core/config.js";
+import { assertHostConfigWritable, DATABASE_VOLUMES, hostConfigPath, loadHostConfig, saveConfig, STORE_VOLUME } from "../core/config.js";
 import { CONTROL_PLANE_RESET_NOTICE, CONTROL_PLANE_STOP_NOTICE } from "../core/control-plane.js";
 import { docker, probeDocker } from "../core/docker.js";
 import { clearSession } from "../core/dokploy-session.js";
@@ -76,7 +76,7 @@ export async function downCommand(flags: DownFlags): Promise<void> {
     // Even a failed purge can remove some data. Clear only credentials whose
     // volumes are confirmed gone; keep the rest for recovery or a retry.
     const result = await inspectPurgeResources();
-    const adminRemoved = ["dokploy", "dokploy-postgres"].every((v) => result.removedVolumes.includes(v));
+    const adminRemoved = ["dokploy", ...DATABASE_VOLUMES].every((v) => result.removedVolumes.includes(v));
     const storeRemoved = result.removedVolumes.includes(STORE_VOLUME);
     if (adminRemoved) {
       cfg.adminEmail = "";

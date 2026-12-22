@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
-import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -21,12 +21,17 @@ function server(t) {
   writeFileSync(script, readFileSync(script, "utf8")
     .replaceAll("/etc/dokploy", dokploy).replaceAll("/run/secrets/dokploy_auth_secret", join(dir, "secret")));
 
+  const volumes = join(dir, "volumes");
+  mkdirSync(join(volumes, "dokploy-postgres"), { recursive: true });
+  const running = join(dir, "running"); // Services and containers.
+  mkdirSync(running);
+
   /** Runs `up --force`. Returns what it said, and the secret that the installer made, if it ran. */
-  function forceUp({ secret, name = "dokploy_auth_secret", swarm = "active", task = "Complete 1 second ago", image = true, installer = "AUTH_SECRET=$(openssl rand -hex 32)" }) {
+  function forceUp({ secret, name = "dokploy_auth_secret", otherNames = [], swarm = "active", task = "Complete 1 second ago", image = true, installer = "AUTH_SECRET=$(openssl rand -hex 32)", copies = true, database = "", force = "1" }) {
     const installed = join(dir, "installed");
     rmSync(installed, { force: true });
     writeFileSync(join(dir, "secret"), `${secret}\n`);
-    writeFileSync(join(dir, "installer"), `    ${installer}\n    echo "$AUTH_SECRET" > '${installed}'\n`);
+    writeFileSync(join(dir, "installer"), `    ${installer}\n    [ ! -d '${running}/dokploy-traefik' ] || exit 1\n    echo "$AUTH_SECRET" > '${installed}'\n`);
     for (const [command, body] of Object.entries({
       id: "echo 0",
       sleep: ":",
@@ -36,8 +41,17 @@ function server(t) {
   "service inspect dokploy") exit 1 ;;
   "info --format {{.Swarm.LocalNodeState}}") echo ${swarm} ;;
   "info --format {{.Swarm.NodeID}}") echo node1 ;;
-  "secret ls "*) [ ${swarm} = active ] || { echo "Swarm is encrypted" >&2; exit 1; }; printf '%s\\n' another ${name} dokploy_postgres_password ;;
+  "secret ls "*) [ ${swarm} = active ] || { echo "Swarm is encrypted" >&2; exit 1; }; printf '%s\\n' another ${[...otherNames, name].sort().join(" ")} dokploy_postgres_password ;;
   "pull "*|"image inspect "*) ${image ? ":" : "echo 'no internet' >&2; exit 1"} ;;
+  "volume inspect "*) [ -d "${volumes}/$3" ]; exit ;;
+  "volume rm "*) rm -r "${volumes}/$3" ;;
+  "ps --quiet --filter volume=dokploy-postgres-database") echo ${database} ;;
+  "run --rm --network none --entrypoint cp -v dokploy-postgres-database:/from:ro -v dokploy-postgres:/to dokploy/dokploy:latest -a /from/. /to/")
+    cp -a "${volumes}/dokploy-postgres-database" "${volumes}/dokploy-postgres" && ${copies}; exit ;;
+  "service rm "*|"rm -f "*) rmdir "${running}/$3"; exit ;;
+  "service create "*) mkdir "${running}/switchyard-key" || exit 1 ;;
+esac
+case "$*" in
   "service create "*"--constraint node.id==node1 "*"--secret source=${name},target=dokploy_auth_secret "*"--mount type=bind,source=${dokploy},target=${dokploy} "*)
     while [ "$1" != node ]; do shift; done
     shift; exec '${process.execPath}' "$@" ;;
@@ -46,13 +60,13 @@ function server(t) {
 esac`,
     })) writeFileSync(join(dir, command), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
     const { stdout, stderr } = spawnSync("bash", [script], {
-      env: { PATH: `${dir}:${process.env.PATH}`, ADVERTISE_ADDR: "192.0.2.1", FORCE: "1" }, encoding: "utf8", timeout: 30_000,
+      env: { PATH: `${dir}:${process.env.PATH}`, ADVERTISE_ADDR: "192.0.2.1", FORCE: force }, encoding: "utf8", timeout: 30_000,
     });
     assert.deepEqual(readdirSync(dokploy).filter((file) => file !== "encryption.key"), [], "The secret is still there.");
     return { output: stdout + stderr, secret: existsSync(installed) ? readFileSync(installed, "utf8").trim() : undefined };
   }
   const keys = () => readFileSync(join(dokploy, "encryption.key"), "utf8").split("\n").filter(Boolean);
-  return { forceUp, keys, keyFile: join(dokploy, "encryption.key") };
+  return { forceUp, keys, keyFile: join(dokploy, "encryption.key"), volumes, running };
 }
 
 const keyOf = (secret) => createHmac("sha256", secret).update("dokploy:db-encryption:v1").digest("hex"); // As Dokploy makes it.
@@ -66,6 +80,39 @@ for (const name of ["dokploy_auth_secret", "dokploy-auth-secret"]) {
     assert.doesNotMatch(output, /the-old-secret|again/);
   });
 }
+
+test("up --force takes the secret that Dokploy uses when there are two", linux, (t) => {
+  const { secret, output } = server(t).forceUp({ secret: "the-old-secret", otherNames: ["dokploy-auth-secret"] });
+  assert.equal(secret, "the-old-secret", output);
+});
+
+test("up --force clears away what a killed run or a lost Swarm left", linux, (t) => {
+  const { forceUp, running } = server(t);
+  for (const name of ["switchyard-key", "dokploy-traefik"]) mkdirSync(join(running, name));
+  const { secret, output } = forceUp({ secret: "the-old-secret" });
+  assert.equal(secret, "the-old-secret", output);
+  assert.deepEqual(readdirSync(running), []);
+});
+
+test("Dokploy's database is found and kept under its older name too", linux, (t) => {
+  const { forceUp, volumes } = server(t);
+  renameSync(join(volumes, "dokploy-postgres"), join(volumes, "dokploy-postgres-database"));
+  writeFileSync(join(volumes, "dokploy-postgres-database", "PG_VERSION"), "16");
+  for (const [problem, message] of [
+    [{ force: "0" }, /Found Dokploy's data from an earlier install/],
+    [{ database: "still-running" }, /still running, so nothing was changed/],
+    [{ copies: false }, /Couldn't copy it, so nothing was changed/],
+  ]) {
+    const { secret, output } = forceUp({ secret: "the-old-secret", ...problem });
+    assert.equal(secret, undefined, output);
+    assert.match(output, message);
+    assert.deepEqual(readdirSync(volumes), ["dokploy-postgres-database"]);
+  }
+  const { secret, output } = forceUp({ secret: "the-old-secret" });
+  assert.equal(secret, "the-old-secret", output);
+  assert.deepEqual(readdirSync(volumes).sort(), ["dokploy-postgres", "dokploy-postgres-database"]);
+  assert.equal(readFileSync(join(volumes, "dokploy-postgres", "PG_VERSION"), "utf8"), "16");
+});
 
 test("up --force keeps every key when the installer has to make a new secret", linux, (t) => {
   const { forceUp, keys, keyFile } = server(t);
