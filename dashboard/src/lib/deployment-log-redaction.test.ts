@@ -68,4 +68,12 @@ describe("deployment log redaction", () => {
     expect(performance.now() - started).toBeLessThan(2_000);
     expect(secrets).toEqual(name === "API_KEY" ? ["compose-password", value].reverse() : ["compose-password"]);
   });
+
+  it("reads a very long string without its last quote in such a file without delay", () => {
+    const composeFile = `services:\n  app:\n    environment:\n      API_KEY: "${'\\"'.repeat(128 * 1024)}\n      PASSWORD: \\"after a quote"\nbroken: [\n`;
+    const started = performance.now();
+    const secrets = serviceLogSecrets({ kind: "compose", env: null, composeFile } as Service);
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(secrets).toContain("after a quote");
+  });
 });

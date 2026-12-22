@@ -18,9 +18,20 @@ describe("literal log secret policy", () => {
   it("requires a secret-like key and a meaningful nonnumeric, uncommon value", () => {
     for (const key of ["PASSWORD", "APP_SECRET", "ACCESS_TOKEN", "API_KEY", "apiKey", "APIKey", "PRIVATE_CERT", "CREDENTIAL", "AUTHORIZATION", "authentication", "sharedCredentials"]) expect(isSecretLogKey(key)).toBe(true);
     for (const key of ["AUTHOR", "AUTHOR_NAME", "KEYBOARD", "MONKEY", "authorName", "keyboardLayout"]) expect(isSecretLogKey(key)).toBe(false);
-    for (const value of ["short", "123456", "1.23456", "123456e7", "production", "development", "default", "localhost", "password", "secret"]) expect(isLogSecretValue(value)).toBe(false);
+    for (const value of ["short", "123456", "1.23456", "123456.", "-.123456", "123456e7", "+1.5e-10", "production", "development", "default", "localhost", "password", "secret"]) expect(isLogSecretValue(value)).toBe(false);
     expect(environmentLogSecrets([...ordinaryEnv, "PASSWORD=short", "API_KEY=123456", "TOKEN=default", "UNKNOWN=not-a-secret-name"])).toEqual([]);
     expect(entryLogSecrets([["TOKEN", "opaque:credential"], ["API_KEY", "real-key-value"]])).toEqual(["opaque:credential", "real-key-value"]);
+  });
+
+  it("tells without delay whether a very long value is a number", () => {
+    const digits = "1".repeat(256 * 1024);
+    const started = performance.now();
+    for (const number of [digits, `${digits}.${digits}`, `${digits}e${digits}`]) {
+      expect(isLogSecretValue(number)).toBe(false);
+      expect(isLogSecretValue(`${number}x`)).toBe(true);
+    }
+    // A few milliseconds on a quiet machine; the limit is for slow ones.
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 
   it.each([

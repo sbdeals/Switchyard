@@ -23,7 +23,7 @@ export function isLogSecretValue(value: unknown): value is string {
   if (typeof value !== "string") return false;
   const trimmed = value.trim();
   return trimmed.length >= 6 && !COMMON_VALUES.has(trimmed.toLowerCase())
-    && !/^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(trimmed);
+    && !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(trimmed);
 }
 
 export function addLogSecretValue(values: Set<string>, value: unknown): void {

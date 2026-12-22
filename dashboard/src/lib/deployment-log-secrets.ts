@@ -45,7 +45,8 @@ function collectMalformedComposeValues(file: string, add: (value: unknown) => vo
         } catch { /* The literal and lexical fragments above remain protected. */ }
       }
     }
-    for (const match of values.join("\n").matchAll(/"(?:\\.|[^"\\])*"|'(?:''|[^'])*'/g)) {
+    // A quote after a backslash is mostly inside a string: don't search far from there.
+    for (const match of values.join("\n").matchAll(/(?<!\\)"(?:\\.|[^"\\])*"|"(?:\\.|[^"\\]){0,99}"|'(?:''|[^'])*'/g)) {
       try {
         const value: unknown = load(match[0], { schema: DEFAULT_SCHEMA });
         if (typeof value === "string") add(value);
