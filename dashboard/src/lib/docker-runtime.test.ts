@@ -99,6 +99,60 @@ describe("Swarm runtime replicas", () => {
     expect(swarmReplicas?.has("absent")).toBe(false);
   });
 
+  describe("a service whose health check has not passed yet", () => {
+    // Taken from a real Swarm: such a container runs, but RunningTasks stays 0.
+    const seconds = (ago: number) => Math.floor(Date.now() / 1000) - ago;
+    const container = (created: number, Status: string, name = "app") => ({
+      State: Status.startsWith("Up") ? "running" : Status.startsWith("Exited") ? "exited" : "created",
+      Status, Created: seconds(created),
+      Labels: { "com.docker.swarm.service.name": name, "com.docker.stack.namespace": "stack" },
+    });
+    const service = (changed: number, Name = "app", RunningTasks = 0) => ({
+      Spec: { Name, Labels: { "com.docker.stack.namespace": "stack" } }, UpdatedAt: new Date(Date.now() - changed * 1000).toISOString(),
+      ServiceStatus: { RunningTasks, DesiredTasks: 1 },
+    });
+    async function health(containers: unknown[], services: unknown[]) {
+      mocks.containers.mockResolvedValue(containers);
+      mocks.services.mockResolvedValue(services);
+      const { deriveSwarmRuntime, listRuntimeStates } = await import("./docker");
+      const runtime = await listRuntimeStates();
+      return [runtime.swarmReplicas?.get("app"), runtime.stackReplicas?.get("stack")]
+        .map((replicas) => deriveSwarmRuntime([], replicas).health);
+    }
+
+    it.each([
+      ["waits for the first result", [container(40, "Up 39 seconds (health: starting)")]],
+      ["has passed and is not counted yet", [container(40, "Up 39 seconds (healthy)")]],
+      ["crashed before the last deployment only", [container(40, "Up 39 seconds (health: starting)"), container(70, "Exited (1) 45 seconds ago")]],
+      ["has a second container that is about to start", [container(40, "Up 39 seconds (health: starting)"), container(3, "Created")]],
+    ])("is starting: %s", async (_, containers) => {
+      expect(await health(containers, [service(41)])).toEqual(["checking", "checking"]);
+    });
+
+    it.each([
+      ["crashed and tries again", [container(3, "Up 2 seconds (health: starting)"), container(12, "Exited (1) 8 seconds ago")]],
+      ["crashed and waits for the next try", [container(3, "Created"), container(12, "Exited (1) 8 seconds ago")]],
+      ["did not pass", [container(40, "Up 39 seconds (unhealthy)")]],
+      ["has no health check", [container(3, "Up 2 seconds")]],
+      ["has no container here", []],
+    ])("is not running: %s", async (_, containers) => {
+      expect(await health(containers, [service(41)])).toEqual(["not-running", "not-running"]);
+    });
+
+    it("is starting for ten minutes at most", async () => {
+      expect(await health([container(590, "Up 9 minutes (health: starting)")], [service(591)])).toEqual(["checking", "checking"]);
+      expect(await health([container(601, "Up 10 minutes (health: starting)")], [service(602)])).toEqual(["not-running", "not-running"]);
+    });
+
+    it("does not hide that another service of the same stack crashed or runs", async () => {
+      const starting = container(40, "Up 39 seconds (health: starting)");
+      const services = (running: number) => [service(41), service(41, "db", running)];
+      expect(await health([starting, container(40, "Up 39 seconds (health: starting)", "db")], services(0))).toEqual(["checking", "checking"]);
+      expect(await health([starting, container(40, "Exited (1) 30 seconds ago", "db")], services(0))).toEqual(["checking", "not-running"]);
+      expect(await health([starting, container(40, "Up 39 seconds", "db")], services(1))).toEqual(["checking", "degraded"]);
+    });
+  });
+
   it("shares in-flight sweeps and reads fresh replica counts on the next poll", async () => {
     let finish!: (value: unknown[]) => void;
     mocks.services.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));

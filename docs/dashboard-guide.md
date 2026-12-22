@@ -65,6 +65,7 @@ Every badge and canvas dot uses the same states:
 |---|---|
 | Idle (gray) | Created but not deployed — nothing is running yet |
 | Deploying... (amber, pulsing) | A deployment is in progress. Queued, Starting..., Stopping... and the like look the same |
+| Starting... · checking its health (amber, pulsing) | It runs, but hasn't passed its health check yet. If it stops, or after 10 minutes, the badge says Not running |
 | Running (green) | Deployed and up |
 | Degraded (amber) | Some of its containers aren't running |
 | Not running (red) | It should be up, but none of its containers is running |
@@ -349,7 +350,7 @@ All three kinds share the same verbs. The buttons on Overview change with the cu
 | Start | Overview (when Stopped, Not running or Error) | Start it again without a full redeploy |
 | Destroy | Settings → Danger zone | Remove the service and its container(s), after a confirmation — irreversible |
 
-By status: **Idle** shows Deploy; **Running** and **Degraded** show Stop and Redeploy; **Stopped**, **Not running** and **Error** show Start and Redeploy, or only Deploy if its containers are gone. While a deployment or another action is in progress, Redeploy and Destroy are greyed out.
+By status: **Idle** shows Deploy; **Running**, **Degraded** and **Starting... · checking its health** show Stop and Redeploy; **Stopped**, **Not running** and **Error** show Start and Redeploy, or only Deploy if its containers are gone. While a deployment or another action is in progress, Redeploy and Destroy are greyed out.
 
 ## Tips and limits
 

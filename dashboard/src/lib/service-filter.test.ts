@@ -79,12 +79,12 @@ describe("status filtering and counts", () => {
   });
 
   const statuses: ServiceStatus[] = ["idle", "running", "done", "error"];
-  const runtimes: (ServiceRuntime["health"] | undefined)[] = [undefined, "running", "degraded", "not-running"];
+  const runtimes: (ServiceRuntime["health"] | undefined)[] = [undefined, "running", "degraded", "not-running", "checking"];
   const expected: Record<ServiceStatus, ServiceFilterStatus[]> = {
-    idle: ["stopped", "running", "error", "stopped"],
-    running: ["deploying", "deploying", "deploying", "deploying"],
-    done: ["running", "running", "error", "error"],
-    error: ["error", "running", "error", "error"],
+    idle: ["stopped", "running", "error", "stopped", "deploying"],
+    running: ["deploying", "deploying", "deploying", "deploying", "deploying"],
+    done: ["running", "running", "error", "error", "deploying"],
+    error: ["error", "running", "error", "error", "deploying"],
   };
 
   for (const status of statuses) {

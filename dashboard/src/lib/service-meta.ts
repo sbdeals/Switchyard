@@ -75,6 +75,7 @@ export const RUNTIME_META: Record<ServiceRuntime["health"], StatusDisplay> = {
     soft: "var(--color-warn-soft)",
     attention: true,
   },
+  checking: { ...STATUS_META.running, label: "Starting...", attention: true, detail: "checking its health" },
   "not-running": {
     label: "Not running",
     color: "var(--color-danger)",
@@ -144,6 +145,7 @@ export function resolveServiceState(status: string, runtime?: ServiceRuntime, co
   // container is still serving traffic. Runtime wins once deployment settles.
   if (runtime.health === "running" || runtime.health === "degraded") return runtime.health;
   if (runtime.desired === 0) return "stopped";
+  if (runtime.health === "checking") return "checking";
   if (runtime.desired !== undefined && runtime.desired > 0) return "not-running";
   // An empty runtime on a never-deployed service remains idle. Dokploy's Stop sets
   // the status to idle; without that, missing containers are a failure.
@@ -163,7 +165,7 @@ export function resolveServiceAction(status: ServiceStatus, runtime?: ServiceRun
   // No containers at all (never deployed, or removed): Start has nothing to
   // start, so offer a fresh deploy instead.
   if (state === "idle" || (runtime?.total === 0 && runtime.desired === undefined)) return "deploy";
-  if (state === "running" || state === "degraded") return "stop";
+  if (state === "running" || state === "degraded" || state === "checking") return "stop";
   return "start";
 }
 
@@ -180,6 +182,6 @@ export function resolveServiceDisplay(status: string, runtime?: ServiceRuntime, 
   // On another server, or without an answer from Docker, only the last deployment is known.
   if (!runtime) return { ...STATUS_META.idle, label: "Deployed", detail: "live status unknown", attention: true };
   const meta = RUNTIME_META[state as ServiceRuntime["health"]];
-  if (state === "running") return meta;
+  if (state === "running" || state === "checking") return meta;
   return { ...meta, detail: `${runtime.running}/${runtime.total} containers running` };
 }

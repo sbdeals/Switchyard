@@ -79,6 +79,19 @@ describe("shared service status", () => {
     expect(resolveServiceDisplay("done", runtime)).toMatchObject({ label: "Not running", detail: "0/2 containers running" });
   });
 
+  it("shows an app that waits for its health check as starting, and leaves its buttons usable", () => {
+    const runtime: ServiceRuntime = { health: "checking", running: 0, total: 1, desired: 1 };
+    const service = { deployments: [deployment("done")] };
+    const display = resolveServiceDisplay("done", runtime, service);
+    expect(display).toMatchObject({ label: "Starting...", detail: "checking its health", pulse: true, attention: true });
+    expect(display.color).toBe(resolveServiceDisplay("done", running, { ...service, pendingAction: "start" }).color);
+    expect(resolveServiceAction("done", runtime, service)).toBe("stop");
+    expect(isServiceTransitioning("done", runtime, service)).toBe(false);
+    // A running deployment and the stopped state say more.
+    expect(resolveServiceDisplay("done", runtime, { deployments: [deployment("running")] }).label).toBe("Deploying...");
+    expect(resolveServiceDisplay("done", { ...runtime, total: 0, desired: 0 }, service).label).toBe("Stopped");
+  });
+
   it("keeps runtime truth after failed deploys and stale idle status", () => {
     expect(resolveServiceState("error", running, { deployments: [deployment("error")] })).toBe("running");
     expect(resolveLastDeployLabel("done", { deployments: [deployment("error")] })).toBe("Failed");

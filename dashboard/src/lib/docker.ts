@@ -253,7 +253,8 @@ export async function readServicePortEvidence(
 // (observed after a Docker Desktop VM reset). These helpers read what is
 // actually running from the engine so the UI can tell the truth.
 
-export type RuntimeHealth = "running" | "degraded" | "not-running";
+/** "checking": its containers run, but have not passed their first health check yet. */
+export type RuntimeHealth = "running" | "degraded" | "checking" | "not-running";
 
 /** What's actually on the engine for one service. */
 export interface ServiceRuntime {
@@ -269,6 +270,8 @@ export interface ServiceRuntime {
 export interface SwarmReplicas {
   running: number;
   desired: number;
+  /** See RuntimeHealth. Swarm does not count such a replica as running. */
+  checking?: boolean;
 }
 
 /** Container states grouped by owner, from one engine sweep. */
@@ -295,6 +298,22 @@ export function listRuntimeStates(): Promise<RuntimeStates> {
     runtimeRequest = readRuntimeStates().finally(() => { runtimeRequest = null; });
   }
   return runtimeRequest;
+}
+
+/** After this time without a result of the health check, a service counts as not running. */
+const HEALTH_CHECK_LIMIT_MS = 10 * 60_000;
+
+/**
+ * Looks at the containers since the last change to the service, such as a
+ * deployment. One that has ended since then means that the app cannot start.
+ */
+function waitsForHealthCheck(containers: Docker.ContainerInfo[], changedAt?: string): boolean {
+  const changed = Math.floor(Date.parse(changedAt ?? "") / 1000); // Docker creates containers with whole seconds
+  const current = containers.filter((c) => c.Created >= changed);
+  // Swarm takes a moment to count a replica after its health check has passed.
+  const waiting = current.filter((c) => /\((?:health: starting|healthy)\)/.test(c.Status)
+    && Date.now() - c.Created * 1000 < HEALTH_CHECK_LIMIT_MS);
+  return waiting.length > 0 && current.every((c) => waiting.includes(c) || c.State === "created");
 }
 
 async function readRuntimeStates(): Promise<RuntimeStates> {
@@ -333,7 +352,9 @@ async function readRuntimeStates(): Promise<RuntimeStates> {
       const summary = service.ServiceStatus;
       const valid = summary && Number.isSafeInteger(summary.RunningTasks) && summary.RunningTasks >= 0
         && Number.isSafeInteger(summary.DesiredTasks) && summary.DesiredTasks >= 0;
-      const replicas = valid ? { running: summary.RunningTasks, desired: summary.DesiredTasks } : undefined;
+      const replicas: SwarmReplicas | undefined = valid ? { running: summary.RunningTasks, desired: summary.DesiredTasks } : undefined;
+      const own = containersResult.value.filter((c) => c.Labels?.["com.docker.swarm.service.name"] === name);
+      if (replicas?.running === 0 && waitsForHealthCheck(own, service.UpdatedAt)) replicas.checking = true;
       swarmReplicas.set(name, replicas);
       const stack = service.Spec?.Labels?.["com.docker.stack.namespace"];
       if (!stack) continue;
@@ -346,6 +367,7 @@ async function readRuntimeStates(): Promise<RuntimeStates> {
         stackReplicas.set(stack, previous && replicas ? {
           running: previous.running + replicas.running,
           desired: previous.desired + replicas.desired,
+          checking: previous.checking && replicas.checking,
         } : undefined);
       }
     }
@@ -374,8 +396,8 @@ export function deriveComposeRuntime(states: string[]): ServiceRuntime {
  */
 export function deriveSwarmRuntime(states: string[], replicas?: SwarmReplicas): ServiceRuntime {
   if (replicas) {
-    const { running, desired } = replicas;
-    const health = running === 0 ? "not-running" : running < desired ? "degraded" : "running";
+    const { running, desired, checking } = replicas;
+    const health = running === 0 ? checking ? "checking" : "not-running" : running < desired ? "degraded" : "running";
     return { health, running, total: desired, desired };
   }
   const running = states.filter((s) => s === "running").length;
