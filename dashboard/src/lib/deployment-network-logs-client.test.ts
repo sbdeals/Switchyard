@@ -16,7 +16,7 @@ describe("deployment HTTP log controls", () => {
   it("explains automatic host setup and a dedicated read-only mount without a mutation button", () => {
     const html = renderToStaticMarkup(createElement(NetworkLogSetup));
     expect(html).toContain("host operator setup");
-    expect(html).toContain("switchyard up");
+    expect(html).toContain("<code>switchyard up --http-logs</code>"); // Plain `up` leaves them off once they are saved as off.
     expect(html).toContain("--no-http-logs");
     expect(html).toContain("switchyard status");
     expect(html).toContain("read-only");

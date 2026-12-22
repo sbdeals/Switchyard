@@ -11,7 +11,7 @@ export function NetworkLogSetup() {
     <details className="rounded-lg border border-[var(--color-border)] p-3 text-xs text-[var(--color-fg-muted)]">
       <summary className="cursor-pointer font-medium text-[var(--color-fg)]">Connect HTTP logs (host operator setup)</summary>
       <ol className="mt-3 list-decimal space-y-2 pl-5">
-        <li>Run <code>switchyard up</code> on the Dokploy host to configure JSON access logging, bounded retention and the dashboard mount. Use <code>switchyard status</code> to check HTTP logs; <code>switchyard up --no-http-logs</code> opts out.</li>
+        <li>Run <code>switchyard up --http-logs</code> on the Dokploy host to configure JSON access logging, bounded retention and the dashboard mount. Use <code>switchyard status</code> to check HTTP logs; <code>switchyard up --no-http-logs</code> opts out.</li>
         <li>For manual setup, configure <code>accessLog</code> in <code>/etc/dokploy/traefik/traefik.yml</code> to write JSON to <code>/etc/dokploy/traefik/dynamic/switchyard-access/access.log</code>, with bounded rotation.</li>
         <li>Mount only the dedicated <code>/etc/dokploy/traefik/dynamic/switchyard-access</code> directory into the dashboard at <code>/var/log/switchyard-traefik-access</code> read-only, set <code>SWITCHYARD_NETWORK_LOGS=1</code> and <code>SWITCHYARD_NETWORK_LOGS_PATH=/var/log/switchyard-traefik-access/access.log</code>, then restart the dashboard. Keep the parent directory containing certificate keys out of this mount.</li>
         <li>Send a request to the service and refresh this tab. Existing legacy log mounts remain supported; the dedicated default may not appear in Dokploy’s Requests page.</li>
