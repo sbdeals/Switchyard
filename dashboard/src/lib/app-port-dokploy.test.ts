@@ -2,13 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+vi.mock("next/server", () => ({ after: vi.fn() }));
 vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => ({ value: "session" }) }) }));
 vi.mock("./session", () => ({
   SESSION_COOKIE: "session", openSession: () => ({ dokployCookie: "test-user-session" }),
 }));
-vi.mock("./docker", () => ({ readImageExposedPorts: vi.fn(async () => []) }));
+vi.mock("./docker", () => ({ readImageExposedPorts: vi.fn(async () => []), readLocalImagePorts: vi.fn(async () => null) }));
 
-import { readImageExposedPorts } from "./docker";
+import { after } from "next/server";
+import { readImageExposedPorts, readLocalImagePorts } from "./docker";
 import { managedAppPort, withManagedAppPort } from "./app-port-env";
 import {
   applicationAction, createDomain, deleteDomain, ensureAutoDomain, loadWorkspace, saveAppBuildType,
@@ -22,7 +24,7 @@ const host = "web-abcdef.203.0.113.10.traefik.me";
 type Domain = { domainId: string; host: string; port: number; applicationId?: string; uniqueConfigKey?: number; enabled?: boolean; https: boolean; certificateType: "none"; path: string };
 let detail: {
   appName: string; sourceType: string; buildType: string; env: string; dockerImage: string;
-  registryUrl?: string; username?: string;
+  registryUrl?: string; username?: string; serverId?: string;
   domains: Domain[]; buildArgs: string; buildSecrets: string; createEnvFile: boolean;
 };
 let owned: boolean;
@@ -151,6 +153,60 @@ describe("port preparation before the first deployment", () => {
     await quickDeployImageAction("example/web", "web", "environment-1", "8080");
     expect(domains()[0].body.port).toBe(8080);
     expect(readImageExposedPorts).not.toHaveBeenCalled();
+    expect(after).not.toHaveBeenCalled();
+  });
+
+  describe("when the registry doesn't tell the image's port", () => {
+    const domainUpdates = () => writes.filter(({ procedure }) => procedure === "domain.update").map(({ body }) => body);
+    const afterResponse = () => (vi.mocked(after).mock.calls[0][0] as () => Promise<void>)();
+
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      vi.mocked(readLocalImagePorts).mockResolvedValue(null);
+      await quickDeployImageAction("quay.io/example/web", "web", "environment-1");
+      expect(domains()[0].body.port).toBe(80);
+    });
+    afterEach(() => vi.useRealTimers());
+
+    it("corrects the guess as soon as the image has been pulled", async () => {
+      const done = afterResponse();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(domainUpdates()).toEqual([]);
+      vi.mocked(readLocalImagePorts).mockResolvedValue(["9090/tcp", "8080/tcp"]);
+      await vi.advanceTimersByTimeAsync(2000);
+      await done;
+      expect(readLocalImagePorts).toHaveBeenLastCalledWith("quay.io/example/web");
+      expect(domainUpdates()).toEqual([{ domainId: "domain-1", host, port: 8080 }]);
+    });
+
+    it.each([[["80/tcp"]], [[]]])("leaves the URL alone when the guess was right (%j)", async (ports) => {
+      vi.mocked(readLocalImagePorts).mockResolvedValue(ports);
+      await afterResponse();
+      expect(domainUpdates()).toEqual([]);
+    });
+
+    it("keeps a port that somebody has set meanwhile", async () => {
+      const done = afterResponse();
+      await vi.advanceTimersByTimeAsync(2000);
+      detail.domains[0].port = 3000;
+      vi.mocked(readLocalImagePorts).mockResolvedValue(["8080/tcp"]);
+      await vi.advanceTimersByTimeAsync(2000);
+      await done;
+      expect(domainUpdates()).toEqual([]);
+    });
+
+    it("gives up after 15 minutes", async () => {
+      const done = afterResponse();
+      await vi.advanceTimersByTimeAsync(16 * 60_000);
+      await done;
+      expect(domainUpdates()).toEqual([]);
+    });
+
+    it("doesn't wait for an image on another server", async () => {
+      detail.serverId = "server-1";
+      await afterResponse();
+      expect(readLocalImagePorts).not.toHaveBeenCalled();
+    });
   });
 
   it("uses a configured image PORT without contacting the registry", async () => {

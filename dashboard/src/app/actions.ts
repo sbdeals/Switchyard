@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { unstable_rethrow } from "next/navigation";
+import { after } from "next/server";
 import { randomUUID } from "node:crypto";
 import {
   createDatabase,
@@ -43,6 +44,7 @@ import {
   createComposeDomain,
   domainHttpsConfigured,
   ensureAutoDomain,
+  correctImagePort,
   generateHostFor,
   updateDomain,
   deleteDomain,
@@ -465,6 +467,8 @@ export async function quickDeployImageAction(
     await setAppDockerSource(id, trimmed);
     await mintAutoDomain(id, explicitPort);
     await applicationAction(id, "deploy");
+    // If this fails, the app's page still offers to change the port.
+    if (explicitPort === undefined) after(() => correctImagePort(id).catch(() => {}));
     return id;
   });
 }

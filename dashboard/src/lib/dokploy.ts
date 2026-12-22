@@ -54,6 +54,7 @@ import {
   deriveSwarmRuntime,
   listRuntimeStates,
   readImageExposedPorts,
+  readLocalImagePorts,
   type ServiceRuntime,
 } from "./docker";
 
@@ -2197,6 +2198,26 @@ export async function ensureAutoDomain(applicationId: string, explicitPort?: num
     await createDomainRecord(applicationId, host, port, "letsencrypt");
     return host;
   });
+}
+
+/**
+ * Before the first pull, an image's port can be a guess: its registry may be
+ * private, one we don't ask, or refuse because of too many requests. So look at
+ * the image once Dokploy has pulled it, and correct the port of the app's URL,
+ * unless somebody has changed it by then.
+ */
+export async function correctImagePort(applicationId: string, minutes = 15): Promise<void> {
+  const app = await readApplicationPortSettings(applicationId);
+  const route = primaryApplicationDomain(app);
+  // An app on another server never has its image here.
+  if (app.sourceType !== "docker" || !app.dockerImage || app.serverId || typeof route?.port !== "number") return;
+  for (const end = Date.now() + minutes * 60_000; Date.now() < end; await new Promise((next) => setTimeout(next, 2000))) {
+    const exposedPorts = await readLocalImagePorts(app.dockerImage);
+    if (!exposedPorts) continue;
+    const port = resolveAppPort({ env: app.env, image: app.dockerImage, exposedPorts });
+    if (port !== route.port) await updateDomain(route.domainId, { applicationId, expectedPort: route.port, port });
+    return;
+  }
 }
 
 /** A host + cert profile the "Generate URL" button attaches to a service. */

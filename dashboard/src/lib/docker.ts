@@ -124,11 +124,11 @@ export async function listVolumeDiskUsage(): Promise<DockerVolumeUsage[] | null>
   return volumeUsageRequest;
 }
 
-/** Prefer the local image, then public registry metadata before the first pull. */
-export async function readImageExposedPorts(image: string, allowRegistry = true): Promise<string[]> {
+/** The ports that a local image exposes, or null when it isn't on this machine. */
+export async function readLocalImagePorts(image: string): Promise<string[] | null> {
   // Dockerode interpolates the name into an Engine API path.
   image = image.trim();
-  if (!parseImageReference(image)) return [];
+  if (!parseImageReference(image)) return null;
   try {
     const detail = await withTimeout(
       docker.getImage(image).inspect(),
@@ -137,8 +137,16 @@ export async function readImageExposedPorts(image: string, allowRegistry = true)
     );
     return Object.keys(detail.Config?.ExposedPorts ?? {});
   } catch {
-    return allowRegistry ? readRegistryImageExposedPorts(image) : [];
+    return null;
   }
+}
+
+/** Prefer the local image, then public registry metadata before the first pull. */
+export async function readImageExposedPorts(image: string, allowRegistry = true): Promise<string[]> {
+  image = image.trim();
+  const ports = await readLocalImagePorts(image);
+  if (ports || !allowRegistry || !parseImageReference(image)) return ports ?? [];
+  return readRegistryImageExposedPorts(image);
 }
 
 const swarmOwner = "com.docker.swarm.service.name";
