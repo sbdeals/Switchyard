@@ -111,9 +111,10 @@ then have to deploy every app and database again.
 To delete Dokploy's data and start fresh: scripts/dokploy-down.sh --purge"
   keep_auth_secret
   # A copy that was cut off, by a power cut for example, still has this file in it, or nothing at all.
+  # Only in a plain volume: one on another disk looks empty as long as no container uses it.
   if has_volume dokploy-postgres && has_volume dokploy-postgres-database; then
-    copy="$(docker volume inspect --format '{{.Mountpoint}}' dokploy-postgres)"
-    if [ -e "$copy/.copying" ] || [ -n "$(find "$copy" -maxdepth 0 -empty 2>/dev/null)" ]; then
+    copy="$(docker volume inspect --format '{{if and (eq .Driver "local") (not .Options)}}{{.Mountpoint}}{{end}}' dokploy-postgres)"
+    if [ -n "$copy" ] && { [ -e "$copy/.copying" ] || [ -n "$(find "$copy" -maxdepth 0 -empty 2>/dev/null)" ]; }; then
       docker volume rm dokploy-postgres >/dev/null
     fi
   fi
@@ -121,10 +122,12 @@ To delete Dokploy's data and start fresh: scripts/dokploy-down.sh --purge"
     log "Copying Dokploy's database to the volume that the installer uses..."
     [ -z "$(docker ps --quiet --filter volume=dokploy-postgres-database)" ] \
       || die "It's still running, so nothing was changed. Stop it first: scripts/dokploy-down.sh"
+    # shellcheck disable=SC2016 # The container's shell expands it.
     docker run --rm --network none --entrypoint sh \
       -v dokploy-postgres-database:/from:ro -v dokploy-postgres:/to "dokploy/dokploy:${DOKPLOY_VERSION:-latest}" \
-      -c 'touch /to/.copying && cp -a /from/. /to/ && sync && rm /to/.copying' \
-      || { docker volume rm dokploy-postgres >/dev/null 2>&1 || true; die "Couldn't copy it, so nothing was changed."; }
+      -c '[ -z "$(ls -A /to/)" ] || exit 1
+        touch /to/.copying && cp -a /from/. /to/ && sync && rm /to/.copying || { rm -rf /to/* /to/.copying; exit 1; }' \
+      || die "Couldn't copy it, so nothing was changed."
   elif has_volume dokploy-postgres-database; then
     warn "There's also the database of an older Dokploy, in the volume dokploy-postgres-database. It isn't used. Missing projects may be in there."
   fi

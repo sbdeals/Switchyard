@@ -27,7 +27,7 @@ function server(t) {
   mkdirSync(running);
 
   /** Runs `up --force`. Returns what it said, and the secret that the installer made, if it ran. */
-  function forceUp({ secret, name = "dokploy_auth_secret", otherNames = [], swarm = "active", task = "Complete 1 second ago", image = true, pulling = image ? ":" : "echo 'no internet' >&2; exit 1", installer = "AUTH_SECRET=$(openssl rand -hex 32)", copying = 'copy "$1"', database = "", waiting = ":", removing = ":", force = "1" }) {
+  function forceUp({ secret, name = "dokploy_auth_secret", otherNames = [], swarm = "active", task = "Complete 1 second ago", image = true, pulling = image ? ":" : "echo 'no internet' >&2; exit 1", installer = "AUTH_SECRET=$(openssl rand -hex 32)", copying = 'copy "$1"', otherDisk = false, database = "", waiting = ":", removing = ":", force = "1" }) {
     const installed = join(dir, "installed");
     rmSync(installed, { force: true });
     writeFileSync(join(dir, "secret"), `${secret}\n`);
@@ -44,7 +44,9 @@ function server(t) {
   "secret ls "*) [ ${swarm} = active ] || { echo "Swarm is encrypted" >&2; exit 1; }; printf '%s\\n' another ${[...otherNames, name].sort().join(" ")} dokploy_postgres_password ;;
   "pull "*) ${pulling} ;;
   "image inspect "*) ${image}; exit ;;
-  "volume inspect --format {{.Mountpoint}} dokploy-postgres") echo "${volumes}/dokploy-postgres" ;;
+  "volume inspect --format "*" dokploy-postgres")
+    case "$4" in *'(not .Options)'*) ${otherDisk} && exit ;; esac
+    echo "${volumes}/dokploy-postgres" ;;
   "volume inspect "*) [ -d "${volumes}/$3" ]; exit ;;
   "volume rm "*) rm -r "${volumes}/$3" ;;
   "ps --quiet --filter volume=dokploy-postgres-database") echo ${database} ;;
@@ -52,7 +54,7 @@ function server(t) {
     shift $(($# - 1))
     to='${volumes}/dokploy-postgres'
     mkdir "$to"
-    copy() { sh -c "$(echo "$1" | sed "s#/from/#$to-database/#g; s#/to/#$to/#g")"; }
+    copy() { sh -c "$2 $(echo "$1" | sed "s#/from/#$to-database/#g; s#/to/#$to/#g")"; }
     ${copying}; exit ;;
   "service rm "*|"rm -f "*) ${removing}; rmdir "${running}/$3"; exit ;;
   "service create "*) mkdir "${running}/switchyard-key" || exit 1 ;;
@@ -77,6 +79,7 @@ esac`,
 
 const keyOf = (secret) => createHmac("sha256", secret).update("dokploy:db-encryption:v1").digest("hex"); // As Dokploy makes it.
 const linux = { skip: process.platform !== "linux" }; // As the script.
+const fullDisk = `copy "$1" 'cp() { touch "$3/PG_VERSION"; false; };'`;
 
 for (const name of ["dokploy_auth_secret", "dokploy-auth-secret"]) {
   test(`up --force gives the installer the old secret from ${name}`, linux, (t) => {
@@ -107,12 +110,13 @@ test("Dokploy's database is found and kept under its older name too", linux, (t)
   for (const [problem, message] of [
     [{ force: "0" }, /Found Dokploy's data from an earlier install/],
     [{ database: "still-running" }, /still running, so nothing was changed/],
-    [{ copying: 'touch "$to/.copying"; false' }, /Couldn't copy it, so nothing was changed/],
+    [{ copying: fullDisk }, /Couldn't copy it, so nothing was changed/],
   ]) {
     const { secret, output } = forceUp({ secret: "the-old-secret", ...problem });
     assert.equal(secret, undefined, output);
     assert.match(output, message);
-    assert.deepEqual(readdirSync(volumes), ["dokploy-postgres-database"]);
+    assert.deepEqual(readdirSync(volumes, { recursive: true }).filter((file) => file !== "dokploy-postgres"),
+      ["dokploy-postgres-database", join("dokploy-postgres-database", "PG_VERSION")]);
   }
   const { secret, output } = forceUp({ secret: "the-old-secret" });
   assert.equal(secret, "the-old-secret", output);
@@ -145,8 +149,30 @@ test("a copy of Dokploy's database that was cut off is made again, and a complet
   assert.match(next.output, /also the database of an older Dokploy, in the volume dokploy-postgres-database/);
 });
 
+test("a database on another disk stays, although it looks empty until a container uses it", linux, (t) => {
+  const { forceUp, volumes } = server(t);
+  mkdirSync(join(volumes, "dokploy-postgres-database"));
+  writeFileSync(join(volumes, "dokploy-postgres-database", "PG_VERSION"), "16");
+  const { secret, output } = forceUp({ secret: "the-old-secret", otherDisk: true });
+  assert.equal(secret, "the-old-secret", output);
+  assert.deepEqual(readdirSync(join(volumes, "dokploy-postgres")), []);
+  assert.match(output, /also the database of an older Dokploy/);
+});
+
+test("an older database is never copied over one that's there", linux, (t) => {
+  const { forceUp, volumes } = server(t);
+  const [old, used] = ["dokploy-postgres-database", "dokploy-postgres"].map((name) => join(volumes, name));
+  renameSync(used, old);
+  writeFileSync(join(old, "PG_VERSION"), "16");
+  // Somebody else's installer is faster.
+  const { secret, output } = forceUp({ secret: "the-old-secret", copying: 'echo 17 > "$to/PG_VERSION"; copy "$1"' });
+  assert.equal(secret, undefined, output);
+  assert.match(output, /nothing was changed/);
+  assert.equal(readFileSync(join(used, "PG_VERSION"), "utf8"), "17\n");
+});
+
 test("a database that was used after a failed or cut-off run stays", linux, (t) => {
-  for (const copying of ['touch "$to/.copying"; false', 'copy "$1"; kill -9 $PPID']) { // A full disk. A dropped connection.
+  for (const copying of [fullDisk, 'copy "$1"; kill -9 $PPID']) { // The second one is a dropped connection.
     const { forceUp, volumes } = server(t);
     const [old, used] = ["dokploy-postgres-database", "dokploy-postgres"].map((name) => join(volumes, name));
     renameSync(used, old);
