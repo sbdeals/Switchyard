@@ -64,7 +64,7 @@ export function ServiceCard({
         className="absolute inset-x-0 top-0 h-px opacity-60"
         style={{ background: `linear-gradient(90deg, transparent, ${accent}, transparent)` }}
       />
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         {onToggleSelection && (
           <input
             type="checkbox"
@@ -85,7 +85,8 @@ export function ServiceCard({
           accent={accent}
           size="size-10"
         />
-        <div className="min-w-0 flex-1">
+        {/* A long status goes below the name instead of squeezing it. */}
+        <div className="min-w-36 flex-1">
           {/* Stretched button: the whole card is the click/keyboard target,
               while Deploy below stays independently operable (z-10). */}
           <button

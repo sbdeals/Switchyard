@@ -83,8 +83,8 @@ describe("status filtering and counts", () => {
   const expected: Record<ServiceStatus, ServiceFilterStatus[]> = {
     idle: ["stopped", "running", "error", "stopped"],
     running: ["deploying", "deploying", "deploying", "deploying"],
-    done: ["running", "running", "error", "stopped"],
-    error: ["error", "running", "error", "stopped"],
+    done: ["running", "running", "error", "error"],
+    error: ["error", "running", "error", "error"],
   };
 
   for (const status of statuses) {

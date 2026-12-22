@@ -37,10 +37,10 @@ function serviceStatus(service: Service): Exclude<ServiceFilterStatus, "all"> {
   switch (resolveServiceState(service.status, service.runtime, service)) {
     case "running": return "running";
     case "error":
-    case "degraded": return "error";
+    case "degraded":
+    case "not-running": return "error";
     case "idle":
-    case "stopped":
-    case "not-running": return "stopped";
+    case "stopped": return "stopped";
     default: return "deploying";
   }
 }
