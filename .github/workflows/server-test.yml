@@ -127,16 +127,17 @@ jobs:
           node dist/cli.js down --yes
           node dist/cli.js up --headless
 
+      # As a failed install of 0.2.0 left it: a password that Dokploy refuses, and no account.
       - name: The app on a new computer where another program uses port 3000
         working-directory: desktop
         env:
           SWITCHYARD_CONFIG: ${{ runner.temp }}/switchyard.json
         run: |
           node ../cli/dist/cli.js down --purge --yes
-          echo '{"platform": "docker-desktop", "imageTag": "server-test"}' > "$SWITCHYARD_CONFIG"
+          echo '{"platform": "docker-desktop", "imageTag": "server-test", "adminEmail": "old@example.com", "adminPassword": "Old1password"}' > "$SWITCHYARD_CONFIG"
           node --eval 'require("http").createServer((request, answer) => answer.end("Not Dokploy")).listen(3000)' &
           xvfb-run --auto-servernum npm run smoke
-          grep 'Port"' "$SWITCHYARD_CONFIG"
+          jq --exit-status '[.dokployPort, .dashboardPort] == [3002, 3001] and .adminPassword != "Old1password"' "$SWITCHYARD_CONFIG"
 
       - name: State of the machine
         if: failure()

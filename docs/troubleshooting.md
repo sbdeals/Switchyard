@@ -147,7 +147,11 @@ and finishes the install:
 sudo npx switchyard-cli@latest up    # on Windows and macOS without sudo
 ```
 
-The desktop app does the same once it has updated itself.
+On Windows, the desktop app does the same once it has updated itself. On a Mac,
+download the new version and replace the app.
+
+If a newer Switchyard still says this although you never created an account,
+remove the install with `switchyard down --purge` and set it up again.
 
 ## Traefik crash-loops: traefik.yml is a directory
 

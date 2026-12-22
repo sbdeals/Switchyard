@@ -13,7 +13,7 @@ import { EventEmitter } from "node:events";
 import type { SwitchyardConfig } from "../../../cli/src/core/config.js";
 import { assertLocalDokployEndpoint, loadHostConfig, saveConfig } from "../../../cli/src/core/config.js";
 import { dockerAvailability, dockerOk } from "../../../cli/src/core/docker.js";
-import { replaceWeakPassword, signInProbe, signUp, waitHttpReady } from "../../../cli/src/core/dokploy-api.js";
+import { hasNoAdmin, replaceWeakPassword, signInProbe, signUp, waitHttpReady } from "../../../cli/src/core/dokploy-api.js";
 import { clearSession } from "../../../cli/src/core/dokploy-session.js";
 import { repairComposeStacks } from "../../../cli/src/core/repair.js";
 import { UserError } from "../../../cli/src/core/errors.js";
@@ -25,7 +25,7 @@ import {
   ensureSwitchyard,
   waitSwitchyardHealthy,
 } from "../../../cli/src/core/switchyard-container.js";
-import { generatePassword, randomSecret } from "../../../cli/src/core/util.js";
+import { generatePassword, PASSWORD_RULE, randomSecret } from "../../../cli/src/core/util.js";
 import { dockerDesktopPlatform } from "../../../cli/src/platform/docker-desktop.js";
 import { CLI_VERSION } from "../../../cli/src/version.js";
 import { log, onLog, recentLogs } from "./logging.js";
@@ -480,19 +480,22 @@ export class Orchestrator extends EventEmitter {
     };
 
     if (await attempt(cfg.adminEmail, cfg.adminPassword)) return;
-    if (await replaceWeakPassword(cfg, configFilePath, attempt)) {
-      log("Dokploy didn't accept the old admin password. The new one is stored in the config file.");
-      return;
+    if (await replaceWeakPassword(cfg, base, configFilePath)) {
+      log("Dokploy won't take the stored admin password for a new account. The new one is stored in the config file.");
+      if (await attempt(cfg.adminEmail, cfg.adminPassword)) return;
     }
 
-    let message =
-      `This Dokploy already has an admin, and the stored credentials for ${cfg.adminEmail} were rejected. ` +
-      `Enter the existing admin's email and password.`;
+    const rule = `Check the email address, and use a password with ${PASSWORD_RULE}.`;
+    const isNew = await hasNoAdmin(base);
+    let message = isNew
+      ? `Dokploy didn't create an account for ${cfg.adminEmail}. ${rule}`
+      : `This Dokploy already has an admin, and the stored credentials for ${cfg.adminEmail} were rejected. ` +
+        `Enter the existing admin's email and password.`;
     for (;;) {
       const creds = await this.waitForCredentials(message, cfg.adminEmail);
       this.set({ phase: "starting", credentials: undefined });
       if (await attempt(creds.email.trim(), creds.password)) return;
-      message = `Sign-in failed${lastRejection ? " (and registration is closed)" : ""}. Try again.`;
+      message = isNew ? `That didn't work (${lastRejection}). ${rule}` : "Sign-in failed (and registration is closed). Try again.";
     }
   }
 

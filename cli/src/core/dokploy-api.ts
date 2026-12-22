@@ -192,16 +192,26 @@ export async function connectDokployClient(options: DokployClientOptions): Promi
   };
 }
 
+/** What Dokploy tells everybody, or undefined if nothing or something else answers. */
+async function publicSetting(base: string, name: string): Promise<unknown> {
+  try {
+    const res = await fetch(`${base}/api/trpc/settings.${name}`, { redirect: "manual", signal: AbortSignal.timeout(5000) });
+    const body = await res.json() as { result?: { data?: { json?: unknown } } } | null;
+    return res.ok ? body?.result?.data?.json : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Whether Dokploy answers here, and not another program that uses the port. */
 export async function httpReady(base: string): Promise<boolean> {
-  try {
-    const res = await fetch(`${base}/api/trpc/settings.health`, { redirect: "manual", signal: AbortSignal.timeout(5000) });
-    const body = await res.json() as { result?: { data?: { json?: { status?: unknown } } } } | null;
-    // "ok", or "not_cloud" in older versions.
-    return res.ok && typeof body?.result?.data?.json?.status === "string";
-  } catch {
-    return false;
-  }
+  const health = await publicSetting(base, "health") as { status?: unknown } | null | undefined;
+  return typeof health?.status === "string"; // "ok", or "not_cloud" in older versions.
+}
+
+/** Whether this Dokploy has no account yet. If it doesn't say, assume that it has one. */
+export async function hasNoAdmin(base: string): Promise<boolean> {
+  return (await publicSetting(base, "isAdminPresent")) === false;
 }
 
 /** Poll until Dokploy serves HTTP (mirrors scripts/lib.sh:wait_dokploy_http). */
@@ -435,18 +445,12 @@ export async function signUp(
 
 /**
  * Switchyard 0.2.0 generated passwords that Dokploy refuses for a new account
- * since 0.31.13, which left installs without an admin. Try a new password, and
- * keep it if that creates the account.
+ * since 0.31.13, which left installs without an admin. Those get a new password.
+ * With an account, the stored one can be the only copy of one that works.
  */
-export async function replaceWeakPassword(
-  cfg: SwitchyardConfig, path: string, attempt: (email: string, password: string) => Promise<boolean>,
-): Promise<boolean> {
-  const old = cfg.adminPassword;
-  if (isStrongPassword(old)) return false;
+export async function replaceWeakPassword(cfg: SwitchyardConfig, base: string, path: string): Promise<boolean> {
+  if (isStrongPassword(cfg.adminPassword) || !(await hasNoAdmin(base))) return false;
   cfg.adminPassword = generatePassword();
-  saveConfig(cfg, path); // Before asking: the account can exist even if the answer gets lost.
-  if (await attempt(cfg.adminEmail, cfg.adminPassword)) return true;
-  cfg.adminPassword = old;
-  saveConfig(cfg, path);
-  return false;
+  saveConfig(cfg, path); // Before it's used: the account can exist even if Dokploy's answer gets lost.
+  return true;
 }

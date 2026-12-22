@@ -24,9 +24,10 @@ function update(ports, args) {
 
 /**
  * `up` with a fake Docker, up to the sign-in. `ports` are the ones in the settings
- * of an existing Dokploy, `busy` the ones in use, `launcher` its exit code.
+ * of an existing Dokploy, `busy` the ones in use, `launcher` its exit code, and
+ * `accepts` the admin's password.
  */
-function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboard = false }) {
+function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboard = false, accepts }) {
   const dir = mkdtempSync(join(tmpdir(), "switchyard-ports-"));
   const original = process.env.SWITCHYARD_CONFIG;
   process.env.SWITCHYARD_CONFIG = join(dir, "config.json");
@@ -66,10 +67,14 @@ function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboar
     return child;
   });
   syncBuiltinESMExports();
-  t.mock.method(globalThis, "fetch", async (url) => {
+  t.mock.method(globalThis, "fetch", async (url, init) => {
     state.requests.push(url);
     if (url.endsWith("/settings.health")) return Response.json({ result: { data: { json: { status: "ok" } } } });
+    if (url.endsWith("/settings.isAdminPresent")) return Response.json({ result: { data: { json: true } } });
     if (!url.includes("/api/")) return new Response("<!doctype html>");
+    if (accepts && url.endsWith("/sign-in/email") && JSON.parse(init.body).password === accepts) {
+      return new Response("{}", { headers: { "set-cookie": "session=one; Max-Age=3600; Path=/" } });
+    }
     return Response.json({ message: "Admin is already created" }, { status: url.endsWith("/sign-in/email") ? 401 : 400 });
   });
   t.after(() => {
@@ -79,7 +84,8 @@ function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboar
     else process.env.SWITCHYARD_CONFIG = original;
     rmSync(dir, { recursive: true, force: true });
   });
-  return { state, up: (flags = {}) => upCommand({ headless: true, ...flags }), port: () => loadConfig().config.dokployPort };
+  const stored = () => loadConfig().config;
+  return { state, up: (flags = {}) => upCommand({ headless: true, ...flags }), stored, port: () => stored().dokployPort };
 }
 
 const ingress = (port) => ({ ...host(port), PublishMode: "ingress" });
@@ -168,6 +174,26 @@ test("Dokploy and the dashboard never get the same port", async (t) => {
       assert.equal(state.updates, 0);
     });
   }
+});
+
+test("--email and --password replace the stored ones once Dokploy has accepted them", async (t) => {
+  const mine = { email: "me@example.test", password: "My-own-1" };
+  await t.test("refused", async (t) => {
+    const { up, stored } = setup(t, { ports: [host(3000)], busy: [3000], accepts: "Fixture-1" });
+    await assert.rejects(up(mine), /already has an admin/);
+    assert.deepEqual([stored().adminEmail, stored().adminPassword], ["admin@example.test", "Fixture-1"]);
+  });
+  await t.test("accepted, although `up` fails later", async (t) => {
+    const { up, stored } = setup(t, { ports: [host(3000)], busy: [3000], accepts: mine.password });
+    await assert.rejects(up(mine), (error) => !/already has an admin/.test(error.message));
+    assert.deepEqual([stored().adminEmail, stored().adminPassword], [mine.email, mine.password]);
+  });
+});
+
+test("a --password that Dokploy won't accept is refused before a new install", async (t) => {
+  const { up, state } = setup(t, {});
+  await assert.rejects(up({ password: "sunshine1" }), /Dokploy won't accept this password\. Use at least 8 characters, including a capital letter/);
+  assert.deepEqual(state.requests, []);
 });
 
 test("a port that only root may open isn't in use", { skip: process.platform !== "linux" }, async (t) => {
