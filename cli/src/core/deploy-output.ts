@@ -74,7 +74,7 @@ export async function ensureDeployDomain(
     const candidate = typeof value === "string" ? value : value && typeof value === "object"
       ? (value as { domain?: unknown; host?: unknown }).domain ?? (value as { host?: unknown }).host : undefined;
     // Dokploy can still remember an old address, or know only this machine's own.
-    // Like the dashboard, prefer the one `switchyard up` found.
+    // Like the dashboard, prefer the one `switchyard up` found, unless only that one is private.
     host = usableGeneratedHost(hostIp && typeof candidate === "string"
       ? replaceAutoDomainIp(candidate.trim(), hostIp, appName) : candidate);
   } catch (error) {

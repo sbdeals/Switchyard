@@ -58,6 +58,16 @@ describe("IP replacement", () => {
     expect(replaceAutoDomainIp("app-abcdef-35-243-232-60.sslip.io", ip)).toBeNull();
   });
 
+  it.each(["10.0.0.4", "100.64.0.1", "169.254.1.1", "172.16.0.1", "172.31.255.254", "192.168.1.20"])(
+    "keeps a public address when the server only knows its private one, %s", (ip) => {
+      for (const host of ["app-abcdef-35-243-232-60.sslip.io", "app-abcdef.35.243.232.60.traefik.me"]) {
+        expect(replaceAutoDomainIp(host, ip)).toBe(host);
+      }
+      expect(replaceAutoDomainIp("app-abcdef-10-9-8-7.sslip.io", ip)).toBe(`app-abcdef-${ip.replaceAll(".", "-")}.sslip.io`);
+      expect(replaceAutoDomainIp(`app-abcdef-${ip.replaceAll(".", "-")}.sslip.io`, "35.243.232.60")).toBe("app-abcdef-35-243-232-60.sslip.io");
+    },
+  );
+
   it("is idempotent when the generated IP is current", () => {
     const host = "app-abcdef-34-24-115-174.sslip.io";
     expect(replaceAutoDomainIp(host, "34.24.115.174")).toBe(host);

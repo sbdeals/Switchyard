@@ -33,6 +33,35 @@ test("legacy cached Linux IPs refresh instead of silently becoming explicit over
   assert.equal(config.hostIpSource, "auto");
 });
 
+// Behind a router, or after one slow answer from the provider, `up` only finds the server's private address.
+test("a private address never replaces a public one", async () => {
+  for (const found of ["10.0.0.5", "172.16.0.1", "172.31.255.254", "192.168.1.20", "100.64.0.1", "100.127.255.254", "169.254.1.1", "127.0.0.1"]) {
+    const config = { ...defaultConfig("linux"), hostIp: "198.51.100.7" };
+    const hash = renderContainer(config, "1.0.0").hash;
+    assert.deepEqual(await refreshHostIp(config, async () => found), {
+      previousIp: "198.51.100.7", currentIp: "198.51.100.7", changed: false, detectionFailed: false, ignoredIp: found,
+    });
+    assert.equal(config.hostIp, "198.51.100.7");
+    assert.equal(config.hostIpSource, "auto");
+    assert.equal(renderContainer(config, "1.0.0").hash, hash);
+  }
+});
+
+test("every other change of the address is taken over", async () => {
+  for (const [stored, found] of [
+    ["", "10.0.0.5"], ["10.0.0.5", "10.0.0.6"], ["192.168.1.20", "198.51.100.7"], ["198.51.100.7", "203.0.113.20"],
+    // Next to the private ranges.
+    ...["9.255.255.255", "11.0.0.1", "100.63.255.255", "100.128.0.1", "169.253.0.1", "172.15.255.255", "172.32.0.1", "192.167.1.1", "128.0.0.1"]
+      .map((address) => ["198.51.100.7", address]),
+  ]) {
+    const config = { ...defaultConfig("linux"), hostIp: stored };
+    assert.deepEqual(await refreshHostIp(config, async () => found), {
+      previousIp: stored, currentIp: found, changed: true, detectionFailed: false,
+    });
+    assert.equal(config.hostIp, found);
+  }
+});
+
 test("an explicit flag/config value bypasses all detection, and clearing it resumes detection", async () => {
   const config = { ...defaultConfig("linux"), hostIp: "203.0.113.10" };
   setHostIp(config, "203.0.113.30");
@@ -153,7 +182,7 @@ esac
 [ -n "$result" ] || exit 28
 printf '%s' "$result"
 `, { mode: 0o755 });
-  writeFileSync(join(dir, "ip"), "#!/bin/bash\nprintf '2: eth0 inet 10.0.0.7/24 scope global eth0\\n'\n", { mode: 0o755 });
+  writeFileSync(join(dir, "ip"), "#!/bin/bash\nprintf '%s\\n' \"$HOST_IP_TEST_INTERFACES\"\n", { mode: 0o755 });
   try {
     const result = await promisify(execFile)("bash", [SCRIPT], {
       encoding: "utf8",
@@ -168,6 +197,7 @@ printf '%s' "$result"
         HOST_IP_TEST_AWS_TOKEN: "",
         HOST_IP_TEST_AWS: "",
         HOST_IP_TEST_AZURE: "",
+        HOST_IP_TEST_INTERFACES: "2: eth0    inet 10.0.0.7/24 scope global eth0",
         ...values,
       },
     });
@@ -218,4 +248,17 @@ test("explicit ADVERTISE_ADDR retains priority over cloud metadata", needsBash, 
   const { ip, requests } = await detectWithStubs({ ADVERTISE_ADDR: "203.0.113.40", HOST_IP_TEST_GCP: "203.0.113.10" });
   assert.equal(ip, "203.0.113.40");
   assert.equal(requests.length, 0);
+});
+
+test("Docker's own networks are never taken for the server's address", needsBash, async () => {
+  const { ip } = await detectWithStubs({
+    HOST_IP_TEST_INTERFACES: [
+      "3: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0",
+      "4: docker_gwbridge    inet 172.18.0.1/16 brd 172.18.255.255 scope global docker_gwbridge",
+      "5: br-fdbfbb680634    inet 172.20.0.1/16 brd 172.20.255.255 scope global br-fdbfbb680634",
+      "9: veth0095da8    inet 169.254.7.7/16 scope global veth0095da8",
+      "11: br-lan    inet 192.168.1.20/24 brd 192.168.1.255 scope global br-lan",
+    ].join("\n"),
+  });
+  assert.equal(ip, "192.168.1.20");
 });

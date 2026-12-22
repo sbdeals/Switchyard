@@ -39,14 +39,14 @@ require_root() {
 }
 
 # Pick the advertise address for Docker Swarm: the first global IPv4 that is
-# not the loopback or the docker0 bridge.
+# not the loopback or on one of Docker's own networks.
 detect_advertise_addr() {
   if [ -n "${ADVERTISE_ADDR:-}" ]; then
     echo "$ADVERTISE_ADDR"; return 0
   fi
   if command -v ip >/dev/null 2>&1; then
     ip -4 -o addr show scope global 2>/dev/null \
-      | awk '$2 != "docker0" {print $4}' \
+      | awk '$2 !~ /^(docker0|docker_gwbridge|br-[0-9a-f]+|veth.*)$/ {print $4}' \
       | cut -d/ -f1 \
       | head -n1
     return 0

@@ -111,6 +111,15 @@ test("a generated URL follows the address switchyard up found, like the dashboar
   assert.equal((await attached("web-abc123-198-51-100-7.sslip.io")).host, "web-abc123-198-51-100-7.sslip.io");
 });
 
+test("a private address of the server doesn't replace the public one that Dokploy knows", async () => {
+  for (const generated of ["web-abc123-198-51-100-7.sslip.io", "web-abc123.198.51.100.7.traefik.me"]) {
+    assert.equal((await attached(generated, { hostIp: "192.168.1.20" })).host, generated);
+  }
+  // A server that only has private addresses.
+  assert.equal((await attached("web-abc123-192-168-1-9.sslip.io", { hostIp: "192.168.1.20" })).host, "web-abc123-192-168-1-20.sslip.io");
+  assert.equal((await attached("web-abc123-127-0-0-1.sslip.io", { hostIp: "192.168.1.20" })).host, "web.192.168.1.20.sslip.io");
+});
+
 test("generated URLs ask for a real certificate where one can be issued, like the dashboard", async () => {
   assert.equal((await attached("web-abc123-203-0-113-10.sslip.io")).certificateType, "letsencrypt");
   assert.equal((await attached("web-abc123-203-0-113-10.traefik.me")).certificateType, "none");

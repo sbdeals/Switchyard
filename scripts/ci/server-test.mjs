@@ -32,7 +32,6 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 import { parseArgs, stripVTControlCharacters } from "node:util";
 import { chromium } from "playwright-core";
 
@@ -57,7 +56,6 @@ if (!scenarios[scenario] || !options.cli || !options.image || !options.tag
   process.exit(2);
 }
 
-const hostIpScript = fileURLToPath(new URL("../host-ip.sh", import.meta.url));
 mkdirSync(options.out, { recursive: true });
 // What the server needs. On another server, it gets the same path there.
 const scratch = mkdtempSync(join(tmpdir(), "server-test-"));
@@ -332,7 +330,8 @@ async function opens({ url, text }, seconds = 120) {
 
 /** Links look like https://node-app-10-1-0-4.sslip.io, which leads to 10.1.0.4. */
 const leadsTo = (url, address) => assert(address && url.includes(address.replaceAll(".", "-")), `${url} doesn't lead to ${address}.`);
-const leadsHere = async (url) => leadsTo(url, address ?? (await run("bash", [hostIpScript], quiet)).out.trim());
+// GitHub's machines only have a private address. Their links use the public one that Dokploy finds out.
+const leadsHere = async (url) => leadsTo(url, options.public ? address : (await api("settings.getWebServerSettings")).serverIp);
 
 // ---- the dashboard, in a browser -------------------------------------------
 
@@ -719,7 +718,7 @@ const summary = [
   "", "| | Step | Time | |", "|---|---|---|---|",
   ...results.map((result) => `| ${result.ok ? "✔" : "✘"} | ${result.name} | ${result.seconds} s | ${result.notes.join("; ")} |`),
   "", options.public ? "Links were opened from another machine, and their certificates were checked."
-    : "Links have private addresses here, so their certificates weren't checked.",
+    : "This machine can't be reached from outside, so the links' certificates weren't checked.",
   ...(failure ? code(failure) : []), ...measured.flatMap(code), "",
 ].join("\n");
 console.log(summary);

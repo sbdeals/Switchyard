@@ -237,7 +237,8 @@ Without `SWITCHYARD_HOST_IP` (Docker Desktop and a default manual/dev setup), de
 **Server IP changes.** After an ephemeral-IP host restarts, run `switchyard up`
 to refresh its detected address. Overview and Networking compare that address
 with the IPs embedded in generated domains and offer **Update N auto URLs**.
-Review the old and new addresses before clicking. The bulk action repairs
+Review the old and new addresses before clicking. A public address is never
+changed to a private one. The bulk action repairs
 recognized automatic domains on this host and updates Dokploy's saved server
 IP for future generated URLs. It preserves HTTPS, certificate, port, and path
 settings; custom domains and services on remote servers are excluded. Application

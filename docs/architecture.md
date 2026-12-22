@@ -90,13 +90,14 @@ Quick deploys route through `resolveTargetEnv()`: if no environment is picked an
 
 `quickDeployRepoAction` / `quickDeployImageAction` / `quickDeployGithubAction` attempt to mint a reachable URL right after kicking off the deploy, so an app has a Public URL with no manual DNS. `ensureAutoDomain()` (in `dokploy.ts`) is gated on the `SWITCHYARD_HOST_IP` env var — detected by the CLI on Linux where Dokploy's Traefik owns 80/443. Its logic:
 
-1. Prefer Dokploy's built-in `domain.generateDomain`, which returns `<name>-<hex>-<dashed-IP>.sslip.io` on newer versions or a traefik.me host on older versions. A recognized generated candidate uses the current `SWITCHYARD_HOST_IP` even if Dokploy's saved address is stale. sslip.io uses Let's Encrypt; traefik.me uses its shared certificate (`certificateType: "none"`).
+1. Prefer Dokploy's built-in `domain.generateDomain`, which returns `<name>-<hex>-<dashed-IP>.sslip.io` on newer versions or a traefik.me host on older versions. A recognized generated candidate uses the current `SWITCHYARD_HOST_IP` even if Dokploy's saved address is stale, unless `SWITCHYARD_HOST_IP` is a private address and Dokploy's is public. sslip.io uses Let's Encrypt; traefik.me uses its shared certificate (`certificateType: "none"`).
 2. Fall back to `<name>-<hex>-<dashed-IP>.sslip.io` with a real Let's Encrypt cert when Dokploy can't produce a usable host. The prefix is capped to keep the DNS label within 63 characters.
 
 It is idempotent — if the app already carries a recognized auto domain it returns that host instead of creating a second one, leaving stale saved hosts for explicit repair — and best-effort: a failure to mint the URL never fails the deploy (the app is just left domain-less). The minted domain is created with HTTPS, so the Overview tab elects it as the Public URL. Without `SWITCHYARD_HOST_IP` (Docker Desktop and a default manual/dev setup), deploy-time auto-URL is a no-op. The separate **Generate URL** action in Networking uses `generateHostFor()` to attach an HTTP `.localhost` domain on the selected port instead. Routing still needs a proxy; CLI/desktop installs support opt-in local ingress (`switchyard local-ingress up`, default HTTP port `8080`).
 
 The CLI refreshes automatic host IPs on every Linux `up`, trying cloud metadata
-before host-interface detection. An explicit flag/config value takes precedence.
+before host-interface detection. An explicit flag/config value takes precedence,
+and a private address never replaces a stored public one.
 `SWITCHYARD_HOST_IP` participates in the container config hash, so an IP change
 replaces the dashboard container while an unchanged IP leaves it running.
 

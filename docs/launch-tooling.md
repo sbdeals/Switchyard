@@ -51,7 +51,7 @@ The return code is a protocol: `10` means "config changed, restart dockerd". `en
 
 ### Advertise address detection
 
-Docker Swarm needs an `--advertise-addr`. `detect_advertise_addr` picks the first global IPv4 that isn't loopback or the `docker0` bridge, via `ip -4 -o addr show scope global`. Minimal containers may lack `iproute2`, so it falls back to `hostname -I`, skipping `172.17.x.x` (docker0's default subnet) to match the `ip(8)` path. An `ADVERTISE_ADDR` env var overrides both.
+Docker Swarm needs an `--advertise-addr`. `detect_advertise_addr` picks the first global IPv4 that isn't loopback or on one of Docker's own networks (`docker0`, `docker_gwbridge`, `br-<id>`, `veth…`), via `ip -4 -o addr show scope global`. Minimal containers may lack `iproute2`, so it falls back to `hostname -I`, skipping `172.17.x.x` (docker0's default subnet) to match the `ip(8)` path. An `ADVERTISE_ADDR` env var overrides both.
 
 ### Health waits
 

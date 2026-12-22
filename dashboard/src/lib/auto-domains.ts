@@ -33,6 +33,13 @@ export function isHostIpv4(value: string): boolean {
   ) && parts[0] !== "0" && parts[0] !== "127" && Number(parts[0]) < 224;
 }
 
+/** True for an IPv4 address that only leads somewhere inside a home, a company or a provider's network. */
+export function isPrivateIpv4(value: string): boolean {
+  const [a, b] = value.split(".").map(Number);
+  return a === 10 || a === 127 || (a === 192 && b === 168) || (a === 169 && b === 254) ||
+    (a === 172 && b! >= 16 && b! <= 31) || (a === 100 && b! >= 64 && b! <= 127);
+}
+
 /**
  * A wildcard suffix alone is NOT evidence of an auto URL. Require the generated
  * name + hex token, or the exact stored appName for Switchyard's older dotted
@@ -57,10 +64,15 @@ export function parseAutoDomainHost(host: string, appName?: string): ParsedAutoD
   return { ip, ipStart: match[1]!.length + 1, ipEnd: stem.length, separator };
 }
 
-/** Replace only the embedded IP; all other hostname bytes remain unchanged. */
+/**
+ * Replace only the embedded IP; all other hostname bytes remain unchanged.
+ * A private address never replaces a public one: behind a router, the server
+ * itself only knows its private address, and Dokploy knows the public one.
+ */
 export function replaceAutoDomainIp(host: string, currentIp: string, appName?: string): string | null {
   const parsed = parseAutoDomainHost(host, appName);
   if (!parsed || !isHostIpv4(currentIp)) return null;
+  if (isPrivateIpv4(currentIp) && !isPrivateIpv4(parsed.ip)) return host;
   const replacement = currentIp.split(".").join(parsed.separator);
   const next = host.slice(0, parsed.ipStart) + replacement + host.slice(parsed.ipEnd);
   return next.split(".").every((label) => label.length <= 63) ? next : null;

@@ -88,6 +88,12 @@ the container's config hash unchanged; failed detection retains the last
 known address. Existing domains change only after you click **Update N auto
 URLs** in the dashboard. See [ephemeral-IP hosts](#ephemeral-ip-hosts).
 
+A private address, such as `10.0.0.5` or `192.168.1.20`, never replaces a
+public one: neither the saved address nor the public one that Dokploy found when
+its admin account was created. So on a server behind a router, app URLs use the
+public address. To get URLs that only work in your own network, see
+[troubleshooting](troubleshooting.md#app-links-dont-open-on-a-server-behind-a-router).
+
 The CLI mounts the named Docker volume `switchyard-data` at `/app/data`. Files
 the dashboard writes there (how each app's builder was chosen, what each app was
 last deployed with, and any dashboard backups) survive container replacements.
@@ -231,9 +237,10 @@ URL after success (after upload acceptance with `--detach`). The URL and the
 injected `PORT` use your own `PORT` variable if you set one, then the first port
 the root `Dockerfile` exposes (80, 443 or from 1024 up, if it has one), then
 3000. An existing private application requires `--domain` to opt in. A configured
-`hostIp` is used in the generated address, as in dashboard quick deploy. If
-automatic domain creation is unavailable, deployment continues with guidance to
-attach a domain in the dashboard. Use `--no-domain` to skip creation.
+`hostIp` is used in the generated address, as in dashboard quick deploy, unless
+it's private and Dokploy knows a public one. If automatic domain creation is
+unavailable, deployment continues with guidance to attach a domain in the
+dashboard. Use `--no-domain` to skip creation.
 
 ### Link a directory
 
@@ -345,7 +352,7 @@ everybody together. The CLI waits that out and tries once more.
 | `imageTag` | `""` (= CLI version) | Pin a dashboard image tag |
 | `dokployUrlInContainer` | `http://dokploy:3000` | How the container reaches Dokploy (service DNS) |
 | `hostIp` | `""` (auto-detected on Linux) | Host IPv4 handed to the dashboard as `SWITCHYARD_HOST_IP`. `config set hostIp <ip>` pins it; setting it to `""` resumes automatic detection on the next Linux `up`. Unset on Docker Desktop / dev |
-| `hostIpSource` | `auto` | `auto` refreshes the address each Linux `up`; `explicit` preserves a pinned `hostIp` |
+| `hostIpSource` | `auto` | `auto` refreshes the address each Linux `up`, but keeps a public one when only a private one is found; `explicit` preserves a pinned `hostIp` |
 | `store` | `true` | Provision the `switchyard-metrics` Postgres so dashboard metrics persist; `false` turns the store off |
 | `storePassword` | `""` (generated once) | CSPRNG password for the `switchyard-metrics` Postgres |
 
@@ -369,7 +376,8 @@ including secrets, without requiring `--show-secrets`.
 
 Older configs did not distinguish detected addresses from manual overrides.
 An address with no `hostIpSource` is treated as automatic on upgrade so old
-cached IPs can recover. Re-pin an intentional old override once with
+cached IPs can recover: another public address that `up` finds replaces it, and
+`up` says so. Re-pin an intentional old override once with
 `switchyard config set hostIp <IPv4>`. When editing JSON directly, set
 `hostIpSource` to `explicit` alongside a pinned `hostIp`. To resume detection
 while retaining the last known address until detection succeeds, use

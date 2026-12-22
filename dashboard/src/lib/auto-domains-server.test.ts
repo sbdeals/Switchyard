@@ -72,6 +72,29 @@ describe("auto URL status", () => {
     expect(writes()).toEqual([]);
   });
 
+  it.each([oldIp, "2001:db8::7"])("leaves a public link and Dokploy's public address %s alone when the server only knows its private one", async (dokployIp) => {
+    vi.stubEnv("SWITCHYARD_HOST_IP", "192.168.1.20");
+    respond(tree, trpc(dokployIp), app);
+    expect(await getAutoDomainStatusAction()).toMatchObject({ ok: true, status: {
+      currentIp: "192.168.1.20", dokployIpStale: false, embeddedIps: [oldIp], staleCount: 0, domains: [],
+    } });
+    respond(tree, trpc(dokployIp), app);
+    expect(await repairAutoDomainsAction()).toMatchObject({ ok: true, updated: 0, serverIpUpdated: false });
+    expect(writes()).toEqual([]);
+    // After a failed update, the same link is applied again.
+    respond(tree, trpc(dokployIp), app, app, {});
+    expect(await repairAutoDomainsAction(["domain-1"])).toMatchObject({ ok: true, updated: 1, serverIpUpdated: false });
+    expect(writes()).toEqual([["domain.update", { method: "POST", body: { domainId: "domain-1", host: oldHost } }]]);
+  });
+
+  it.each(["", "10.0.0.9"])("still offers the new private address on a server without a public one, when Dokploy knows %j", async (dokployIp) => {
+    vi.stubEnv("SWITCHYARD_HOST_IP", "192.168.1.20");
+    respond(tree, trpc(dokployIp), { ...app, domains: [{ ...domain, host: "app-xyz-1a2b3c-10-0-0-9.sslip.io" }] });
+    expect(await getAutoDomainStatusAction()).toMatchObject({ ok: true, status: {
+      dokployIpStale: true, staleCount: 1, domains: [{ newHost: "app-xyz-1a2b3c-192-168-1-20.sslip.io" }],
+    } });
+  });
+
   it("authenticates even when host IP detection is unavailable", async () => {
     vi.stubEnv("SWITCHYARD_HOST_IP", "");
     respond(tree);

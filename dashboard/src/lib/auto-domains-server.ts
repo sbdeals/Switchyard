@@ -1,8 +1,11 @@
 import "server-only";
 
+import { isIPv6 } from "node:net";
+
 import { request } from "./dokploy";
 import {
   isHostIpv4,
+  isPrivateIpv4,
   parseAutoDomainHost,
   replaceAutoDomainIp,
   type AutoDomainChange,
@@ -53,7 +56,9 @@ async function inspectAutoDomains(retryDomainIds: ReadonlySet<string>): Promise<
   const setting = trpcValue(await request("trpc/settings.getIp"));
   if (typeof setting !== "string") throw new Error("Invalid server IP response");
   status.dokployIp = isHostIpv4(setting.trim()) ? setting.trim() : null;
-  status.dokployIpStale = status.dokployIp !== currentIp;
+  // A private address never replaces the public one that Dokploy knows, here or in a link.
+  const knowsPublicIp = isIPv6(setting.trim()) || (status.dokployIp !== null && !isPrivateIpv4(status.dokployIp));
+  status.dokployIpStale = status.dokployIp !== currentIp && !(isPrivateIpv4(currentIp) && knowsPublicIp);
 
   const embeddedIps = new Set<string>();
   const seenServices = new Set<string>();
@@ -84,9 +89,8 @@ async function inspectAutoDomains(retryDomainIds: ReadonlySet<string>): Promise<
             const parsed = parseAutoDomainHost(domain.host, appName);
             if (!parsed) continue;
             embeddedIps.add(parsed.ip);
-            if (parsed.ip === currentIp && !retryDomainIds.has(domain.domainId)) continue;
             const newHost = replaceAutoDomainIp(domain.host, currentIp, appName);
-            if (!newHost) continue;
+            if (!newHost || (newHost === domain.host && !retryDomainIds.has(domain.domainId))) continue;
             const serviceName = typeof service.name === "string" && service.name.trim()
               ? service.name : appName;
             status.domains.push({ serviceType, serviceId, ...(serviceName ? { serviceName } : {}), domainId: domain.domainId,

@@ -49,6 +49,23 @@ describe("automatic URL generation after host IP changes", () => {
     expect(String(fetchMock.mock.calls[0][0])).toMatch(/domain\.generateDomain$/);
   });
 
+  it.each([
+    ["web-abcdef-198-51-100-7.sslip.io", "web-abcdef-198-51-100-7.sslip.io"], // Behind a router, Dokploy knows the public address.
+    ["web-abcdef-192-168-1-9.sslip.io", "web-abcdef-192-168-1-20.sslip.io"],
+  ])("with a private host IP, turns %s into %s", async (candidate, expectedHost) => {
+    vi.stubEnv("SWITCHYARD_HOST_IP", "192.168.1.20");
+    fetchMock.mockResolvedValueOnce(respond(candidate));
+    await expect(generateHostFor("web")).resolves.toMatchObject({ host: expectedHost });
+    fetchMock
+      .mockResolvedValueOnce(respond(owned))
+      .mockResolvedValueOnce(respond(app([])))
+      .mockResolvedValueOnce(respond(candidate))
+      .mockResolvedValueOnce(respond(app([])))
+      .mockResolvedValueOnce(respond({}))
+      .mockResolvedValueOnce(respond(app([])));
+    await expect(ensureAutoDomain("web", 8080)).resolves.toMatchObject({ host: expectedHost });
+  });
+
   it.each([null, "web-abcdef-127-0-0-1.sslip.io", "custom.example.test"])(
     "mints a recognizable fallback when Dokploy returns %s", async (candidate) => {
       fetchMock.mockResolvedValueOnce(respond(candidate));

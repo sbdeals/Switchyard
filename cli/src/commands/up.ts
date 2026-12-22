@@ -1,3 +1,4 @@
+import { isPrivateIpv4 } from "../../../dashboard/src/lib/auto-domains.js";
 import type { SwitchyardConfig } from "../core/config.js";
 import { assertHostConfigWritable, assertLocalDokployEndpoint, DATABASE_VOLUMES, hostConfigPath, loadHostConfig, saveConfig } from "../core/config.js";
 import { dockerOk, probeDocker, run, runInherit } from "../core/docker.js";
@@ -249,8 +250,13 @@ export async function upCommand(flags: UpFlags): Promise<void> {
   const hostIp = await refreshHostIp(cfg, detectHostIp);
   if (hostIp.changed) {
     info(hostIp.previousIp
-      ? `Server IP changed (${hostIp.previousIp} -> ${hostIp.currentIp}). Update existing auto URLs in the dashboard's Networking or Overview tab.`
-      : `Auto-URL enabled — app deploys get a URL on ${hostIp.currentIp}.`);
+      ? `Server IP changed (${hostIp.previousIp} -> ${hostIp.currentIp}). Update existing auto URLs in the dashboard's Networking or Overview tab. ` +
+        `If you set ${hostIp.previousIp} yourself, \`switchyard config set hostIp ${hostIp.previousIp}\` brings it back.`
+      : isPrivateIpv4(hostIp.currentIp)
+        ? `Auto-URL enabled — app deploys get a URL on the public address that Dokploy knows, or on ${hostIp.currentIp} if it knows none.`
+        : `Auto-URL enabled — app deploys get a URL on ${hostIp.currentIp}.`);
+  } else if (hostIp.ignoredIp) {
+    info(`Only the private address ${hostIp.ignoredIp} was found, so app URLs keep using ${hostIp.currentIp}. If that's not right any more, run \`switchyard config set hostIp <ip>\`.`);
   } else if (hostIp.detectionFailed) {
     warn(cfg.hostIp
       ? `Could not detect a host IP — keeping the last detected address ${cfg.hostIp}. Re-run \`switchyard up\` once networking is ready.`

@@ -20,7 +20,8 @@ and on the dashboard in [architecture.md](architecture.md).
 11. [Dashboard container can't talk to Dokploy (deep health check fails)](#dashboard-container-cant-talk-to-dokploy-deep-health-check-fails)
 12. [make is not found on Windows](#make-is-not-found-on-windows)
 13. [Auto URLs still contain the previous server IP](#auto-urls-still-contain-the-previous-server-ip)
-14. [Still stuck](#still-stuck)
+14. [App links don't open on a server behind a router](#app-links-dont-open-on-a-server-behind-a-router) *(Linux)*
+15. [Still stuck](#still-stuck)
 
 ## Swarm rejects the Dokploy task: bind source path does not exist
 
@@ -400,6 +401,16 @@ To verify on a Dokploy host after its public IP changes:
 4. Open each new URL from outside the host and check its configured path and
    TLS. Generate another URL and confirm it embeds the new IP; also check
    Dokploy's server IP setting. Recheck the notice: no stale URLs should remain.
+
+## App links don't open on a server behind a router
+
+**Symptom.** The server is at home or in an office. The links of its apps
+contain the router's public address, and they don't open.
+
+**Fix.** Forward ports 80 and 443 in the router to this server. If the links
+should only work in your own network, set the server's private address in Dokploy
+instead: on the **Web Server** page, choose **Server → Update Server IP**. New
+apps then get links with that address. Existing links stay as they are.
 
 ## Still stuck
 
