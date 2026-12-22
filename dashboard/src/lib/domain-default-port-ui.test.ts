@@ -111,18 +111,24 @@ describe("new domain defaults", () => {
     expect(mocks.useDirtyGuard).toHaveBeenLastCalledWith("Domains", false);
   });
 
-  it("preserves edits and their dirty baseline when a background port hint changes", () => {
-    let node = render(app);
-    edit(node, { port: "8080" });
-    node = render({ ...app, suggestedDomainPort: 5006 });
-    expect(port(node)).toBe("8080");
+  it("keeps a typed port when the hint changes in the background, also one that equals an older hint", () => {
+    edit(render(app), { port: "8080" });
+    const hinted = { ...app, suggestedDomainPort: 5006 };
+    expect(port(render(hinted))).toBe("8080");
     expect(mocks.useDirtyGuard).toHaveBeenLastCalledWith("Domains", true);
-    edit(node, { port: "3000" });
-    node = render({ ...app, suggestedDomainPort: 5006 });
-    expect(mocks.useDirtyGuard).toHaveBeenLastCalledWith("Domains", false);
-    expect(port(node)).toBe("5006");
+    edit(render(hinted), { port: "3000" });
+    const node = render(hinted);
+    expect(port(node)).toBe("3000");
+    expect(mocks.useDirtyGuard).toHaveBeenLastCalledWith("Domains", true);
     generate(node);
-    expect(mocks.generateDomainAction).toHaveBeenCalledWith("app-1", "example-app", 5006);
+    expect(mocks.generateDomainAction).toHaveBeenCalledWith("app-1", "example-app", 3000);
+  });
+
+  it("is clean again when what has been typed is what the form shows by itself", () => {
+    edit(render(app), { host: "www", port: "8080" });
+    edit(render(app), { host: "", port: "3000" });
+    render(app);
+    expect(mocks.useDirtyGuard).toHaveBeenLastCalledWith("Domains", false);
   });
 
   // The app's port is a guess until its image has been pulled.
@@ -133,6 +139,21 @@ describe("new domain defaults", () => {
     click(node, "Add");
     await Promise.all(mocks.transitions);
     expect(mocks.createDomainAction).toHaveBeenCalledWith("app-1", expect.objectContaining({ host: "www.example.invalid", port: 8080 }));
+  });
+
+  it.each(["80", "8080", "800"])("lets somebody type %s after the port was corrected from 80 to 3000", async (typed) => {
+    const image = { ...app, sourceType: "docker" } as Application;
+    edit(render(image), { host: "www.example.invalid" });
+    const corrected = { ...image, suggestedDomainPort: 3000 };
+    let field = "";
+    for (const key of typed) {
+      edit(render(corrected), { port: field + key });
+      field = port(render(corrected));
+    }
+    expect(field).toBe(typed);
+    click(render(corrected), "Add");
+    await Promise.all(mocks.transitions);
+    expect(mocks.createDomainAction).toHaveBeenCalledWith("app-1", expect.objectContaining({ port: Number(typed) }));
   });
 
   it.each([[{}, 8080], [{ port: "3000" }, 3000]])("edits a link whose port gets corrected meanwhile: %j", async (typed, saved) => {

@@ -328,17 +328,14 @@ export function DomainsTab({ app }: { app: Application }) {
     ...NEW_DOMAIN,
     port: String(app.suggestedDomainPort ?? (app.sourceType === "docker" ? 80 : 3000)),
   };
-  // An untouched port follows the resolved app port. Capture the baseline when
-  // editing begins so a background workspace refresh never dirties the form
-  // or replaces a user's in-progress edits.
-  const [editedDraft, setEditedDraft] = useState<{ value: DomainDraft; baseline: DomainDraft } | null>(null);
-  const portTyped = editedDraft && editedDraft.value.port !== editedDraft.baseline.port;
-  const draft = { ...(editedDraft?.value ?? emptyDraft), ...(portTyped ? {} : { port: emptyDraft.port }) };
+  // Only what has been typed. The port follows the app's until somebody types one.
+  const [typed, setTyped] = useState<Partial<DomainDraft>>({});
+  const draft: DomainDraft = { ...emptyDraft, ...typed };
   const httpsOptions = useDomainHttps(draft.host);
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [generated, setGenerated] = useState<string | null>(null);
-  useDirtyGuard("Domains", hasDirtyFields(draft, editedDraft?.baseline ?? emptyDraft));
+  useDirtyGuard("Domains", hasDirtyFields(draft, emptyDraft));
 
   function add() {
     if (!draft.host.trim()) return;
@@ -348,7 +345,7 @@ export function DomainsTab({ app }: { app: Application }) {
     if (validationError) return;
     start(async () => {
       const res = await createDomainAction(app.id, { ...draft, port: Number(draft.port), https: httpsOptions.https });
-      if (res.ok) setEditedDraft(null);
+      if (res.ok) setTyped({});
       else setError(res.error);
     });
   }
@@ -394,11 +391,7 @@ export function DomainsTab({ app }: { app: Application }) {
         <div className="text-xs font-medium text-[var(--color-fg-muted)]">Add a domain</div>
         <DomainFields
           value={draft}
-          onChange={(patch) => setEditedDraft((current) => {
-            const baseline = current?.baseline ?? emptyDraft;
-            const value = { ...(current?.value ?? emptyDraft), ...patch };
-            return hasDirtyFields(value, baseline) ? { value, baseline } : null;
-          })}
+          onChange={(patch) => setTyped((v) => ({ ...v, ...patch }))}
           httpsOptions={httpsOptions}
         />
         <div className="flex items-center justify-between gap-2">
