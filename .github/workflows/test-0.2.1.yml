@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 env:
-  VERSION_0_2_1: 0b25d03802e4b3a2a3a3ce0a49f956c6cf0c3c3c
+  VERSION_0_2_1: 355b5cf4bfa53f9dcd009a05e0ad26584e107888
 
 jobs:
   server-test:
@@ -68,7 +68,6 @@ jobs:
 
             let database;
             await step("In the dashboard: add an app and a database", async (note) => {
-              await sleep(11_000); // This version doesn't wait when three sign-ins in ten seconds were too many for Dokploy.
               await inDashboard("1-apps", async (page) => {
                 await showsRunning(page, "node-app");
                 await appears({ url: await add(page, image("httpd:alpine")), text: "It works!" }, note);
