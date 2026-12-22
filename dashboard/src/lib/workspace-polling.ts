@@ -18,11 +18,16 @@ interface PendingAction {
   acceptedAt?: number;
   deploymentId?: string;
   observedBusy: boolean;
+  /** When this tab first saw the new deployment finished. */
+  finishedAt?: number;
 }
 const BACKGROUND_MS = 20_000;
 // If an accepted action never becomes observable, return to server truth.
 // A deployment still reported running/queued continues polling independently.
 const ACTION_TIMEOUT_MS = 120_000;
+// How long a finished deployment waits for its app to be up. After that the
+// real state is shown: the app may crash at every start.
+const START_TIMEOUT_MS = 15_000;
 const terminal = (status?: string) => !!status && ["done", "error", "cancelled", "canceled"].includes(status);
 
 export function mergeServiceSnapshot(current: WorkspaceData, next: ServiceSnapshot): WorkspaceData {
@@ -107,12 +112,18 @@ export function startWorkspacePolling(options: {
       service.id, service.status, newestDeployment(service.deployments ?? []), service.runtime, service.pendingAction,
     ]));
   }
+  function expireActions() {
+    for (const [id, action] of pending) {
+      if (action.acceptedAt !== undefined && Date.now() - action.acceptedAt >= ACTION_TIMEOUT_MS) pending.delete(id);
+    }
+  }
   function reconcile() {
+    expireActions();
     for (const [id, action] of pending) {
       const service = snapshot.services.find((item) => item.id === id);
       // A server action's route props can arrive before its success event.
       if (action.acceptedAt === undefined) continue;
-      if (!service || Date.now() - action.acceptedAt >= ACTION_TIMEOUT_MS) {
+      if (!service) {
         pending.delete(id);
         continue;
       }
@@ -141,10 +152,13 @@ export function startWorkspacePolling(options: {
           break;
         case "deploy":
         case "redeploy":
-        case "rollback":
-          settled = !busy && replicasSettled(service) && ((latest?.deploymentId !== action.deploymentId && terminal(latest?.status))
+        case "rollback": {
+          const finished = !busy && ((latest?.deploymentId !== action.deploymentId && terminal(latest?.status))
             || observedBusy || (!latest && elapsed >= 10_000 && terminal(service.status)));
+          action.finishedAt = finished ? action.finishedAt ?? Date.now() : undefined;
+          settled = finished && (replicasSettled(service) || Date.now() - action.finishedAt! >= START_TIMEOUT_MS);
           break;
+        }
         case "delete":
           break;
       }
@@ -188,6 +202,9 @@ export function startWorkspacePolling(options: {
     } catch (error) {
       if (!closed && !controller.signal.aborted && version === revision) {
         failures = Math.min(8, failures + 1);
+        const waiting = pending.size;
+        expireActions();
+        if (pending.size < waiting) options.onData(data());
         options.onError(error);
       }
     } finally {

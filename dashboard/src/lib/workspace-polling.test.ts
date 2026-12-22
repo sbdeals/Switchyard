@@ -193,6 +193,17 @@ describe("shared workspace polling", () => {
     expect(onData.mock.lastCall?.[0].services[0].pendingAction).toBeUndefined();
     poller.close();
   });
+  it.each(["stop", "deploy", "restart"] as const)("ends %s after two minutes when the server can't be reached", async (kind) => {
+    const { action, load, onData, poller } = setup();
+    action(kind);
+    action(kind, "success");
+    load.mockImplementation(() => Promise.reject(new Error("offline")));
+    await vi.advanceTimersByTimeAsync(110_000);
+    expect(onData.mock.lastCall?.[0].services[0].pendingAction).toBe(kind);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(onData.mock.lastCall?.[0].services[0].pendingAction).toBeUndefined();
+    poller.close();
+  });
   it("preserves unrelated services and prunes deleted graph edges", () => {
     const other = service({ id: "other" });
     const current = workspace([service(), other]);
@@ -218,6 +229,29 @@ describe("deployment and runtime reconciliation", () => {
     requests[1].resolve({ serviceIds: ["app"], services: [service({ deployments: [deployment("done", "new")] })] });
     await vi.advanceTimersByTimeAsync(0);
     expect(onData.mock.lastCall?.[0].services[0].pendingAction).toBeUndefined();
+    poller.close();
+  });
+
+  it("shows the real state of an app that crashes after its deployment finished, and sees it recover", async () => {
+    const { action, load, onData, poller } = setup();
+    const answer = (status: string, running = 0) => load.mockImplementation(async () => ({ serviceIds: ["app"], services: [
+      service({ deployments: [deployment(status, "new")], runtime: { running, desired: 1, total: 1, health: running ? "running" : "not-running" } }),
+    ] }));
+    const pending = () => onData.mock.lastCall?.[0].services[0].pendingAction;
+    answer("running");
+    action("deploy");
+    action("deploy", "success");
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(pending()).toBe("deploy");
+    answer("done");
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(pending()).toBe("deploy");
+    await vi.advanceTimersByTimeAsync(18_000);
+    expect(pending()).toBeUndefined();
+    // Still refreshed quickly: some apps only take long to start.
+    answer("done", 1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(onData.mock.lastCall?.[0].services[0].runtime.running).toBe(1);
     poller.close();
   });
 
