@@ -637,7 +637,14 @@ async function fetchDokploy<T>(cookie: string, path: string, init: ReqInit = {})
     }
     throw e;
   }
-  if (res.status === 401) throw Object.assign(new Error("Dokploy session expired."), { status: 401 });
+  if (res.status === 401) {
+    // Dokploy also answers 401 if the account may not do something. Only then its answer has a code.
+    const answer: unknown = await res.json().catch(() => null);
+    if (answer && typeof answer === "object" && "code" in answer) {
+      throw Object.assign(new Error("Your Dokploy account isn't allowed to do this. An owner or admin of the organization can change that."), { status: 403 });
+    }
+    throw Object.assign(new Error("Dokploy session expired."), { status: 401 });
+  }
   if (!res.ok) {
     const body = await res.text();
     // Backup and deploy errors are sanitized and summarized by their callers first;

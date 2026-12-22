@@ -79,10 +79,17 @@ describe("Dokploy request failures", () => {
     ["project.all", undefined],
     ["application.update", { method: "POST", body: { applicationId: "test-app" } }],
   ] as const)("redirects a backend 401 from %s through session recovery for pages and actions", async (path, init) => {
-    mocks.fetch.mockResolvedValueOnce(new Response("Unauthorized", { status: 401 }));
+    mocks.fetch.mockResolvedValueOnce(Response.json({ message: "Unauthorized" }, { status: 401 }));
     const error = await request(path, init).catch((error: unknown) => error);
     expect(error).toHaveProperty("digest", expect.stringContaining(";/api/session/expired;"));
     expect(() => unstable_rethrow(error)).toThrow(error as Error);
+  });
+
+  it("doesn't take a missing right for an ended session", async () => {
+    mocks.fetch.mockResolvedValueOnce(Response.json({ message: "Permission denied", code: "UNAUTHORIZED" }, { status: 401 }));
+    const error = await request("application.update", { method: "POST", body: { applicationId: "test-app" } }).catch((error: unknown) => error);
+    expect(error).toMatchObject({ status: 403, message: expect.stringContaining("isn't allowed to do this") });
+    expect(error).not.toHaveProperty("digest");
   });
 
   it("redirects an invalid session before making a request", async () => {
