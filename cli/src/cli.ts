@@ -37,7 +37,7 @@ program
   .option("--expose", "publish the dashboard on all interfaces (login, but plain HTTP; requires confirmation)")
   .option("--skip-traefik", "don't run the Traefik proxy (domains won't route)")
   .option("--http-logs", "enable bounded HTTP request logs (default on; restores a saved opt-out)")
-  .option("--no-http-logs", "disable the dashboard HTTP log reader and mount")
+  .option("--no-http-logs", "stop recording visits to your sites, and turn off the HTTP Logs view")
   .option("--tag <tag>", "Switchyard image tag (default: the CLI version)")
   .option("--email <email>", "Dokploy admin email")
   .option("--password <password>", "Dokploy admin password")

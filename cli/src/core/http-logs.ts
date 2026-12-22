@@ -27,7 +27,7 @@ type Runner = (args: string[], opts?: RunOptions) => Promise<RunResult>;
 
 /** Runs the helper in the daemon's VM. It's too long for an argument on Windows, so it comes
  * through the input, and it starts once it's complete: nobody has to close the input for that. */
-function runHelper(action: "configure" | "acknowledge", runDocker: Runner): Promise<RunResult> {
+function runHelper(action: "configure" | "remove" | "acknowledge", runDocker: Runner): Promise<RunResult> {
   const start = [
     `const parts = []; let missing = ${Buffer.byteLength(__HTTP_LOGS_SCRIPT__)};`,
     "for await (const part of process.stdin) { parts.push(part); if ((missing -= part.length) <= 0) break; }",
@@ -57,23 +57,9 @@ export function renderHttpLogsRotation(sourcePath: string, fileId = "") {
   };
 }
 
-/**
- * Operates on Docker-daemon paths on both Linux and Desktop, without needing
- * host Node/Python/YAML packages. The same helper powers the standalone script.
- * Unsupported operator config is preserved and reported with the reader off.
- */
-export async function ensureHttpLogs(
-  cfg: SwitchyardConfig,
-  log: (message: string) => void,
-  runDocker: Runner = docker,
-): Promise<HttpLogsResult> {
-  cfg.httpLogsSource = "";
-  cfg.httpLogsFileId = "";
-  if (!cfg.httpLogs) {
-    log("HTTP logs off (--no-http-logs); existing Traefik logging and retention are preserved.");
-    return { enabled: false, changed: false };
-  }
-  const configured = await runHelper("configure", runDocker);
+/** Lets the helper change Traefik's settings, and checks its answer. */
+async function changeTraefikConfig(action: "configure" | "remove", runDocker: Runner): Promise<HttpLogsResult> {
+  const configured = await runHelper(action, runDocker);
   if (configured.code === 125) {
     // Docker's own code: the helper never ran, for example because its image can't be downloaded.
     const reason = /^docker: (.+)/m.exec(configured.stderr)?.[1] ?? "no reason given.";
@@ -95,6 +81,54 @@ export async function ensureHttpLogs(
   } catch {
     throw new UserError("Invalid HTTP log helper result; dashboard log access remains disabled.");
   }
+  return result;
+}
+
+async function restartProxies(log: (message: string) => void, runDocker: Runner): Promise<void> {
+  for (const container of ["dokploy-traefik", "switchyard-traefik"]) {
+    const inspected = await runDocker(["inspect", container, "--format", "{{.State.Running}}"]);
+    if (inspected.code === 0 && inspected.stdout.trim() === "true") {
+      log(`Restarting ${container} to apply HTTP logging.`);
+      // While it waits for open connections, Traefik lets no new visitors in. Docker's default is ten seconds.
+      if ((await runDocker(["restart", "-t", "3", container])).code !== 0) {
+        throw new UserError(`HTTP logging is configured but ${container} could not restart. Restart it to apply the static config.`);
+      }
+    }
+  }
+  const acknowledged = await runHelper("acknowledge", runDocker);
+  if (acknowledged.code !== 0) throw new UserError("Could not acknowledge HTTP log configuration; retry switchyard up.");
+}
+
+/** Stops what `ensureHttpLogs` has switched on. A log that somebody else set up stays. */
+async function stopRecording(log: (message: string) => void, runDocker: Runner): Promise<void> {
+  const result = await changeTraefikConfig("remove", runDocker);
+  if (!result.enabled) throw new UserError(`Couldn't stop Traefik from recording visits to your sites. ${result.reason}`);
+  if (result.changed || result.restartRequired) await restartProxies(log, runDocker);
+  // Last: it limits the size of the log for as long as Traefik writes to it.
+  await runDocker(["rm", "-f", HTTP_LOGS_CONTAINER]);
+  log(`HTTP logs are off. What was recorded before is still in ${ROOT}/dynamic/switchyard-access on the server. Delete that folder if you don't need it.`);
+}
+
+/**
+ * Operates on Docker-daemon paths on both Linux and Desktop, without needing
+ * host Node/Python/YAML packages. The same helper powers the standalone script.
+ * Unsupported operator config is preserved and reported with the reader off.
+ */
+export async function ensureHttpLogs(
+  cfg: SwitchyardConfig,
+  log: (message: string) => void,
+  runDocker: Runner = docker,
+): Promise<HttpLogsResult> {
+  const wasOn = cfg.httpLogsSource === DEDICATED;
+  cfg.httpLogsSource = "";
+  cfg.httpLogsFileId = "";
+  if (!cfg.httpLogs) {
+    // Its container is there for as long as Traefik records, except after `switchyard down`.
+    if (wasOn || (await runDocker(["inspect", HTTP_LOGS_CONTAINER])).code === 0) await stopRecording(log, runDocker);
+    else log("HTTP logs are off.");
+    return { enabled: false, changed: false };
+  }
+  const result = await changeTraefikConfig("configure", runDocker);
   if (!result.enabled) {
     log(`HTTP logs off: ${result.reason || "Traefik config is not available yet; rerun switchyard up after deploying an app."}`);
     return result;
@@ -109,22 +143,11 @@ export async function ensureHttpLogs(
       throw new UserError("Could not start HTTP log retention. Retry switchyard up before enabling traffic.");
     }
   }
-  if (result.changed || result.restartRequired) {
-    for (const container of ["dokploy-traefik", "switchyard-traefik"]) {
-      const inspected = await runDocker(["inspect", container, "--format", "{{.State.Running}}"]);
-      if (inspected.code === 0 && inspected.stdout.trim() === "true") {
-        log(`Restarting ${container} to apply HTTP logging.`);
-        // While it waits for open connections, Traefik lets no new visitors in. Docker's default is ten seconds.
-        if ((await runDocker(["restart", "-t", "3", container])).code !== 0) {
-          throw new UserError(`HTTP logging is configured but ${container} could not restart. Restart it to apply the static config.`);
-        }
-      }
-    }
-    const acknowledged = await runHelper("acknowledge", runDocker);
-    if (acknowledged.code !== 0) throw new UserError("Could not acknowledge HTTP log configuration; retry switchyard up.");
-  }
+  if (result.changed || result.restartRequired) await restartProxies(log, runDocker);
   cfg.httpLogsSource = result.sourcePath!;
   cfg.httpLogsFileId = result.fileId || "";
-  log(`HTTP logs on (${result.sourcePath}; bounded retention enabled).`);
+  log(result.changed && result.sourcePath === DEDICATED
+    ? `HTTP logs are on: from now on, Traefik records each visit to your sites, with the time, the full address and the visitor's IP address. It keeps about 20 MB in ${ROOT}/dynamic/switchyard-access. To stop it: \`switchyard up --no-http-logs\`.`
+    : `HTTP logs on (${result.sourcePath}; bounded retention enabled).`);
   return result;
 }

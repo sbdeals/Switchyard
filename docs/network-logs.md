@@ -1,6 +1,6 @@
 # Deployment HTTP request logs
 
-`switchyard up` enables HTTP logs by default for local Dokploy installations. It merges the required Traefik static configuration, adds bounded retention, and gives the dashboard a narrowly scoped read-only log mount. Existing installations converge on the next `up`; an unchanged configuration leaves Traefik and the dashboard running.
+`switchyard up` enables HTTP logs by default for local Dokploy installations. It merges the required Traefik static configuration, adds bounded retention, and gives the dashboard a narrowly scoped read-only log mount. Existing installations converge on the next `up`; an unchanged configuration leaves Traefik and the dashboard running. When `up` switches the logs on, it says what is recorded, where, and how to stop it.
 
 The deployment drawer itself only reads logs. Opening **Network (HTTP) Logs** never changes host configuration, connects over SSH, or reads a browser-selected path. No real host was contacted during implementation.
 
@@ -45,7 +45,7 @@ These environment variables and the mount participate in the dashboard's configu
 
 On Docker Desktop, provisioning accesses the paths through the Docker daemon, not the macOS or Windows filesystem. HTTP request traffic needs Traefik: use the existing `switchyard local-ingress up` workflow for local routing. `switchyard up` can prepare logging before local ingress starts; there are no request rows until traffic reaches that proxy. Local ingress remains HTTP-only with its existing loopback ports and security settings.
 
-The standalone Linux `scripts/dokploy-up.sh` and `scripts/local-ingress.sh` also configure logging and retention. Pass `--no-http-logs` to `dokploy-up.sh`, or set `SWITCHYARD_HTTP_LOGS=0`, to skip that script's logging setup for the invocation. Use the CLI to persist the opt-out and converge the dashboard mount.
+The standalone Linux `scripts/dokploy-up.sh` and `scripts/local-ingress.sh` also configure logging and retention. Pass `--no-http-logs` to `dokploy-up.sh`, or set `SWITCHYARD_HTTP_LOGS=0`, to skip that script's logging setup for the invocation. Use the CLI to stop a recording that already runs, persist the opt-out and converge the dashboard mount.
 
 ### Opt out or re-enable
 
@@ -54,15 +54,15 @@ switchyard up --no-http-logs
 switchyard status
 ```
 
-The opt-out is saved, so a later plain `switchyard up` keeps HTTP logs off. It removes the dashboard reader environment and log mount through normal container convergence. It leaves the operator's Traefik configuration and existing request logging intact. Any installed retention helper remains in place to bound logs that Traefik still writes.
+The opt-out is saved, so a later plain `switchyard up` keeps HTTP logs off. It takes Switchyard's `accessLog` block out of `traefik.yml` again, restarts Traefik once and removes the retention helper, so Traefik no longer records requests. The dashboard loses its reader environment and log mount. What was recorded before stays in `/etc/dokploy/traefik/dynamic/switchyard-access`; delete that folder if you don't need it.
+
+Only the exact block that Switchyard wrote is removed. If somebody changed it, `up` leaves it and the retention helper in place, and says how to stop the recording by hand. A log that was set up in another way, for example with Dokploy's Requests page, stays as it is.
 
 To connect the reader again:
 
 ```sh
 switchyard up --http-logs
 ```
-
-To stop recording requests on the host entirely, change Traefik's logging configuration separately through the operator's normal procedure. The dashboard opt-out alone does not stop disk logging.
 
 ## Retention and isolation
 
@@ -118,4 +118,4 @@ Use an operator-controlled test host and disposable service/domain. These steps 
 5. Filter `2xx`, `4xx`, `5xx`, search a path, pause follow, refresh, and resume. Confirm new rows arrive only while following or after refresh. Deploy a successful revision and then a deliberately failed revision; check the indicated time bounds and the caveat about an older image serving traffic.
 6. Create another service sharing the host with a distinct path. Its requests must not appear in the first service's drawer. Request a deployment belonging to another service or inaccessible workspace; expect `403`. An expired session must return `401`. A remote-server service must remain unsupported.
 7. On the disposable host, generate sufficient test traffic to cross 10 MiB. Confirm the companion truncates the active file in place and bounds the dedicated archive to 10 MiB (no archive for legacy mode), then confirm later requests still appear. Check companion logs for errors. For legacy mode, separately test external rename/replacement followed by `switchyard up` and confirm the new file is remounted. A missing/unreadable mount must produce a safe unavailable state.
-8. Run `switchyard up --no-http-logs`. Confirm status is **off**, the dashboard has neither reader environment nor log mount, and the tab shows setup guidance. Traefik configuration stays intact and retention remains available for ongoing host logging. Repeat plain `switchyard up` to verify the opt-out persists. Run `switchyard up --http-logs` to reconnect and verify new requests again.
+8. Run `switchyard up --no-http-logs`. Confirm status is **off**, the dashboard has neither reader environment nor log mount, and the tab shows setup guidance. Confirm `traefik.yml` is as it was before step 1, `switchyard-http-logs` is gone, and new requests are no longer written to the log. Repeat plain `switchyard up` to verify the opt-out persists. Run `switchyard up --http-logs` to reconnect and verify new requests again.

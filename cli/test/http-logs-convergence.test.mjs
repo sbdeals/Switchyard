@@ -10,13 +10,14 @@ const DEDICATED = "/etc/dokploy/traefik/dynamic/switchyard-access/access.log";
 const LEGACY = "/etc/dokploy/traefik/dynamic/access.log";
 const success = (stdout = "") => ({ code: 0, stdout, stderr: "" });
 const failure = { code: 1, stdout: "", stderr: "private-operator-secret" };
+const steps = (fake) => fake.calls.map(({ args }) => ["configure", "remove", "acknowledge"].find((action) => args.includes(action)) ?? `${args[0]} ${args[0] === "inspect" ? args[1] : args.at(-1)}`);
 
 function scenario(result = { enabled: true, changed: false, sourcePath: DEDICATED }, options = {}) {
   const calls = [];
   const messages = [];
   const run = async (args, opts) => {
     calls.push({ args, opts });
-    if (args[0] === "run" && args.includes("configure")) {
+    if (args[0] === "run" && (args.includes("configure") || args.includes("remove"))) {
       return options.configureFailure ? failure : success(options.raw ?? JSON.stringify(result));
     }
     if (args[0] === "run" && args.includes("acknowledge")) {
@@ -39,14 +40,50 @@ function scenario(result = { enabled: true, changed: false, sourcePath: DEDICATE
   return { calls, messages, run, log: (message) => messages.push(message) };
 }
 
-test("HTTP logs opt-out makes no Docker calls and preserves operator logging and retention", async () => {
-  const cfg = { ...defaultConfig(), httpLogs: false, httpLogsSource: LEGACY, httpLogsFileId: "1:2" };
-  const fake = scenario();
-  assert.deepEqual(await ensureHttpLogs(cfg, fake.log, fake.run), { enabled: false, changed: false });
-  assert.equal(fake.calls.length, 0);
-  assert.equal(cfg.httpLogsSource, "");
-  assert.equal(cfg.httpLogsFileId, "");
-  assert.match(fake.messages.join("\n"), /preserved/);
+test("with HTTP logs off from the start, or somebody else's log, `up` changes nothing", async () => {
+  for (const before of [{}, { httpLogsSource: LEGACY, httpLogsFileId: "1:2" }]) {
+    const cfg = { ...defaultConfig(), httpLogs: false, ...before };
+    const fake = scenario();
+    assert.deepEqual(await ensureHttpLogs(cfg, fake.log, fake.run), { enabled: false, changed: false });
+    assert.deepEqual(steps(fake), ["inspect switchyard-http-logs"]);
+    assert.equal(cfg.httpLogsSource, "");
+    assert.equal(cfg.httpLogsFileId, "");
+    assert.deepEqual(fake.messages, ["HTTP logs are off."]);
+  }
+});
+
+test("switching HTTP logs off stops the recording that Switchyard switched on", async () => {
+  const proxies = { "dokploy-traefik": true };
+  const stop = ["remove", "inspect dokploy-traefik", "restart dokploy-traefik", "inspect switchyard-traefik", "acknowledge", "rm switchyard-http-logs"];
+  for (const [what, before, options, expected] of [
+    ["after `up`", { httpLogsSource: DEDICATED }, { proxies, existing: true }, stop],
+    ["after `down`, which removes the container", { httpLogsSource: DEDICATED }, { proxies }, stop],
+    ["when an earlier try failed", {}, { proxies, existing: true }, ["inspect switchyard-http-logs", ...stop]],
+  ]) {
+    const cfg = { ...defaultConfig(), httpLogs: false, ...before };
+    const fake = scenario({ enabled: true, changed: true, restartRequired: true, sourcePath: DEDICATED }, options);
+    assert.deepEqual(await ensureHttpLogs(cfg, fake.log, fake.run), { enabled: false, changed: false }, what);
+    assert.deepEqual(steps(fake), expected, what);
+    assert.equal(cfg.httpLogsSource, "", what);
+    assert.match(fake.messages.at(-1), /HTTP logs are off\. What was recorded before is still in \/etc\/dokploy\/traefik\/dynamic\/switchyard-access/);
+  }
+});
+
+test("log settings that somebody changed stay, with the container that limits their size", async () => {
+  const cfg = { ...defaultConfig(), httpLogs: false, httpLogsSource: DEDICATED };
+  const fake = scenario({ enabled: false, changed: false, reason: "They aren't the ones that Switchyard wrote." }, { existing: true });
+  await assert.rejects(ensureHttpLogs(cfg, fake.log, fake.run), (error) => error instanceof UserError &&
+    error.message === "Couldn't stop Traefik from recording visits to your sites. They aren't the ones that Switchyard wrote.");
+  assert.deepEqual(steps(fake), ["remove"]);
+});
+
+test("`up` says what it records when it switches HTTP logs on, and only then", async () => {
+  for (const [changed, sourcePath, says] of [[true, DEDICATED, true], [false, DEDICATED, false], [true, LEGACY, false]]) {
+    const fake = scenario({ enabled: true, changed, sourcePath, fileId: "1:2" }, { existing: true });
+    await ensureHttpLogs(defaultConfig(), fake.log, fake.run);
+    const text = "HTTP logs are on: from now on, Traefik records each visit to your sites, with the time, the full address and the visitor's IP address. It keeps about 20 MB in /etc/dokploy/traefik/dynamic/switchyard-access. To stop it: `switchyard up --no-http-logs`.";
+    assert.equal(fake.messages.at(-1) === text, says, fake.messages.at(-1));
+  }
 });
 
 test("rotation companion is isolated and mounts only its log storage", () => {

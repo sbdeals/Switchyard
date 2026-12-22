@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 export const TRAEFIK_ROOT = "/etc/dokploy/traefik";
 // Dokploy mounts its dynamic directory into Traefik. This isolated child is
@@ -167,6 +168,26 @@ export function mergeAccessLog(source) {
   }
 }
 
+/** Take out the settings that mergeAccessLog wrote. Anything else that logs stays as it is. */
+export function removeAccessLog(source) {
+  const result = { enabled: true, changed: false, source, sourcePath: DEFAULT_LOG_PATH, mountKind: "directory" };
+  try {
+    const { value, root } = parseDocument(source);
+    if (value?.accessLog?.filePath !== DEFAULT_LOG_PATH) return result;
+    const { accessLog, ...others } = value;
+    const index = root.children.findIndex((node, position) => position % 2 === 0 && node.value === "accessLog");
+    let last = root.children[index + 1];
+    while (last.children.length) last = last.children.at(-1);
+    const start = source.lastIndexOf("\n", root.children[index].start) + 1;
+    const end = source.indexOf("\n", last.end) + 1 || source.length;
+    const output = source.slice(0, start) + source.slice(end);
+    if (isDeepStrictEqual(accessLog, DEFAULTS) && isDeepStrictEqual(load(output), others)) {
+      return { ...result, changed: true, source: output };
+    }
+  } catch { /* The reason below fits. */ }
+  return unsupported(`The accessLog settings aren't the ones that Switchyard wrote, so they stay. To stop it, delete them from ${TRAEFIK_ROOT}/traefik.yml, then run \`docker restart dokploy-traefik\`.`);
+}
+
 function requireRegular(path) {
   const stat = lstatSync(path);
   if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) {
@@ -188,7 +209,7 @@ function createRegular(path, contents, mode = 0o600) {
 }
 
 /** Configure only files under root. root is overridable for isolated tests. */
-export function configureHttpLogs(root = TRAEFIK_ROOT) {
+export function configureHttpLogs(root = TRAEFIK_ROOT, edit = mergeAccessLog) {
   const configPath = join(root, "traefik.yml");
   const backupPath = `${configPath}${BACKUP_SUFFIX}`;
   const recoveryPath = `${configPath}.switchyard-http-logs.pending`;
@@ -199,7 +220,7 @@ export function configureHttpLogs(root = TRAEFIK_ROOT) {
     const configStat = requireRegular(configPath);
     if (configStat.size > 1024 * 1024) return unsupported("Traefik YAML must be no larger than 1 MiB.");
     const source = readFileSync(configPath, "utf8");
-    const result = mergeAccessLog(source);
+    const result = edit(source);
     if (!result.enabled) return result;
     const relativePath = result.sourcePath.slice(TRAEFIK_ROOT.length + 1);
     const logPath = join(root, relativePath);
@@ -219,7 +240,7 @@ export function configureHttpLogs(root = TRAEFIK_ROOT) {
       if (existsSync(backupPath)) requireRegular(backupPath);
       else createRegular(backupPath, source);
       if (existsSync(markerPath)) requireRegular(markerPath);
-      else createRegular(markerPath, "Traefik restart required after enabling HTTP logs.\n");
+      else createRegular(markerPath, "Traefik restart required for its HTTP log settings.\n");
       const fd = openSync(configPath, constants.O_RDWR | constants.O_NOFOLLOW);
       try {
         const current = fstatSync(fd);
@@ -346,11 +367,13 @@ export async function main(args) {
   };
   if (action === "configure") {
     process.stdout.write(`${JSON.stringify(configureHttpLogs(option("--root", TRAEFIK_ROOT)))}\n`);
+  } else if (action === "remove") {
+    process.stdout.write(`${JSON.stringify(configureHttpLogs(option("--root", TRAEFIK_ROOT), removeAccessLog))}\n`);
   } else if (action === "acknowledge") {
     process.stdout.write(`${JSON.stringify(acknowledgeRestart(option("--root", TRAEFIK_ROOT)))}\n`);
   } else if (action === "rotate") {
     await runRotation(options);
-  } else throw new Error("Expected configure, acknowledge, or rotate.");
+  } else throw new Error("Expected configure, remove, acknowledge, or rotate.");
 }
 
 // Docker records -e source in its container config so the worker survives
@@ -373,11 +396,11 @@ export function rotationRuntimeSource() {
 
 // Supports an imported module for tests, `node file`, stdin (`node -`), and
 // inline execution (`node -e source`), including Docker's restartable rotator.
-const direct = process.argv[1] === "-" || process.argv[1] === "configure" ||
+const direct = process.argv[1] === "-" || process.argv[1] === "configure" || process.argv[1] === "remove" ||
   process.argv[1] === "acknowledge" || process.argv[1] === "rotate" ||
   (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href);
 if (direct) {
-  const offset = ["configure", "acknowledge", "rotate"].includes(process.argv[1]) ? 1 : 2;
+  const offset = ["configure", "remove", "acknowledge", "rotate"].includes(process.argv[1]) ? 1 : 2;
   main(process.argv.slice(offset)).catch((error) => {
     console.error(`HTTP logs helper failed${error.code ? ` (${error.code})` : ""}.`);
     process.exitCode = 1;

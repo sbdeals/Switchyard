@@ -10,7 +10,7 @@ import { join } from "node:path";
 import test, { mock } from "node:test";
 import {
   acknowledgeRestart, configureHttpLogs, DEFAULT_LOG_PATH, LEGACY_LOG_PATH,
-  MAX_LOG_BYTES, mergeAccessLog, rotateLog, rotationRuntimeSource,
+  MAX_LOG_BYTES, mergeAccessLog, removeAccessLog, rotateLog, rotationRuntimeSource,
 } from "../../scripts/http-logs.mjs";
 import { load } from "../../scripts/http-logs-yaml.mjs";
 import { rotationOnlySource } from "../../scripts/http-logs-source.mjs";
@@ -105,6 +105,48 @@ test("invalid YAML diagnostics never expose source secrets", () => {
   assert.ok(!JSON.stringify(result).includes("PRIVATE_SENTINEL"));
 });
 
+const OWN = `accessLog:\n  filePath: ${DEFAULT_LOG_PATH}\n  format: json\n  bufferingSize: 100\n  fields:\n    headers:\n      defaultMode: drop\n`;
+
+test("taking the log settings out again gives back the same file, byte for byte", () => {
+  for (const source of [
+    "# TLS and entry points\nentryPoints:\n  websecure:\n    address: ':443' # keep\napi: true\n",
+    "\n\n# top\n\nproviders:\n  swarm: {}\n\n# the end\n",
+    "---\r\n# keep\r\nentryPoints: {}\r\n...\r\n",
+    "entryPoints: {}",
+  ]) {
+    const result = removeAccessLog(mergeAccessLog(source).source);
+    assert.equal(result.changed, true, JSON.stringify(result));
+    assert.equal(result.source, source);
+  }
+});
+
+test("the log settings are found in every layout, for example after Dokploy has rewritten the file", () => {
+  const flow = `accessLog: {fields: {headers: {defaultMode: drop}}, bufferingSize: 100, format: json, filePath: "${DEFAULT_LOG_PATH}"} # x\n`;
+  for (const [source, wanted] of [
+    [`api: true\n${OWN}# about providers\nproviders: {}\n`, "api: true\n# about providers\nproviders: {}\n"],
+    [`api: true\n${OWN}`.trimEnd(), "api: true\n"],
+    [`api: true\n${flow}providers: {}\n`, "api: true\nproviders: {}\n"],
+  ]) {
+    assert.equal(removeAccessLog(source).source, wanted);
+  }
+});
+
+test("log settings that Switchyard didn't write stay", () => {
+  for (const source of [
+    "api: true\n",
+    "accessLog: {}\n",
+    `accessLog:\n  filePath: ${LEGACY_LOG_PATH}\n  format: json\n  bufferingSize: 100\n`,
+  ]) {
+    const result = removeAccessLog(source);
+    assert.deepEqual([result.enabled, result.changed, result.source], [true, false, source]);
+  }
+  for (const source of [`${OWN}  filters:\n    statusCodes: ['500']\n`, OWN.replace("100", "50"), `{${JSON.stringify("accessLog")}: ${JSON.stringify(load(OWN).accessLog)}, api: true}\n`, `${OWN}api: {\n`]) {
+    const result = removeAccessLog(source);
+    assert.deepEqual([result.enabled, result.changed, result.source], [false, false, undefined], source);
+    assert.match(result.reason, /aren't the ones that Switchyard wrote/);
+  }
+});
+
 test("fully configured aliases remain unchanged while incomplete aliases are refused", () => {
   const source = `defaults: &logs\n  filePath: ${DEFAULT_LOG_PATH}\n  format: json\n  bufferingSize: 20\n  fields:\n    headers:\n      defaultMode: drop\naccessLog: *logs\n`;
   const result = mergeAccessLog(source);
@@ -137,6 +179,23 @@ test("configure makes one private backup, keeps config inode and retries pending
   assert.equal(readFileSync(second.backupPath, "utf8"), source);
   assert.deepEqual(acknowledgeRestart(root), { acknowledged: true });
   assert.equal(configureHttpLogs(root).restartRequired, false);
+});
+
+test("removing the log settings keeps the config's inode and retries a pending restart", (t) => {
+  const source = "# original\napi: true\n";
+  const root = fixture(t, source);
+  const configPath = join(root, "traefik.yml");
+  const inode = statSync(configPath).ino;
+  configureHttpLogs(root);
+  acknowledgeRestart(root);
+  for (const changed of [true, false]) {
+    const result = configureHttpLogs(root, removeAccessLog);
+    assert.deepEqual([result.enabled, result.changed, result.restartRequired], [true, changed, true]);
+  }
+  assert.equal(readFileSync(configPath, "utf8"), source);
+  assert.equal(statSync(configPath).ino, inode);
+  acknowledgeRestart(root);
+  assert.equal(configureHttpLogs(root, removeAccessLog).restartRequired, false);
 });
 
 test("legacy log returns its inode identity for single-file mounts", (t) => {

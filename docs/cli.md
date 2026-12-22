@@ -61,7 +61,13 @@ curl -fsSL .../install.sh | bash -s -- --headless --email you@example.com
    `POST /api/auth/sign-up/email`, and verifies by signing in. If the install
    already has an admin, it asks for those credentials instead and validates
    them. Nothing to copy into env files.
-5. **Runs the dashboard as a managed container** —
+5. **Switches on HTTP request logs** — Traefik records each visit to your sites,
+   so that the dashboard can show them: the time, the full address and the
+   visitor's IP address. It keeps about 20 MB in
+   `/etc/dokploy/traefik/dynamic/switchyard-access`. When this is switched on or
+   off, Traefik restarts once, and your sites can't be reached for a moment.
+   `--no-http-logs` stops the recording. See [network-logs.md](network-logs.md).
+6. **Runs the dashboard as a managed container** —
    `ghcr.io/sbdeals/switchyard`, attached to `dokploy-network` (it reaches
    Dokploy at `http://dokploy:3000` by service DNS; for the auth Origin header
    the dashboard probes both that URL and the host-facing
@@ -71,7 +77,7 @@ curl -fsSL .../install.sh | bash -s -- --headless --email you@example.com
    `--restart unless-stopped`, published on **127.0.0.1**:3001 by default.
    Then verifies `/api/health?deep=1` — a full container → Dokploy sign-in —
    before declaring success.
-6. **Offers Claude Code** — installs `@anthropic-ai/claude-code` globally if
+7. **Offers Claude Code** — installs `@anthropic-ai/claude-code` globally if
    missing; `switchyard claude` launches it (its own first run signs you in).
 
 Re-running `up` converges: same config → no-op; changed config or a newer CLI
@@ -154,6 +160,7 @@ You then have two ways on:
 | `--host-ip <IPv4>` | Pin the host address used for automatic URLs; persisted as an explicit override |
 | `--expose` | Publish the dashboard on all interfaces — a Dokploy login is required but there's **no TLS**; requires confirmation (`--yes` in scripts) |
 | `--skip-traefik` | Don't run the Traefik proxy (domains won't route); default on Docker Desktop. On Linux, a new install still needs ports 80 and 443 free until it's done |
+| `--no-http-logs` | Stop recording visits to your sites, and turn off the dashboard's HTTP Logs view. Stays off in later runs until you use `--http-logs` |
 | `--tag <tag>` | Dashboard image tag (default: the CLI's own version; `latest` works too) |
 | `--email` / `--password` / `--admin-name` | Dokploy admin identity (otherwise prompted or generated) |
 | `--headless` | Never prompt; generate missing credentials; implies `--no-claude` |
@@ -343,6 +350,7 @@ everybody together. The CLI waits that out and tries once more.
 | `expose` | `false` | `false` = bind 127.0.0.1 |
 | `assumeHttps` | `false` | Force Secure session cookies for TLS proxies that omit `X-Forwarded-Proto: https`. Adds `SWITCHYARD_ASSUME_HTTPS=1` only when enabled; plain HTTP sign-in will stop working |
 | `skipTraefik` | `false` on Linux, `true` on Docker Desktop | Skip the reverse proxy |
+| `httpLogs` | `true` | Record visits to your sites, for the dashboard's HTTP Logs view. After `config set httpLogs false`, run `switchyard up` to stop the recording |
 | `localIngress` | `false` | Opt-in demo Traefik (see [Local ingress](#local-ingress-demo-domain-routing)); `up` re-converges it when set |
 | `localIngressHttpPort` | `8080` | Host HTTP port for the demo proxy |
 | `localIngressHttpsPort` | `8443` | Host HTTPS port for the demo proxy |
