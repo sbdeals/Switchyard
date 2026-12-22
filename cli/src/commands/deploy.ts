@@ -200,11 +200,21 @@ export async function deployDirectory(
     // Both responses can contain environment values. Do not echo their bodies.
     throw new UserError("Could not prepare application variables and build settings. Check the dashboard before retrying the upload.");
   }
+  const publicNote = `This address is public: anyone who can reach your server can open it. To remove it, use the Networking tab in the dashboard.${
+    applications.length === 0 ? " With --no-domain, a new app gets no address." : ""}`;
+  let saidPublic = false;
   // Like the dashboard, give a new app its URL first. Later runs create none, so
   // it would have no URL for good if its first deployment failed.
   if (createDomain && applications.length === 0) {
     try {
-      await ensureDeployDomain(client, current, env, options.hostIp, dockerfilePort);
+      const created = await ensureDeployDomain(client, current, env, options.hostIp, dockerfilePort);
+      const url = created && publicDomainUrl(created);
+      // Say it now: the build goes on if somebody stops this command.
+      if (url) {
+        log(`URL: ${url}`);
+        log(publicNote);
+        saidPublic = true;
+      }
     } catch {
       // Tried once more after the deployment, which reports the problem.
     }
@@ -297,9 +307,8 @@ export async function deployDirectory(
     log("No domain configured. Add one in the dashboard or use --domain to expose this application.");
     return;
   }
-  // Until a deployment has worked, nobody can have opened the URL.
+  if (createDomain && !saidPublic) log(publicNote);
   const worked = previous.some((d) => d.status === "done");
-  if (!worked) log("This address is public: anyone who can reach your server can open it. To remove it, use the Networking tab in the dashboard. With --no-domain, a new app gets no address.");
   // Port 3000 is Switchyard's default. An image can ignore PORT and use its own.
   if (rootDockerfile && managedAppPort(env) === 3000 && dockerfilePort !== 3000) {
     if (dockerfilePort) {

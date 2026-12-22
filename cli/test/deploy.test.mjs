@@ -205,7 +205,8 @@ test("a new app's URL is requested again after the upload if that failed before 
   const output = [];
   await deployDirectory(path, { service: "web", detach: true }, client, { ...quiet, log: (line) => output.push(line) });
   client.done();
-  assert.ok(output.includes("URL: https://web.203.0.113.10.traefik.me"));
+  const url = output.indexOf("URL: https://web.203.0.113.10.traefik.me");
+  assert.match(output[url + 1], /^This address is public: .*--no-domain/);
 });
 
 test("a Dockerfile's port is ignored when another builder or Dockerfile path is in use", async (t) => {
@@ -715,21 +716,60 @@ for (const [label, expected, { dockerfile = "FROM nginx:alpine\n", builder, prev
   });
 }
 
-for (const [label, previous, current, noted] of [
-  ["before the first success", [{ deploymentId: "old", status: "error" }], { ...app, domains }, true],
-  ["not after it", [{ deploymentId: "old", status: "done" }], { ...app, domains }, false],
-  ["not without a URL", [], app, false],
+const url = "URL: https://web.203.0.113.10.traefik.me";
+const isPublic = /^This address is public: anyone who can reach your server can open it\./;
+
+test("the run that gives a new app its URL says before the upload that it is public, and how to get none", async (t) => {
+  const path = await fixture(t);
+  const newApp = [
+    { path: "project.all", value: [{ ...project, environments: [{ ...environment, applications: [] }] }] },
+    { path: "application.create", method: "POST", value: app },
+    ...startSteps().slice(2, -1),
+    ...domainSteps(),
+  ];
+  const interrupted = [];
+  const first = clientFor([...newApp, { path: "upload", error: new Error("Connection lost") }]);
+  await assert.rejects(deployDirectory(path, { service: "web" }, first, { ...quiet, log: (line) => interrupted.push(line) }), /Connection lost/);
+  first.done();
+  assert.equal(interrupted.at(-2), url);
+  assert.match(interrupted.at(-1), isPublic);
+  assert.match(interrupted.at(-1), /--no-domain/);
+
+  const output = [];
+  const second = clientFor([...newApp, { path: "upload" }, { path: detail, value: { ...app, domains } }]);
+  await deployDirectory(path, { service: "web", detach: true }, second, { ...quiet, log: (line) => output.push(line) });
+  second.done();
+  const uploaded = output.indexOf("Upload accepted; deployment queued.");
+  assert.deepEqual(output.slice(0, uploaded), interrupted);
+  assert.ok(output.includes(url, uploaded));
+  assert.equal(output.filter((line) => isPublic.test(line)).length, 1);
+});
+
+test("the run that gives an existing private app its URL says that it is public", async (t) => {
+  const path = await fixture(t);
+  const client = clientFor([...startSteps([done]), { path: detail, value: app }, ...domainSteps()]);
+  const output = [];
+  await deployDirectory(path, { service: "web", domain: true, detach: true }, client, { ...quiet, log: (line) => output.push(line) });
+  client.done();
+  const note = output[output.indexOf(url) + 1];
+  assert.match(note, isPublic);
+  assert.doesNotMatch(note, /--no-domain/);
+});
+
+for (const [label, previous, flags] of [
+  ["after a failed deployment", { ...done, status: "error" }, {}],
+  ["after a failed deployment, with --no-domain", { ...done, status: "error" }, { domain: false }],
+  ["after a successful deployment", done, {}],
 ]) {
-  test(`says that a URL is public and how to get none: ${label}`, async (t) => {
+  test(`a later run only prints the URL: ${label}`, async (t) => {
     const path = await fixture(t);
-    const client = clientFor([...startSteps(previous, "dockerfile", current), { path: detail, value: current }]);
+    const current = { ...app, domains };
+    const client = clientFor([...startSteps([previous], "dockerfile", current), { path: detail, value: current }]);
     const output = [];
-    await deployDirectory(path, { service: "web", detach: true }, client, { ...quiet, log: (line) => output.push(line) });
+    await deployDirectory(path, { ...flags, service: "web", detach: true }, client, { ...quiet, log: (line) => output.push(line) });
     client.done();
-    const url = output.indexOf("URL: https://web.203.0.113.10.traefik.me");
-    assert.equal(url >= 0, !!current.domains);
-    assert.equal(output.some((line) => /This address is public.*--no-domain/.test(line)), noted);
-    if (noted) assert.match(output[url + 1], /^This address is public/);
+    assert.ok(output.includes(url));
+    assert.equal(output.some((line) => isPublic.test(line)), false);
   });
 }
 
@@ -942,8 +982,9 @@ test("mock fetch: create generated URL with injected PORT, stream only new build
   await deployDirectory(source, { service: "web", project: "demo", domain: true }, await connectDeployClient(cfg, configFile), { ...quiet, configFilePath: configFile, log: (line) => output.push(line) });
   assert.deepEqual(readIds, ["new/id", "new/id", "new/id"]);
   assert.equal(output.filter((line) => line === "Build started").length, 1);
-  assert.equal(output.at(-2), "Build succeeded");
-  assert.equal(output.at(-1), "URL: https://web.203.0.113.10.traefik.me");
+  assert.equal(output.at(-3), "Build succeeded");
+  assert.equal(output.at(-2), "URL: https://web.203.0.113.10.traefik.me");
+  assert.match(output.at(-1), /^This address is public: /);
   assert.ok(calls.indexOf("domain.create") > calls.indexOf("application.dropDeployment"));
   const readsBeforeDetach = readIds.length;
   await deployDirectory(source, { service: "web", project: "demo", detach: true }, await connectDeployClient(cfg, configFile), { ...quiet, configFilePath: configFile });

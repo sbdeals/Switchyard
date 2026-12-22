@@ -250,7 +250,8 @@ should keep sensitive data out of their logs.
 Existing domains are preserved. For a newly created application on a remote
 endpoint or a local installation with Traefik enabled, deploy requests a public
 URL before the upload, so the application keeps it if its first deployment
-fails. The URL and the injected `PORT` use your own `PORT` variable if you set
+fails. The run that creates the URL shows it right away and says that it's
+public. The URL and the injected `PORT` use your own `PORT` variable if you set
 one, then the first port the root `Dockerfile` exposes (80, 443 or from 1024
 up, if it has one), then 3000.
 An application that has already been deployed without a public URL keeps
