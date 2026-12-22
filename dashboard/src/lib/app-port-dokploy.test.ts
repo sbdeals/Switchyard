@@ -606,6 +606,31 @@ describe("port synchronization on edits", () => {
     expect(detail.env).toBe("PORT=9000\nTOKEN=rotated");
   });
 
+  it.each(["deploy", "redeploy"] as const)("saves variables only after a %s that has already read them", async (action) => {
+    detail.env = "PORT=9000";
+    let release!: () => void;
+    let started!: () => void;
+    const reading = new Promise<void>((resolve) => { started = resolve; });
+    const delay = new Promise<void>((resolve) => { release = resolve; });
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+      if (url.endsWith(`application.${action}`)) {
+        started();
+        await delay;
+      }
+      return base(url, init);
+    });
+    const deploy = applicationAction("app-1", action);
+    await reading;
+    const save = saveApplicationEnvironment("app-1", "PORT=9000\nTOKEN=rotated");
+    // Enough time for a save that doesn't wait. It also writes a file.
+    await new Promise<void>((resolve) => setTimeout(resolve, 100));
+    release();
+    await Promise.all([deploy, save]);
+    expect(writes.map(({ procedure }) => procedure)).toEqual([`application.${action}`, "application.saveEnvironment"]);
+    expect(detail.env).toBe("PORT=9000\nTOKEN=rotated");
+  });
+
   it("keeps aliases on the managed listener while preserving their path and TLS", async () => {
     detail.env = withManagedAppPort("", 3000);
     detail.domains = [domain(3000), { ...domain(3000), domainId: "alias", host: "alias.example.test", https: false, path: "/alias" }];

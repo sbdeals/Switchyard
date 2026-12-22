@@ -1848,7 +1848,8 @@ export async function applicationAction(id: string, action: Action): Promise<voi
   // does not exist — it 404s, which used to break the Destroy button).
   const proc = action === "remove" ? "delete" : action;
   if (action === "deploy") await ensureApplicationPort(id);
-  await request(`application.${proc}`, { method: "POST", body: { applicationId: id } });
+  // A deployment reads the variables, fills in the links and saves them again.
+  await withApplicationPortLock(id, () => request(`application.${proc}`, { method: "POST", body: { applicationId: id } }));
 }
 
 /** Check the user's project tree before applying a narrowly scoped deploy option. */
