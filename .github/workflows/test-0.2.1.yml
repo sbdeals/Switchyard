@@ -1,0 +1,253 @@
+name: test-0.2.1
+
+# Tries version 0.2.1 on new machines before it's released. It isn't part of this branch's
+# files, only of its history. Remove this workflow when it has passed.
+
+on:
+  push:
+    branches: [claude/gallant-faraday-1589a7]
+    paths: [.github/workflows/test-0.2.1.yml]
+
+permissions:
+  contents: read
+
+env:
+  VERSION_0_2_1: 0b25d03802e4b3a2a3a3ce0a49f956c6cf0c3c3c
+
+jobs:
+  server-test:
+    name: ${{ matrix.scenario }} on ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [install, rescue, upgrade]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      # A few of GitHub's machines use port 443 themselves. Then run the job again to get another one.
+      - name: Free ports
+        run: "! sudo ss --no-header --listening --tcp --numeric --processes | grep --extended-regexp ':(80|443|3000|3001)[[:space:]]'"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.VERSION_0_2_1 }}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          path: newer
+      - name: Take the test from 0.3.0, and add a shorter one of a new install
+        run: |
+          cp -r newer/scripts/ci scripts/ci
+          rm -r newer
+          cat > install.mjs <<'END'
+          async function install() {
+            await step("The machine is empty: no Docker, no Node, free ports", startsEmpty);
+
+            await step("Install with the command from the README and answer its questions", async (note) => {
+              await inTerminal(`cat '${installScript}' | bash -s -- --tag ${options.tag}`, [
+                ["Admin email", email],
+                ["Admin password", "too-weak1"], ["Use at least 8 characters", "\x7f".repeat(9)],
+                ["Claude Code CLI not found", "n"],
+              ], withThisCheckout);
+              await useGeneratedPassword();
+              assert.equal(await dashboardVersion(), options.tag);
+              note(`Docker ${await docker("version", "--format", "{{.Server.Version}}")}, Dokploy ${await api("settings.getDokployVersion")}`);
+              await run("sudo", ["npm", "install", "--global", cli]);
+            });
+
+            const apps = [];
+            const appears = async (app, note) => {
+              apps.push(app);
+              note(`its link opened after ${await opens(app, 300)} s`);
+            };
+            await step("Deploy a Node app from a folder", async (note) => {
+              const path = await folder("node-app", {
+                "package.json": JSON.stringify({ name: "node-app", private: true, scripts: { start: "node server.js" } }),
+                "server.js": 'require("node:http").createServer((_, page) => page.end("hello from a folder")).listen(process.env.PORT);\n',
+              });
+              await appears({ url: await deploy(path), text: "hello from a folder" }, note);
+            });
+
+            let database;
+            await step("In the dashboard: add an app and a database", async (note) => {
+              await sleep(11_000); // This version doesn't wait when three sign-ins in ten seconds were too many for Dokploy.
+              await inDashboard("1-apps", async (page) => {
+                await showsRunning(page, "node-app");
+                await appears({ url: await add(page, image("httpd:alpine")), text: "It works!" }, note);
+                await add(page, postgres, { linked: false });
+                await showsRunning(page, "httpd", "postgres");
+              });
+              database = await theDatabase();
+              await database.write();
+            });
+
+            await step("`switchyard up` again changes nothing", async () => {
+              const before = await containers();
+              await switchyard(["up", "--headless"]);
+              assert.deepEqual(await containers(), before);
+            });
+
+            await step("Restart Docker: everything comes back by itself", async (note) => {
+              const started = Date.now();
+              await run("sudo", ["systemctl", "restart", "docker"]);
+              await until("the dashboard coming back", dashboardVersion, 240);
+              for (const app of apps) await opens(app);
+              await database.check();
+              note(`after ${Math.round((Date.now() - started) / 1000)} s`);
+            });
+          }
+
+          END
+          sed --in-place --expression '/^\/\/ ---- go ---/{
+            e cat install.mjs
+          }' --expression 's/^const scenarios = { /&install, /' scripts/ci/server-test.mjs
+          rm install.mjs
+          node --check scripts/ci/server-test.mjs
+          grep --quiet '^const scenarios = { install, ' scripts/ci/server-test.mjs
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Build this checkout's dashboard
+        run: |
+          docker build --build-arg SWITCHYARD_VERSION=server-test --tag ghcr.io/sbdeals/switchyard:server-test dashboard
+          docker save --output "$RUNNER_TEMP/dashboard.tar" ghcr.io/sbdeals/switchyard:server-test
+
+      - name: Pack this checkout's CLI
+        working-directory: cli
+        run: |
+          npm ci
+          npm pack --pack-destination "$RUNNER_TEMP"
+
+      - name: Install a browser for the test
+        run: |
+          npm install --no-save --no-package-lock playwright-core@1.66.1
+          npx playwright-core install --only-shell chromium
+
+      - name: Make this machine like a new server
+        run: |
+          sudo systemctl stop docker.socket docker containerd
+          sudo apt-get purge --yes 'docker*' 'containerd*'
+          sudo rm -rf /etc/docker /var/lib/docker /var/lib/containerd /usr/libexec/docker /usr/local/lib/docker
+          sudo rm -f /etc/apt/sources.list.d/docker* /etc/apt/keyrings/docker* /usr/local/bin/{node,npm,npx,corepack}
+
+      - name: Install Switchyard and use it
+        run: >
+          node scripts/ci/server-test.mjs ${{ matrix.scenario }}
+          --cli "$RUNNER_TEMP"/switchyard-cli-*.tgz
+          --image "$RUNNER_TEMP/dashboard.tar"
+          --tag server-test
+          --out "$RUNNER_TEMP/screenshots"
+
+  desktop-app:
+    name: desktop app on windows-latest
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      DOCKER_HOST: tcp://127.0.0.1:2375
+      SWITCHYARD_CONFIG: ${{ github.workspace }}/../switchyard.json
+      WSL_UTF8: 1
+    steps:
+      - run: git config --global core.autocrlf input # The dashboard is built from these files, on Linux.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.VERSION_0_2_1 }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      # Docker Desktop runs Docker there too, but somebody has to accept its terms first.
+      - name: Start Docker in Windows' virtual machine for Linux (WSL)
+        timeout-minutes: 10
+        run: |
+          set -x
+          # With IPv6, Windows would also pass on [::1], where nothing answers.
+          printf '[wsl2]\nkernelCommandLine=ipv6.disable=1\n' > "$USERPROFILE/.wslconfig"
+          wsl --install --distribution Ubuntu-24.04 --no-launch
+          wsl --distribution Ubuntu-24.04 --user root -- bash -s <<'END'
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -qq --yes docker.io docker-buildx > /dev/null
+          systemctl disable --now docker.socket docker
+          END
+          wsl --distribution Ubuntu-24.04 --user root -- bash -s > "$RUNNER_TEMP/dockerd.log" 2>&1 <<'END' &
+          exec dockerd --host unix:///var/run/docker.sock --host tcp://127.0.0.1:2375 --tls=false
+          END
+          for i in $(seq 60); do docker info > /dev/null 2>&1 && break; sleep 2; done
+          docker swarm init --advertise-addr 127.0.0.1
+          docker version || { cat "$RUNNER_TEMP/dockerd.log"; exit 1; }
+
+      - name: Build this checkout's dashboard
+        run: wsl --distribution Ubuntu-24.04 --user root -- docker build --build-arg SWITCHYARD_VERSION=server-test --tag ghcr.io/sbdeals/switchyard:server-test dashboard
+
+      - name: Pack this checkout's CLI
+        working-directory: cli
+        run: |
+          npm ci
+          npm pack --pack-destination "$RUNNER_TEMP"
+          mv "$RUNNER_TEMP"/switchyard-cli-*.tgz "$RUNNER_TEMP/cli.tgz"
+
+      - name: The app installs everything and signs in, then opens again
+        working-directory: desktop
+        run: |
+          echo '{"imageTag": "server-test"}' > "$SWITCHYARD_CONFIG"
+          npm ci
+          npm run smoke
+          npm run smoke
+
+      - name: "`switchyard deploy`, `down` and `up`, in PowerShell"
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-Location (New-Item -ItemType Directory "$env:RUNNER_TEMP/node-app")
+          '{ "name": "node-app", "private": true, "scripts": { "start": "node server.js" } }' > package.json
+          'require("node:http").createServer((_, page) => page.end("hello from a folder")).listen(process.env.PORT);' > server.js
+          npx --yes --package "$env:RUNNER_TEMP/cli.tgz" switchyard deploy
+          while ((docker service ls --filter name=node-app --format '{{.Replicas}}') -ne '1/1') { Start-Sleep 2 }
+          npx --yes --package "$env:RUNNER_TEMP/cli.tgz" switchyard down --yes
+          npx --yes --package "$env:RUNNER_TEMP/cli.tgz" switchyard up --headless
+          npx --yes --package "$env:RUNNER_TEMP/cli.tgz" switchyard status
+
+      - name: State of the machine
+        if: failure()
+        timeout-minutes: 5
+        run: |
+          set +e -x
+          docker service ls
+          docker ps --all
+          docker service ps --no-trunc dokploy
+          docker service logs --tail 40 dokploy
+          for host in localhost 127.0.0.1 '[::1]'; do curl --silent --show-error --head --max-time 5 "http://$host:3000"; done
+          docker logs --tail 40 switchyard
+          tail -60 "$RUNNER_TEMP/dockerd.log"
+          wsl --distribution Ubuntu-24.04 --user root -- bash -c 'ss -ltn; ip -brief address; free -m; uname -r'
+
+  # The release builds them in the same way, and then publishes them.
+  installers:
+    name: installers on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ env.VERSION_0_2_1 }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npm run build
+      - run: npx electron-builder --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+      - run: ls -l release
