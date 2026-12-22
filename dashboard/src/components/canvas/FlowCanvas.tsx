@@ -1,7 +1,7 @@
 "use client";
 
 import { Copy } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LayoutGrid, Undo2 } from "lucide-react";
 import {
   ReactFlow,
@@ -32,7 +32,7 @@ import { pruneCanvasPositions } from "@/lib/canvas-positions";
 import { useTheme } from "@/components/ThemeProvider";
 import { hasSelectionModifier } from "@/lib/bulk-selection";
 import { CanvasResizeFit } from "@/components/canvas/CanvasResizeFit";
-import { canvasAutoLayout } from "@/lib/canvas-auto-layout";
+import { canvasAutoLayout, canvasGroupedLayout } from "@/lib/canvas-auto-layout";
 import {
   createCanvasLayoutActions,
   loadPositions,
@@ -41,7 +41,6 @@ import {
 } from "@/lib/canvas-layout-actions";
 import { QuickDeployMenu } from "@/components/QuickDeployMenu";
 import {
-  CANVAS_ROW_HEIGHT as ROW_H,
   canvasCenter,
   isCanvasCreateShortcut,
   mergeNodePositions,
@@ -50,17 +49,6 @@ import {
   type Point,
   type Positions,
 } from "@/lib/canvas-layout";
-
-const COL_W = 300;
-/**
- * Group-columns per grid row. With one column per project, an unbounded row
- * turns a dozen projects into a horizontal strip; wrapping at 4 keeps the
- * default view roughly viewport-shaped without letting tall groups (many
- * services) dominate the fold.
- */
-const GRID_COLS = 4;
-/** Vertical padding between grid rows — room for the next row's group label. */
-const ROW_GAP = 72;
 
 const nodeTypes = { service: ServiceNode };
 
@@ -115,61 +103,52 @@ export function FlowCanvas({
     selectedIdsRef.current = selectedIds;
   }, [selectedIds]);
 
+  // Default view: one block per project / environment, sorted so it is stable
+  // across reloads (Map order follows the fetch, which can vary). The group name
+  // renders inside each card (nodes are draggable — a label pinned to the
+  // background would stay behind when its services move).
+  const { ordered, automatic } = useMemo(() => {
+    const groups = new Map<string, Service[]>();
+    for (const svc of services) {
+      const key = `${svc.projectName} / ${svc.environmentName}`;
+      (groups.get(key) ?? groups.set(key, []).get(key)!).push(svc);
+    }
+    const blocks = [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, svcs]) => svcs);
+    return { ordered: blocks.flat(), automatic: canvasGroupedLayout(
+      // A card with undeployed changes is taller, so leave room for it.
+      blocks.map((svcs) => svcs.map((svc) => ({ id: svc.id, name: svc.name, kind: svc.kind, height: svc.pendingChanges?.count ? 192 : undefined }))),
+      graph.edges
+    ) };
+  }, [services, graph.edges]);
+
   const buildNodes = useCallback(
     (overrides: Positions, current: Node[] = []): Node[] => {
       const saved = { ...loadPositions(), ...createdPositions, ...overrides };
-      // Group by project / environment for a tidy default layout. The group
-      // name renders inside each card (nodes are draggable — a label pinned to
-      // the background would stay behind when its services move).
-      const groups = new Map<string, Service[]>();
-      for (const svc of services) {
-        const key = `${svc.projectName} / ${svc.environmentName}`;
-        (groups.get(key) ?? groups.set(key, []).get(key)!).push(svc);
-      }
-      const nodes: Node[] = [];
-      // Grid default layout: groups wrap after GRID_COLS columns instead of
-      // stretching into one endless horizontal row. Each grid row starts below
-      // the tallest group of the previous row. Sorted so the grid is stable
-      // across reloads (Map order follows the fetch, which can vary).
-      const ordered = [...groups.entries()].sort(([a], [b]) => a.localeCompare(b));
-      let col = 0;
-      let rowY = 0;
-      let rowMaxServices = 0;
-      for (const [, svcs] of ordered) {
-        if (col === GRID_COLS) {
-          rowY += rowMaxServices * ROW_H + ROW_GAP;
-          col = 0;
-          rowMaxServices = 0;
-        }
-        const x = col * COL_W;
-        svcs.forEach((service, row) => {
-          const status = resolveServiceDisplay(service.status, service.runtime, service);
-          const pendingChanges = service.pendingChanges?.count ?? 0;
-          nodes.push({
-            id: service.id,
-            type: "service",
-            // Pending nodes contain independent deploy controls; their wrapper
-            // must not turn those controls into descendants of a button.
-            ariaRole: pendingChanges > 0 ? "group" : "button",
-            ariaLabel: `${service.name}, ${serviceSubtitle(service)}, ${status.label}${status.detail ? ` (${status.detail})` : ""}${(graph.warnings[service.id]?.length ?? 0) > 0 ? `, ${graph.warnings[service.id].length} broken ref${graph.warnings[service.id].length === 1 ? "" : "s"}` : ""}${pendingChanges > 0 ? `, ${pendingChanges} ${pendingChanges === 1 ? "change" : "changes"} not deployed` : ""}${selectedIds.includes(service.id) ? ", selected" : ""} — open details`,
-            initialHeight: pendingChanges > 0 ? 192 : undefined,
-            className: "rounded-xl focus-visible:!outline-2 focus-visible:!outline-offset-2 focus-visible:!outline-[var(--color-brand)]",
-            selected: selectedIds.includes(service.id),
-            position: { x, y: rowY + row * ROW_H },
-            data: {
-              service,
-              logo: resolveServiceLogo(service, logos),
-              referenceWarnings: graph.warnings[service.id] ?? [],
-              onSelect,
-            } as ServiceNodeData,
-          });
-        });
-        rowMaxServices = Math.max(rowMaxServices, svcs.length);
-        col++;
-      }
+      const nodes = ordered.map((service): Node => {
+        const status = resolveServiceDisplay(service.status, service.runtime, service);
+        const pendingChanges = service.pendingChanges?.count ?? 0;
+        return {
+          id: service.id,
+          type: "service",
+          // Pending nodes contain independent deploy controls; their wrapper
+          // must not turn those controls into descendants of a button.
+          ariaRole: pendingChanges > 0 ? "group" : "button",
+          ariaLabel: `${service.name}, ${serviceSubtitle(service)}, ${status.label}${status.detail ? ` (${status.detail})` : ""}${(graph.warnings[service.id]?.length ?? 0) > 0 ? `, ${graph.warnings[service.id].length} broken ref${graph.warnings[service.id].length === 1 ? "" : "s"}` : ""}${pendingChanges > 0 ? `, ${pendingChanges} ${pendingChanges === 1 ? "change" : "changes"} not deployed` : ""}${selectedIds.includes(service.id) ? ", selected" : ""} — open details`,
+          initialHeight: pendingChanges > 0 ? 192 : undefined,
+          className: "rounded-xl focus-visible:!outline-2 focus-visible:!outline-offset-2 focus-visible:!outline-[var(--color-brand)]",
+          selected: selectedIds.includes(service.id),
+          position: automatic[service.id],
+          data: {
+            service,
+            logo: resolveServiceLogo(service, logos),
+            referenceWarnings: graph.warnings[service.id] ?? [],
+            onSelect,
+          } as ServiceNodeData,
+        };
+      });
       return mergeNodePositions(nodes, saved, current);
     },
-    [services, onSelect, logos, graph.warnings, selectedIds, createdPositions]
+    [ordered, automatic, onSelect, logos, graph.warnings, selectedIds, createdPositions]
   );
 
   const buildEdges = useCallback(
