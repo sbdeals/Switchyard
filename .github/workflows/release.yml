@@ -52,14 +52,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
-      actions: read # look up the test runs
+      actions: write # look up the test runs, and repeat jobs
+      contents: read
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Wait for the tests
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           for workflow in ci.yml server-test.yml; do
             started=$SECONDS
+            repeated=0
             while true; do
               run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?event=push&head_sha=$GITHUB_SHA&per_page=1" \
                 --jq '.workflow_runs[] | "\(.conclusion // "running") \(.html_url)"') || run="running (GitHub didn't answer)"
@@ -71,7 +74,14 @@ jobs:
                     echo "::error::$workflow never ran for this commit. Is it on main?"
                     exit 1
                   fi ;;
-                *) echo "::error::$workflow: $run. Once it's green, run this job again."; exit 1 ;;
+                *)
+                  failed=$(scripts/ci/failed-jobs.sh "${run##*/}")
+                  if [ "$failed" ] || ((++repeated > 3)); then
+                    echo "::error::$workflow didn't pass (${failed:-no usable machine}): ${run#* } Once it's green, run this job again."
+                    exit 1
+                  fi
+                  echo "$workflow gets other machines, because only GitHub's were the problem: ${run#* }"
+                  gh api --silent --method POST "repos/$GITHUB_REPOSITORY/actions/runs/${run##*/}/rerun-failed-jobs" || true ;;
               esac
               sleep 30
             done

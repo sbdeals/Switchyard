@@ -50,7 +50,8 @@ jobs:
     runs-on: ${{ matrix.machine }}
     timeout-minutes: 45
     steps:
-      # A few of GitHub's machines use port 443 themselves. Then run the job again to get another one.
+      # Some of GitHub's machines use port 443 themselves. Then run the job again to get another
+      # one. Before a release, that happens by itself.
       - name: Free ports
         if: matrix.scenario != 'restart'
         run: "! sudo ss --no-header --listening --tcp --numeric --processes | grep --extended-regexp ':(80|443|3000|3001)[[:space:]]'"
@@ -266,6 +267,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       actions: write
+      contents: read
       issues: write
     env:
       GH_TOKEN: ${{ github.token }}
@@ -276,15 +278,12 @@ jobs:
         if: github.event_name == 'schedule'
         run: gh workflow run server-test.yml --field second_try=true
 
-      # Not when only GitHub's machines were the problem: used ports, one that froze or one that
-      # never came. Those have no result for a step. A step that was too slow counts as cancelled.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        if: inputs.second_try
       - name: Open an issue
         if: inputs.second_try
         run: |
-          problems=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '.jobs[]
-            | select(.conclusion == "failure" and all(.steps[]; .conclusion != "failure" or .name != "Free ports")
-              or .conclusion == "cancelled" and any(.steps[]; .conclusion == "cancelled")) | .name')
-          [ -n "$problems" ] || exit 0
+          [ "$(scripts/ci/failed-jobs.sh "$GITHUB_RUN_ID")" ] || exit 0
           open=$(gh issue list --search "in:title \"$TITLE\"" --json number --jq length)
           [ "$open" -gt 0 ] || gh issue create --title "$TITLE" --assignee "$GITHUB_REPOSITORY_OWNER" \
             --body "New installs may be broken. What failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
