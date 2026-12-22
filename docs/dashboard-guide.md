@@ -67,7 +67,7 @@ Every badge and canvas dot uses the same states:
 
 The badge shows what runs now. **Last deploy** in the drawer shows how the last deployment went: a service can be Running although its last deployment failed.
 
-Badges refresh by themselves while the page is visible: every 20 seconds, and every few seconds while a service changes. If instead of the workspace you see a red "Couldn't reach Dokploy" card, Switchyard can't talk to the Dokploy API — see [troubleshooting](troubleshooting.md#switchyard-shows-the-couldnt-reach-dokploy-card).
+Badges refresh by themselves while the page is visible: every 20 seconds, and every few seconds while a service changes. **Refresh** does it at once. If instead of the workspace you see a red "Couldn't reach Dokploy" card, Switchyard can't talk to the Dokploy API — see [troubleshooting](troubleshooting.md#switchyard-shows-the-couldnt-reach-dokploy-card).
 
 ## Creating services
 
@@ -251,7 +251,7 @@ The **Deploys** tab (applications and compose stacks) lists every deployment, ne
 
 The tab also carries the **push-to-deploy** controls for apps created from a public clone URL (`git` source): the branch, an auto-deploy toggle, watch paths, and the app's copyable Dokploy webhook URL — add it as a push webhook on your Git host and every push to the configured branch redeploys. GitHub App deployments use the App's webhook instead. Rows whose deployment produced a registry image snapshot show a **Roll back** button (Dokploy records these only when the app deploys to a registry with rollbacks enabled).
 
-Per-deployment build logs aren't viewable in Switchyard yet (it's on the [dashboard roadmap](../dashboard/README.md#status)). To follow a deploy as it happens, watch the status badge and switch to Logs once the container starts.
+Click **View deployment** to open one. **Build Logs** shows how it was built, **Deploy Logs** what its containers print, and **Network (HTTP) Logs** the requests during its time ([details](network-logs.md)). These logs hide the values of variables with names such as `DB_PASSWORD` or `API_TOKEN`. If a deployment failed, the **Diagnosis** below it quotes the lines that matter, and suggests a fix for common errors.
 
 ### Live logs
 
@@ -261,6 +261,7 @@ Every kind has a **Logs** tab that streams the service's container output live �
 
 - The green **Live** dot confirms the stream is connected.
 - Each line is prefixed with its timestamp in your local time.
+- The text is exactly what the service prints. Read it before you share it.
 - **Filter logs…** narrows the view to lines containing your text (case-insensitive, applied live).
 - The view sticks to the bottom as lines arrive; scroll up to pause following, scroll back down to resume. The buffer is capped at a couple thousand lines, so very chatty services roll off the top.
 
@@ -343,4 +344,4 @@ By status: **Idle** shows Deploy; **Running** and **Degraded** show Stop and Red
 - **Canvas layout is per-browser.** Node positions live in your browser's localStorage — another browser or machine sees the default column layout, and clearing site data resets yours.
 - **Edges show references and inferred hints.** Solid labeled arrows describe explicit env references; muted dashed arrows come from substring matches and may be false positives. Neither proves runtime connectivity.
 - **Source access.** The New service image and clone-URL fields take public sources; **From GitHub** supports private repositories through an installed GitHub App. The quick-deploy fields have no registry-credential or deploy-key inputs.
-- **Not there yet** (per the [dashboard roadmap](../dashboard/README.md#status)): per-deployment build logs and database password rotation. (Backups and dashboard auth shipped — see the Backups tab and `/login`.)
+- **Not there yet** (per the [dashboard roadmap](../dashboard/README.md#status)): database password rotation. (Backups and dashboard auth shipped — see the Backups tab and `/login`.)

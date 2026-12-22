@@ -146,4 +146,4 @@ deployable on one canvas. See `src/lib/dokploy.ts` (`listServices`).
 - [x] **Metrics history & alerts** — samples persist to the `switchyard-metrics`
       Postgres (survive tab close, range queries); crash-loops alert through
       Dokploy's notification channels
-- [ ] Per-deployment build logs (next)
+- [x] **Deployment logs** — build, container and HTTP logs of each deployment

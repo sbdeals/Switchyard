@@ -332,7 +332,7 @@ can't route service VIPs). Details and symptoms live in
       commands), full **compose parity** (variables/domains/deploys/metrics)
 - [ ] HTTP metrics (traffic / requests / error rate / latency percentiles)
       from Traefik
-- [ ] Per-deployment build logs in the dashboard
+- [x] Per-deployment build logs in the dashboard
 - [ ] TLS for the dashboard itself (today: localhost default / HTTPS proxy for
       exposure); real Let's Encrypt custom domains need a Linux host on 80/443
 
