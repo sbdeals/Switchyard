@@ -108,20 +108,45 @@ jobs:
           sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 # Electron's sandbox needs this.
           # Docker Desktop opens a Swarm service's port on all of localhost, Docker on Linux only on 127.0.0.1.
           sudo sed --in-place '/^::1/d' /etc/hosts
-          sudo modprobe ip_vs
           npm ci
           xvfb-run --auto-servernum npm run smoke
           xvfb-run --auto-servernum npm run smoke
+
+      - name: "`switchyard down` and `switchyard up`, the way they work on Windows and macOS"
+        working-directory: cli
+        env:
+          SWITCHYARD_CONFIG: ${{ runner.temp }}/switchyard.json
+        run: |
+          npm ci
+          npm run build
+          node dist/cli.js down --yes
+          node dist/cli.js up --headless
 
       - name: State of the machine
         if: failure()
         run: |
           set +e -x
           getent ahosts localhost
-          lsmod | grep ip_vs
           docker service ls
           docker ps --all
           docker service ps --no-trunc dokploy
           docker service logs --tail 40 dokploy
           for host in localhost 127.0.0.1 '[::1]'; do curl --silent --show-error --head --max-time 5 "http://$host:3000"; done
           docker logs --tail 40 switchyard
+
+  tell:
+    name: open an issue when the daily run fails
+    needs: [server-test, desktop-app]
+    if: failure() && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TITLE: The daily install test fails
+    steps:
+      - run: |
+          open=$(gh issue list --search "in:title \"$TITLE\"" --json number --jq length)
+          [ "$open" -gt 0 ] || gh issue create --title "$TITLE" --assignee "$GITHUB_REPOSITORY_OWNER" \
+            --body "New installs may be broken. What failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

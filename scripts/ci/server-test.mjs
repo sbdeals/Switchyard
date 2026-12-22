@@ -44,6 +44,7 @@ if (!scenarios[scenario] || !options.cli || !options.image || !options.tag) {
 }
 
 const installScript = fileURLToPath(new URL("../../install.sh", import.meta.url));
+const hostIpScript = fileURLToPath(new URL("../host-ip.sh", import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), "server-test-"));
 mkdirSync(options.out, { recursive: true });
 
@@ -258,19 +259,24 @@ async function deploy(path) {
   return new URL(url).href;
 }
 
-// Nobody can issue a certificate for a machine without a public address.
-const curl = (url, ...flags) => run("curl", [
-  "--silent", "--show-error", "--location", "--insecure", "--max-time", "10", ...flags, url,
+// GitHub's machines can't be reached from outside. So links are opened on the
+// machine itself, and nobody can issue a certificate for them.
+const curl = (url) => run("curl", [
+  "--silent", "--show-error", "--location", "--insecure", "--max-time", "10", "--connect-to", "::127.0.0.1:", url,
 ], { mayFail: true, quiet: true });
 
 /** Opens a link until its page contains `text`, and returns how many seconds that took. */
-async function opens({ url, text, flags = [] }, seconds = 120) {
+async function opens({ url, text }, seconds = 120) {
   const started = Date.now();
   let page = "";
-  await until(`"${text}" on ${url}`, async () => (page = (await curl(url, ...flags)).out).includes(text), seconds)
+  await until(`"${text}" on ${url}`, async () => (page = (await curl(url)).out).includes(text), seconds)
     .catch((error) => { throw new Error(`${error.message} The last answer was: ${page.trim().slice(0, 300)}`); });
   return Math.round((Date.now() - started) / 1000);
 }
+
+/** Links look like https://node-app-10-1-0-4.sslip.io, which leads to 10.1.0.4. */
+const leadsTo = (url, address) => assert(address && url.includes(address.replaceAll(".", "-")), `${url} doesn't lead to ${address}.`);
+const leadsHere = async (url) => leadsTo(url, (await run("bash", [hostIpScript], quiet)).out.trim());
 
 // ---- the dashboard, in a browser -------------------------------------------
 
@@ -326,9 +332,6 @@ const showsRunning = async (page, ...names) => {
 // ---- the tests -------------------------------------------------------------
 
 const whoami = { text: "Hostname:" };
-// Dokploy puts the machine's public address in a catalog app's link, and
-// GitHub's machines can't be reached there. So open it on this machine.
-const uptimeKuma = { text: "Uptime Kuma", flags: ["--connect-to", "::127.0.0.1:"] };
 
 async function fresh() {
   await step("The machine is empty: no Docker, no Node, free ports", startsEmpty);
@@ -360,6 +363,7 @@ async function fresh() {
 
   await step("Deploy a Node app from a folder", async (note) => {
     await appears({ url: await deploy(node), text: "hello from a folder" }, note);
+    await leadsHere(apps[0].url);
   });
 
   await step("Give it a variable", async () => {
@@ -388,6 +392,7 @@ async function fresh() {
     await inDashboard("2-github", async (page) => {
       const url = await add(page, repo("https://github.com/traefik/whoami"));
       await appears({ ...whoami, url }, note);
+      await leadsHere(url);
       await showsRunning(page, "whoami");
     });
   });
@@ -395,9 +400,8 @@ async function fresh() {
   await step("In the dashboard: add an app from the catalog", async (note) => {
     await inDashboard("3-catalog", async (page) => {
       const url = await add(page, fromCatalog("Uptime Kuma"));
-      const { serverIp } = await api("settings.getWebServerSettings");
-      assert(serverIp && serverIp !== "127.0.0.1" && url.includes(serverIp.replaceAll(".", "-")), `Dokploy's address is ${serverIp}, the link ${url}`);
-      await appears({ ...uptimeKuma, url }, note);
+      leadsTo(url, (await api("settings.getWebServerSettings")).serverIp); // Dokploy finds out the address itself.
+      await appears({ text: "Uptime Kuma", url }, note);
       await showsRunning(page, "uptime-kuma");
     });
     stack = await theStack();
