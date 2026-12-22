@@ -131,9 +131,10 @@ test("--dokploy-port leaves Dokploy alone when another program uses the new port
   }
 });
 
+const services = (args) => args[1] === "ls" ? { stdout: ["dokploy-postgres", "dokploy-redis", "dokploy"].map((Name) => JSON.stringify({ Name, Replicas: "1/1" })).join("\n") } : undefined;
+
 // Dokploy's own guide closes the port once Dokploy has a domain.
 test("`up` doesn't open a closed port of its own accord, and says at once how to do it", { timeout: 60_000 }, async (t) => {
-  const services = (args) => args[1] === "ls" ? { stdout: ["dokploy-postgres", "dokploy-redis", "dokploy"].map((Name) => JSON.stringify({ Name, Replicas: "1/1" })).join("\n") } : undefined;
   for (const [platform, dokployPort, help] of [
     ["linux", 3000, "`switchyard up --dokploy-port 3000` opens it and goes on. To close it again afterwards: `docker service update --publish-rm mode=host,target=3000 dokploy`."],
     ["linux", 3300, "`switchyard up --dokploy-port 3300` opens it and goes on. To close it again afterwards: `docker service update --publish-rm mode=host,target=3000 dokploy`."],
@@ -341,7 +342,7 @@ test("in a terminal, `up` says whether a running Dokploy has an account", { time
 
 /** Lets `up` get to its end. */
 const working = { ports: [host(3000)], busy: [3000], accepts: "Fixture-1" };
-const network = (args) => args[0] === "network" ? {} : undefined;
+const network = (args) => args[0] === "network" ? {} : args[0] === "container" && args[2] === "dokploy-traefik" ? { stdout: "running 0" } : undefined;
 
 test("`up` goes on without HTTP logs when Docker Hub refuses their helper", async (t) => {
   const { up, stored, state } = setup(t, { ...working, docker: (args) => {
@@ -368,9 +369,12 @@ test("`up` says how app links get a private address: Dokploy has to know it too"
 
 test("`up` doesn't say Ready while Traefik is down, because no site can be reached then", async (t) => {
   let looks = 0;
-  for (const [what, ready, traefik, flags] of [
+  for (const [what, ready, traefik, flags, platform] of [
     ["it runs", true, () => "running 0"],
-    ["there is none", true, undefined],
+    ["there is none", false, "none"],
+    ["there is none on Windows and a Mac", true, "none", {}, "docker-desktop"],
+    ["there is none, and this machine works without it", true, "none", { skipTraefik: true }],
+    ["it's a service, as on older installs", true, "service"],
     ["it failed once, long ago", true, () => "running 1"],
     ["it has stopped", false, () => "exited 0"],
     ["Docker starts it again and again", false, () => `running ${++looks}`],
@@ -378,10 +382,19 @@ test("`up` doesn't say Ready while Traefik is down, because no site can be reach
   ]) {
     await t.test(what, async (t) => {
       t.mock.method(globalThis, "setTimeout", (done) => setImmediate(done)); // Don't wait for real.
-      const { up } = setup(t, { ...working, docker: (args) => args[0] === "container" && args[2] === "dokploy-traefik" ? traefik ? { stdout: traefik() } : { code: 1 } : network(args) });
+      const { up } = setup(t, { ...working, platform, docker: (args) => {
+        if (args[2] !== "dokploy-traefik") return services(args) ?? network(args);
+        if (args[0] === "service") return { code: traefik === "service" ? 0 : 1 };
+        return typeof traefik === "function" ? { stdout: traefik() } : { code: 1 };
+      } });
       const shown = terminal(t, []);
       if (ready) await up({ httpLogs: false, ...flags });
-      else await assert.rejects(up({ httpLogs: false, ...flags }), /^UserError: The dashboard works, but your sites can't be reached, because Traefik isn't running\..*docker logs dokploy-traefik.*--skip-traefik`\. That removes Dokploy's Traefik, and Switchyard doesn't bring it back\.$/s);
+      else await assert.rejects(up({ httpLogs: false, ...flags }), (error) => {
+        assert.equal(error.message, `The dashboard works, but your sites can't be reached, because Traefik isn't running.
+${traefik === "none" ? "The messages further up say why. When that's fixed, run `switchyard up` again." : "`docker logs dokploy-traefik` says why. When that's fixed, run `docker restart dokploy-traefik`."}
+If another program serves your sites, run \`switchyard up --skip-traefik\`. That removes Dokploy's Traefik.`);
+        return true;
+      });
       assert.equal(/Ready/.test(shown()), ready, shown());
       assert.match(shown(), /Switchyard +http:\/\/127\.0\.0\.1:3001/);
     });

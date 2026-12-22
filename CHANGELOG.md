@@ -72,6 +72,9 @@ stopped at "registration was rejected".
   after this computer left the Swarm.
 - An app with a published port can be deployed again while it runs. It's away for
   a few seconds each time, because only one version can have the port.
+- An install that was cut off no longer stays without Traefik, which serves your
+  sites. The next `switchyard up` or `make up` starts it. Before, `up` said
+  "Ready" although no site could be reached.
 - The map is laid out from left to right.
 
 Accounts with two-factor sign-in still can't be used to sign in to Switchyard.

@@ -327,7 +327,10 @@ export async function upCommand(flags: UpFlags): Promise<void> {
   // ---- summary -------------------------------------------------------------
   // Traefik serves every site. While it's down, this server isn't ready.
   const traefik = await docker(["container", "inspect", "dokploy-traefik", "--format", "{{.State.Status}} {{.RestartCount}}"]);
-  const sitesDown = !cfg.skipTraefik && traefik.code === 0 && traefik.stdout.trim() !== "running 0" && !(await staysUp("dokploy-traefik"));
+  // Windows and a Mac have none. On older Linux installs, it's a service.
+  const missing = traefik.code !== 0 && cfg.platform === "linux" && !(await serviceExists("dokploy-traefik"));
+  const down = traefik.code === 0 && traefik.stdout.trim() !== "running 0" && !(await staysUp("dokploy-traefik"));
+  const sitesDown = !cfg.skipTraefik && (missing || down);
   const dashHost = cfg.expose ? "<this-machine's-ip>" : "127.0.0.1";
   const sudo = process.env.SUDO_USER ? "sudo " : "";
   const command = VIA_NPX ? "npx switchyard-cli@latest" : "switchyard";
@@ -347,8 +350,10 @@ export async function upCommand(flags: UpFlags): Promise<void> {
   if (sitesDown) {
     throw new UserError(
       "The dashboard works, but your sites can't be reached, because Traefik isn't running.\n" +
-        "`docker logs dokploy-traefik` says why. When that's fixed, run `docker restart dokploy-traefik`.\n" +
-        "If another program serves your sites, run `switchyard up --skip-traefik`. That removes Dokploy's Traefik, and Switchyard doesn't bring it back.",
+        (missing
+          ? "The messages further up say why. When that's fixed, run `switchyard up` again.\n"
+          : "`docker logs dokploy-traefik` says why. When that's fixed, run `docker restart dokploy-traefik`.\n") +
+        "If another program serves your sites, run `switchyard up --skip-traefik`. That removes Dokploy's Traefik.",
     );
   }
   p.outro(

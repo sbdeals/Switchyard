@@ -103,6 +103,7 @@ export const linuxPlatform: PlatformModule = {
     // source for the dashboard; standalone scripts still converge by default.
     const envPairs: string[] = ["SWITCHYARD_HTTP_LOGS=0"];
     if (opts.force) envPairs.push("FORCE=1");
+    if (cfg.skipTraefik) envPairs.push("SWITCHYARD_SKIP_TRAEFIK=1");
     // Documented knobs pass straight through when set in the environment.
     for (const key of ["ADVERTISE_ADDR", "DOKPLOY_VERSION"]) {
       const val = process.env[key];
@@ -140,8 +141,7 @@ export const linuxPlatform: PlatformModule = {
     }
 
     if (cfg.skipTraefik) {
-      // Fresh installs create it; converge by removing. Idempotent re-runs
-      // short-circuit inside dokploy-up.sh and never recreate it.
+      // Dokploy's installer always creates it.
       await docker(["rm", "-f", "dokploy-traefik"]);
     }
 

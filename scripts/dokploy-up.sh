@@ -11,6 +11,7 @@
 #         DOKPLOY_VERSION  pin a Dokploy version (defaults to "latest")
 #         FORCE=1          reinstall even when leftover Dokploy data volumes exist
 #         SWITCHYARD_HTTP_LOGS=0  skip HTTP logging convergence for this invocation
+#         SWITCHYARD_SKIP_TRAEFIK=1  don't start Traefik if it's missing
 
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,12 +23,35 @@ NO_HTTP_LOGS="HTTP logs are off for now (see above). Everything else goes on."
 # Dokploy has it, this copy is there for the next run. Only root can read it.
 SECRET_COPY="/etc/switchyard/dokploy-auth-secret"
 
+ensure_traefik() {
+  traefik_missing || return 0
+  log "Starting Traefik, which serves your sites..."
+  # Dokploy writes its settings when it starts. Without them, Docker would make a directory there.
+  for _ in $(seq 1 80); do
+    [ ! -f /etc/dokploy/traefik/traefik.yml ] || break
+    sleep 3
+  done
+  if [ ! -f /etc/dokploy/traefik/traefik.yml ]; then
+    warn "It has no settings yet, because Dokploy hasn't started."
+    return 0
+  fi
+  # As in Dokploy's installer.
+  docker run -d --name dokploy-traefik --restart always --network dokploy-network \
+    -v /etc/dokploy/traefik/traefik.yml:/etc/traefik/traefik.yml \
+    -v /etc/dokploy/traefik/dynamic:/etc/dokploy/traefik/dynamic \
+    -v /var/run/docker.sock:/var/run/docker.sock:ro \
+    -p 80:80/tcp -p 443:443/tcp -p 443:443/udp traefik:v3.8.0 >/dev/null && return 0
+  docker rm -f dokploy-traefik >/dev/null 2>&1 || true # The next run tries again.
+  warn "It didn't start (see above)."
+}
+
 require_root
 ensure_docker
 
 if service_exists dokploy; then
   ok "Dokploy is already deployed."
   rm -f "$SECRET_COPY"
+  ensure_traefik
   # Converge the Traefik metrics config so existing installs pick it up too.
   converge_traefik_metrics
   bash "$SCRIPT_DIR/http-logs.sh" "$@" || warn "$NO_HTTP_LOGS"
@@ -193,6 +217,7 @@ else
   warn "Dokploy is not serving HTTP yet; check 'scripts/dokploy-status.sh' and the service logs."
 fi
 
+ensure_traefik
 # Turn on Traefik Prometheus metrics for the dashboard's HTTP panels (safe
 # no-op until Dokploy has generated traefik.yml).
 converge_traefik_metrics

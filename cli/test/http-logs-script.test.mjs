@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { appendFile, cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,7 +40,10 @@ else if (args[0] === 'inspect' && args[1] === 'switchyard-http-logs') {
   else process.exitCode = 1;
 } else if (args[0] === 'inspect') console.log(process.env.HTTP_TEST_TRAEFIK ?? 'true');
 else if (args[0] === 'network') console.log(process.env.HTTP_TEST_NETWORK ?? '');
-else if (args[0] === 'service' && args[1] === 'inspect') console.log(process.env.HTTP_TEST_PORTS ?? '');
+else if (args[2] === 'dokploy-traefik' && process.env.HTTP_TEST_MISSING && (process.env.HTTP_TEST_FAILS === '-d' || !readFileSync(process.env.HTTP_TEST_RECORD, 'utf8').includes('"run","-d"'))) {
+  console.log(''); // As Docker does.
+  if (args[0] !== process.env.HTTP_TEST_MISSING) process.exitCode = 1;
+} else if (args[0] === 'service' && args[1] === 'inspect') console.log(process.env.HTTP_TEST_PORTS ?? '');
 else if (args[0] === 'container') {
   const calls = readFileSync(process.env.HTTP_TEST_RECORD, 'utf8'); // This one is in it already.
   const recording = calls.lastIndexOf('"configure"') > calls.lastIndexOf('"remove"');
@@ -156,7 +159,7 @@ async function runCopy(name, args, env, dir) {
   await cp(scripts, copy, { recursive: true });
   await appendFile(join(copy, "lib.sh"), "\nrequire_root() { :; }\nensure_docker() { :; }\ndockerd_running() { :; }\nconverge_traefik_metrics() { :; }\n");
   const file = join(copy, name);
-  await writeFile(file, (await readFile(file, "utf8")).replaceAll("/etc/switchyard", dir));
+  await writeFile(file, (await readFile(file, "utf8")).replaceAll("/etc/switchyard", dir).replaceAll("/etc/dokploy", join(dir, "dokploy")));
   return run(args, env, file);
 }
 
@@ -168,6 +171,40 @@ test("dokploy-status.sh says when Traefik is down, because no site can be reache
       assert.equal(/Traefik isn't running, so your sites can't be reached\./.test(result.output), Boolean(crashes), result.output);
     }
   });
+});
+
+// Only Dokploy's installer starts Traefik, near its end.
+test("dokploy-up.sh starts Traefik after an install that was cut off", { skip: process.platform !== "linux" }, async (t) => {
+  const missing = "There's no Traefik, so your sites can't be reached. 'switchyard up' or 'make up' starts it.";
+  for (const [what, { env: extra = {}, skipTraefik = false, settings = "before" }, said, starts] of [
+    ["it's missing", {}, "Starting Traefik, which serves your sites...", 1],
+    ["Dokploy is still starting", { settings: "later" }, "Starting Traefik, which serves your sites...", 1],
+    ["Dokploy doesn't start", { settings: "never" }, `It has no settings yet, because Dokploy hasn't started.`, 0],
+    ["the image can't be downloaded", { env: { HTTP_TEST_FAILS: "-d" } }, "It didn't start (see above).", 1],
+    ["it runs", { env: { HTTP_TEST_MISSING: "" } }, "", 0],
+    ["it's a service, as on older installs", { env: { HTTP_TEST_MISSING: "service" } }, "", 0],
+    ["`up --skip-traefik` runs", { env: { SWITCHYARD_SKIP_TRAEFIK: "1" } }, "", 0],
+    ["`up --skip-traefik` ran before", { skipTraefik: true }, "", 0],
+  ]) {
+    await t.test(what, async () => {
+      await fixture(async (env, calls, dir) => {
+        saveConfig({ ...defaultConfig("linux"), skipTraefik }, env.SWITCHYARD_CONFIG);
+        const traefik = join(dir, "dokploy", "traefik");
+        const write = `mkdir -p '${traefik}' && touch '${traefik}/traefik.yml'`;
+        if (settings === "before") spawnSync("sh", ["-c", write]);
+        if (settings === "later") await writeFile(join(dir, "sleep"), `#!/bin/sh\n${write}\n`);
+        const { code, output } = await runCopy("dokploy-up.sh", [], { ...env, SWITCHYARD_HTTP_LOGS: "0", HTTP_TEST_MISSING: "container-is-missing", ...extra }, dir);
+        assert.equal(code, 0, output);
+        assert.ok(output.includes(said), output);
+        assert.equal(/Starting Traefik/.test(output), said !== "", output);
+        const made = (await calls()).filter((args) => args[0] === "run");
+        assert.equal(made.length, starts, output);
+        assert.equal(output.includes(missing), said !== "" && !said.startsWith("Starting"), output);
+        // As in Dokploy's installer.
+        if (starts) assert.equal(made[0].join(" "), `run -d --name dokploy-traefik --restart always --network dokploy-network -v ${traefik}/traefik.yml:/etc/traefik/traefik.yml -v ${traefik}/dynamic:${traefik}/dynamic -v /var/run/docker.sock:/var/run/docker.sock:ro -p 80:80/tcp -p 443:443/tcp -p 443:443/udp traefik:v3.8.0`);
+      });
+    });
+  }
 });
 
 test("dokploy-status.sh names the port that Dokploy really has", { skip: process.platform !== "linux" }, async () => {
