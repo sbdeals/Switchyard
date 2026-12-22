@@ -249,6 +249,7 @@ describe("saved deployment changes", () => {
 
   it("clears the PORT that a deployment adds just before it starts", async () => {
     const state = installApi("FIRST=original");
+    state.app.domains.push({ domainId: "domain-1", host: "web.test", port: 3000 });
     const { deployOptionsAction } = await import("../app/deploy-actions");
     const { loadWorkspace } = await import("./dokploy");
     await loadWorkspace({ includeRuntime: false });
