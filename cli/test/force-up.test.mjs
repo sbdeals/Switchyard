@@ -27,14 +27,14 @@ function server(t) {
   mkdirSync(running);
 
   /** Runs `up --force`. Returns what it said, and the secret that the installer made, if it ran. */
-  function forceUp({ secret, name = "dokploy_auth_secret", otherNames = [], swarm = "active", task = "Complete 1 second ago", image = true, pulling = image ? ":" : "echo 'no internet' >&2; exit 1", installer = "AUTH_SECRET=$(openssl rand -hex 32)", copying = 'copy "$1"', database = "", force = "1" }) {
+  function forceUp({ secret, name = "dokploy_auth_secret", otherNames = [], swarm = "active", task = "Complete 1 second ago", image = true, pulling = image ? ":" : "echo 'no internet' >&2; exit 1", installer = "AUTH_SECRET=$(openssl rand -hex 32)", copying = 'copy "$1"', database = "", waiting = ":", removing = ":", force = "1" }) {
     const installed = join(dir, "installed");
     rmSync(installed, { force: true });
     writeFileSync(join(dir, "secret"), `${secret}\n`);
     writeFileSync(join(dir, "installer"), `    ${installer}\n    [ ! -d '${running}/dokploy-traefik' ] || exit 1\n    echo "$AUTH_SECRET" > '${installed}'\n`);
     for (const [command, body] of Object.entries({
       id: "echo 0",
-      sleep: ":",
+      sleep: waiting,
       openssl: "echo a-new-secret",
       curl: `cp '${dir}/installer' "$4"`, // curl -fsSL https://dokploy.com/install.sh -o FILE
       docker: `case "$*" in
@@ -54,7 +54,7 @@ function server(t) {
     mkdir "$to"
     copy() { sh -c "$(echo "$1" | sed "s#/from/#$to-database/#g; s#/to/#$to/#g")"; }
     ${copying}; exit ;;
-  "service rm "*|"rm -f "*) rmdir "${running}/$3"; exit ;;
+  "service rm "*|"rm -f "*) ${removing}; rmdir "${running}/$3"; exit ;;
   "service create "*) mkdir "${running}/switchyard-key" || exit 1 ;;
 esac
 case "$*" in
@@ -125,14 +125,18 @@ test("a copy of Dokploy's database that was cut off is made again, and a complet
   const [old, copy] = ["dokploy-postgres-database", "dokploy-postgres"].map((name) => join(volumes, name));
   renameSync(copy, old);
   writeFileSync(join(old, "PG_VERSION"), "16");
-  const cutOff = forceUp({ secret: "the-old-secret", copying: 'touch "$to/.copying"; kill -9 $PPID' });
-  assert.equal(cutOff.secret, undefined, cutOff.output);
-  assert.deepEqual(readdirSync(copy), [".copying"]);
+  // After a power cut, the volume can be there without anything that was written to it.
+  for (const [copying, left] of [['touch "$to/.copying"; kill -9 $PPID', [".copying"]], ["kill -9 $PPID", []]]) {
+    rmSync(copy, { recursive: true, force: true });
+    const cutOff = forceUp({ secret: "the-old-secret", copying });
+    assert.equal(cutOff.secret, undefined, cutOff.output);
+    assert.deepEqual(readdirSync(copy), left);
 
-  const again = forceUp({ secret: "the-old-secret" });
-  assert.equal(again.secret, "the-old-secret", again.output);
-  assert.deepEqual(readdirSync(copy), ["PG_VERSION"]);
-  assert.doesNotMatch(again.output, /older Dokploy/);
+    const again = forceUp({ secret: "the-old-secret" });
+    assert.equal(again.secret, "the-old-secret", again.output);
+    assert.deepEqual(readdirSync(copy), ["PG_VERSION"]);
+    assert.doesNotMatch(again.output, /older Dokploy/);
+  }
 
   writeFileSync(join(copy, "new-project"), "");
   const next = forceUp({ secret: "the-old-secret" });
@@ -172,6 +176,16 @@ for (const [moment, problem] of [
     assert.equal(status, 130, output);
   });
 }
+
+test("a second Ctrl+C doesn't keep up --force from deleting its copy of the secret", linux, (t) => {
+  // The first one arrives while the script waits for the secret, the second one during the clean-up.
+  const once = (key) => `[ -e '${key}' ] || { : > '${key}'; ${ctrlC(0)}; }`;
+  const { forceUp, volumes } = server(t);
+  const second = `[ ! -e '${volumes}/first' ] || ${once(`${volumes}/second`)}`;
+  const { status, output } = forceUp({ secret: "the-old-secret", task: "Running", waiting: once(`${volumes}/first`), removing: second });
+  assert.ok(existsSync(join(volumes, "second")), output);
+  assert.equal(status, 130, output);
+});
 
 test("up --force keeps every key when the installer has to make a new secret", linux, (t) => {
   const { forceUp, keys, keyFile } = server(t);

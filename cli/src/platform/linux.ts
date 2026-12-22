@@ -52,6 +52,12 @@ export function bundledScriptsDir(): string {
   );
 }
 
+/** The scripts end with 130 after Ctrl+C. With sudo, only they may get it. */
+function ended(code: number): number {
+  if (code === 130) throw new UserError("Stopped with Ctrl+C. Run the command again to go on.");
+  return code;
+}
+
 /** Run `bash script` as root, keeping secret values out of sudo's argv. */
 export async function runScript(
   script: string,
@@ -65,10 +71,10 @@ export async function runScript(
       const idx = pair.indexOf("=");
       env[pair.slice(0, idx)] = pair.slice(idx + 1);
     }
-    return runInherit("bash", [script, ...scriptArgs], { env });
+    return ended(await runInherit("bash", [script, ...scriptArgs], { env }));
   }
   if (Object.keys(secretEnv).length === 0) {
-    return runInherit("sudo", [...envPairs, "bash", script, ...scriptArgs]);
+    return ended(await runInherit("sudo", [...envPairs, "bash", script, ...scriptArgs]));
   }
   // sudo may reset the environment. The script reads a private shell env file
   // instead; single-quoted values preserve whitespace and shell metacharacters.
@@ -79,7 +85,7 @@ export async function runScript(
       .map(([key, value]) => `${key}='${value.replaceAll("'", "'\\''")}'\n`)
       .join("");
     await writeFile(file, contents, { mode: 0o600, flag: "wx" });
-    return await runInherit("sudo", [...envPairs, `SWITCHYARD_ENV_FILE=${file}`, "bash", script, ...scriptArgs]);
+    return ended(await runInherit("sudo", [...envPairs, `SWITCHYARD_ENV_FILE=${file}`, "bash", script, ...scriptArgs]));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

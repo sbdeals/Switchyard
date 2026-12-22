@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 
-import { defaultConfig, loadConfig, portFree, saveConfig, upCommand } from "../dist/lib.js";
+import { defaultConfig, isStrongPassword, loadConfig, portFree, saveConfig, upCommand } from "../dist/lib.js";
 
 const host = (port) => ({ Protocol: "tcp", TargetPort: 3000, PublishedPort: port, PublishMode: "host" });
 
@@ -78,7 +78,7 @@ function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboar
     if (accepts && url.endsWith("/sign-in/email") && JSON.parse(init.body).password === accepts) {
       return new Response("{}", { headers: { "set-cookie": "session=one; Max-Age=3600; Path=/" } });
     }
-    if (newAccount && url.endsWith("/sign-up/email")) return Response.json({});
+    if (newAccount && url.endsWith("/sign-up/email")) return Response.json({}, { status: isStrongPassword(JSON.parse(init.body).password) ? 200 : 400 });
     return Response.json({ message: "Admin is already created" }, { status: url.endsWith("/sign-in/email") ? 401 : 400 });
   });
   t.after(() => {
@@ -255,14 +255,29 @@ test("in a terminal, `up` asks for what it doesn't know, and says which account 
   }
 });
 
-test("with Docker off, `up` can't see an earlier install, so it doesn't ask for an account yet", { timeout: 20_000 }, async (t) => {
+// The install takes minutes, and nobody may be there to answer a question after it.
+test("with Docker off, `up` asks for the account before it installs anything", { timeout: 20_000 }, async (t) => {
   const { getuid } = process;
   process.getuid = () => 0;
   t.after(() => { process.getuid = getuid; });
-  const { up } = setup(t, { dockerOff: true, launcher: 1, account: {} });
-  const shown = terminal(t, [["Admin email", "me@example.test"], ["Admin password", ""]]);
-  await assert.rejects(up({ headless: false }), /launcher failed/);
-  assert.doesNotMatch(shown(), /admin account|Admin email/);
+  const answers = () => [["Admin email", "me@example.test"], ["Admin password", "sunshine1"]]; // An earlier install can have a weak one.
+  await t.test("before", async (t) => {
+    const { up, stored } = setup(t, { dockerOff: true, launcher: 1, account: {} });
+    const shown = terminal(t, answers());
+    await assert.rejects(up({ headless: false }), /launcher failed/);
+    assert.deepEqual([stored().adminEmail, stored().adminPassword], ["me@example.test", "sunshine1"]);
+    assert.match(shown(), /can't see yet whether Dokploy is already installed/);
+    assert.doesNotMatch(shown(), /generate/);
+  });
+  await t.test("and not again after it", async (t) => {
+    const { up, stored } = setup(t, { dockerOff: true, newAccount: true, account: {} });
+    const shown = terminal(t, answers());
+    await assert.rejects(up({ headless: false }));
+    assert.match(shown(), /Admin account created: me@example\.test/);
+    assert.doesNotMatch(shown(), /Dokploy admin email/);
+    assert.ok(isStrongPassword(stored().adminPassword), stored().adminPassword);
+    assert.ok(shown().includes(stored().adminPassword), shown());
+  });
 });
 
 test("in a terminal, `up` says whether a running Dokploy has an account", { timeout: 20_000 }, async (t) => {
@@ -288,6 +303,11 @@ test("only without --force, a failed launcher is a reason to suggest --force", a
       await assert.rejects(up({ force }), (error) => /launcher failed/.test(error.message) && /up --force/.test(error.message) !== force);
     });
   }
+});
+
+test("Ctrl+C in the launcher isn't a failure", async (t) => {
+  const { up } = setup(t, { launcher: 130 });
+  await assert.rejects(up(), (error) => /^Stopped/.test(error.message) && !/failed|--force|--purge/.test(error.message));
 });
 
 test("a port that only root may open isn't in use", { skip: process.platform !== "linux" }, async (t) => {

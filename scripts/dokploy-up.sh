@@ -63,7 +63,7 @@ If two-factor sign-in keeps you out: https://github.com/sbdeals/Switchyard/blob/
   mkdir -p /etc/dokploy
   dir="$(mktemp -d /etc/dokploy/.keep-XXXXXX)"
   # shellcheck disable=SC2064 # The folder's name is known now.
-  trap "docker service rm switchyard-key >/dev/null 2>&1 || true; rm -rf '$dir'" EXIT
+  trap "trap '' INT; docker service rm switchyard-key >/dev/null 2>&1 || true; rm -rf '$dir'" EXIT
   docker service rm switchyard-key >/dev/null 2>&1 || true
   # shellcheck disable=SC2016 # The script is JavaScript.
   if docker service create --detach --quiet --name switchyard-key --restart-condition none \
@@ -110,10 +110,12 @@ FORCE=1 installs Dokploy again. It keeps your projects, settings and stored data
 then have to deploy every app and database again.
 To delete Dokploy's data and start fresh: scripts/dokploy-down.sh --purge"
   keep_auth_secret
-  # A copy that was cut off, by a power cut for example, still has this file in it.
-  if has_volume dokploy-postgres && has_volume dokploy-postgres-database \
-    && [ -e "$(docker volume inspect --format '{{.Mountpoint}}' dokploy-postgres)/.copying" ]; then
-    docker volume rm dokploy-postgres >/dev/null
+  # A copy that was cut off, by a power cut for example, still has this file in it, or nothing at all.
+  if has_volume dokploy-postgres && has_volume dokploy-postgres-database; then
+    copy="$(docker volume inspect --format '{{.Mountpoint}}' dokploy-postgres)"
+    if [ -e "$copy/.copying" ] || [ -n "$(find "$copy" -maxdepth 0 -empty 2>/dev/null)" ]; then
+      docker volume rm dokploy-postgres >/dev/null
+    fi
   fi
   if ! has_volume dokploy-postgres; then
     log "Copying Dokploy's database to the volume that the installer uses..."
