@@ -41,15 +41,11 @@ function runHelper(action: "configure" | "remove" | "acknowledge", runDocker: Ru
 }
 
 /** Pure, deterministic companion spec. No socket, network, or dynamic directory. */
-export function renderHttpLogsRotation(sourcePath: string, fileId = "") {
-  if (sourcePath !== DEDICATED && sourcePath !== LEGACY) throw new UserError("Unsupported HTTP access log path.");
-  const legacy = sourcePath === LEGACY;
-  const mount = legacy
-    ? `type=bind,source=${LEGACY},target=/logs/access.log`
-    : `type=bind,source=${ROOT}/dynamic/switchyard-access,target=/logs`;
-  const command = ["node", "--input-type=module", "-e", __HTTP_LOGS_ROTATE_SCRIPT__, "rotate", "--path", "/logs/access.log", ...(legacy ? ["--archive", "false"] : [])];
+export function renderHttpLogsRotation() {
+  const mount = `type=bind,source=${ROOT}/dynamic/switchyard-access,target=/logs`;
+  const command = ["node", "--input-type=module", "-e", __HTTP_LOGS_ROTATE_SCRIPT__, "rotate", "--path", "/logs/access.log"];
   // Same serialization as scripts/http-logs.sh, including the final newline.
-  const hash = sha256([IMAGE, ...ISOLATION, mount, ...command, legacy ? fileId : ""].join("\n") + "\n");
+  const hash = sha256([IMAGE, ...ISOLATION, mount, ...command].join("\n") + "\n");
   return {
     hash,
     runArgs: ["run", "-d", "--name", HTTP_LOGS_CONTAINER, "--restart", "unless-stopped", ...ISOLATION,
@@ -156,13 +152,16 @@ export async function ensureHttpLogs(
     log(`HTTP logs off: ${result.reason || "Traefik config is not available yet; rerun switchyard up after deploying an app."}`);
     return result;
   }
-  const plan = renderHttpLogsRotation(result.sourcePath!, result.fileId);
+  // The other log belongs to Dokploy's Requests page. Dokploy limits it itself, so nothing is cut there.
+  const own = result.sourcePath === DEDICATED;
+  const plan = renderHttpLogsRotation();
   const current = await runDocker(["inspect", HTTP_LOGS_CONTAINER, "--format", `{{ index .Config.Labels "${HASH_LABEL}" }}|{{ .State.Running }}`]);
-  if (current.code !== 0 || current.stdout.trim() !== `${plan.hash}|true`) {
-    if (current.code === 0 && (await runDocker(["rm", "-f", HTTP_LOGS_CONTAINER])).code !== 0) {
+  const existing = current.code === 0 ? current.stdout.trim() : "";
+  if (existing !== (own ? `${plan.hash}|true` : "")) {
+    if (existing && (await runDocker(["rm", "-f", HTTP_LOGS_CONTAINER])).code !== 0) {
       throw new UserError(`HTTP logs are off for now, because Docker couldn't replace the container ${HTTP_LOGS_CONTAINER}. Switchyard tries again next time.`);
     }
-    if ((await runDocker(plan.runArgs)).code !== 0) {
+    if (own && (await runDocker(plan.runArgs)).code !== 0) {
       await stopRecording(log, runDocker, waitMs);
       throw new UserError("HTTP logs are off for now, because the container that limits their size didn't start. Switchyard tries again next time.");
     }
@@ -179,8 +178,9 @@ export async function ensureHttpLogs(
   }
   cfg.httpLogsSource = result.sourcePath!;
   cfg.httpLogsFileId = result.fileId || "";
-  log(result.changed && result.sourcePath === DEDICATED
-    ? `HTTP logs are on: from now on, Traefik records each visit to your sites, with the time, the full address and the visitor's IP address. It keeps about 20 MB in ${ROOT}/dynamic/switchyard-access. To stop it: \`switchyard up --no-http-logs\`.`
-    : `HTTP logs on (${result.sourcePath}; bounded retention enabled).`);
+  log(!own ? "HTTP logs are on. They come from the log of Dokploy's Requests page, which stays as it is."
+    : result.changed
+      ? `HTTP logs are on: from now on, Traefik records each visit to your sites, with the time, the full address and the visitor's IP address. It keeps about 20 MB in ${ROOT}/dynamic/switchyard-access. To stop it: \`switchyard up --no-http-logs\`.`
+      : `HTTP logs on (${result.sourcePath}; bounded retention enabled).`);
   return result;
 }

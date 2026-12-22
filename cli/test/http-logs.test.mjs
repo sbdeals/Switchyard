@@ -50,6 +50,12 @@ test("existing accessLog settings, filters, headers and comments are retained", 
   assert.equal(result.sourcePath, LEGACY_LOG_PATH);
 });
 
+test("the settings of Dokploy's Requests page work as they are, so Traefik needs no restart", () => {
+  const source = `api: true\naccessLog:\n  filePath: ${LEGACY_LOG_PATH}\n  format: json\n  bufferingSize: 100\n`;
+  const result = mergeAccessLog(source);
+  assert.deepEqual([result.enabled, result.changed, result.source], [true, false, source]);
+});
+
 test("partial existing maps receive only missing settings, preserving nested comments", () => {
   const source = "accessLog:\n  format: json # keep inline\n  fields:\n    names: # our fields\n      RequestHost: keep\n# user API\napi: true\n";
   const result = mergeAccessLog(source);
@@ -150,7 +156,7 @@ test("log settings that Switchyard didn't write stay", () => {
 test("switching off gives back what was there before the first change", (t) => {
   for (const source of [
     "accessLog: {} # to Docker's log\napi: true\n",
-    `accessLog:\n  filePath: ${LEGACY_LOG_PATH}\n  format: json\n  bufferingSize: 100\n`,
+    `accessLog:\n  filePath: ${LEGACY_LOG_PATH}\n`,
   ]) {
     const root = fixture(t, source);
     const config = join(root, "traefik.yml");
@@ -365,15 +371,6 @@ test("rotation retains only a bounded tail archive and preserves the open log in
   assert.equal(readFileSync(`${path}.1`, "utf8"), "ijklmnop");
   assert.ok(!existsSync(`${path}.2`));
   if (process.platform !== "win32") assert.equal(lstatSync(`${path}.1`).mode & 0o777, 0o600);
-});
-
-test("legacy rotation needs only a single file mount and retains no archive", (t) => {
-  const root = fixture(t, null);
-  const path = join(root, "access.log");
-  writeFileSync(path, "0123456789");
-  rotateLog(path, { maxBytes: 8, archive: false });
-  assert.equal(statSync(path).size, 0);
-  assert.ok(!existsSync(`${path}.1`));
 });
 
 test("rotation leaves small logs alone and rejects links and invalid caps", (t) => {

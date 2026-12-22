@@ -148,7 +148,8 @@ export function mergeAccessLog(source) {
     const edits = [];
     const newline = source.includes("\r\n") ? "\r\n" : "\n";
     if (!Object.hasOwn(value, "accessLog")) insertMissing(source, root, { accessLog: DEFAULTS }, edits, newline);
-    else mergeDefaults(source, accessLog, childValue(root, "accessLog"), DEFAULTS, edits, newline);
+    // Dokploy's own log only has to be readable.
+    else mergeDefaults(source, accessLog, childValue(root, "accessLog"), filePath === LEGACY_LOG_PATH ? { format: "json" } : DEFAULTS, edits, newline);
     let output = source;
     for (const edit of edits.sort((left, right) => right.start - left.start)) {
       output = output.slice(0, edit.start) + edit.text + output.slice(edit.end);
@@ -302,7 +303,7 @@ export function acknowledgeRestart(root = TRAEFIK_ROOT) {
 }
 
 /** Copy at most one bounded tail archive, then truncate the existing inode. */
-export function rotateLog(path, { maxBytes = MAX_LOG_BYTES, archive = true } = {}) {
+export function rotateLog(path, { maxBytes = MAX_LOG_BYTES } = {}) {
   if (!isAbsolute(path)) throw new Error("HTTP log path must be absolute.");
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > MAX_LOG_BYTES) {
     throw new Error(`HTTP log size cap must be between 1 and ${MAX_LOG_BYTES} bytes.`);
@@ -314,25 +315,23 @@ export function rotateLog(path, { maxBytes = MAX_LOG_BYTES, archive = true } = {
     const stat = fstatSync(fd);
     if (stat.ino !== expected.ino || stat.dev !== expected.dev) throw new Error("HTTP log changed while opening it.");
     if (stat.size <= maxBytes) return { rotated: false, size: stat.size };
-    if (archive) {
-      const archivePath = `${path}.1`;
-      if (existsSync(archivePath)) requireRegular(archivePath);
-      temporary = `${archivePath}.tmp-${process.pid}`;
-      const bytes = Buffer.alloc(maxBytes);
-      let read = 0;
-      while (read < bytes.length) {
-        const count = readSync(fd, bytes, read, bytes.length - read, stat.size - maxBytes + read);
-        if (!count) break;
-        read += count;
-      }
-      try {
-        createRegular(temporary, bytes.subarray(0, read));
-        renameSync(temporary, archivePath);
-        temporary = undefined;
-      } catch (error) {
-        // Retention takes priority over an archive when the disk is already full.
-        if (error.code !== "ENOSPC" && error.code !== "EDQUOT") throw error;
-      }
+    const archivePath = `${path}.1`;
+    if (existsSync(archivePath)) requireRegular(archivePath);
+    temporary = `${archivePath}.tmp-${process.pid}`;
+    const bytes = Buffer.alloc(maxBytes);
+    let read = 0;
+    while (read < bytes.length) {
+      const count = readSync(fd, bytes, read, bytes.length - read, stat.size - maxBytes + read);
+      if (!count) break;
+      read += count;
+    }
+    try {
+      createRegular(temporary, bytes.subarray(0, read));
+      renameSync(temporary, archivePath);
+      temporary = undefined;
+    } catch (error) {
+      // Retention takes priority over an archive when the disk is already full.
+      if (error.code !== "ENOSPC" && error.code !== "EDQUOT") throw error;
     }
     ftruncateSync(fd, 0);
     fsyncSync(fd);
@@ -351,9 +350,8 @@ async function runRotation(options) {
     return options[index + 1];
   };
   const path = option("--path", "/logs/access.log");
-  const archive = option("--archive", "true") !== "false";
   do {
-    rotateLog(path, { archive });
+    rotateLog(path);
     if (options.includes("--once")) break;
     await new Promise((resolve) => setTimeout(resolve, ROTATION_INTERVAL_MS));
   } while (true);

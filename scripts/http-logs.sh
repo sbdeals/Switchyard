@@ -61,23 +61,17 @@ if [[ "$result" != *'"enabled":true'* ]]; then
   echo "HTTP logs unavailable: $result"
   exit 0
 fi
-file_id=""
 rotation_source="$(cat "$script_dir/http-logs-rotate.mjs")"
 command=(node --input-type=module -e "$rotation_source" rotate --path /logs/access.log)
-if [[ "$result" == *'"sourcePath":"/etc/dokploy/traefik/dynamic/switchyard-access/access.log"'* ]]; then
-  mount="type=bind,source=$root/dynamic/switchyard-access,target=/logs"
-elif [[ "$result" == *'"sourcePath":"/etc/dokploy/traefik/dynamic/access.log"'* ]]; then
-  mount="type=bind,source=$root/dynamic/access.log,target=/logs/access.log"
-  command+=(--archive false)
-  file_id="$(printf '%s' "$result" | sed -n 's/.*"fileId":"\([0-9]*:[0-9]*\)".*/\1/p')"
-  [ -n "$file_id" ] || { echo 'Missing legacy log identity.' >&2; exit 1; }
-else
-  echo 'Unsupported HTTP log helper result.' >&2
-  exit 1
-fi
-hash="$(printf '%s\n' "$image" "${isolation[@]}" "$mount" "${command[@]}" "$file_id" | sha256sum | cut -d ' ' -f 1)"
+mount="type=bind,source=$root/dynamic/switchyard-access,target=/logs"
+hash="$(printf '%s\n' "$image" "${isolation[@]}" "$mount" "${command[@]}" | sha256sum | cut -d ' ' -f 1)"
 existing="$(docker inspect "$name" --format '{{ index .Config.Labels "switchyard.config-hash" }}|{{ .State.Running }}' 2>/dev/null || true)"
-if [ "$existing" != "$hash|true" ]; then
+done_text='HTTP logs configured with bounded retention (10 MiB; checked every second).'
+if [[ "$result" == *'"sourcePath":"/etc/dokploy/traefik/dynamic/access.log"'* ]]; then
+  # It belongs to Dokploy's Requests page. Dokploy limits it itself, so nothing is cut there.
+  if [ -n "$existing" ]; then docker rm -f "$name" >/dev/null; fi
+  done_text="HTTP logs come from the log of Dokploy's Requests page, which stays as it is."
+elif [ "$existing" != "$hash|true" ]; then
   if [ -n "$existing" ]; then docker rm -f "$name" >/dev/null; fi
   docker run -d --name "$name" --restart unless-stopped "${isolation[@]}" \
     --mount "$mount" -l switchyard.managed=true -l "switchyard.config-hash=$hash" \
@@ -88,4 +82,4 @@ if [[ "$result" == *'"changed":true'* || "$result" == *'"restartRequired":true'*
   restart_proxies || stop_recording "HTTP logs are off, because Traefik didn't keep running with them. Its old settings are back, and it runs again."
   helper acknowledge >/dev/null
 fi
-echo 'HTTP logs configured with bounded retention (10 MiB; checked every second).'
+echo "$done_text"

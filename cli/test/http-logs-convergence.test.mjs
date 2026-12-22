@@ -29,7 +29,7 @@ function scenario(result = { enabled: true, changed: false, sourcePath: DEDICATE
     }
     if (args[0] === "inspect" && args[1] === "switchyard-http-logs") {
       if (!options.existing) return failure;
-      const hash = options.stale ? "old-hash" : renderHttpLogsRotation(result.sourcePath, result.fileId).hash;
+      const hash = options.stale ? "old-hash" : renderHttpLogsRotation().hash;
       return success(`${hash}|${options.retentionStopped ? "false" : "true"}`);
     }
     if (args[0] === "rm" && args.at(-1) === "switchyard-http-logs") return options.removeFailure ? failure : success();
@@ -95,7 +95,7 @@ test("`up` says what it records when it switches HTTP logs on, and only then", a
 });
 
 test("rotation companion is isolated and mounts only its log storage", () => {
-  const plan = renderHttpLogsRotation(DEDICATED);
+  const plan = renderHttpLogsRotation();
   const value = (flag) => plan.runArgs[plan.runArgs.indexOf(flag) + 1];
   assert.equal(value("--network"), "none");
   assert.equal(value("--cap-drop"), "ALL");
@@ -107,17 +107,22 @@ test("rotation companion is isolated and mounts only its log storage", () => {
   assert.ok(!plan.runArgs.some((arg) => arg.includes("docker.sock")));
   assert.ok(plan.runArgs.includes("max-size=1m"));
   assert.ok(plan.runArgs.includes("max-file=2"));
-  assert.equal(plan.hash, renderHttpLogsRotation(DEDICATED, "1:99").hash);
   const source = value("-e");
   assert.ok(Buffer.byteLength(source, "utf8") < 8 * 1024, "rotation source must fit Windows argv limits");
   assert.ok(!source.includes("data:text/javascript;base64,"), "rotation must not embed the YAML parser");
-  const legacy = renderHttpLogsRotation(LEGACY, "1:2");
-  assert.equal(legacy.runArgs[legacy.runArgs.indexOf("--mount") + 1], "type=bind,source=/etc/dokploy/traefik/dynamic/access.log,target=/logs/access.log");
-  assert.deepEqual(legacy.runArgs.slice(-2), ["--archive", "false"]);
-  assert.notEqual(legacy.hash, renderHttpLogsRotation(LEGACY, "1:3").hash);
-  assert.notEqual(plan.hash, legacy.hash);
-  for (const source of ["/etc", "/etc/dokploy/traefik/dynamic", `${DEDICATED},readonly=false`]) {
-    assert.throws(() => renderHttpLogsRotation(source), UserError);
+});
+
+test("Dokploy's own request log is only read, never cut", async () => {
+  for (const [what, options, expected] of [
+    ["at first", {}, []],
+    ["when another version of Switchyard limited it", { existing: true }, ["rm switchyard-http-logs"]],
+  ]) {
+    const cfg = defaultConfig();
+    const fake = scenario({ enabled: true, changed: false, sourcePath: LEGACY, fileId: "1:22" }, options);
+    await ensure(cfg, fake);
+    assert.deepEqual(steps(fake), ["configure", "inspect switchyard-http-logs", ...expected], what);
+    assert.deepEqual([cfg.httpLogsSource, cfg.httpLogsFileId], [LEGACY, "1:22"], what);
+    assert.equal(fake.messages.at(-1), "HTTP logs are on. They come from the log of Dokploy's Requests page, which stays as it is.");
   }
 });
 
@@ -133,7 +138,7 @@ for (const platform of ["linux", "docker-desktop"]) {
       assert.ok(fake.calls[0].args.includes("configure"));
       assert.equal(typeof fake.calls[0].opts.input, "string");
       assert.ok(fake.calls[0].opts.input.length > 0);
-      assert.equal(fake.calls.filter(({ args }) => args[0] === "run" && args.includes("switchyard-http-logs")).length, 1);
+      assert.equal(fake.calls.filter(({ args }) => args[0] === "run" && args.includes("switchyard-http-logs")).length, sourcePath === DEDICATED ? 1 : 0);
       assert.equal(fake.calls.filter(({ args }) => args[0] === "restart").length, 0);
     });
   }
