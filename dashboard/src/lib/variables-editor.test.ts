@@ -135,7 +135,7 @@ describe("variables editor", () => {
   it("says how to apply saved variables for each kind of service", () => {
     const state = createEditorState("TOKEN=loaded");
     const database = { ...service, kind: "database", engine: "postgres" } as unknown as Service;
-    expect(renderEditor(state)).toContain("Use Deploy changes to apply saved variables");
+    expect(renderEditor(state)).toContain("Saved variables take effect with the next deployment");
     expect(renderEditor(state, database)).toContain("To apply saved variables, use Redeploy in the Overview tab.");
     expect(renderEditor(state, database)).not.toContain("Deploy changes");
   });
