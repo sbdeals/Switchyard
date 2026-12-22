@@ -14,15 +14,17 @@ const deployment = (id: string, minute: number, status = "done", patch: Partial<
 const ms = (minute: number) => Date.UTC(2026, 10, 1, 10, minute);
 
 describe("deployment runtime windows", () => {
-  it("caps logs at the next success and task creation at the next attempt, regardless of input order", () => {
+  it("caps logs and task creation at the next success, regardless of input order", () => {
     expect(deploymentRuntimeWindow([
       deployment("next", 30), deployment("failed", 20, "error"), deployment("selected", 10), deployment("old", 0),
-    ], "selected")).toEqual({ since: ms(10), until: ms(30), containersUntil: ms(20), live: false });
+    ], "selected")).toEqual({ since: ms(10), until: ms(30), containersUntil: ms(30), live: false });
   });
 
-  it("keeps the currently deployed successful revision live across failed build attempts", () => {
-    expect(deploymentRuntimeWindow([deployment("selected", 10), deployment("failed", 20, "error")], "selected"))
-      .toEqual({ since: ms(10), until: null, containersUntil: ms(20), live: true });
+  it("keeps the current revision and its restarts live after failed and cancelled builds, until another one runs", () => {
+    const attempts = [deployment("selected", 10), deployment("failed", 20, "error"), deployment("cancelled", 25, "cancelled")];
+    expect(deploymentRuntimeWindow(attempts, "selected")).toEqual({ since: ms(10), until: null, containersUntil: null, live: true });
+    expect(deploymentRuntimeWindow([...attempts, deployment("building", 30, "running")], "selected"))
+      .toEqual({ since: ms(10), until: null, containersUntil: ms(30), live: true });
   });
 
   it("bounds a failed deployment to its own finish and never marks it live", () => {

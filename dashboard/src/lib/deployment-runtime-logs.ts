@@ -8,7 +8,7 @@ export const DEPLOYMENT_RUNTIME_CONTAINER_LIMIT = 20;
 export interface DeploymentRuntimeWindow {
   since: number;
   until: number | null;
-  /** A later attempt's containers must not be attributed to this deployment. */
+  /** A later deployment's containers must not be attributed to this one. */
   containersUntil: number | null;
   live: boolean;
 }
@@ -42,6 +42,10 @@ function earliest(values: (number | null)[]): number | null {
   return known.length ? Math.min(...known) : null;
 }
 
+function hasFailed(deployment: AppDeployment): boolean {
+  return ["error", "failed", "cancelled", "canceled"].includes(deployment.status);
+}
+
 /** Resolve time bounds from trusted deployment records, never browser timestamps. */
 export function deploymentRuntimeWindow(
   deployments: readonly AppDeployment[],
@@ -55,11 +59,12 @@ export function deploymentRuntimeWindow(
     const start = started(deployment);
     return deployment.deploymentId !== deploymentId && start !== null && start > since;
   });
-  const nextAttempt = earliest(later.map(started));
+  // After a failed attempt this deployment goes on running: later containers are its restarts.
+  const nextAttempt = earliest(later.filter((deployment) => !hasFailed(deployment)).map(started));
   const nextSuccess = earliest(later.filter((deployment) =>
     ["done", "success", "successful"].includes(deployment.status),
   ).map(started));
-  const failed = ["error", "failed", "cancelled", "canceled"].includes(selected.status);
+  const failed = hasFailed(selected);
   const finished = timestamp(selected.finishedAt);
   const failedFinish = failed && finished !== null && finished >= since ? finished : null;
   const until = earliest([nextSuccess, failedFinish]);
