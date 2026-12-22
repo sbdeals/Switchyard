@@ -139,6 +139,37 @@ describe.each(["loginAction", "signupAction"] as const)("%s session cookie", (na
   });
 });
 
+describe("Dokploy's limit of three sign-ins in ten seconds", () => {
+  const limited = () => new Response("{}", { status: 429, headers: { "x-retry-after": "4" } });
+  const login = () => {
+    const form = new FormData();
+    form.set("email", "user@example.test");
+    form.set("password", "synthetic-user-password");
+    return actions.loginAction({}, form);
+  };
+
+  it("is waited out", async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementationOnce(async () => limited());
+    const target = redirectedTo(login);
+    await vi.advanceTimersByTimeAsync(4_900);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await target).toBe("/");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("isn't reported as a wrong password", async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(async () => limited());
+    const state = login();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect((await state).error).toMatch(/^Dokploy got too many sign-ins/);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(ctx.set).not.toHaveBeenCalled();
+  });
+});
+
 it.each(["Short-1", "no-capital-1", "NO-SMALL-1", "No-number", "Nospecial1"])("signupAction says what %s lacks before asking Dokploy", async (password) => {
   const form = new FormData();
   form.set("name", "Test User");

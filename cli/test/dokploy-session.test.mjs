@@ -236,6 +236,26 @@ test("sign-in 429 honors both Retry-After forms and provides a fallback", async 
   }
 });
 
+test("a short sign-in limit is waited out once", async (t) => {
+  const options = await fixture(t);
+  // The header that Dokploy itself sends.
+  const limited = (seconds) => new Response("{}", { status: 429, headers: { "x-retry-after": String(seconds) } });
+  let signins = 0;
+  const fetch = t.mock.method(globalThis, "fetch", async () => ++signins === 1 ? limited(0) : signedIn());
+  await connectDokployClient(options);
+  assert.equal(signins, 2);
+
+  signins = 0;
+  fetch.mock.mockImplementation(async () => { signins++; return limited(0); });
+  await assert.rejects(signInProbe(base, email, password, options.configPath), /rate limiting sign-ins; retry in 0 s/);
+  assert.equal(signins, 2);
+
+  signins = 0;
+  fetch.mock.mockImplementation(async () => { signins++; return limited(16); });
+  await assert.rejects(signInProbe(base, email, password, options.configPath), /rate limiting sign-ins; retry in 16 s/);
+  assert.equal(signins, 1, "a longer limit is reported at once");
+});
+
 test("a failed refresh is not retried by subsequent operations on the same client", async (t) => {
   const options = await fixture(t);
   let signins = 0;
@@ -287,8 +307,8 @@ test("up verifies the actual dashboard credentials and shares its session with s
   // A live cookie also cannot vouch for a password rotated on the server.
   fetch.mock.mockImplementation(async () => new Response("invalid", { status: 403 }));
   assert.equal(await signInProbe(base, email, password, options.configPath), "invalid");
-  fetch.mock.mockImplementation(async () => new Response("limited", { status: 429, headers: { "retry-after": "9" } }));
-  await assert.rejects(signInProbe(base, email, password, options.configPath), /rate limiting sign-ins; retry in 9 s/);
+  fetch.mock.mockImplementation(async () => new Response("limited", { status: 429, headers: { "retry-after": "29" } }));
+  await assert.rejects(signInProbe(base, email, password, options.configPath), /rate limiting sign-ins; retry in 29 s/);
   fetch.mock.mockImplementation(async () => new Response("down", { status: 503 }));
   assert.equal(await signInProbe(base, email, password, options.configPath), "unreachable");
 });

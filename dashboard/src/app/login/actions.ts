@@ -12,6 +12,9 @@ export interface LoginState {
   error?: string;
 }
 
+const tooMany = (e: unknown) => e instanceof Error && e.message.includes("(429)");
+const TOO_MANY = "Dokploy got too many sign-ins in a short time. Wait a minute, then try again.";
+
 async function cookieSecure(): Promise<boolean> {
   return shouldSecureCookie(
     (await headers()).get("x-forwarded-proto"),
@@ -33,7 +36,8 @@ async function establishSession(email: string, password: string, nextPath: unkno
   let dokployCookie: string;
   try {
     dokployCookie = await signInToDokploy(email, password);
-  } catch {
+  } catch (e) {
+    if (tooMany(e)) return { error: TOO_MANY };
     // Deliberately vague — don't distinguish "no such user" from "bad password".
     return { error: "Sign-in failed. Check your Dokploy email and password." };
   }
@@ -88,6 +92,7 @@ export async function signupAction(_prev: LoginState, formData: FormData): Promi
   try {
     await signUpToDokploy(name, email, password);
   } catch (e) {
+    if (tooMany(e)) return { error: TOO_MANY };
     const msg = e instanceof Error ? e.message : "";
     return {
       error: /\(4\d\d\)/.test(msg)

@@ -46,14 +46,15 @@ function retryAfterSeconds(value: string | null): number {
 }
 
 function rateLimitError(res: Response, action: "sign-ins" | "requests" | "registrations"): DokployAuthError {
-  const seconds = retryAfterSeconds(res.headers.get("retry-after"));
+  // Dokploy sends X-Retry-After, a proxy in front of it Retry-After.
+  const seconds = retryAfterSeconds(res.headers.get("x-retry-after") ?? res.headers.get("retry-after"));
   return new DokployAuthError(
     `Dokploy is rate limiting ${action}; retry in ${seconds} s`,
     "rate-limit", seconds,
   );
 }
 
-async function signInSession(base: string, email: string, password: string): Promise<DokploySession> {
+async function signInSession(base: string, email: string, password: string, patient = true): Promise<DokploySession> {
   let res: Response;
   try {
     res = await fetch(`${base}/api/auth/sign-in/email`, {
@@ -67,7 +68,14 @@ async function signInSession(base: string, email: string, password: string): Pro
     throw new DokployAuthError(`Cannot reach Dokploy at ${base}. Check that the platform is running (\`switchyard up\`).`, "unreachable");
   }
   void res.body?.cancel().catch(() => {});
-  if (res.status === 429) throw rateLimitError(res, "sign-ins");
+  if (res.status === 429) {
+    const limit = rateLimitError(res, "sign-ins");
+    const seconds = limit.retryAfterSeconds ?? 60;
+    if (!patient || seconds > 15) throw limit;
+    // Dokploy allows three sign-ins in ten seconds. `up` and the new dashboard already need two.
+    await sleep((seconds + 1) * 1000);
+    return signInSession(base, email, password, false);
+  }
   if (res.status === 401 || res.status === 403) {
     throw new DokployAuthError("Not logged in: Dokploy rejected the configured credentials. Check the admin email and password in your CLI config.", "invalid");
   }

@@ -63,6 +63,7 @@ export interface ProjectNode {
 // --- session handling -------------------------------------------------------
 
 let cookieCache: string | null = null;
+let signingIn: Promise<string> | null = null;
 
 function assertConfigured(): void {
   if (!EMAIL || !PASSWORD) {
@@ -75,11 +76,18 @@ function assertConfigured(): void {
 
 async function signIn(): Promise<string> {
   assertConfigured();
-  const res = await fetch(`${BASE}/api/auth/sign-in/email`, {
+  const ask = () => fetch(`${BASE}/api/auth/sign-in/email`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: ORIGIN },
     body: JSON.stringify({ email: EMAIL, password: PASSWORD }),
   });
+  let res = await ask();
+  // Dokploy allows three sign-ins in ten seconds, for all people together.
+  const seconds = Number(res.headers.get("x-retry-after")) || 10;
+  if (res.status === 429 && seconds <= 15) {
+    await new Promise((resolve) => setTimeout(resolve, (seconds + 1) * 1000));
+    res = await ask();
+  }
   if (!res.ok) {
     const body = await res.text();
     throw new Error(`Dokploy sign-in failed (${res.status}): ${body.slice(0, 200)}`);
@@ -93,8 +101,11 @@ async function signIn(): Promise<string> {
   return cookieCache;
 }
 
-async function getCookie(): Promise<string> {
-  return cookieCache ?? (await signIn());
+/** Claude runs several tools at once. They share one sign-in. */
+async function getCookie(refused?: string): Promise<string> {
+  if (cookieCache && cookieCache !== refused) return cookieCache;
+  signingIn ??= signIn().finally(() => { signingIn = null; });
+  return signingIn;
 }
 
 type ReqInit = { method?: "GET" | "POST"; body?: unknown };
@@ -111,11 +122,9 @@ async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
       body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
     });
 
-  let res = await doFetch(await getCookie());
-  if (res.status === 401) {
-    cookieCache = null;
-    res = await doFetch(await getCookie());
-  }
+  const cookie = await getCookie();
+  let res = await doFetch(cookie);
+  if (res.status === 401) res = await doFetch(await getCookie(cookie));
   if (!res.ok) {
     const body = await res.text();
     throw new Error(`Dokploy ${path} failed (${res.status}): ${body.slice(0, 300)}`);

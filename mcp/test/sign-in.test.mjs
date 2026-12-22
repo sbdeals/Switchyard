@@ -1,0 +1,52 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+
+process.env.DOKPLOY_URL = "http://dokploy.test";
+process.env.DOKPLOY_EMAIL = "test@example.test";
+process.env.DOKPLOY_PASSWORD = "test-password";
+
+const { TOOLS } = await import("../dist/tools.js");
+
+test("tools that run at the same time share one sign-in", async (t) => {
+  let signIns = 0;
+  let accepted = "session=1";
+  t.mock.method(globalThis, "fetch", async (input, init) => {
+    if (new URL(input).pathname === "/api/auth/sign-in/email") {
+      signIns++;
+      await sleep(20);
+      // Dokploy refuses the fourth sign-in within ten seconds.
+      return signIns > 3
+        ? new Response("{}", { status: 429 })
+        : new Response("{}", { headers: { "set-cookie": `session=${signIns}; Path=/` } });
+    }
+    return init.headers.Cookie === accepted ? Response.json([]) : new Response("{}", { status: 401 });
+  });
+  const listProjects = TOOLS.find(({ name }) => name === "list_projects");
+  const five = async () => (await Promise.all(Array.from({ length: 5 }, () => listProjects.handler({}))))
+    .map(({ isError }) => isError === true);
+
+  assert.deepEqual(await five(), Array(5).fill(false));
+  assert.equal(signIns, 1);
+
+  accepted = "session=2"; // The first session has expired.
+  assert.deepEqual(await five(), Array(5).fill(false));
+  assert.equal(signIns, 2);
+});
+
+test("a short sign-in limit is waited out once", async (t) => {
+  const signIns = [];
+  t.mock.method(globalThis, "fetch", async (input, init) => {
+    if (new URL(input).pathname === "/api/auth/sign-in/email") {
+      signIns.push(Date.now());
+      return signIns.length === 1
+        ? new Response("{}", { status: 429, headers: { "x-retry-after": "1" } })
+        : new Response("{}", { headers: { "set-cookie": "session=3; Path=/" } });
+    }
+    return init.headers.Cookie === "session=3" ? Response.json([]) : new Response("{}", { status: 401 });
+  });
+  const { isError } = await TOOLS.find(({ name }) => name === "list_projects").handler({});
+  assert.notEqual(isError, true);
+  assert.equal(signIns.length, 2);
+  assert(signIns[1] - signIns[0] >= 1990, `waited ${signIns[1] - signIns[0]} ms`);
+});
