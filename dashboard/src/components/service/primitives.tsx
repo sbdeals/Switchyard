@@ -45,15 +45,24 @@ export const inputCls =
 
 /** Run lifecycle actions with shared pending/error handling. */
 export function useLifecycle(runAction: (action: Action) => Promise<ActionResult>) {
-  const [pending, start] = useTransition();
+  const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const run = (action: Action, after?: () => void) => {
+  const [, startTransition] = useTransition();
+  // Not inside a transition: a database can take most of a minute to answer, and
+  // React would hold back the drawer's tabs and close button for that long.
+  const run = async (action: Action, after?: () => void) => {
     setError(null);
-    start(async () => {
+    setPending(true);
+    try {
       const res = await runAction(action);
       if (!res.ok) setError(res.error);
       else after?.();
-    });
+    } catch (failure) {
+      // The panel's error boundary shows it.
+      startTransition(() => { throw failure; });
+    } finally {
+      setPending(false);
+    }
   };
   return { pending, error, run };
 }
