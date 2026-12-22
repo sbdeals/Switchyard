@@ -173,7 +173,7 @@ describe("port preparation before the first deployment", () => {
       await vi.advanceTimersByTimeAsync(60_000);
       expect(domainUpdates()).toEqual([]);
       vi.mocked(readLocalImagePorts).mockResolvedValue(["9090/tcp", "8080/tcp"]);
-      await vi.advanceTimersByTimeAsync(2000);
+      await vi.advanceTimersByTimeAsync(5000);
       await done;
       expect(readLocalImagePorts).toHaveBeenLastCalledWith("quay.io/example/web");
       expect(domainUpdates()).toEqual([{ domainId: "domain-1", host, port: 8080 }]);
@@ -187,19 +187,35 @@ describe("port preparation before the first deployment", () => {
 
     it("keeps a port that somebody has set meanwhile", async () => {
       const done = afterResponse();
-      await vi.advanceTimersByTimeAsync(2000);
+      await vi.advanceTimersByTimeAsync(5000);
       detail.domains[0].port = 3000;
       vi.mocked(readLocalImagePorts).mockResolvedValue(["8080/tcp"]);
-      await vi.advanceTimersByTimeAsync(2000);
+      await vi.advanceTimersByTimeAsync(5000);
       await done;
       expect(domainUpdates()).toEqual([]);
     });
 
-    it("gives up after 15 minutes", async () => {
+    it.each([
+      ["the image's name has been corrected", { dockerImage: "quay.io/example/right" }, [8080]],
+      ["PORT has been set", { env: "PORT=3000" }, [3000]],
+      ["the app comes from Git", { sourceType: "git" }, []],
+    ])("goes by the app's newest settings when %s meanwhile", async (_, change, ports) => {
       const done = afterResponse();
-      await vi.advanceTimersByTimeAsync(16 * 60_000);
+      await vi.advanceTimersByTimeAsync(5000);
+      Object.assign(detail, change);
+      vi.mocked(readLocalImagePorts).mockImplementation(async (image) => image === detail.dockerImage ? ["8080/tcp"] : null);
+      await vi.advanceTimersByTimeAsync(5000);
       await done;
-      expect(domainUpdates()).toEqual([]);
+      expect(domainUpdates().map(({ port }) => port)).toEqual(ports);
+    });
+
+    it.each([[14, [8080]], [16, []]])("an image that arrives after %i minutes changes the port to %j", async (minutes, ports) => {
+      const done = afterResponse();
+      await vi.advanceTimersByTimeAsync(minutes * 60_000);
+      vi.mocked(readLocalImagePorts).mockResolvedValue(["8080/tcp"]);
+      await vi.advanceTimersByTimeAsync(5000);
+      await done;
+      expect(domainUpdates().map(({ port }) => port)).toEqual(ports);
     });
 
     it("doesn't wait for an image on another server", async () => {

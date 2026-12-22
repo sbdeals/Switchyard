@@ -150,6 +150,16 @@ it("doesn't take two-factor sign-in for a session", async () => {
   expect(ctx.set).not.toHaveBeenCalled();
 });
 
+it("isn't put off by an old two-factor cookie that Dokploy clears", async () => {
+  fetchMock.mockImplementationOnce(async () => new Response("{}", { headers: {
+    "set-cookie": `better-auth.two_factor=; Max-Age=0; Path=/, ${dokployCookie}; Path=/`,
+  } }));
+  const form = new FormData();
+  form.set("email", "user@example.test");
+  form.set("password", "synthetic-user-password");
+  expect(await redirectedTo(() => actions.loginAction({}, form))).toBe("/");
+});
+
 describe("Dokploy's limit of three sign-ins in ten seconds", () => {
   const limited = () => new Response("{}", { status: 429, headers: { "x-retry-after": "4" } });
   const login = () => {
