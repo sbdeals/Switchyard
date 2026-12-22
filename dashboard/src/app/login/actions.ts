@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 
 import { safeNextPath } from "@/lib/deeplink";
 import { signInToDokploy, signOutOfDokploy, signUpToDokploy } from "@/lib/dokploy";
+import { PASSWORD_HINT, PASSWORD_PATTERN } from "@/lib/password-rule";
 import { SESSION_COOKIE, SESSION_MAX_AGE, openSession, sealSession } from "@/lib/session";
 import { shouldSecureCookie } from "@/lib/session-cookie";
 
@@ -84,10 +85,7 @@ export async function signupAction(_prev: LoginState, formData: FormData): Promi
   if (!name || !email || !password) {
     return { error: "Enter a name, email, and password." };
   }
-  // Dokploy's rule for the password of a new account, since 0.31.13.
-  if (!/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/.test(password)) {
-    return { error: "Use at least 8 characters, including a capital letter, a small letter, a number and a special character." };
-  }
+  if (!new RegExp(`^${PASSWORD_PATTERN}$`).test(password)) return { error: PASSWORD_HINT };
 
   try {
     await signUpToDokploy(name, email, password);
