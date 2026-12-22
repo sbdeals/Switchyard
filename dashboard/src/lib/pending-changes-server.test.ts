@@ -162,6 +162,15 @@ describe("durable pending changes", () => {
     expect((await readPendingChanges("application", "app", { env: "A=three", deployments }, 990)).count).toBe(1);
   });
 
+  it("counts a change as deployed when the deployment started while Dokploy's answer was on its way", async () => {
+    await readPendingChanges("application", "app", { env: "A=one" }, 90);
+    vi.setSystemTime(450);
+    await readPendingChanges("application", "app", { env: "A=one\nPORT=3000" }, 390);
+    vi.setSystemTime(700);
+    const deployments = [{ status: "done", createdAt: new Date(400).toISOString(), startedAt: new Date(420).toISOString() }];
+    expect((await readPendingChanges("application", "app", { env: "A=one\nPORT=3000", deployments }, 690)).count).toBe(0);
+  });
+
   it.each([400, 705])("keeps an edit saved during a deployment that started at %i and that no workspace read had seen", async (started) => {
     await readPendingChanges("application", "app", { env: "A=one" }, 90);
     const deployment = { status: "running", createdAt: new Date(started).toISOString(), startedAt: new Date(started).toISOString() };

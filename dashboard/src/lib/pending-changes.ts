@@ -121,12 +121,16 @@ export function pendingChangesSummary(state: PendingChangesState, deployments?: 
  * A change made elsewhere, for example with the command line, has no known time
  * between `lastRead` and now. If a deployment started in that time, the change
  * is taken to be older, because it is usually made to be deployed.
+ *
+ * `readAt` is when the detail was asked for. A deployment that started while the
+ * answer was on its way already has these settings.
  */
 export function observePendingChanges(
   previous: PendingChangesState | null,
   detail: Record<string, unknown>,
   now = Date.now(),
   lastRead = now,
+  readAt = now,
 ): PendingChangesState {
   const fields = configurationHashes(detail);
   const started = startedDeployments(detail, now);
@@ -141,7 +145,7 @@ export function observePendingChanges(
   const last = snapshots[snapshots.length - 1];
   if (canonical(last.fields) !== canonical(fields)) {
     const deployment = started.findLast(({ cutoff }) => cutoff > Math.max(lastRead, last.capturedAt));
-    snapshots = [...snapshots, { capturedAt: deployment ? deployment.cutoff - 1 : Math.max(now, last.capturedAt), fields }];
+    snapshots = [...snapshots, { capturedAt: deployment ? deployment.cutoff - 1 : Math.max(readAt, last.capturedAt), fields }];
   }
   for (const deployment of deployments) {
     if (deployment.startedAt <= successfulStartedAt) continue;

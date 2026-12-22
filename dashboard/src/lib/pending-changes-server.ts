@@ -85,7 +85,7 @@ async function observe(file: string, detail: Record<string, unknown>, observedAt
   }
   const now = Date.now();
   const lastRead = Math.max(reads.get(file) ?? 0, runtime.__switchyardOtherChangeAt ?? 0);
-  const next = observePendingChanges(previous, detail, now, lastRead);
+  const next = observePendingChanges(previous, detail, now, lastRead, observedAt);
   reads.set(file, observedAt ?? now);
   if (JSON.stringify(previous) !== JSON.stringify(next)) await persist(file, next);
   return pendingChangesSummary(next, detail.deployments);
