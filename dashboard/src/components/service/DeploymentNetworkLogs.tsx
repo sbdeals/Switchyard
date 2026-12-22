@@ -47,7 +47,9 @@ function NetworkLogs({ service, deploymentId }: { service: Service; deploymentId
         setError(null);
         if (follow && data.state === "ready" && data.live) timer = setTimeout(read, 5_000);
       } catch (failure) {
-        if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : "HTTP request logs unavailable. Try again.");
+        if (controller.signal.aborted) return;
+        setError(failure instanceof Error ? failure.message : "HTTP request logs unavailable. Try again.");
+        if (follow) timer = setTimeout(read, 5_000);
       }
     }
     void read();

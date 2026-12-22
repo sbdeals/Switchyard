@@ -40,9 +40,9 @@ function RuntimeLogView({ service, deploymentId }: { service: Service; deploymen
         setError(null);
         if (follow && data.live) timer = setTimeout(refresh, 3000);
       } catch (error) {
-        if (!controller.signal.aborted) {
-          setError(error instanceof Error ? error.message : "Deployment runtime logs unavailable.");
-        }
+        if (controller.signal.aborted) return;
+        setError(error instanceof Error ? error.message : "Deployment runtime logs unavailable.");
+        if (follow) timer = setTimeout(refresh, 3000);
       }
     }
     void refresh();
@@ -105,7 +105,7 @@ function RuntimeLogView({ service, deploymentId }: { service: Service; deploymen
         {result?.until ? " Ends at the deployment's finish or the next successful deployment." : ""}
       </p>
       <div role="status" className="text-xs text-[var(--color-fg-muted)]">
-        {error ? "Disconnected" : !result ? "Connecting…" : result.live ? follow ? "Live · refreshes every 3 seconds" : "Follow paused" : "Historical snapshot"}
+        {error ? follow ? "Disconnected · tries again every 3 seconds" : "Disconnected" : !result ? "Connecting…" : result.live ? follow ? "Live · refreshes every 3 seconds" : "Follow paused" : "Historical snapshot"}
         {result?.truncated ? " · Older lines are left out." : ""}
       </div>
       {notice && <p role="status" className="text-xs text-[var(--color-fg-muted)]">{notice}</p>}

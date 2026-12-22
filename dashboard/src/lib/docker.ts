@@ -903,6 +903,12 @@ export async function readRecentLogs(appName: string, tail = 200, allowed?: Set<
   return parseDockerLogLines(Buffer.isBuffer(buf) ? buf : Buffer.from(buf));
 }
 
+/** Docker removes old containers at any time, also while their logs are read. */
+function skipRemoved(error: { statusCode?: number }): null {
+  if (error.statusCode !== 404 && error.statusCode !== 409) throw error;
+  return null;
+}
+
 /** Read retained tasks from one deployment, including exited and failed tasks. */
 export async function readDeploymentRuntimeLogs(
   appName: string,
@@ -937,14 +943,13 @@ export async function readDeploymentRuntimeLogs(
       // deadline. No collector history or current-container fallback is used.
       for (const [index, candidate] of selected.entries()) {
         if (controller.signal.aborted) throw new Error("Log read cancelled.");
-        const info = await docker.getContainer(candidate.Id).inspect({ abortSignal: controller.signal });
-        if (!containerInDeploymentWindow(info.Created, window)) continue;
+        const info = await docker.getContainer(candidate.Id).inspect({ abortSignal: controller.signal }).catch(skipRemoved);
+        if (!info || !containerInDeploymentWindow(info.Created, window)) continue;
         if (!matchServiceContainers([{ ...candidate, Labels: info.Config?.Labels ?? {}, Names: [info.Name] }], appName).length) continue;
         // A historical deployment can have different variables from today's
         // service, and shared references are resolved only in the task env.
         // These values stay server-side and are used solely for redaction.
         for (const value of environmentLogSecrets(info.Config?.Env ?? [])) secrets.add(value);
-        containers++;
         const byteLimit = Math.floor(bytesLeft / (selected.length - index));
         const slice = await readNewestLines(async (tail) => {
           const raw = await new Promise<Duplex>((resolve, reject) => {
@@ -980,7 +985,9 @@ export async function readDeploymentRuntimeLogs(
             lines = lines.filter((line, index) => last.get(line.stream) !== index);
           }
           return { lines, truncated, size: bytes.length };
-        });
+        }).catch(skipRemoved);
+        if (!slice) continue;
+        containers++;
         bytesLeft -= slice.size;
         allLines.push(...slice.lines);
         truncated ||= slice.truncated;

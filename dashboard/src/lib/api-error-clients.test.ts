@@ -53,6 +53,8 @@ vi.mock("framer-motion", () => ({
 
 import { ConsoleTab } from "../components/service/ConsoleTab";
 import { DataTab } from "../components/service/DataTab";
+import { DeploymentNetworkLogs } from "../components/service/DeploymentNetworkLogs";
+import { DeploymentRuntimeLogs } from "../components/service/DeploymentRuntimeLogs";
 import { LogsTab } from "../components/service/LogsTab";
 import { MetricsTab } from "../components/service/MetricsTab";
 import { SESSION_EXPIRED_MESSAGE } from "./action-call";
@@ -166,5 +168,29 @@ describe.each([
     mountEffects();
     await settle();
     expect(render(element)).toContain(message);
+  });
+});
+
+describe("live logs of a deployment", () => {
+  it.each([
+    ["deploy logs", DeploymentRuntimeLogs, 3_000, { lines: [{ ts: 0, text: "listening", severity: "info" }], live: true }, "listening"],
+    ["HTTP logs", DeploymentNetworkLogs, 5_000, { state: "ready", live: true, entries: [{ time: "2026-01-01T12:00:00Z", method: "GET", path: "/listening", status: 200, durationMs: 1, client: null }] }, "/listening"],
+  ])("goes on after a failed refresh (%s)", async (_name, Logs, interval, data, text) => {
+    const element = createElement(Logs, { service: { id: "app" } as Service, deploymentId: "build" });
+    ui.fetch.mockImplementation(async () => Response.json(data));
+    render(element);
+    mountEffects();
+    await settle();
+    expect(render(element)).toContain(text);
+
+    ui.fetch.mockImplementation(async () => Response.json({ error: "Try again later.", code: "unavailable" }, { status: 503 }));
+    await vi.advanceTimersByTimeAsync(interval);
+    expect(render(element)).toContain("Try again later.");
+
+    ui.fetch.mockImplementation(async () => Response.json(data));
+    await vi.advanceTimersByTimeAsync(interval);
+    const html = render(element);
+    expect(html).toContain(text);
+    expect(html).not.toContain("Try again later.");
   });
 });

@@ -76,6 +76,28 @@ describe("readDeploymentRuntimeLogs", () => {
     expect(docker.dial).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["before it is read", 404, "inspect"], ["while it is read", 404, "logs"], ["with its removal under way", 409, "logs"],
+  ])("still shows the current container when Docker removes an old one %s", async (_when, statusCode, step) => {
+    const gone = Object.assign(new Error("container unavailable"), { statusCode });
+    docker.listContainers.mockResolvedValue([owned, { ...owned, Id: "removed", Created: owned.Created + 1 }]);
+    docker.getContainer.mockImplementation((id) => ({ inspect: async () => {
+      if (id === "removed" && step === "inspect") throw gone;
+      return info;
+    } }));
+    const answer = docker.dial.getMockImplementation()!;
+    docker.dial.mockImplementation((options, callback) => options.path.includes("removed") ? callback(gone) : answer(options, callback));
+    expect(await readDeploymentRuntimeLogs("owned", window, allowed)).toMatchObject({ lines: [{ text: "selected deployment" }], containers: 1 });
+
+    docker.listContainers.mockResolvedValue([{ ...owned, Id: "removed" }]);
+    expect(await readDeploymentRuntimeLogs("owned", window, allowed)).toMatchObject({ lines: [], containers: 0 });
+  });
+
+  it("still reports other Docker errors", async () => {
+    docker.dial.mockImplementation((_options, callback) => callback(Object.assign(new Error("log read failed"), { statusCode: 500 })));
+    await expect(readDeploymentRuntimeLogs("owned", window, allowed)).rejects.toThrow("log read failed");
+  });
+
   it("retains the selected task's resolved and historical env solely as server-side redaction inputs", async () => {
     docker.inspect.mockResolvedValue({ ...info, Config: {
       Labels: owned.Labels,
