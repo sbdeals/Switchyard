@@ -90,6 +90,7 @@ export async function prepareReferenceEnvironment(
       const database = ref.type !== "application" && ref.type !== "compose";
       let cached: Record<string, string> | undefined;
       return { id: `${ref.type}:${ref.id}`, name: detail.name ?? "", appName: detail.appName ?? "", database,
+        appNames: linkedAppNames(detail.env ?? ""),
         get variables() {
           if (cached) return cached;
           let variables = variableValues(ref.type === type && ref.id === id ? source : readReferenceEnvironment(detail.env ?? ""));

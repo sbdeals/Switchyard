@@ -223,12 +223,13 @@ describe("prepareReferenceDeployment", () => {
     it("lets a member deploy an app with a link to an app they see, which links to it", async () => {
       const state = fixture("COPY=${{API.HOST}}/${{API.PASSWORD}}");
       state.tree[0].environments[0].applications.push({ applicationId: "app-2" });
-      const api = { name: "API", appName: "api-5678", env: "HOST=one\nPASSWORD=<${{Postgres.PGPASSWORD}}>" };
+      const saved = (env: string) => storeReferenceEnvironment(env, "HOST=filled-in", new Map([["postgres", "postgres-zd9k"]]));
+      const api = { name: "API", appName: "api-5678", env: saved("HOST=one\nPASSWORD=<${{Postgres.PGPASSWORD}}>") };
       state.responses.set("application.one?applicationId=app-2", api);
       await prepareReferenceDeployment(state.request, "application", "app-1");
       expect(variableValues(state.app.env as string).COPY).toBe("one/<fresh:@/# password>");
       hide(state, "member");
-      api.env = "HOST=two\nPASSWORD=(${{Postgres.PGPASSWORD}})";
+      api.env = saved("HOST=two\nPASSWORD=(${{Postgres.PGPASSWORD}})");
 
       await prepareReferenceDeployment(state.request, "application", "app-1");
       expect(variableValues(state.app.env as string).COPY).toBe("two/(fresh:@/# password)");
@@ -382,6 +383,24 @@ describe("prepareReferenceEnvironment", () => {
 
     expect(variableValues(prepared)).toMatchObject({ PASSWORD: "fresh:@/# password", MODE: "new", ADDED: "1" });
     expect(readReferenceEnvironment(prepared)).toBe(source);
+  });
+
+  it("fills in a new link to an app whose own link uses an old name", async () => {
+    const state = fixture("OWN=${{Postgres.PGPASSWORD}}");
+    await prepareReferenceDeployment(state.request, "application", "app-1");
+    // Another database had the same name later. The other app means that one.
+    state.database.name = "First";
+    Object.assign(state.tree[0].environments[0], { applications: [{ applicationId: "app-1" }, { applicationId: "app-2" }], postgres: [{ postgresId: "db-1" }, { postgresId: "db-2" }] });
+    const second = { ...state.database, name: "Postgres", appName: "postgres-2", databasePassword: "second" };
+    state.responses.set("postgres.one?postgresId=db-2", second);
+    const api = { name: "API", appName: "api-5678", env: "" };
+    state.responses.set("application.one?applicationId=app-2", api);
+    api.env = await prepareReferenceEnvironment(state.request, "application", "app-2", "PASSWORD=${{Postgres.PGPASSWORD}}");
+    second.name = "Second";
+
+    const saved = await prepareReferenceEnvironment(state.request, "application", "app-1", "OWN=${{Postgres.PGPASSWORD}}\nTHEIRS=${{API.PASSWORD}}");
+
+    expect({ ...variableValues(saved) }).toEqual({ OWN: "fresh:@/# password", THEIRS: "second" });
   });
 
   it.each(["after the linked service was renamed", "by a member who may not see the linked service"])("fills in the links of a copied app %s", async (when) => {

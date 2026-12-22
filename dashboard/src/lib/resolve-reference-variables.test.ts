@@ -214,6 +214,20 @@ describe("resolveReferenceVariables", () => {
     expect([...names]).toEqual([["postgres", "postgres-zd9k"]]);
   });
 
+  it("reads old names in another app's links as that app remembers them", () => {
+    const first = target({ name: "First" });
+    const second = target({ id: "second", name: "Second", appName: "postgres-2", variables: { PGHOST: "postgres-2" } });
+    const api = target({
+      id: "api", name: "API", appName: "api-1", database: false, variables: { HOST: "${{Postgres.PGHOST}}" }, appNames: new Map([["postgres", "postgres-2"]]),
+    });
+    const own = new Map([["postgres", "postgres-zd9k"]]);
+    expect(resolveReferenceVariables("THEIRS=${{API.HOST}}\nOWN=${{Postgres.PGHOST}}", context({ services: [first, second, api], appNames: own })))
+      .toBe("THEIRS=postgres-2\nOWN=postgres-zd9k");
+    // Only the app's own links are remembered.
+    expect(Object.fromEntries(own)).toEqual({ api: "api-1", postgres: "postgres-zd9k" });
+    expect(diagnostic("THEIRS=${{API.HOST}}", context({ services: [first, { ...api, appNames: undefined }], appNames: own }))).toContain('Unknown service "Postgres"');
+  });
+
   it("uses the value a link has now only when its service is not there", () => {
     const filledIn = new Map([["Hidden.URL", "https://user:p$&ss@hidden"], ["Postgres.PGHOST", "outdated"]]);
     const values = variableValues(resolveReferenceVariables(

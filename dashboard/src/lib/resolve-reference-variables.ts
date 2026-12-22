@@ -8,6 +8,8 @@ export interface ReferenceTarget {
   /** Server-only values; generated database variables take precedence. */
   variables: Record<string, string>;
   database?: boolean;
+  /** The app name behind each name that this service's own variables link to. */
+  appNames?: Map<string, string>;
 }
 
 export interface ReferenceContext {
@@ -44,6 +46,7 @@ export function resolveReferenceVariables(source: string, context: ReferenceCont
   const local = variableValues(source);
   const shared = { project: variableValues(context.project), environment: variableValues(context.environment) };
   const active = new Set<string>();
+  const appNames = new Map([[local, context.appNames]]);
   const scopes = new WeakMap<Record<string, string>, number>();
   let scopeCount = 0;
   let replacements = 0;
@@ -107,7 +110,8 @@ export function resolveReferenceVariables(source: string, context: ReferenceCont
         [service.name, service.appName].some((own) => own.toLowerCase() === alias.toLowerCase()));
       let candidates = named(name);
       // Renamed since the last save, or another service got the same name.
-      const appName = context.appNames?.get(name.toLowerCase());
+      const remembered = appNames.get(own);
+      const appName = remembered?.get(name.toLowerCase());
       if (candidates.length !== 1 && appName) candidates = named(appName);
       const filledIn = context.filledIn?.get(`${appName ?? name}.${key}`);
       if (!candidates.length && filledIn !== undefined) {
@@ -119,7 +123,8 @@ export function resolveReferenceVariables(source: string, context: ReferenceCont
         throw new ReferenceVariableError(`${reason} service "${name}" for reference "${name}.${key}" in this project/environment. Available services: ${availableServices(context.services)}. Use a unique service appName in Variables and check service access.`);
       }
       const service = candidates[0];
-      context.appNames?.set(name.toLowerCase(), service.appName);
+      remembered?.set(name.toLowerCase(), service.appName);
+      appNames.set(service.variables, service.appNames);
       crossService = true;
       const result = lookup(service.variables, key, service.appName, service.database);
       context.filledIn?.set(`${service.appName}.${key}`, result);
