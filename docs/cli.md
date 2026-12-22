@@ -32,7 +32,7 @@ npx switchyard-cli up
 Flags after the curl form reach `up` too:
 
 ```bash
-curl -fsSL .../install.sh | bash -s -- --headless --email you@example.com --password s3cret
+curl -fsSL .../install.sh | bash -s -- --headless --email you@example.com
 ```
 
 ## What `up` does
@@ -55,7 +55,8 @@ curl -fsSL .../install.sh | bash -s -- --headless --email you@example.com --pass
      Tested end-to-end on Windows 11; macOS shares this code path but is not
      yet verified end-to-end.
 4. **Creates the Dokploy admin from the terminal** — prompts for email and
-   password (or generates one), registers via
+   password (or generates one). Dokploy wants at least 8 characters, including
+   a capital letter, a small letter, a number and a special character. Registers via
    `POST /api/auth/sign-up/email`, and verifies by signing in. If the install
    already has an admin, it asks for those credentials instead and validates
    them. Nothing to copy into env files.

@@ -8,7 +8,7 @@
 # CLI (npm: switchyard-cli), which does the real work. Extra flags go to
 # `switchyard up`:
 #
-#   curl -fsSL .../install.sh | bash -s -- --headless --email you@example.com --password s3cret
+#   curl -fsSL .../install.sh | bash -s -- --headless --email you@example.com
 #
 # Windows/macOS: skip this script — install Docker Desktop + Node 20+, then
 # run `npx switchyard-cli up`.

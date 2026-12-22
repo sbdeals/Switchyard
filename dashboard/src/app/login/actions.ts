@@ -80,8 +80,9 @@ export async function signupAction(_prev: LoginState, formData: FormData): Promi
   if (!name || !email || !password) {
     return { error: "Enter a name, email, and password." };
   }
-  if (password.length < 8) {
-    return { error: "Use at least 8 characters for the password." };
+  // Dokploy's rule for the password of a new account, since 0.31.5.
+  if (!/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/.test(password)) {
+    return { error: "Use at least 8 characters, including a capital letter, a small letter, a number and a special character." };
   }
 
   try {

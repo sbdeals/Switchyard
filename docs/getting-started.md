@@ -352,7 +352,7 @@ Open **http://localhost:3300/register** and create the admin account (first
 run only). Or do it from PowerShell:
 
 ```powershell
-$body = @{ name = "Admin"; email = "admin@example.com"; password = "change-me" } | ConvertTo-Json
+$body = @{ name = "Admin"; email = "admin@example.com"; password = "Change-me-1" } | ConvertTo-Json
 Invoke-RestMethod -Method Post -Uri "http://localhost:3300/api/auth/sign-up/email" -ContentType "application/json" -Body $body
 ```
 
@@ -399,7 +399,7 @@ DOKPLOY_URL=http://localhost:3000
 
 # The admin account you created at /register.
 DOKPLOY_EMAIL=admin@example.com
-DOKPLOY_PASSWORD=change-me
+DOKPLOY_PASSWORD=Change-me-1
 
 # Windows only — Docker Desktop's engine named pipe. The default,
 # /var/run/docker.sock, exists only on Unix hosts; without this line the

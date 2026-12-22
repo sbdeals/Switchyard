@@ -1,6 +1,7 @@
 import { UserError } from "./errors.js";
 import type { Application } from "./link.js";
-import { sleep } from "./util.js";
+import { saveConfig, type SwitchyardConfig } from "./config.js";
+import { generatePassword, isStrongPassword, sleep } from "./util.js";
 
 /**
  * Minimal Dokploy client shared by the installer and deployment commands.
@@ -212,4 +213,22 @@ export async function signUp(
   } catch (e) {
     return { status: "unreachable", message: e instanceof Error ? e.message : String(e) };
   }
+}
+
+/**
+ * Switchyard 0.2.0 generated passwords that Dokploy refuses for a new account
+ * since 0.31.5, which left installs without an admin. Try a new password, and
+ * keep it if that creates the account.
+ */
+export async function replaceWeakPassword(
+  cfg: SwitchyardConfig, path: string, attempt: (email: string, password: string) => Promise<boolean>,
+): Promise<boolean> {
+  const old = cfg.adminPassword;
+  if (isStrongPassword(old)) return false;
+  cfg.adminPassword = generatePassword();
+  saveConfig(cfg, path); // Before asking: the account can exist even if the answer gets lost.
+  if (await attempt(cfg.adminEmail, cfg.adminPassword)) return true;
+  cfg.adminPassword = old;
+  saveConfig(cfg, path);
+  return false;
 }

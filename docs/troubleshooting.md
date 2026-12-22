@@ -10,15 +10,16 @@ and on the dashboard in [architecture.md](architecture.md).
 1. [Swarm rejects the Dokploy task: bind source path does not exist](#swarm-rejects-the-dokploy-task-bind-source-path-does-not-exist) *(Docker Desktop)*
 2. [Ports 80, 443, 3000 or 3001 are already in use](#ports-80-443-3000-or-3001-are-already-in-use)
 3. [Dokploy crash-loops on database auth after a re-install](#dokploy-crash-loops-on-database-auth-after-a-re-install) *(Linux)*
-4. [Traefik crash-loops: traefik.yml is a directory](#traefik-crash-loops-traefikyml-is-a-directory) *(Linux)*
-5. [Service names resolve but connections hang (no IPVS)](#service-names-resolve-but-connections-hang-no-ipvs) *(some Linux hosts)*
-6. [Docker Hub pull rate limit](#docker-hub-pull-rate-limit)
-7. [Switchyard shows the "Couldn't reach Dokploy" card](#switchyard-shows-the-couldnt-reach-dokploy-card)
-8. [Logs and Metrics tabs are empty on Windows](#logs-and-metrics-tabs-are-empty-on-windows)
-9. [switchyard up can't pull the dashboard image](#switchyard-up-cant-pull-the-dashboard-image)
-10. [Dashboard container can't talk to Dokploy (deep health check fails)](#dashboard-container-cant-talk-to-dokploy-deep-health-check-fails)
-11. [make is not found on Windows](#make-is-not-found-on-windows)
-12. [Still stuck](#still-stuck)
+4. [A new install says "This Dokploy already has an admin"](#a-new-install-says-this-dokploy-already-has-an-admin)
+5. [Traefik crash-loops: traefik.yml is a directory](#traefik-crash-loops-traefikyml-is-a-directory) *(Linux)*
+6. [Service names resolve but connections hang (no IPVS)](#service-names-resolve-but-connections-hang-no-ipvs) *(some Linux hosts)*
+7. [Docker Hub pull rate limit](#docker-hub-pull-rate-limit)
+8. [Switchyard shows the "Couldn't reach Dokploy" card](#switchyard-shows-the-couldnt-reach-dokploy-card)
+9. [Logs and Metrics tabs are empty on Windows](#logs-and-metrics-tabs-are-empty-on-windows)
+10. [switchyard up can't pull the dashboard image](#switchyard-up-cant-pull-the-dashboard-image)
+11. [Dashboard container can't talk to Dokploy (deep health check fails)](#dashboard-container-cant-talk-to-dokploy-deep-health-check-fails)
+12. [make is not found on Windows](#make-is-not-found-on-windows)
+13. [Still stuck](#still-stuck)
 
 ## Swarm rejects the Dokploy task: bind source path does not exist
 
@@ -127,6 +128,25 @@ Only if you deliberately want to keep the old volume:
 ```bash
 sudo FORCE=1 bash scripts/dokploy-up.sh
 ```
+
+## A new install says "This Dokploy already has an admin"
+
+**Symptom.** `switchyard up` (or the desktop app) on a machine that never had
+Dokploy ends with "registration was rejected" and asks for an existing admin's
+email and password.
+
+**Cause.** Since version 0.31.5, Dokploy refuses an admin password without a
+capital letter, a small letter, a number and a special character. Switchyard
+0.2.0 generated passwords without a special character.
+
+**Fix.** Run a newer Switchyard. It replaces the password, shows you the new one
+and finishes the install:
+
+```bash
+sudo npx switchyard-cli@latest up    # on Windows and macOS without sudo
+```
+
+The desktop app does the same once it has updated itself.
 
 ## Traefik crash-loops: traefik.yml is a directory
 
