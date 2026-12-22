@@ -30,9 +30,11 @@ starts at the first observation or save; earlier untracked edits cannot be infer
 
 A change made elsewhere, for example with the command line, is noticed the next
 time the dashboard reads the service. If a deployment has started since the
-previous read, the change is taken to be part of it. This misses one case: a
-change that was made after that deployment, while no dashboard was open, is not
-counted although it still needs a deployment.
+previous read, the change is taken to be part of it. If no dashboard was open in
+the meantime, this can be wrong in two cases: a change that was made after that
+deployment is not counted, although it still needs one, and a change that is
+already live is counted as long as a later deployment is running or has failed.
+The next successful deployment corrects both.
 
 Metadata contains hashes of field identifiers and values, timestamps, and an
 opaque revision. It contains no plaintext configuration or variable names. Only
