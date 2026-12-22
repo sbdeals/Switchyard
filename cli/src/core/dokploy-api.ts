@@ -205,7 +205,7 @@ export async function signUp(
       method: "POST",
       headers: headers(base),
       body: JSON.stringify({ name, email, password }),
-      signal: AbortSignal.timeout(20000),
+      signal: AbortSignal.timeout(120_000), // Dokploy looks up its address first. That takes 80 s where outside DNS is blocked.
     });
     if (res.ok) return { status: "created" };
     const body = (await res.text()).slice(0, 300);
@@ -215,20 +215,25 @@ export async function signUp(
   }
 }
 
+/** Whether this Dokploy has no account yet. If it doesn't say, assume that it has one. */
+export async function hasNoAdmin(base: string): Promise<boolean> {
+  try {
+    const res = await fetch(`${base}/api/trpc/settings.isAdminPresent`, { redirect: "manual", signal: AbortSignal.timeout(5000) });
+    const body = await res.json() as { result?: { data?: { json?: unknown } } } | null;
+    return res.ok && body?.result?.data?.json === false;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Switchyard 0.2.0 generated passwords that Dokploy refuses for a new account
- * since 0.31.5, which left installs without an admin. Try a new password, and
- * keep it if that creates the account.
+ * since 0.31.5, which left installs without an admin. Those get a new password.
+ * With an account, the stored one can be the only copy of one that works.
  */
-export async function replaceWeakPassword(
-  cfg: SwitchyardConfig, path: string, attempt: (email: string, password: string) => Promise<boolean>,
-): Promise<boolean> {
-  const old = cfg.adminPassword;
-  if (isStrongPassword(old)) return false;
+export async function replaceWeakPassword(cfg: SwitchyardConfig, base: string, path: string): Promise<boolean> {
+  if (isStrongPassword(cfg.adminPassword) || !(await hasNoAdmin(base))) return false;
   cfg.adminPassword = generatePassword();
-  saveConfig(cfg, path); // Before asking: the account can exist even if the answer gets lost.
-  if (await attempt(cfg.adminEmail, cfg.adminPassword)) return true;
-  cfg.adminPassword = old;
-  saveConfig(cfg, path);
-  return false;
+  saveConfig(cfg, path); // Before it's used: the account can exist even if Dokploy's answer gets lost.
+  return true;
 }

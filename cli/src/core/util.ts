@@ -30,9 +30,12 @@ export function randomSecret(): string {
   return randomBytes(24).toString("hex");
 }
 
+/** Dokploy's own rule. It refuses admin@localhost and umlauts, for example. */
 export function isValidEmail(s: string): boolean {
-  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s);
+  return /^(?:[A-Za-z0-9_'+-]+\.)*[A-Za-z0-9_'+-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9-]*\.)+[A-Za-z]{2,}$/.test(s);
 }
+
+export const EMAIL_HINT = "Dokploy needs an email address like you@example.com";
 
 export function parsePort(value: string): number {
   const n = Number(value);

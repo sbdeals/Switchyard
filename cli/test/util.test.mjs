@@ -12,8 +12,12 @@ test("generatePassword: long, URL-safe, non-repeating", () => {
 
 test("isValidEmail", () => {
   assert.ok(isValidEmail("a@b.co"));
+  assert.ok(isValidEmail("first.o'last+tag@mail.example.com"));
   assert.ok(!isValidEmail("nope"));
-  assert.ok(!isValidEmail("a b@c.d"));
+  // Dokploy refuses these too.
+  for (const email of ["a b@c.de", "admin@localhost", "admin@192.168.1.10", "jörg@example.com", "a..b@example.com", "me@example.c", "me@"]) {
+    assert.ok(!isValidEmail(email), email);
+  }
 });
 
 test("sha256 is deterministic", () => {

@@ -1,7 +1,7 @@
 import type { SwitchyardConfig } from "../core/config.js";
 import { loadConfig, saveConfig } from "../core/config.js";
 import { docker, dockerOk, probeDocker, run, runInherit } from "../core/docker.js";
-import { replaceWeakPassword, signInProbe, signUp, waitHttpReady } from "../core/dokploy-api.js";
+import { hasNoAdmin, replaceWeakPassword, signInProbe, signUp, waitHttpReady } from "../core/dokploy-api.js";
 import { UserError } from "../core/errors.js";
 import { nextFreePort, portFree } from "../core/ports.js";
 import { askConfirm, askPassword, askText, p, pc } from "../core/prompts.js";
@@ -12,7 +12,7 @@ import {
   ensureSwitchyard,
   waitSwitchyardHealthy,
 } from "../core/switchyard-container.js";
-import { generatePassword, isStrongPassword, isValidEmail, PASSWORD_RULE, randomSecret } from "../core/util.js";
+import { EMAIL_HINT, generatePassword, isStrongPassword, isValidEmail, PASSWORD_RULE, randomSecret } from "../core/util.js";
 import { detectHostIp, isRoot } from "../platform/linux.js";
 import { platformFor } from "../platform/index.js";
 import { CLI_VERSION } from "../version.js";
@@ -47,6 +47,7 @@ export async function upCommand(flags: UpFlags): Promise<void> {
 
   const loaded = loadConfig();
   const cfg = loaded.config;
+  const stored = { ...cfg };
   overlayFlags(cfg, flags);
 
   // Seed the dashboard's session-signing secret once (CSPRNG). Persisted so the
@@ -152,16 +153,18 @@ export async function upCommand(flags: UpFlags): Promise<void> {
   // ---- fresh install: settle the admin identity before the long wait ----
   // With data from before there can be an account, with a weaker password than Dokploy accepts now.
   const newDokploy = daemonUp && !dokployExists && !(await dockerOk(["volume", "inspect", "dokploy-postgres"]));
+  if (flags.email && !isValidEmail(flags.email)) throw new UserError(`${EMAIL_HINT}, not ${flags.email}.`);
   if (newDokploy && flags.password && !isStrongPassword(flags.password)) {
     throw new UserError(`Dokploy won't accept this password. Use ${PASSWORD_RULE}.`);
   }
+  let given = !!flags.password;
   if (!cfg.adminEmail || !cfg.adminPassword) {
     if (interactive && !dokployExists) {
       info("Choose the admin account for your new Dokploy install (Switchyard signs in with it).");
       cfg.adminEmail = await askText({
         message: "Admin email",
         placeholder: "you@example.com",
-        validate: (v) => (isValidEmail(v) ? undefined : "Enter a valid email address"),
+        validate: (v) => (isValidEmail(v) ? undefined : EMAIL_HINT),
       });
       const pw = await askPassword({
         message: "Admin password (leave blank to generate one)",
@@ -171,7 +174,8 @@ export async function upCommand(flags: UpFlags): Promise<void> {
             : `Use ${PASSWORD_RULE} (or leave it blank)`,
       });
       cfg.adminPassword = pw || generatePassword();
-      if (!pw) info(`Generated admin password: ${pc.bold(cfg.adminPassword)} (also stored in the config file)`);
+      if (pw) given = true;
+      else info(`Generated admin password: ${pc.bold(cfg.adminPassword)} (also stored in the config file)`);
     } else if (!interactive) {
       if (!cfg.adminEmail) cfg.adminEmail = "admin@switchyard.local";
       if (!cfg.adminPassword) {
@@ -190,7 +194,9 @@ export async function upCommand(flags: UpFlags): Promise<void> {
     info("Generated a metrics-store password (stored in the config file).");
   }
 
-  saveConfig(cfg, loaded.path);
+  // --email and --password don't replace stored ones before Dokploy has accepted them.
+  const { adminEmail, adminPassword } = cfg;
+  saveConfig({ ...cfg, adminEmail: stored.adminEmail || adminEmail, adminPassword: stored.adminPassword || adminPassword }, loaded.path);
   info(`Config: ${loaded.path}`);
 
   // ---- Dokploy ----------------------------------------------------------
@@ -208,7 +214,8 @@ export async function upCommand(flags: UpFlags): Promise<void> {
   }
 
   // ---- admin account -----------------------------------------------------
-  await ensureAdmin(cfg, base, interactive, loaded.path, !!flags.password);
+  await ensureAdmin(cfg, base, interactive, loaded.path, given);
+  saveConfig(cfg, loaded.path);
 
   // ---- self-heal after Docker Desktop VM resets ---------------------------
   // The Desktop VM's root filesystem (and /etc/dokploy with it) doesn't
@@ -348,7 +355,7 @@ async function resolveBusyPort(
  * sign-in with what we know; if that fails, try registering it (fresh
  * install); if registration is rejected the install already has an admin —
  * prompt for the existing credentials (interactive) or fail with guidance.
- * A password from --password (`given`) is never replaced by another one.
+ * A password that the person chose just now (`given`) is never replaced.
  */
 export async function ensureAdmin(
   cfg: SwitchyardConfig, base: string, interactive: boolean, configFilePath: string, given: boolean,
@@ -366,6 +373,8 @@ export async function ensureAdmin(
       ok(`Signed into Dokploy as ${email}.`);
       return true;
     }
+    // The account can exist even if Dokploy's answer gets lost. The next `up` must know it.
+    if (await hasNoAdmin(base)) saveConfig({ ...cfg, adminEmail: email, adminPassword: password }, configFilePath);
     const su = await signUp(base, cfg.adminName, email, password);
     if (su.status === "created") {
       cfg.adminEmail = email;
@@ -382,19 +391,20 @@ export async function ensureAdmin(
 
   if (cfg.adminEmail && cfg.adminPassword) {
     if (await attempt(cfg.adminEmail, cfg.adminPassword)) return;
-    if (!given && (await replaceWeakPassword(cfg, configFilePath, attempt))) {
-      info(`Dokploy didn't accept the old admin password. The new one: ${pc.bold(cfg.adminPassword)} (also stored in the config file)`);
-      return;
+    if (!given && (await replaceWeakPassword(cfg, base, configFilePath))) {
+      info(`Dokploy won't take the stored admin password for a new account. The new one: ${pc.bold(cfg.adminPassword)} (also stored in the config file)`);
+      if (await attempt(cfg.adminEmail, cfg.adminPassword)) return;
     }
+    const isNew = await hasNoAdmin(base);
     if (!interactive) {
-      throw new UserError(
-        `Could not sign in as ${cfg.adminEmail} and registration was rejected (${lastRejection}).\n` +
-          (given && !isStrongPassword(cfg.adminPassword)
-            ? `If this Dokploy already has an admin, pass its credentials with --email/--password. If it's new, pass one with ${PASSWORD_RULE}.`
-            : `This Dokploy already has an admin — pass its credentials with --email/--password, or fix the config file.`),
-      );
+      throw new UserError(isNew
+        ? `Dokploy didn't create an account for ${cfg.adminEmail} (${lastRejection}). Check the email address, and pass a password with ${PASSWORD_RULE}.`
+        : `Could not sign in as ${cfg.adminEmail} and registration was rejected (${lastRejection}).\n` +
+          `This Dokploy already has an admin — pass its credentials with --email/--password, or fix the config file.`);
     }
-    warn(`Stored credentials for ${cfg.adminEmail} were rejected. This Dokploy already has an admin — enter its credentials.`);
+    warn(isNew
+      ? `Dokploy didn't create an account for ${cfg.adminEmail}. Check the email address, and use a password with ${PASSWORD_RULE}.`
+      : `Stored credentials for ${cfg.adminEmail} were rejected. This Dokploy already has an admin — enter its credentials.`);
   } else if (!interactive) {
     throw new UserError("No admin credentials available. Re-run with --email and --password.");
   } else {
@@ -405,7 +415,7 @@ export async function ensureAdmin(
     const email = await askText({
       message: "Dokploy admin email",
       initialValue: cfg.adminEmail || undefined,
-      validate: (v) => (isValidEmail(v) ? undefined : "Enter a valid email address"),
+      validate: (v) => (isValidEmail(v) ? undefined : EMAIL_HINT),
     });
     const password = await askPassword({ message: "Dokploy admin password" });
     if (await attempt(email, password)) return;
