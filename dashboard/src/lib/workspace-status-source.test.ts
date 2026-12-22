@@ -11,6 +11,7 @@ vi.mock("./session", () => ({
 vi.mock("./docker", async (original) => ({
   ...await original<typeof import("./docker")>(),
   listRuntimeStates: mocks.runtime,
+  listVolumeDiskUsage: async () => [],
 }));
 
 import { GET as buildLogs } from "../app/api/services/deployment-logs/route";
@@ -18,6 +19,7 @@ import { GET as httpLogs } from "../app/api/services/deployment-network-logs/rou
 import { GET as currentSettings } from "../app/api/services/deployment-runtime-config/route";
 import { GET as deployLogs } from "../app/api/services/deployment-runtime-logs/route";
 import { loadWorkspace } from "./dokploy";
+import { readProjectVolumeUsage } from "./volume-usage.server";
 
 function tree(owner = "alice") {
   return [{
@@ -75,6 +77,17 @@ describe("scoped workspace status snapshots", () => {
   it("preserves the full workspace inventory when no selection is supplied", async () => {
     expect((await loadWorkspace({ includeRuntime: false })).services).toHaveLength(4);
     expect(mocks.fetch).toHaveBeenCalledTimes(5);
+  });
+
+  it("asks for the project tree once per page load, however many services there are", async () => {
+    mocks.fetch.mockImplementation(async (url: string) => Response.json(
+      url.endsWith("project.all") ? tree() : url.includes("mounts.listByServiceId") ? [] : { appName: "app" }));
+    const { services } = await loadWorkspace();
+    expect(await readProjectVolumeUsage(services)).toEqual({ "alice-project": 0 });
+    const asked = mocks.fetch.mock.calls.map(([url]) => new URL(url).pathname.split("/").pop());
+    expect(asked.filter((path) => path === "project.all")).toHaveLength(1);
+    // Two apps, a stack and a database: details for each, then the volumes of each.
+    expect(asked).toHaveLength(1 + 4 + 4);
   });
 
   it.each([

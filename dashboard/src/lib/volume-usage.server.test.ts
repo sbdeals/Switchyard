@@ -9,7 +9,7 @@ const { listMounts, listVolumeDiskUsage, unstable_rethrow } = vi.hoisted(() => (
 }));
 
 vi.mock("server-only", () => ({}));
-vi.mock("./dokploy", () => ({ listMounts }));
+vi.mock("./dokploy", () => ({ readMounts: listMounts }));
 vi.mock("./docker", () => ({ listVolumeDiskUsage }));
 vi.mock("next/navigation", () => ({ unstable_rethrow }));
 

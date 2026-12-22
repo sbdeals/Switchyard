@@ -2486,12 +2486,21 @@ function mapMounts(raw: RawMount[] | undefined): Mount[] {
   }));
 }
 
-/** v0.30.10 application.one includes mounts; every read checks workspace scope. */
+/** Mounts of any service ID: checks the workspace scope before every read. */
 export async function listMounts(
   serviceType: MountServiceType,
   serviceId: string
 ): Promise<Mount[]> {
   await assertMountService(serviceType, serviceId);
+  return readMounts(serviceType, serviceId);
+}
+
+/** Only for a service that this request already found in the current user's
+ * workspace. v0.30.10 application.one includes mounts. */
+export async function readMounts(
+  serviceType: MountServiceType,
+  serviceId: string
+): Promise<Mount[]> {
   if (serviceType === "application") {
     const app = await request<RawApplicationDetail>(
       `application.one?applicationId=${encodeURIComponent(serviceId)}`

@@ -1,13 +1,13 @@
 import "server-only";
 import { unstable_rethrow } from "next/navigation";
 
-import { listMounts, type Mount, type Service } from "./dokploy";
+import { readMounts, type Mount, type Service } from "./dokploy";
 import { listVolumeDiskUsage } from "./docker";
 import { serviceVolumeUsage, totalVolumeUsage } from "./volume-usage";
 
 /** Only pass services resolved from the current user's Dokploy workspace. */
 function serviceMounts(service: Service): Promise<Mount[]> {
-  return listMounts(service.kind === "database" ? service.engine : service.kind, service.id);
+  return readMounts(service.kind === "database" ? service.engine : service.kind, service.id);
 }
 
 export async function readServiceVolumes(service: Service) {
