@@ -506,7 +506,6 @@ async function fresh() {
     await assert.rejects(fetch("http://localhost:3000"), "Port 3000 is still open.");
     note("Dokploy answers on port 3300, and 3000 is closed");
   });
-}
 
   await step("`switchyard up --dokploy-port 3000` moves the running Dokploy back", async () => {
     await switchyard(["up", "--headless", "--dokploy-port", "3000"]);
@@ -517,6 +516,7 @@ async function fresh() {
     await inDashboard("5-moved", (page) => add(page, postgres, { linked: false }));
     assert.equal((await everyName()).length, 1);
   });
+}
 
 async function upgrade() {
   await step("The machine is empty: no Docker, no Node, free ports", startsEmpty);
@@ -623,6 +623,7 @@ const summary = [
   `### ${failure ? "✘ Failed" : "✔ Works"}: ${scenario}, ${Math.round((Date.now() - started) / 60_000)} minutes`,
   "", "| | Step | Time | |", "|---|---|---|---|",
   ...results.map((result) => `| ${result.ok ? "✔" : "✘"} | ${result.name} | ${result.seconds} s | ${result.notes.join("; ")} |`),
+  "", "Links were opened on the machine itself, and certificates weren't checked.",
   ...(failure ? code(failure) : []), ...measured.flatMap(code), "",
 ].join("\n");
 console.log(summary);

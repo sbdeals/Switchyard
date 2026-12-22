@@ -39,7 +39,12 @@ jobs:
           push: false
 
   cli:
-    runs-on: ubuntu-latest
+    name: ${{ matrix.machine == 'ubuntu-latest' && 'cli' || format('cli on {0}', matrix.machine) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.machine }}
     defaults:
       run:
         working-directory: cli
