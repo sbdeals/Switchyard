@@ -15,7 +15,7 @@
  */
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
-import { SESSION_EXPIRED_MESSAGE } from "@/lib/action-call";
+import { OTHER_PAGE_MESSAGE, SESSION_EXPIRED_MESSAGE } from "@/lib/action-call";
 
 import { safeNextPath } from "@/lib/deeplink";
 
@@ -34,9 +34,6 @@ const SESSION_COOKIE = "switchyard_session";
 function isPublic(pathname: string): boolean {
   return pathname === "/login" || pathname === "/api/health" || pathname === "/api/session/expired";
 }
-
-const OTHER_PAGE_MESSAGE =
-  "Nothing was changed, because this request didn't come from a page of this dashboard. Open the dashboard and try again there. Behind a reverse proxy, the proxy must pass on the Host header.";
 
 /**
  * Requests that change something are only accepted from the dashboard's own

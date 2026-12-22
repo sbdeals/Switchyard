@@ -57,6 +57,7 @@ import GlobalError from "../app/global-error";
 import NotFound from "../app/not-found";
 import Loading from "../app/loading";
 import { DokployUnavailable } from "../components/DokployUnavailable";
+import { OTHER_PAGE_MESSAGE } from "./action-call";
 
 function findRetry(node: ReactNode): (() => void) | undefined {
   if (Array.isArray(node)) {
@@ -199,6 +200,13 @@ describe("route fallback UI", () => {
     expect(retry).toBeDefined();
     retry!();
     expect(reset).toHaveBeenCalledOnce();
+  });
+
+  it("says why a change was refused", () => {
+    const html = renderToStaticMarkup(createElement(ErrorPage, { error: new Error(OTHER_PAGE_MESSAGE), reset: vi.fn() }));
+    expect(html).toContain("Nothing was changed, because this request didn&#x27;t come from a page of this dashboard.");
+    expect(html).toContain("Host header");
+    expect(html).not.toContain("load this page");
   });
 
   it("renders global errors with their own document", () => {

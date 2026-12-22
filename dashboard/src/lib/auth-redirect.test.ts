@@ -4,7 +4,7 @@ import { NextRequest } from "next/server";
 import type { ReactElement, ReactNode } from "react";
 
 import { config, proxy } from "../proxy";
-import { SESSION_EXPIRED_MESSAGE, signInHref } from "./action-call";
+import { OTHER_PAGE_MESSAGE, SESSION_EXPIRED_MESSAGE, signInHref } from "./action-call";
 import { GET as expireSession } from "../app/api/session/expired/route";
 import LoginPage from "../app/login/page";
 import { LoginForm } from "../app/login/LoginForm";
@@ -127,7 +127,7 @@ describe("requests that change something", () => {
           expect(response.status, `${method} ${path}`).toBe(403);
           expect(response.headers.get("x-middleware-next")).toBeNull();
           const text = path.startsWith("/api/") ? (await response.json()).error : await response.text();
-          expect(text).toMatch(/^Nothing was changed/);
+          expect(text).toBe(OTHER_PAGE_MESSAGE);
           // Next's action client shows the text only for this exact content type.
           if (!path.startsWith("/api/")) expect(response.headers.get("content-type")).toBe("text/plain");
         }

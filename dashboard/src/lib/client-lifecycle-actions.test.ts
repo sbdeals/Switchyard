@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as client from "./client-actions";
-import { SESSION_EXPIRED_MESSAGE } from "./action-call";
+import { logoutAction as serverLogout } from "@/app/login/actions";
+import { OTHER_PAGE_MESSAGE, SESSION_EXPIRED_MESSAGE } from "./action-call";
 import { dismissSessionExpiry, isSessionExpired, setSessionExpired } from "./session-expiry";
 import { subscribeServiceLifecycle, type ServiceLifecycleEvent } from "./service-lifecycle";
 import { runServiceAction } from "./bulk-actions";
@@ -98,5 +99,30 @@ describe("client lifecycle action coverage", () => {
       { action: "start", phase: "start" },
       { action: "start", phase: "success" },
     ]);
+  });
+});
+
+describe("signing out", () => {
+  const assign = vi.fn();
+  beforeEach(() => {
+    assign.mockReset();
+    vi.stubGlobal("window", { location: { assign } });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    ["it worked", undefined],
+    ["the session has expired", new Error(SESSION_EXPIRED_MESSAGE)],
+    ["the network has failed", new TypeError("Failed to fetch")],
+  ])("leaves the workspace if %s", async (_result, error) => {
+    if (error) vi.mocked(serverLogout).mockRejectedValueOnce(error);
+    await client.logoutAction();
+    expect(assign).toHaveBeenCalledExactlyOnceWith("/login");
+  });
+
+  it("shows why if the dashboard refused it, because the session is still there", async () => {
+    vi.mocked(serverLogout).mockRejectedValueOnce(new Error(OTHER_PAGE_MESSAGE));
+    await expect(client.logoutAction()).rejects.toThrow(OTHER_PAGE_MESSAGE);
+    expect(assign).not.toHaveBeenCalled();
   });
 });

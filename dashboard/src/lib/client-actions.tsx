@@ -7,7 +7,7 @@ import { applyDetectedApplicationPortAction as serverApplyDetectedApplicationPor
 import { deployOptionsAction as serverDeployOptionsAction } from "@/app/deploy-actions";
 import { getAutoDomainStatusAction as serverGetAutoDomainStatusAction, repairAutoDomainsAction as serverRepairAutoDomainsAction } from "@/app/auto-domain-actions";
 import { logoutAction as serverLogoutAction } from "@/app/login/actions";
-import { callAction, SESSION_EXPIRED_MESSAGE, signInHref } from "@/lib/action-call";
+import { callAction, OTHER_PAGE_MESSAGE, SESSION_EXPIRED_MESSAGE, signInHref } from "@/lib/action-call";
 import { useDialogFocus } from "@/components/use-focus-trap";
 import { dismissSessionExpiry, isSessionExpired, setSessionExpired, subscribeSessionExpiry } from "./session-expiry";
 import { runServiceLifecycle, type ServiceLifecycleAction } from "./service-lifecycle";
@@ -165,13 +165,15 @@ export const getDatabaseConnectionAction = guardAction(serverGetDatabaseConnecti
 export const getAutoDomainStatusAction = guardAction(serverGetAutoDomainStatusAction);
 export const repairAutoDomainsAction = guardAction(serverRepairAutoDomainsAction);
 
-/** Sign-out always leaves the workspace, even if the session is already gone. */
+/** Sign-out leaves the workspace, even if the session is already gone. */
 export async function logoutAction(): Promise<void> {
   setSessionExpired(false);
   try {
     await serverLogoutAction();
-  } catch {
-    // A proxy rejection, network failure or Next redirect must still leave.
+  } catch (error) {
+    // The session is still there, so /login would only lead back. The error page says why.
+    if (error instanceof Error && error.message === OTHER_PAGE_MESSAGE) throw error;
+    // An expired session, network failure or Next redirect must still leave.
   }
   window.location.assign("/login");
 }
