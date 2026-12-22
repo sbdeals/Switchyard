@@ -43,7 +43,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        machine: [ubuntu-latest, windows-latest, macos-latest]
+        machine: [ubuntu-latest, windows-latest] # server-test.yml has the Mac.
     runs-on: ${{ matrix.machine }}
     defaults:
       run:
