@@ -309,11 +309,12 @@ export async function deployDirectory(
   }
   if (createDomain && !saidPublic) log(publicNote);
   const worked = previous.some((d) => d.status === "done");
-  // Port 3000 is Switchyard's default. An image can ignore PORT and use its own.
-  if (rootDockerfile && managedAppPort(env) === 3000 && dockerfilePort !== 3000) {
+  // An image can ignore PORT and use its own. Port 3000 is Switchyard's default.
+  const port = managedAppPort(env);
+  if (rootDockerfile && port && dockerfilePort !== port) {
     if (dockerfilePort) {
-      log(`The Dockerfile names port ${dockerfilePort}, but the address uses port 3000. If the address doesn't open, change its port to ${dockerfilePort} (Networking tab in the dashboard).`);
-    } else if (!worked || existing?.buildType !== "dockerfile") {
+      log(`The Dockerfile names port ${dockerfilePort}, but the address uses port ${port}. If the address doesn't open, change its port to ${dockerfilePort} (Networking tab in the dashboard).`);
+    } else if (port === 3000 && (!worked || existing?.buildType !== "dockerfile")) {
       log("No port was found in the Dockerfile, so port 3000 is a guess. If the address doesn't open, change its port to the one your app listens on (Networking tab in the dashboard).");
     }
   }

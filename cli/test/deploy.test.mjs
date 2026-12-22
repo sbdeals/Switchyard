@@ -685,7 +685,10 @@ test("redeploying an existing private app leaves it private by default and with 
 });
 
 const done = { deploymentId: "old", status: "done" };
-const notes = { guess: /^No port was found in the Dockerfile, so port 3000 is a guess\./, other: /^The Dockerfile names port 8123, but the address uses port 3000\./ };
+const notes = (port) => ({
+  guess: /^No port was found in the Dockerfile, so port 3000 is a guess\./,
+  other: new RegExp(`^The Dockerfile names port 8123, but the address uses port ${port}\\. .* change its port to 8123 `),
+});
 for (const [label, expected, { dockerfile = "FROM nginx:alpine\n", builder, previous = [], env = "", port = 3000, saved = {} }] of [
   ["no EXPOSE line", "guess", {}],
   ["no EXPOSE line, after a failed deployment", "guess", { env: providedPort(3000), previous: [{ ...done, status: "error" }] }],
@@ -694,6 +697,8 @@ for (const [label, expected, { dockerfile = "FROM nginx:alpine\n", builder, prev
   ["no EXPOSE line, but a port chosen for the URL", undefined, { port: 80 }],
   ["an EXPOSE line for the URL's port", undefined, { dockerfile: "FROM nginx:alpine\nEXPOSE 3000\n" }],
   ["an EXPOSE line added later", "other", { dockerfile: "FROM nginx:alpine\nEXPOSE 8123\n", env: providedPort(3000), previous: [done], saved: { buildType: "dockerfile" } }],
+  ["another EXPOSE line than the one for the URL's port", "other", { dockerfile: "FROM nginx:alpine\nEXPOSE 8123\n", env: providedPort(8080), port: 8080, previous: [done], saved: { buildType: "dockerfile" } }],
+  ["an EXPOSE line, but the user's PORT", undefined, { dockerfile: "FROM nginx:alpine\nEXPOSE 8123\n", env: "PORT=8080", port: 8080 }],
   ["an EXPOSE line, once the Dockerfile is chosen", "other", { dockerfile: "FROM nginx:alpine\nEXPOSE 8123\n", builder: "dockerfile", env: providedPort(3000), previous: [done], saved: { buildType: "nixpacks" } }],
   ["no EXPOSE line, once the Dockerfile is chosen", "guess", { builder: "dockerfile", env: providedPort(3000), previous: [done], saved: { buildType: "nixpacks" } }],
   ["another builder", undefined, { dockerfile: "FROM nginx:alpine\nEXPOSE 8123\n", builder: "nixpacks" }],
@@ -710,7 +715,7 @@ for (const [label, expected, { dockerfile = "FROM nginx:alpine\n", builder, prev
     const output = [];
     await deployDirectory(path, { service: "web", detach: true, builder }, client, { ...quiet, log: (line) => output.push(line) });
     assert.ok(output.includes("URL: https://web.203.0.113.10.traefik.me"));
-    for (const [name, note] of Object.entries(notes)) {
+    for (const [name, note] of Object.entries(notes(port))) {
       assert.equal(output.filter((line) => note.test(line)).length, name === expected ? 1 : 0, name);
     }
   });
