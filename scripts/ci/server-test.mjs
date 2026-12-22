@@ -621,18 +621,20 @@ async function upgrade() {
   });
 
   const app = { text: "It works!" };
-  const wrongPort = { text: "Bad Gateway" };
+  const nginx = { text: "Welcome to nginx!" };
   let database;
+  let wrongPort;
   await step("In its dashboard: add apps and a database", async () => {
+    wrongPort = await dashboardVersion() === "0.2.0"; // It only knows a few images' ports.
     await sleep(11_000); // 0.2.0 doesn't wait when three sign-ins in ten seconds were too many for Dokploy.
     await inDashboard("1-published", async (page) => {
       app.url = await add(page, image("httpd:alpine"));
-      wrongPort.url = await add(page, imageWithPort); // 0.2.0 only knows a few images' ports.
+      nginx.url = await add(page, imageWithPort);
       await add(page, postgres, { linked: false });
       await showsRunning(page, "httpd", "nginx", "postgres");
     });
     await opens(app);
-    await opens(wrongPort);
+    await opens(wrongPort ? { ...nginx, text: "Bad Gateway" } : nginx);
     database = await theDatabase();
     await database.write();
   });
@@ -662,20 +664,22 @@ async function upgrade() {
     assert(longestGap < 10_000, "Restarting Traefik should take a few seconds.");
   });
 
-  await step("In the new dashboard: repair the link to the wrong port, and add an app", async (note) => {
+  await step("In the new dashboard: repair a link to the wrong port, and add an app", async (note) => {
     await inDashboard("2-upgraded", async (page) => {
       await showsRunning(page, "httpd", "nginx", "postgres");
-      await page.locator('.react-flow__node[aria-label^="nginx"]').click();
-      await page.getByRole("button", { name: "Use port 8080" }).click();
-      await opens({ url: wrongPort.url, text: "Welcome to nginx!" });
-      await page.getByRole("button", { name: "Close service details" }).click();
+      if (wrongPort) {
+        await page.locator('.react-flow__node[aria-label^="nginx"]').click();
+        await page.getByRole("button", { name: "Use port 8080" }).click();
+        await page.getByRole("button", { name: "Close service details" }).click();
+      }
+      await opens(nginx);
       const url = await add(page, repo("https://github.com/traefik/whoami"));
       note(`the new app's link opened after ${await opens({ ...whoami, url }, 300)} s`);
     });
   });
 }
 
-/** Since 0.31.13, Dokploy refuses the passwords that Switchyard 0.2.0 generates. */
+/** Since 0.31.5, Dokploy refuses the passwords that Switchyard 0.2.0 generates. */
 async function rescue() {
   await step("The machine is empty: no Docker, no Node, free ports", startsEmpty);
 
