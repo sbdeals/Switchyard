@@ -3,6 +3,7 @@ import { docker, type RunResult } from "./docker.js";
 import { UserError } from "./errors.js";
 import { LOCAL_INGRESS_CONTAINER } from "./local-ingress.js";
 import { networkHasWorkloads } from "./network-workloads.js";
+import { noSwarm } from "./swarm.js";
 import { CONTAINER_NAME, NETWORK_NAME } from "./switchyard-container.js";
 import { sleep } from "./util.js";
 
@@ -64,7 +65,7 @@ export async function downControlPlane(
       ? ["ps", "--all", "--format", "{{.Names}}"]
       : [kind, "ls", "--format", "{{.Name}}"];
     const res = await runDocker(args);
-    if (res.code !== 0) throw new UserError(`Listing ${kind}s failed: ${res.stderr.trim()}`);
+    if (res.code !== 0 && !noSwarm(res)) throw new UserError(`Listing ${kind}s failed: ${res.stderr.trim()}`);
     for (const name of res.stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)) {
       inventory.push({ kind, name });
     }
@@ -83,7 +84,7 @@ export async function downControlPlane(
         "ps", "--all", "--filter", "label=com.docker.swarm.service.name",
         "--format", '{{.Label "com.docker.swarm.service.name"}}',
       ]);
-      if (remainingServices.code !== 0 || ps.code !== 0) {
+      if ((remainingServices.code !== 0 && !noSwarm(remainingServices)) || ps.code !== 0) {
         throw new UserError(`Checking control-plane tasks failed: ${remainingServices.stderr.trim()} ${ps.stderr.trim()}`);
       }
       if (!`${remainingServices.stdout}\n${ps.stdout}`.split(/\r?\n/).some((line) => services.includes(line.trim()))) break;

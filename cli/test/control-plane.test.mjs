@@ -129,6 +129,24 @@ test("failed inventory aborts before any removal", async () => {
   assert.deepEqual(removals(fake.calls), []);
 });
 
+test("without a Swarm there are no services or secrets, and the rest is still removed", async () => {
+  const unlisted = (stderr) => (args) => ["service", "secret"].includes(args[0]) ? { code: 1, stdout: "", stderr } : undefined;
+  const left = [{ kind: "container", name: "switchyard" }, { kind: "volume", name: "dokploy-postgres" }, { kind: "volume", name: "my-app" }];
+  const off = 'Error response from daemon: This node is not a swarm manager. Use "docker swarm init" or "docker swarm join" to connect this node to swarm and try again.';
+  const stopped = fakeDocker(left, unlisted(off));
+  await downControlPlane(false, quiet, stopped.run, noWait);
+  assert.deepEqual(stopped.remaining, left.slice(1));
+  const purged = fakeDocker(left, unlisted(off));
+  await downControlPlane(true, quiet, purged.run, noWait);
+  assert.deepEqual(purged.remaining, left.slice(2));
+
+  for (const other of ["Swarm is encrypted and needs to be unlocked before it can be used.", "This node is not a swarm manager. Worker nodes can't be used to view or modify cluster state."]) {
+    const fake = fakeDocker(left, unlisted(`Error response from daemon: ${other}`));
+    await assert.rejects(downControlPlane(true, quiet, fake.run, noWait), /Listing services failed/);
+    assert.deepEqual(fake.remaining, left);
+  }
+});
+
 test("reset keeps the shared network when workloads are attached", async () => {
   const fake = fakeDocker(undefined, (args) => args[0] === "network" && args[1] === "rm"
     ? { code: 1, stdout: "", stderr: "network has active endpoints" }

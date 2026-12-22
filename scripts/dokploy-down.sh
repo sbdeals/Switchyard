@@ -117,6 +117,7 @@ if [ "$PURGE" = "1" ]; then
   failed=0
   for kind in network secret volume; do
     if ! resources=$(docker "$kind" ls --format '{{.Name}}' 2>&1); then
+      case "$resources" in *'Use "docker swarm init"'*) continue ;; esac # Without a Swarm, there are no secrets.
       warn "Could not verify $kind removal: $resources"
       failed=1
       continue

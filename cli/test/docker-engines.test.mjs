@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { join } from "node:path";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import test from "node:test";
 
-import { darwinEngineCandidates, dockerHostUrl, engineFallbackHint } from "../dist/lib.js";
+import { darwinEngineCandidates, defaultConfig, dockerDesktopPlatform, dockerHostUrl, engineFallbackHint } from "../dist/lib.js";
 
 const HOME = "/Users/someone";
 
@@ -53,3 +55,28 @@ test("engineFallbackHint: dead socket with a CLI suggests starting the engine an
   assert.ok(hint.includes(`DOCKER_HOST=${dockerHostUrl(cands[0].socketPath)}`));
   assert.doesNotMatch(hint, /brew install/);
 });
+
+for (const [situation, problem, retried] of [
+  ["has several addresses, as in WSL", "could not choose an IP address to advertise since this system has multiple addresses on different interfaces (10.255.255.254 on lo and 172.29.115.227 on eth0) - specify one with --advertise-addr", true],
+  ["can't start a Swarm at all", "bridge driver is missing", false],
+]) {
+  test(`install where Docker ${situation}`, { skip: process.platform === "win32" }, async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-swarm-"));
+    const path = process.env.PATH;
+    t.after(() => { process.env.PATH = path; rmSync(dir, { recursive: true, force: true }); });
+    writeFileSync(join(dir, "docker"), `#!/bin/sh
+echo "$*" >> "${dir}/calls"
+case "$*" in
+  "info --format {{ .Swarm.LocalNodeState }}") echo inactive ;;
+  "swarm init") echo "Error response from daemon: ${problem}" >&2; exit 1 ;;
+  "service ls --format json") for name in dokploy dokploy-postgres dokploy-redis; do echo "{\\"Name\\":\\"$name\\",\\"Replicas\\":\\"1/1\\"}"; done ;;
+esac
+`, { mode: 0o755 });
+    process.env.PATH = `${dir}${delimiter}${path}`;
+    const install = dockerDesktopPlatform.ensureDokploy({ ...defaultConfig("docker-desktop"), store: false }, { force: false }, () => {});
+    if (retried) await install;
+    else await assert.rejects(install, /docker swarm init failed:\nError response from daemon: bridge driver is missing/);
+    assert.deepEqual(readFileSync(join(dir, "calls"), "utf8").split("\n").filter((call) => call.startsWith("swarm ")),
+      ["swarm init", ...(retried ? ["swarm init --advertise-addr 127.0.0.1"] : [])]);
+  });
+}

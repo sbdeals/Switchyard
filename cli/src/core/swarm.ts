@@ -1,4 +1,4 @@
-import { docker, dockerOk, parseJsonLines } from "./docker.js";
+import { docker, dockerOk, parseJsonLines, type RunResult } from "./docker.js";
 import { sleep } from "./util.js";
 
 export interface PublishedPort {
@@ -7,6 +7,9 @@ export interface PublishedPort {
   PublishedPort: number;
   PublishMode: string;
 }
+
+/** Docker refuses to list services and secrets when no Swarm runs. Then there are none. */
+export const noSwarm = (result: RunResult): boolean => /Use "docker swarm init"/.test(result.stderr);
 
 export async function serviceExists(name: string): Promise<boolean> {
   return dockerOk(["service", "inspect", name, "--format", "{{.ID}}"]);

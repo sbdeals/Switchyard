@@ -35,7 +35,11 @@ async function ensureSwarm(): Promise<void> {
   const res = await docker(["info", "--format", "{{ .Swarm.LocalNodeState }}"]);
   if (res.code !== 0) throw new UserError(`docker info failed:\n${res.stderr.trim()}`);
   if (res.stdout.trim() === "active") return;
-  const init = await docker(["swarm", "init"]);
+  let init = await docker(["swarm", "init"]);
+  if (init.code !== 0 && init.stderr.includes("--advertise-addr")) {
+    // Docker sees several addresses, as in WSL. This one stays the same after a restart.
+    init = await docker(["swarm", "init", "--advertise-addr", "127.0.0.1"]);
+  }
   if (init.code !== 0 && !/already part of a swarm/i.test(init.stderr)) {
     throw new UserError(`docker swarm init failed:\n${init.stderr.trim()}`);
   }

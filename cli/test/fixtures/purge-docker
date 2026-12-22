@@ -16,6 +16,7 @@ function finish(code = 0, stdout = "", stderr = "") {
 const [kind, action, ...rest] = args;
 if (kind === "version") finish(0, "28.0.0");
 if (kind === "info" || kind === "rm") finish();
+if (state.noSwarm && (kind === "service" || kind === "secret")) finish(1, "", `Error response from daemon: ${state.noSwarm}`);
 const slow = state.slowService || "dokploy"; // The one that takes a while to stop.
 if (kind === "service" && action === "rm") {
   state.services = (state.services || []).filter((name) => !rest.includes(name));

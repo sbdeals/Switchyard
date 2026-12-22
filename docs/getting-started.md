@@ -249,7 +249,8 @@ docker swarm init
 docker network create --driver overlay --attachable dokploy-network
 ```
 
-If `docker swarm init` says the node is already part of a swarm, skip it.
+If `docker swarm init` says the node is already part of a swarm, skip it. If it
+can't choose an IP address, add `--advertise-addr 127.0.0.1`.
 
 ### 2. Create the secrets
 

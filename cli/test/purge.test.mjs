@@ -161,6 +161,22 @@ for (const platform of ["linux", "docker-desktop"]) {
     for (const key of Object.keys(credentials)) assert.equal(f.config()[key], "");
   });
 
+  test(`${platform}: purge also works without a Swarm, as after an install that couldn't start one`, unix, (t) => {
+    const resources = { network: [], secret: [], volume: ["dokploy-postgres"] };
+    const off = 'This node is not a swarm manager. Use "docker swarm init" or "docker swarm join" to connect this node to swarm and try again.';
+    const f = fixture(t, platform, {}, { resources, noSwarm: off });
+    const result = f.run();
+    assert.equal(result.status, 0, output(result));
+    assert.match(output(result), /Control plane removed/);
+    assert.deepEqual(f.state().resources.volume, []);
+    assert.equal(f.config().adminPassword, "");
+
+    const locked = fixture(t, platform, {}, { resources, noSwarm: "Swarm is encrypted and needs to be unlocked before it can be used." });
+    const failed = locked.run();
+    assert.equal(failed.status, 1, output(failed));
+    assert.match(output(failed), /Could not verify.*Swarm is encrypted/s);
+  });
+
   test(`${platform}: purge finds the data of an older Dokploy under its old names`, unix, (t) => {
     const old = { resources: {
       network: ["dokploy-network"], secret: ["dokploy_postgres_password", "dokploy-auth-secret"], volume: ["dokploy", "dokploy-postgres-database"],
