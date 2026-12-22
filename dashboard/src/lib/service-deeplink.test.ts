@@ -440,13 +440,30 @@ describe("newly created service links", () => {
     expect(hook.history.replaceState).not.toHaveBeenCalled();
   });
 
+  it("waits for the new service when Back ends the refresh early", () => {
+    const hook = mount();
+    hook.render().onDeployed("new-app");
+    hook.render();
+    hook.finishRefresh();
+    hook.render();
+    vi.advanceTimersByTime(2500);
+    expect(hook.render()).toMatchObject({ service: null, notFound: false });
+    const created = { ...services[0], id: "new-app" };
+    hook.render([...services, created]);
+    vi.advanceTimersByTime(0);
+    expect(hook.render([...services, created])).toMatchObject({ service: created, tab: "overview", notFound: false });
+    vi.advanceTimersByTime(10_000);
+    expect(hook.render([...services, created])).toMatchObject({ service: created, notFound: false });
+    expect(hook.history.pushState).toHaveBeenCalledTimes(1);
+  });
+
   it("shows a missing-service notice without writing an unknown service URL", () => {
     const hook = mount();
     hook.render().onDeployed("new-app");
     hook.render();
     hook.finishRefresh();
     hook.render();
-    vi.advanceTimersByTime(0);
+    vi.advanceTimersByTime(5000);
     expect(hook.render()).toMatchObject({ service: null, notFound: true });
     expect(hook.location.href).toBe("http://localhost:3067/");
     expect(hook.history.pushState).not.toHaveBeenCalled();

@@ -115,19 +115,20 @@ export function useServiceDeeplink(services: Service[]) {
     navigateUrl(url, replace);
   }, [navigateUrl]);
 
+  const arrived = services.some((service) => service.id === deployedId);
   useEffect(() => {
     if (refreshing || deployedId === null) return;
     // A creation result is not authority to display a service: wait for it to
     // arrive in the signed-in workspace before asking to abandon the old form.
-    // The polling store hands over the refreshed list one render after the
-    // refresh ends, so look once that render is done.
+    // It can arrive after the refresh seems over: one render later, or a whole
+    // request later when Back or Forward ended the wait early.
     const timer = window.setTimeout(() => {
       setDeployedId(null);
-      if (latestServices.current.some((service) => service.id === deployedId)) navigate(deployedId, "overview");
+      if (arrived) navigate(deployedId, "overview");
       else setNotice(deployedId);
-    });
+    }, arrived ? 0 : 5000);
     return () => window.clearTimeout(timer);
-  }, [refreshing, deployedId, navigate]);
+  }, [refreshing, deployedId, arrived, navigate]);
 
   return {
     service: services.find((service) => service.id === serviceId) ?? null,
