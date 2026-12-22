@@ -242,8 +242,10 @@ test("a short sign-in limit is waited out once", async (t) => {
   const limited = (seconds) => new Response("{}", { status: 429, headers: { "x-retry-after": String(seconds) } });
   let signins = 0;
   const fetch = t.mock.method(globalThis, "fetch", async () => ++signins === 1 ? limited(0) : signedIn());
+  const start = performance.now();
   await connectDokployClient(options);
   assert.equal(signins, 2);
+  assert.ok(performance.now() - start > 900, "it didn't wait");
 
   signins = 0;
   fetch.mock.mockImplementation(async () => { signins++; return limited(0); });

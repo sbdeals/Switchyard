@@ -294,9 +294,11 @@ export class Orchestrator extends EventEmitter {
         const err = health.deepError ?? "unknown error";
         const remedy = /origin/i.test(err)
           ? `Dokploy rejected the request origin. The container presents http://localhost:${cfg.dokployPort} — if Dokploy's port or domain changed, use "Restart / converge" so it catches up.`
-          : /sign-in|401|403|credential/i.test(err)
-            ? "Dokploy rejected the stored admin credentials — retry and enter the correct ones when asked."
-            : `The container could not reach Dokploy at ${cfg.dokployUrlInContainer}.`;
+          : /\(429\)/.test(err)
+            ? "Dokploy got too many sign-ins in a short time. Wait a minute, then try again."
+            : /sign-in|401|403|credential/i.test(err)
+              ? "Dokploy rejected the stored admin credentials — retry and enter the correct ones when asked."
+              : `The container could not reach Dokploy at ${cfg.dokployUrlInContainer}.`;
         throw new UserError(`The dashboard is running but can't talk to Dokploy (${err}).\n${remedy}`);
       }
       this.setStep("dashboard", "done");

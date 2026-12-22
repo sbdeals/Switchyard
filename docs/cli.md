@@ -325,7 +325,8 @@ Changing credentials or endpoints with `config set` clears the cached session.
 `switchyard up` verifies the password it gives the dashboard and caches the
 resulting session for subsequent commands.
 A rejected sign-in (401/403), an unavailable server, and sign-in rate limiting
-produce distinct errors. Rate-limit errors honor Dokploy's `Retry-After` header.
+produce distinct errors. Dokploy allows three sign-ins in ten seconds, for
+everybody together. The CLI waits that out and tries once more.
 
 | Key | Default | Meaning |
 |---|---|---|

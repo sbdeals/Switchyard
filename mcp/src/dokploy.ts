@@ -80,6 +80,7 @@ async function signIn(): Promise<string> {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: ORIGIN },
     body: JSON.stringify({ email: EMAIL, password: PASSWORD }),
+    signal: AbortSignal.timeout(15_000), // All tools wait for this answer.
   });
   let res = await ask();
   // Dokploy allows three sign-ins in ten seconds, for all people together.

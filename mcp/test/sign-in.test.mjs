@@ -50,3 +50,21 @@ test("a short sign-in limit is waited out once", async (t) => {
   assert.equal(signIns.length, 2);
   assert(signIns[1] - signIns[0] >= 1990, `waited ${signIns[1] - signIns[0]} ms`);
 });
+
+test("a failed sign-in is forgotten, and none may take forever", async (t) => {
+  const signIns = [];
+  t.mock.method(globalThis, "fetch", async (input, init) => {
+    if (new URL(input).pathname === "/api/auth/sign-in/email") {
+      signIns.push(init);
+      return signIns.length === 1
+        ? new Response("{}", { status: 502 })
+        : new Response("{}", { headers: { "set-cookie": "session=4; Path=/" } });
+    }
+    return init.headers.Cookie === "session=4" ? Response.json([]) : new Response("{}", { status: 401 });
+  });
+  const { handler } = TOOLS.find(({ name }) => name === "list_projects");
+  assert.equal((await handler({})).isError, true);
+  assert.notEqual((await handler({})).isError, true);
+  assert.equal(signIns.length, 2);
+  for (const { signal } of signIns) assert(signal instanceof AbortSignal);
+});
