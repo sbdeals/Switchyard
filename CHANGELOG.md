@@ -65,6 +65,7 @@ stopped at "registration was rejected".
   too.
 - A database's external port can be opened and closed again, and an app's notes
   and a stack's mounts are shown again.
+- Closing the page during a restart no longer leaves the service stopped.
 - The map is laid out from left to right.
 
 Accounts with two-factor sign-in still can't be used to sign in to Switchyard.

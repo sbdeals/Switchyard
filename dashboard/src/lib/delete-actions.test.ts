@@ -6,6 +6,7 @@ import {
   removeDestinationAction,
   removeEnvironmentAction,
   removeProjectAction,
+  restartServiceAction,
 } from "../app/actions";
 
 const api = vi.hoisted(() => ({
@@ -127,6 +128,28 @@ describe.each(deleteCases)("$name deletion ownership", ({ id, remove, mutation, 
     await expect(remove(id)).resolves.toMatchObject({ ok: false });
     expect(mutation).not.toHaveBeenCalled();
     expect(revalidatePath).not.toHaveBeenCalled();
+  });
+});
+
+describe.each([
+  ["application", "app-owned", api.applicationAction, ["app-owned"]],
+  ["compose", "compose-owned", api.composeAction, ["compose-owned"]],
+  ["mongo", "mongo-owned", api.databaseAction, ["mongo", "mongo-owned"]],
+] as const)("restart of %s", (type, id, step, args) => {
+  it("stops and starts it in one request", async () => {
+    await expect(restartServiceAction(type, id)).resolves.toEqual({ ok: true });
+    expect(step.mock.calls).toEqual([[...args, "stop"], [...args, "start"]]);
+  });
+
+  it("does not start it when it can't be stopped", async () => {
+    step.mockRejectedValueOnce(new Error("Cannot stop"));
+    await expect(restartServiceAction(type, id)).resolves.toEqual({ ok: false, error: "Cannot stop" });
+    expect(step).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not touch a service outside the workspace", async () => {
+    await expect(restartServiceAction(type, "unowned")).resolves.toMatchObject({ ok: false });
+    expect(step).not.toHaveBeenCalled();
   });
 });
 

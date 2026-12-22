@@ -68,6 +68,9 @@ export const quickDeployDatabaseAction = guardAction(serverActions.quickDeployDa
 export const lifecycleAction = guardLifecycleAction(serverActions.lifecycleAction, (_engine, serviceId, action) => ({
   serviceId, action: action === "remove" ? "delete" : action,
 }));
+export const restartServiceAction = guardLifecycleAction(serverActions.restartServiceAction, (_type, serviceId) => ({
+  serviceId, action: "restart",
+}));
 export const updateDatabaseAction = guardLifecycleAction(serverActions.updateDatabaseAction, (_engine, serviceId, _appName, patch) => (
   patch.dockerImage !== undefined || patch.cpuLimit !== undefined || patch.memoryLimit !== undefined || patch.externalPort !== undefined
     ? { serviceId, action: "restart" } : null

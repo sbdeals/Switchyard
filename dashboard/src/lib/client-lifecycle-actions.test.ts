@@ -4,8 +4,6 @@ import { logoutAction as serverLogout } from "@/app/login/actions";
 import { OTHER_PAGE_MESSAGE, SESSION_EXPIRED_MESSAGE } from "./action-call";
 import { dismissSessionExpiry, isSessionExpired, setSessionExpired } from "./session-expiry";
 import { subscribeServiceLifecycle, type ServiceLifecycleEvent } from "./service-lifecycle";
-import { runServiceAction } from "./bulk-actions";
-import type { Application } from "./dokploy";
 
 const server = vi.hoisted(() => new Proxy({} as Record<string, ReturnType<typeof vi.fn>>, {
   has: (_target, key) => typeof key === "string" && key.endsWith("Action"),
@@ -47,6 +45,7 @@ describe("client lifecycle action coverage", () => {
     { action: "redeploy", run: () => client.saveAppBuildTypeAction("service", { buildType: "nixpacks" }, true) },
     { action: "redeploy", run: () => client.setAppDockerSourceAction("service", "image", undefined, true) },
     { action: "redeploy", run: () => client.saveComposeFileAction("service", "services: {}", true) },
+    { action: "restart", run: () => client.restartServiceAction("postgres", "service") },
     { action: "restart", run: () => client.updateDatabaseAction("postgres", "service", "service", { externalPort: 5432 }) },
   ])("tracks $action through its guarded client request", async ({ action, run }) => {
     await expect(run()).resolves.toEqual({ ok: true });
@@ -84,21 +83,6 @@ describe("client lifecycle action coverage", () => {
     expect(isSessionExpired()).toBe(false);
     await client.appLifecycleAction("service", "stop");
     expect(isSessionExpired()).toBe(true);
-  });
-
-  it("tracks both operations of a bulk restart", async () => {
-    const service = { kind: "application", id: "service" } as Application;
-    await runServiceAction(service, "restart", {
-      application: client.appLifecycleAction,
-      compose: client.composeLifecycleAction,
-      database: client.lifecycleAction,
-    });
-    expect(events.map(({ action, phase }) => ({ action, phase }))).toEqual([
-      { action: "stop", phase: "start" },
-      { action: "stop", phase: "success" },
-      { action: "start", phase: "start" },
-      { action: "start", phase: "success" },
-    ]);
   });
 });
 

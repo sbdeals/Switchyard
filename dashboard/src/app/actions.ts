@@ -294,6 +294,18 @@ export async function lifecycleAction(
   });
 }
 
+/** Both steps in one request: if the page is closed in between, the service must not stay stopped. */
+export async function restartServiceAction(type: MountServiceType, id: string): Promise<ActionResult> {
+  return wrap(async () => {
+    await requireServiceOwnership(type, id);
+    for (const action of ["stop", "start"] as const) {
+      if (type === "application") await applicationAction(id, action);
+      else if (type === "compose") await composeAction(id, action);
+      else await databaseAction(type, id, action);
+    }
+  });
+}
+
 /**
  * Patch a database's settings. Image/resource/port changes are applied to the
  * running container with a reload.
