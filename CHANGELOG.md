@@ -70,6 +70,8 @@ stopped at "registration was rejected".
   ten minutes. Use Stop.
 - `switchyard up --force` also brings the dashboard back after `make down`, or
   after this computer left the Swarm.
+- An app with a published port can be deployed again while it runs. It's away for
+  a few seconds each time, because only one version can have the port.
 - The map is laid out from left to right.
 
 Accounts with two-factor sign-in still can't be used to sign in to Switchyard.

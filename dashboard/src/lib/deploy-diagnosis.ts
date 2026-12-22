@@ -95,6 +95,13 @@ const RULES: DiagnosisRule[] = [
     tab: "settings",
   },
   {
+    id: "published-port",
+    patterns: [/host-mode port already in use/i, /port '\d+' is already in use by service/i],
+    cause: "The published port is in use",
+    fix: "Only one container can have a port of the server. Redeploy once from here. If that fails too, another service has the port, so choose a different one. An app with a published port can't have more than one replica.",
+    tab: "domains",
+  },
+  {
     id: "port-conflict",
     patterns: [
       /port is already allocated/i,

@@ -843,6 +843,28 @@ export async function sampleStatsOnce(appName: string): Promise<Sample | null> {
   return toSample(stats);
 }
 
+/** Another running service that has one of these ports of the server. */
+export async function findPortOwner(
+  appName: string,
+  ports: readonly { publishedPort?: number; protocol?: string }[],
+): Promise<{ port: number; owner: string } | null> {
+  const controller = new AbortController();
+  try {
+    const services = await withTimeout(
+      docker.listServices({ status: true, abortSignal: controller.signal }), DOCKER_OP_TIMEOUT_MS, "Looking for a used port",
+    );
+    for (const { Spec, ServiceStatus, Endpoint } of services) {
+      if (!Spec?.Name || Spec.Name === appName || !ServiceStatus?.RunningTasks) continue;
+      const taken = ports.find(({ publishedPort, protocol = "tcp" }) =>
+        publishedPort && Endpoint?.Ports?.some((port) => port.PublishedPort === publishedPort && port.Protocol === protocol));
+      if (taken?.publishedPort) return { port: taken.publishedPort, owner: Spec.Name };
+    }
+    return null;
+  } finally {
+    controller.abort();
+  }
+}
+
 export interface ContainerHealth {
   /** A container matching the appName is running. */
   running: boolean;

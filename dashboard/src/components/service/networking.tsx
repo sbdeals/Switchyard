@@ -287,7 +287,7 @@ function PortsSection({ app, services, onSelectService }: PortConflictProps & { 
     setError(null);
     setRemovingId(id);
     start(async () => {
-      const res = await deletePortAction(id);
+      const res = await deletePortAction(id, app.id);
       if (!res.ok) setError(res.error);
       setRemovingId(null);
     });
@@ -363,6 +363,9 @@ function PortsSection({ app, services, onSelectService }: PortConflictProps & { 
           label={warnings.length ? "Save anyway" : "Add"}
         />
       </div>
+      <p className="text-xs text-[var(--color-fg-muted)]">
+        With a published port, the app is away for a few seconds during each deployment: the new version needs the port that the old one still has.
+      </p>
       <PortConflictWarning warnings={warnings} onSelectService={onSelectService} />
       {((published && !isValidPort(Number(published))) || (target && !isValidPort(Number(target)))) && (
         <p role="alert" className="text-xs text-[var(--color-danger)]">Use ports from 1 to 65535.</p>

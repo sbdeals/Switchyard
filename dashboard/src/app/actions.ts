@@ -844,8 +844,8 @@ export async function createPortAction(
   return wrap(() => createPort(applicationId, { publishedPort, targetPort, protocol, publishMode }));
 }
 
-export async function deletePortAction(portId: string): Promise<ActionResult> {
-  return wrap(() => deletePort(portId));
+export async function deletePortAction(portId: string, applicationId: string): Promise<ActionResult> {
+  return wrap(() => deletePort(portId, applicationId));
 }
 
 export async function createSecurityAction(

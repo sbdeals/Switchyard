@@ -348,7 +348,7 @@ describe("saved deployment changes", () => {
   });
 
   it.each<[string, (actions: typeof import("../app/actions")) => Promise<unknown>]>([
-    ["a removed port", ({ deletePortAction }) => deletePortAction("port-1")],
+    ["a removed port", ({ deletePortAction }) => deletePortAction("port-1", "app-1")],
     ["an added volume", ({ createMountAction }) => createMountAction({
       serviceType: "application", serviceId: "app-1", type: "volume", mountPath: "/new", volumeName: "new",
     })],

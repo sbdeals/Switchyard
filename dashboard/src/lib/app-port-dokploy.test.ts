@@ -8,15 +8,15 @@ vi.mock("./session", () => ({
   SESSION_COOKIE: "session", openSession: () => ({ dokployCookie: "test-user-session" }),
 }));
 vi.mock("./docker", () => ({
-  readImageExposedPorts: vi.fn(async () => []), readLocalImagePorts: vi.fn(async () => null),
+  readImageExposedPorts: vi.fn(async () => []), readLocalImagePorts: vi.fn(async () => null), findPortOwner: vi.fn(async () => null),
   listRuntimeStates: vi.fn(async () => ({ compose: new Map(), swarm: new Map() })),
 }));
 
 import { after } from "next/server";
-import { readImageExposedPorts, readLocalImagePorts } from "./docker";
+import { findPortOwner, readImageExposedPorts, readLocalImagePorts } from "./docker";
 import { managedAppPort, withManagedAppPort } from "./app-port-env";
 import {
-  applicationAction, createDomain, deleteDomain, ensureAutoDomain, loadWorkspace, saveAppBuildType,
+  applicationAction, applyDeployOptions, createDomain, createPort, deleteDomain, deletePort, ensureAutoDomain, loadWorkspace, saveAppBuildType,
   saveApplicationEnvironment, updateApplication, updateDomain, getApplicationSource, setAppDockerSource,
 } from "./dokploy";
 import { redactServiceForClient } from "./service-redaction";
@@ -30,6 +30,9 @@ let detail: {
   registryUrl?: string; username?: string; serverId?: string;
   domains: Domain[]; buildArgs: string; buildSecrets: string; createEnvFile: boolean;
   applicationStatus?: string; deployments?: { deploymentId: string; status: string }[];
+  ports?: { portId: string; publishedPort: number; publishMode: string }[];
+  updateConfigSwarm?: Record<string, unknown> | null;
+  rollbackConfigSwarm?: Record<string, unknown> | null;
 };
 let owned: boolean;
 let writes: { procedure: string; body: Record<string, unknown> }[];
@@ -62,7 +65,11 @@ beforeEach(() => {
         detail.sourceType = "docker"; detail.dockerImage = body.dockerImage; return Response.json({});
       case "application.saveBuildType": detail.buildType = body.buildType; return Response.json({});
       case "application.saveEnvironment": detail.env = body.env; return Response.json({});
-      case "application.update": return Response.json({});
+      case "application.update":
+        for (const rule of ["updateConfigSwarm", "rollbackConfigSwarm"] as const) if (rule in body) detail[rule] = body[rule];
+        return Response.json({});
+      case "port.create": detail.ports = [...(detail.ports ?? []), { portId: "port-new", ...body }]; return Response.json({});
+      case "port.delete": detail.ports = detail.ports?.filter((port) => port.portId !== body.portId); return Response.json({});
       case "application.deploy":
       case "application.redeploy": return Response.json({});
       case "domain.generateDomain": return Response.json(host);
@@ -696,6 +703,110 @@ describe("port synchronization on edits", () => {
     await expect(saveApplicationEnvironment("app-1", "TOKEN=private")).rejects.toThrow("Service unavailable.");
     expect(fetchMock.mock.calls).toHaveLength(1);
     expect(writes).toHaveLength(0);
+  });
+});
+
+describe("an app with a published port", () => {
+  // Swarm can't start a second container with the port, so Dokploy's own order, the new version first, never works.
+  // On the way back the old version could wait for the port too, and Dokploy would deploy nothing else for ten minutes.
+  const back = { Parallelism: 1, Order: "stop-first" };
+  const stopFirst = { updateConfigSwarm: { ...back, FailureAction: "rollback" }, rollbackConfigSwarm: back };
+  const none = { updateConfigSwarm: null, rollbackConfigSwarm: null };
+  const own = { Parallelism: 2, Order: "stop-first" };
+  const port = { portId: "port-1", publishedPort: 8080, publishMode: "host" };
+  const rules = () => writes.filter(({ procedure }) => procedure === "application.update").map(({ body: { applicationId, ...rest } }) => (expect(applicationId).toBe("app-1"), rest));
+  const steps = () => writes.map(({ procedure }) => procedure).filter((name) => name !== "application.saveEnvironment");
+  beforeEach(() => Object.assign(detail, { env: "PORT=3000", applicationStatus: "done", deployments: [{ deploymentId: "one", status: "done" }] }));
+
+  it("stops the old version first from the moment it has the port", async () => {
+    await createPort("app-1", { publishedPort: 8080, targetPort: 80, protocol: "tcp", publishMode: "host" });
+    expect(rules()).toEqual([stopFirst]);
+    await createPort("app-1", { publishedPort: 8081, targetPort: 81, protocol: "tcp", publishMode: "host" });
+    expect(rules()).toEqual([stopFirst]);
+  });
+
+  it.each([
+    ["Deploy", () => applicationAction("app-1", "deploy"), "application.deploy"],
+    ["Redeploy", () => applyDeployOptions("app-1", { kind: "redeploy" }), "application.redeploy"],
+  ])("gets the rule before %s if it has the port from an earlier version", async (_, deploy, procedure) => {
+    detail.ports = [port];
+    await deploy();
+    expect(steps()).toEqual(["application.update", procedure]);
+    expect(rules()).toEqual([stopFirst]);
+  });
+
+  it.each([
+    ["a rule of its own", { ports: [port], updateConfigSwarm: own }],
+    ["both rules", { ports: [port], ...stopFirst }],
+    ["a port that Swarm shares out itself", { ports: [{ ...port, publishMode: "ingress" }] }],
+    ["no port", { ports: [] }],
+  ])("changes nothing before a deployment with %s", async (_, settings) => {
+    Object.assign(detail, settings);
+    await applicationAction("app-1", "deploy");
+    expect(steps()).toEqual(["application.deploy"]);
+  });
+
+  it("keeps somebody's own rule for the way back, and adds one that is missing", async () => {
+    Object.assign(detail, { ports: [port], rollbackConfigSwarm: own });
+    await applicationAction("app-1", "deploy");
+    expect(rules()).toEqual([{ updateConfigSwarm: stopFirst.updateConfigSwarm }]);
+    detail.rollbackConfigSwarm = null;
+    await applicationAction("app-1", "deploy");
+    expect(rules().slice(1)).toEqual([{ rollbackConfigSwarm: back }]);
+  });
+
+  it("goes back to Dokploy's order with its last port, unless somebody has set the rules", async () => {
+    detail.ports = [port, { ...port, portId: "port-2" }];
+    Object.assign(detail, { updateConfigSwarm: { FailureAction: "rollback", Order: "stop-first", Parallelism: 1 }, rollbackConfigSwarm: back });
+    await deletePort("port-1", "app-1");
+    expect(rules()).toEqual([]);
+    await deletePort("port-2", "app-1");
+    expect(rules()).toEqual([none]);
+    expect(steps()).toEqual(["port.delete", "application.update", "port.delete"]);
+
+    Object.assign(detail, { ports: [port], updateConfigSwarm: own, rollbackConfigSwarm: own });
+    await deletePort("port-1", "app-1");
+    expect(rules()).toEqual([none]);
+    Object.assign(detail, { ports: [port], updateConfigSwarm: { ...stopFirst.updateConfigSwarm, Delay: 5 }, rollbackConfigSwarm: null });
+    await deletePort("port-1", "app-1");
+    expect(rules()).toEqual([none]);
+    await expect(deletePort("port-1", "app-1")).rejects.toThrow("Port not found in this application.");
+  });
+
+  it("isn't deployed while another service has the port, because the old version would stop for nothing", async () => {
+    Object.assign(detail, { appName: "web-abc", ports: [port, { ...port, portId: "port-2", publishedPort: 9000, publishMode: "ingress" }] });
+    vi.mocked(findPortOwner).mockResolvedValue({ port: 8080, owner: "other-app" });
+    const refused = "Port 8080 of the server is used by another service (other-app). Stop that one, or choose another port under Networking.";
+    await expect(applicationAction("app-1", "deploy")).rejects.toThrow(refused);
+    await expect(applyDeployOptions("app-1", { kind: "redeploy" })).rejects.toThrow(refused);
+    expect(writes).toEqual([]);
+    expect(findPortOwner).toHaveBeenLastCalledWith("web-abc", [port]);
+    // With Dokploy's order, a push to the repository fails while the old version goes on.
+    await createPort("app-1", { publishedPort: 8081, targetPort: 81, protocol: "tcp", publishMode: "host" });
+    expect(detail.ports).toHaveLength(3);
+    expect(rules()).toEqual([]);
+
+    vi.mocked(findPortOwner).mockRejectedValueOnce(new Error("no Docker here"));
+    await applicationAction("app-1", "deploy");
+    expect(rules()).toEqual([stopFirst]);
+    detail.serverId = "another-server";
+    await applicationAction("app-1", "deploy");
+    expect(steps().filter((step) => step === "application.deploy")).toHaveLength(2);
+    vi.mocked(findPortOwner).mockResolvedValue(null);
+  });
+
+  it("can be deployed by somebody who may not change it, and keeps a new port if the rule can't be saved", async () => {
+    detail.ports = [port];
+    const answer = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init: RequestInit) => url.endsWith("application.update")
+      ? Response.json({ message: "Permission denied", code: "UNAUTHORIZED" }, { status: 401 }) : answer(url, init));
+    await applicationAction("app-1", "deploy");
+    expect(steps()).toEqual(["application.deploy"]);
+    fetchMock.mockImplementation(async (url: string, init: RequestInit) => url.endsWith("application.update")
+      ? new Response("broken", { status: 500 }) : answer(url, init));
+    await createPort("app-1", { publishedPort: 8081, targetPort: 81, protocol: "tcp", publishMode: "host" });
+    expect(detail.ports).toHaveLength(2);
+    await expect(applicationAction("app-1", "deploy")).rejects.toThrow("application.update failed (500)");
   });
 });
 

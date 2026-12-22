@@ -49,6 +49,16 @@ describe("diagnoseDeployment", () => {
       ruleId: "lockfile-mismatch", tab: "build",
     },
     {
+      name: "a published port that the running version still has",
+      log: "Swarm could not start the new version: no suitable node (host-mode port already in use on 1 node). Lower the memory/CPU reservation or free resources on the server.",
+      ruleId: "published-port", tab: "domains",
+    },
+    {
+      name: "a published port of another service",
+      log: "rpc error: code = InvalidArgument desc = port '8080' is already in use by service 'web-1' (abc) as a host-published port",
+      ruleId: "published-port", tab: "domains",
+    },
+    {
       name: "npm registry installation error",
       log: "npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/absent-package\nnpm error A complete log of this run can be found in /root/.npm/_logs/debug.log",
       ruleId: "package-install", tab: "build",

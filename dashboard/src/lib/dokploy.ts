@@ -57,6 +57,7 @@ import {
 import {
   deriveComposeRuntime,
   deriveSwarmRuntime,
+  findPortOwner,
   listRuntimeStates,
   readImageExposedPorts,
   readLocalImagePorts,
@@ -1173,6 +1174,8 @@ interface RawApplicationDetail extends DeploymentSource {
   replicas?: number | null;
   healthCheckSwarm?: HealthCheckSwarm | null;
   restartPolicySwarm?: RestartPolicySwarm | null;
+  updateConfigSwarm?: Record<string, unknown> | null;
+  rollbackConfigSwarm?: Record<string, unknown> | null;
   domains?: RawDomain[];
   redirects?: {
     redirectId: string;
@@ -1833,8 +1836,54 @@ async function syncApplicationPort(id: string, current: RawApplicationDetail, po
   if (env !== source) await writeApplicationEnvironment(id, env, current, {}, true);
 }
 
-async function ensureApplicationPort(id: string): Promise<void> {
-  await withApplicationPortLock(id, async () => syncApplicationPort(id, await readApplicationPortSettings(id)));
+/**
+ * Only one container can hold a port of the server. Dokploy starts an app's new
+ * version before it stops the old one, so the new one would wait for the port
+ * until the deployment fails. These rules stop the old version first, and the same
+ * on the way back if the new one doesn't run: started first, the old version can
+ * wait for the port too, and Dokploy deploys nothing else for ten minutes.
+ */
+const STOP_FIRST = {
+  updateConfigSwarm: { Parallelism: 1, Order: "stop-first", FailureAction: "rollback" },
+  rollbackConfigSwarm: { Parallelism: 1, Order: "stop-first" },
+};
+const SWARM_RULES = ["updateConfigSwarm", "rollbackConfigSwarm"] as const;
+const holdsServerPort = (ports: RawApplicationDetail["ports"]) =>
+  (ports ?? []).some(({ publishMode }) => publishMode !== "ingress");
+
+/** Set our rules where the app has none, or take away exactly ours. What somebody else set stays as it is. */
+async function saveSwarmRules(id: string, current: RawApplicationDetail, wanted: boolean): Promise<void> {
+  const isOurs = (name: (typeof SWARM_RULES)[number]) => {
+    const [rule, ours] = [Object.entries(current[name] ?? {}), STOP_FIRST[name] as Record<string, unknown>];
+    return rule.length === Object.keys(ours).length && rule.every(([key, value]) => ours[key] === value);
+  };
+  const names = SWARM_RULES.filter((name) => (wanted ? !current[name] : isOurs(name)));
+  if (!names.length || (wanted && current.updateConfigSwarm && !isOurs("updateConfigSwarm"))) return;
+  try {
+    await fetchDokploy(await userCookie(), "application.update", {
+      method: "POST",
+      body: { applicationId: id, ...Object.fromEntries(names.map((name) => [name, wanted ? STOP_FIRST[name] : null])) },
+    });
+  } catch (error) {
+    // Somebody who may deploy an app, but not change it, still can.
+    if (!(error && typeof error === "object" && "status" in error && (error.status === 401 || error.status === 403))) throw error;
+  }
+}
+
+/** Get an app ready for its next deployment, which `now` says is starting. */
+async function syncApplicationSettings(id: string, current: RawApplicationDetail, now = false): Promise<void> {
+  const holds = holdsServerPort(current.ports);
+  // Docker can't be asked about another server.
+  const taken = holds && current.appName && !current.serverId
+    ? await findPortOwner(current.appName, (current.ports ?? []).filter((port) => holdsServerPort([port]))).catch(() => null) : null;
+  // With our rules the old version would stop for a new one that never gets the port.
+  if (taken && now) throw new Error(`Port ${taken.port} of the server is used by another service (${taken.owner}). Stop that one, or choose another port under Networking.`);
+  await syncApplicationPort(id, current);
+  if (holds && !taken) await saveSwarmRules(id, current, true);
+}
+
+async function ensureApplicationPort(id: string, now = false): Promise<void> {
+  await withApplicationPortLock(id, async () => syncApplicationSettings(id, await readApplicationPortSettings(id), now));
 }
 
 export async function saveApplicationEnvironment(
@@ -1857,7 +1906,7 @@ export async function applicationAction(id: string, action: Action): Promise<voi
   // Like compose, applications use delete instead of remove (application.remove
   // does not exist — it 404s, which used to break the Destroy button).
   const proc = action === "remove" ? "delete" : action;
-  if (action === "deploy") await ensureApplicationPort(id);
+  if (action === "deploy") await ensureApplicationPort(id, true);
   // A deployment reads the variables, fills in the links and saves them again.
   await withApplicationPortLock(id, () => request(`application.${proc}`, { method: "POST", body: { applicationId: id } }));
 }
@@ -1905,7 +1954,7 @@ export async function applyDeployOptions(id: string, input: DeployOptionsRequest
   await withApplicationPortLock(id, async () => {
     // cleanCache is persistent in Dokploy 0.30.10. Saving never queues a build;
     // temporarily toggling it around an asynchronous deploy would race the worker.
-    if (input.kind !== "clean-cache") await syncApplicationPort(id, await readReady());
+    if (input.kind !== "clean-cache") await syncApplicationSettings(id, await readReady(), true);
     await request(procedure, { method: "POST", body });
   });
 }
@@ -2128,10 +2177,23 @@ export async function createPort(
   }
 ): Promise<void> {
   await request("port.create", { method: "POST", body: { applicationId, ...input } });
+  try {
+    // Now, because a push to the repository can start the next deployment.
+    await ensureApplicationPort(applicationId);
+  } catch (error) {
+    unstable_rethrow(error); // The port is saved. A deployment from here tries this again.
+  }
 }
 
-export async function deletePort(portId: string): Promise<void> {
-  await request("port.delete", { method: "POST", body: { portId } });
+export async function deletePort(portId: string, applicationId: string): Promise<void> {
+  await withApplicationPortLock(applicationId, async () => {
+    const current = await readApplicationPortSettings(applicationId);
+    const ports = current.ports ?? [];
+    if (!ports.some((port) => port.portId === portId)) throw new Error("Port not found in this application.");
+    // Before the port: a deployment adds missing rules, but none removes them.
+    if (!holdsServerPort(ports.filter((port) => port.portId !== portId))) await saveSwarmRules(applicationId, current, false);
+    await request("port.delete", { method: "POST", body: { portId } });
+  });
 }
 
 /** Add an HTTP basic-auth credential guarding an application. */

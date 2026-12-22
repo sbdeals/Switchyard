@@ -251,6 +251,8 @@ For local apps that ignore `PORT`, Overview can detect a different listener from
 
 Without `SWITCHYARD_HOST_IP` (Docker Desktop and a default manual/dev setup), deploy-time auto-URL is disabled. **Generate URL** in Networking can still attach an HTTP `.localhost` domain on the form's selected port, which starts as the one that a pulled image exposes. Routing requires a proxy: CLI/desktop installs support opt-in local ingress (`switchyard local-ingress up`, default HTTP port `8080`; open `http://<generated-host>:8080`). A manually run dashboard needs a separately configured proxy or that same local ingress.
 
+**Published ports.** Below the domains, an app can publish a port directly on the server, without Traefik. Only one container can have such a port, so the old version stops before the new one starts, and the app is away for a few seconds during each deployment. If the new version doesn't run, the old one comes back, sometimes only after a minute. Nothing is deployed while another service has the port.
+
 **Server IP changes.** After an ephemeral-IP host restarts, run `switchyard up`
 to refresh its detected address. Overview and Networking compare that address
 with the IPs embedded in generated domains and offer **Update N auto URLs**.

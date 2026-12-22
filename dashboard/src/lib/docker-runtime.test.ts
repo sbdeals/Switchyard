@@ -17,6 +17,24 @@ beforeEach(() => {
 });
 afterEach(() => vi.useRealTimers());
 
+describe("ports of the server", () => {
+  const service = (Name: string, RunningTasks: number, PublishedPort: number, Protocol = "tcp") => ({
+    Spec: { Name }, ServiceStatus: { RunningTasks, DesiredTasks: 1 }, Endpoint: { Ports: [{ PublishedPort, Protocol, TargetPort: 80 }] },
+  });
+
+  it("finds another running service with the port, but not the app itself, a stopped service or another protocol", async () => {
+    mocks.services.mockResolvedValue([
+      { Spec: { Name: "no-ports" }, ServiceStatus: { RunningTasks: 1, DesiredTasks: 1 } },
+      service("web", 1, 8080), service("stopped", 0, 9090), service("dns", 1, 5353, "udp"), service("other", 1, 7070),
+    ]);
+    const { findPortOwner } = await import("./docker");
+    const find = (...ports: number[]) => findPortOwner("web", ports.map((publishedPort) => ({ publishedPort, protocol: "tcp" })));
+    expect(await find(8080, 9090, 5353)).toBeNull();
+    expect(await find(8080, 7070)).toEqual({ port: 7070, owner: "other" });
+    expect(await findPortOwner("web", [{ publishedPort: 5353, protocol: "udp" }])).toEqual({ port: 5353, owner: "dns" });
+  });
+});
+
 describe("Swarm runtime replicas", () => {
   it.each([
     { running: 0, desired: 0, health: "not-running" },
