@@ -141,3 +141,10 @@ test("direct script callers can still export secrets without an env file", needs
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, password);
 });
+
+// The CLI marks the scripts as executable when it starts. A checkout must not look changed after that.
+test("the launch scripts are marked as executable in git", (t) => {
+  const { status, stdout } = spawnSync("git", ["ls-files", "-s", "*.sh"], { cwd: dirname(lib), encoding: "utf8" });
+  if (status !== 0) return t.skip("not a git checkout");
+  assert.deepEqual(stdout.trim().split("\n").filter((line) => !line.startsWith("100755 ")), []);
+});
