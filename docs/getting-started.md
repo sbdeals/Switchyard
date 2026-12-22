@@ -62,10 +62,13 @@ Re-running `up` is idempotent and doubles as the upgrade path
 *after* setup:
 
 ```bash
-switchyard config set dashboardPort 3101   # applies by recreating the container
-switchyard status                          # services, health, URLs
-switchyard claude                          # launch Claude Code
+npx switchyard-cli@latest config set dashboardPort 3101   # applies by recreating the container
+npx switchyard-cli@latest status                          # services, health, URLs
+npx switchyard-cli@latest claude                          # launch Claude Code
 ```
+
+On Linux, put `sudo` in front of the first two. After
+`npm install -g switchyard-cli`, the short form `switchyard status` works too.
 
 The full command/flag/config reference — including `--headless` for
 cloud-init, `--expose` (and why not to), and migration notes for existing
@@ -438,8 +441,7 @@ Work through these in order; each has a
    http://localhost:3300 (Path B): you get the Dokploy login (or `/register`
    on the first run) and can sign in as the admin.
 3. **Switchyard loads.** Open http://localhost:3001: you see the workspace
-   canvas (empty on a fresh install) — *not* a red "Couldn't reach Dokploy"
-   card.
+   canvas (empty on a fresh install) — *not* "Can't reach Dokploy".
 4. **End to end.** Create a database from Switchyard: it appears on the
    canvas, reaches a running state, and its Logs and Metrics tabs stream live
    data. On Windows this requires the `DOCKER_SOCKET` line above.

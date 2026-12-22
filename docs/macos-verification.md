@@ -171,7 +171,7 @@ entry if it fails.
    run) and can sign in as the admin.
 3. **Switchyard loads.** Open http://127.0.0.1:3001: after signing in at
    `/login` (skipped by the desktop app's auto-login) you see the workspace
-   canvas — *not* a red "Couldn't reach Dokploy" card.
+   canvas — *not* "Can't reach Dokploy".
 4. **End to end.** Create a database from Switchyard: it appears on the
    canvas, reaches a running state, and its Logs and Metrics tabs stream live
    data. Unlike Windows, no `DOCKER_SOCKET` override is needed — macOS has

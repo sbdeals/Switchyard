@@ -5,6 +5,11 @@ dashboard. Install steps live in [getting-started.md](getting-started.md);
 background on the launch scripts is in [launch-tooling.md](launch-tooling.md)
 and on the dashboard in [architecture.md](architecture.md).
 
+The commands on this page are written as `switchyard …`. That works after
+`npm install -g switchyard-cli`. Without installing it, put
+`npx switchyard-cli@latest` where it says `switchyard`. On Linux, put
+`sudo` in front.
+
 ## Contents
 
 1. [Swarm rejects the Dokploy task: bind source path does not exist](#swarm-rejects-the-dokploy-task-bind-source-path-does-not-exist) *(Docker Desktop)*
@@ -14,7 +19,7 @@ and on the dashboard in [architecture.md](architecture.md).
 5. [Traefik crash-loops: traefik.yml is a directory](#traefik-crash-loops-traefikyml-is-a-directory) *(Linux)*
 6. [Service names resolve but connections hang (no IPVS)](#service-names-resolve-but-connections-hang-no-ipvs) *(some Linux hosts)*
 7. [Docker Hub pull rate limit](#docker-hub-pull-rate-limit)
-8. [Switchyard shows the "Couldn't reach Dokploy" card](#switchyard-shows-the-couldnt-reach-dokploy-card)
+8. [Switchyard says "Can't reach Dokploy"](#switchyard-says-cant-reach-dokploy)
 9. [Logs and Metrics tabs are empty on Windows](#logs-and-metrics-tabs-are-empty-on-windows)
 10. [switchyard up can't pull the dashboard image](#switchyard-up-cant-pull-the-dashboard-image)
 11. [Dashboard container can't talk to Dokploy (deep health check fails)](#dashboard-container-cant-talk-to-dokploy-deep-health-check-fails)
@@ -163,9 +168,10 @@ On Windows, the desktop app does the same once it has updated itself. On a Mac,
 download the new version and replace the app.
 
 If a newer Switchyard still says this although you never created an account,
-somebody else did. Remove the install with `switchyard down --purge` and set it
-up again. If the server can be reached from the internet, set up the whole server
-again: an admin of Dokploy controls it completely.
+somebody else did. Remove the install with
+`sudo npx switchyard-cli@latest down --purge` and set it up again. If the server
+can be reached from the internet, set up the whole server again: an admin of
+Dokploy controls it completely.
 
 ## Traefik crash-loops: traefik.yml is a directory
 
@@ -262,18 +268,15 @@ merge this into `/etc/docker/daemon.json` and restart the daemon:
 On Docker Desktop: Settings → Docker Engine, add the same key to the JSON,
 then Apply & restart.
 
-## Switchyard shows the "Couldn't reach Dokploy" card
+## Switchyard says "Can't reach Dokploy"
 
-**Symptom.** Instead of the workspace, http://localhost:3001 renders a red
-card titled **"Couldn't reach Dokploy"** with an error message underneath.
+**Symptom.** Instead of the workspace, http://localhost:3001 shows a card titled
+**"Can't reach Dokploy"**. The error itself is under **Show details**.
 
-**Cause.** Switchyard's server side could not reach — or could not sign into —
-the Dokploy API using its `DOKPLOY_URL` / `DOKPLOY_EMAIL` / `DOKPLOY_PASSWORD`
-values (from `dashboard/.env.local` in dev mode, or the container env set by
-the CLI). The card (rendered by `dashboard/src/app/page.tsx`) prints the
-underlying error verbatim: read it first, since it distinguishes a connection
-failure (wrong URL/port, Dokploy down) from an authentication failure (wrong
-credentials).
+**Cause.** Switchyard's server side could not connect to the Dokploy API at its
+`DOKPLOY_URL` (from `dashboard/.env.local` in dev mode, or the container env set
+by the CLI): Dokploy is down, or the address or port is wrong. If Dokploy answers
+but something else fails, the card says "Something went wrong" instead.
 
 **Fix.** For the CLI-managed container, see
 [Dashboard container can't talk to Dokploy](#dashboard-container-cant-talk-to-dokploy-deep-health-check-fails).

@@ -17,12 +17,12 @@ stopped at "registration was rejected".
   the app.
 - The same command finishes an install that stopped at the password. Do that
   right away on a server that can be reached from the internet, or remove the
-  install with `switchyard down --purge`.
+  install with `sudo npx switchyard-cli@latest down --purge`.
 - On Linux, the links of your apps don't answer for a few seconds while the
   update restarts Traefik.
 - On Linux, Switchyard now records the visits to your apps, so that the dashboard
   can show them: the time, the full address and the visitor's IP address. It keeps
-  about 20 MB. `switchyard up --no-http-logs` stops that.
+  about 20 MB. `sudo npx switchyard-cli@latest up --no-http-logs` stops that.
 - The chat in the dashboard is gone, and the update deletes the AI key you saved
   for it. If you don't use this key anywhere else, cancel it at the provider too.
   Claude Code still works with Switchyard.
@@ -34,12 +34,16 @@ stopped at "registration was rejected".
 
 - Click a deployment to see its build log, what the app prints, and the requests
   it gets.
-- Status changes show up without reloading the page.
+- A click on Stop or Deploy shows at once, and a service's panel stays up to date
+  while it's open.
 - Variables can use the values of a database, such as
-  `${{Postgres.DATABASE_URL}}`. A bar shows which changes aren't deployed yet.
+  `${{Postgres.DATABASE_URL}}`. A bar shows how many changes aren't deployed yet.
 - When the address of the server changes, one click repairs the links.
-- `switchyard deploy` finds a Dockerfile by itself and shows the build log.
-  Commands that only talk to Dokploy need no `sudo` and stay signed in.
+- New apps from a public Git repository are built with its Dockerfile, if there is
+  one.
+- `switchyard deploy` gives a new app a public link and shows the build log.
+  `--no-domain` leaves the link out. Commands that only talk to Dokploy need no
+  `sudo` and stay signed in.
 - An app from a Docker image gets a link to the port of its web page.
 - `--dokploy-port` also moves Dokploy on a server where it already runs.
 

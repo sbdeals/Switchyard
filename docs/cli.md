@@ -1,8 +1,8 @@
 # The `switchyard` CLI
 
 `switchyard-cli` (npm) is the one-command installer and manager for the whole
-stack: Dokploy + the Switchyard dashboard + the Claude Code handoff. The bin
-it installs is called `switchyard`.
+stack: Dokploy + the Switchyard dashboard + the Claude Code handoff. Its command
+is called `switchyard`.
 
 > **npm naming note:** the package is `switchyard-cli` — the bare name
 > `switchyard` on npm is an unrelated, abandoned package. Never run
@@ -28,6 +28,10 @@ probes the well-known OrbStack (`~/.orbstack/run/docker.sock`) and Colima
 ```bash
 npx switchyard-cli up
 ```
+
+The commands on this page are written as `switchyard …`. That works after
+`npm install -g switchyard-cli`. Without installing it, put
+`npx switchyard-cli@latest` where it says `switchyard`.
 
 Flags after the curl form reach `up` too:
 
@@ -452,7 +456,8 @@ RemainAfterExit=yes
 WantedBy=multi-user.target
 ```
 
-Replace the executable path with `command -v switchyard` and ensure Node is
+This needs `sudo npm install -g switchyard-cli`. Replace the executable path with
+`command -v switchyard` and ensure Node is
 on the service's `PATH`. If this install already uses `expose=true`, append
 `--yes` to acknowledge that existing exposure setting. Enable the unit with
 `sudo systemctl enable switchyard-up.service`; inspect a boot run with

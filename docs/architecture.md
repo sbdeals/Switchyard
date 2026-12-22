@@ -1,6 +1,6 @@
 # Architecture
 
-This doc explains how **Switchyard** — the Next.js dashboard in [`dashboard/`](../dashboard/) — is put together: the backend-for-frontend over the Dokploy API, the unified service model, Server Actions, the SSE log/metric streams, and the canvas. It is written for contributors changing dashboard code and for operators deciding how to deploy it. For installing the stack see [Getting started](getting-started.md); for using the features see the [Dashboard guide](dashboard-guide.md); for the Dokploy install scripts see [Launch tooling](launch-tooling.md).
+This doc explains how **Switchyard** — the Next.js dashboard in [`dashboard/`](../dashboard/) — is put together: the backend-for-frontend over the Dokploy API, the unified service model, Server Actions, live logs and metrics, and the canvas. It is written for contributors changing dashboard code and for operators deciding how to deploy it. For installing the stack see [Getting started](getting-started.md); for using the features see the [Dashboard guide](dashboard-guide.md); for the Dokploy install scripts see [Launch tooling](launch-tooling.md).
 
 Naming, used consistently below: **Switchyard** is this dashboard app; **Dokploy** is the upstream PaaS it drives.
 
@@ -117,19 +117,19 @@ repair identifies affected Compose stacks for the operator to redeploy; it
 does not silently rebuild them. See the upstream [domain router](https://github.com/Dokploy/dokploy/blob/v0.30.10/apps/dokploy/server/api/routers/domain.ts)
 and [Compose builder](https://github.com/Dokploy/dokploy/blob/v0.30.10/packages/server/src/utils/builders/compose.ts).
 
-## Live logs and metrics over SSE
+## Live logs and metrics
 
-Dokploy streams logs and stats to its own UI over WebSockets. Switchyard does not reverse-engineer that transport — the BFF runs on the same host as the Docker engine, so it reads containers directly through the Docker Engine API ([`src/lib/docker.ts`](../dashboard/src/lib/docker.ts), using `dockerode`) and re-serves them to the browser as Server-Sent Events.
+Dokploy streams logs and stats to its own UI over WebSockets. Switchyard does not reverse-engineer that transport — the BFF runs on the same host as the Docker engine, so it reads containers directly through the Docker Engine API ([`src/lib/docker.ts`](../dashboard/src/lib/docker.ts), using `dockerode`). Logs reach the browser as Server-Sent Events (SSE); for metrics, it asks every 5 seconds.
 
 **appName → container mapping.** A Dokploy service's `appName` is the prefix of its Swarm task container name. `findContainerId()` lists running containers filtered by name, prefers one whose name actually starts with the `appName`, and falls back to the first match.
 
 **Logs** ([`/api/services/logs`](../dashboard/src/app/api/services/logs/route.ts)): `followLogs()` attaches to `container.logs()` with `follow`, `stdout`, `stderr`, `timestamps`, and a tail of 300 lines. Docker multiplexes stdout and stderr onto one stream, so the raw stream is **demuxed** via `container.modem.demuxStream()` into a single `PassThrough`. The route strips each line's leading RFC 3339 timestamp into a `ts` field and emits `data: {"ts","text"}` events. If no container is running, it sends a single placeholder line instead of erroring.
 
-**Metrics** ([`/api/services/metrics`](../dashboard/src/app/api/services/metrics/route.ts)): `followStats()` attaches to `container.stats({ stream: true })`, which emits one JSON sample per interval. `toSample()` converts each into `{ts, cpu, memUsed, memLimit, memPct}` — CPU% from the usage delta over the system delta scaled by online CPUs, memory as usage minus page cache. If no container is running, the route emits a one-shot `event: idle` so the tab can show "not running" instead of an empty chart.
+**Metrics** ([`/api/services/metrics`](../dashboard/src/app/api/services/metrics/route.ts)): `readServiceStats()` reads one sample from every running container of the service, adds them up and answers with JSON: `{status, sample, containers}`. CPU% is the usage delta over the system delta scaled by online CPUs, memory is usage minus page cache. `status` tells "not running" and "unavailable" apart. A sample is reused for 4.5 seconds.
 
-Shared plumbing lives in [`src/lib/sse.ts`](../dashboard/src/lib/sse.ts): SSE headers, line-buffering of the source stream, and teardown — the Docker stream is destroyed when the source ends/errors or when the client disconnects (`request.signal` abort), so closing a drawer tab detaches from the engine.
+The plumbing for logs lives in [`src/lib/sse.ts`](../dashboard/src/lib/sse.ts): SSE headers, line-buffering of the source stream, and teardown — the Docker stream is destroyed when the source ends/errors or when the client disconnects (`request.signal` abort), so closing a drawer tab detaches from the engine.
 
-Both routes export `runtime = "nodejs"` (dockerode needs Node APIs) and `dynamic = "force-dynamic"`. On the client, `LogsTab` and `MetricsTab` are plain `EventSource` consumers: logs keep a capped buffer (trimmed from 2000 back to 1500 lines) with client-side filtering and stick-to-bottom scrolling; metrics keep the last 60 samples in Recharts area charts.
+Both routes export `runtime = "nodejs"` (dockerode needs Node APIs) and `dynamic = "force-dynamic"`. On the client, `LogsTab` is a plain `EventSource` consumer with a capped buffer (trimmed from 2000 back to 1500 lines), client-side filtering and stick-to-bottom scrolling. `MetricsTab` asks while it is visible, and shows the last five minutes in Recharts area charts.
 
 **`DOCKER_SOCKET`.** The socket path defaults to `/var/run/docker.sock` and can be overridden with the `DOCKER_SOCKET` env var. CLI/desktop-managed dashboard containers mount this socket automatically. For a dashboard run manually/from source on Windows, Docker Desktop exposes the engine on a named pipe instead — set:
 
@@ -139,7 +139,7 @@ DOCKER_SOCKET=//./pipe/docker_engine
 
 ## Observability persistence and alerts
 
-Live SSE (above) evaporates when a tab closes. For durable history and
+Live data (above) is gone when a tab closes. For durable history and
 crash-loop alerting Switchyard persists to a dedicated **`switchyard-metrics`
 Postgres**, provisioned by the CLI on `dokploy-network` (`--endpoint-mode dnsrr`
 on Linux, via [`scripts/switchyard-store-up.sh`](../scripts/switchyard-store-up.sh)).
@@ -196,9 +196,9 @@ The Railway-style canvas ([`src/components/canvas/FlowCanvas.tsx`](../dashboard/
 
 The graph is a visualization of the authored source. [Server-side reference resolution](#server-side-variable-references) separately validates target variables and supplies deployment values. The graph does not prove runtime connectivity. Colocated Vitest tests cover parsing, scope, warnings, explicit precedence, inferred deduplication, and self references.
 
-**Default layout.** Nodes are grouped by `project / environment`: each group gets a column (320 px apart) with a non-draggable label node on top, and services stack in 104 px rows.
+**Default layout.** Nodes are grouped by `project / environment` ([`src/lib/canvas-auto-layout.ts`](../dashboard/src/lib/canvas-auto-layout.ts)). Within a group, services stand in columns from left to right, so that the arrows point to the right. The groups are packed next to and below each other to fit the shape of a screen.
 
-**Layout persistence** — as implemented, not a server feature: positions are stored **in the browser's `localStorage`** under the key `switchyard:positions`, so the arrangement is per-browser and never written to Dokploy. The mechanics in `FlowCanvas`:
+**Layout persistence** — as implemented, not a server feature: positions are stored **in the browser's `localStorage`** under the key `switchyard:positions:v2`, so the arrangement is per-browser and never written to Dokploy. The mechanics in `FlowCanvas`:
 
 - `buildNodes()` applies saved positions on top of the computed default layout.
 - When a drag ends (React Flow reports a `position` change with `dragging: false`), the positions of **all** current service nodes are rebuilt from canvas state and written back wholesale — which also prunes entries for services that no longer exist.

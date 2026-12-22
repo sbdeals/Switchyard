@@ -4,11 +4,11 @@ Switchyard is the Railway-style dashboard in [`dashboard/`](../dashboard/) that 
 
 This guide tours the features. To install the stack and connect Switchyard to it (admin credentials, `.env.local`, ports), follow [getting-started.md](getting-started.md) first; for how it all works internally, see [architecture.md](architecture.md); when something breaks, see [troubleshooting.md](troubleshooting.md).
 
-Behind HTTPS, session cookies are `Secure` when the proxy sends `X-Forwarded-Proto: https`. For a TLS proxy that omits it, enable `switchyard config set assumeHttps true` (or `SWITCHYARD_ASSUME_HTTPS=1` from source); leave it off for plain HTTP localhost installs. The proxy must also pass on the `Host` header or send `X-Forwarded-Host`; otherwise Switchyard refuses sign-ins and changes. **Log out** also asks Dokploy to revoke that session, so copied cookies stop working after successful revocation. Local sign-out still completes if Dokploy is unavailable, but revocation cannot then be guaranteed.
+Behind HTTPS, session cookies are `Secure` when the proxy sends `X-Forwarded-Proto: https`. For a TLS proxy that omits it, enable `switchyard config set assumeHttps true` (or `SWITCHYARD_ASSUME_HTTPS=1` from source); leave it off for plain HTTP localhost installs. The proxy must also pass on the `Host` header or send `X-Forwarded-Host`; otherwise Switchyard refuses sign-ins and changes. **Sign out** also asks Dokploy to revoke that session, so copied cookies stop working after successful revocation. Local sign-out still completes if Dokploy is unavailable, but revocation cannot then be guaranteed.
 
 > **Login required — but a login is not TLS.** Switchyard gates every page, action, and log/metric stream behind a per-user Dokploy login (`/login`). What a login can do depends on the role that person has in Dokploy. The first account can do everything. The dashboard can create and delete services and show database passwords and logs, and traffic is plain HTTP — keep it on localhost (the default) or put an HTTPS proxy in front before exposing it. See the [security note in getting-started](getting-started.md#set-up-switchyard-both-platforms) and the security model in [architecture.md](architecture.md).
 
-The screenshots show a small shop: the apps `storefront`, `api` and `worker`, the databases `orders-db` (PostgreSQL) and `cache` (Redis), and `mail`, a Compose stack.
+The screenshots show a small shop: the apps `storefront`, `api`, `worker` and `analytics` (stopped), the databases `orders-db` (PostgreSQL) and `cache` (Redis), and `mail`, a Compose stack.
 
 ## The workspace
 
@@ -20,13 +20,13 @@ Open http://localhost:3001. The header has, from left to right:
 - **Projects**, **Activity** (all deployments, with filters), **Refresh**, and **?** for keyboard shortcuts,
 - the purple **New service** button.
 
-Below it you can search for services and filter them by status. On a fresh install the workspace shows a "No services yet" placeholder with a New service button; once you have services, the canvas is the default view.
+Below it you can search for services and filter them by status. On a fresh install the workspace says "Bring your first project to life" and shows a New service button; once you have services, the canvas is the default view.
 
 ![Canvas with the seven services of the shop project. Solid, labeled arrows lead from api to orders-db and cache, dashed arrows show guessed connections, and api shows "1 change not deployed" with a Deploy changes button](images/canvas-overview.png)
 
 ### Canvas view
 
-Each service is a draggable card: an icon and accent color per kind (purple box for applications, engine-colored database icon for databases, teal layers for compose stacks), the service name, a subtitle with its Docker image or kind, and a status dot on the right. Each card also shows its project and environment, such as `shop / production` above. A service with saved changes that are not in effect yet shows how many there are, and **Deploy changes** ([details](pending-changes.md)).
+Each service is a draggable card: an icon and accent color per kind (purple box for applications, engine-colored database icon for databases, teal layers for compose stacks), the service name, a subtitle with its Docker image or kind, and a status dot on the right. Each card also shows its project and environment, such as `shop / production` above. Once an app or a stack has been deployed successfully, its card shows how many saved changes are not in effect yet, and **Deploy changes** ([details](pending-changes.md)).
 
 The solid, labeled arrows from `api` come from variables that name another service, such as `${{orders-db.DATABASE_URL}}`. The dashed arrows are guesses: a variable mentions the name of another service. [How canvas connections work](#how-canvas-connections-work) explains both types and their hover tooltips.
 
@@ -75,7 +75,7 @@ Every badge and canvas dot uses the same states:
 
 The badge shows what runs now. **Last deploy** in the drawer shows how the last deployment went: a service can be Running although its last deployment failed.
 
-Badges refresh by themselves while the page is visible: every 20 seconds, and every few seconds while a service changes. **Refresh** does it at once. If instead of the workspace you see a red "Couldn't reach Dokploy" card, Switchyard can't talk to the Dokploy API — see [troubleshooting](troubleshooting.md#switchyard-shows-the-couldnt-reach-dokploy-card).
+Badges refresh by themselves while the page is visible: every 20 seconds, and every few seconds while a service changes. **Refresh** does it at once. If you see "Can't reach Dokploy" instead of the workspace, Switchyard can't talk to the Dokploy API — see [troubleshooting](troubleshooting.md#switchyard-says-cant-reach-dokploy).
 
 ## Creating services
 
@@ -107,7 +107,7 @@ Switchyard creates an application named after the image plus a random suffix (fo
 
 ### Deploy from a Git repository
 
-Paste a public clone URL (for example `https://github.com/you/my-app.git`) into the **git repo url** field and click **Deploy**. Switchyard creates an application named after the repository and builds its default branch: with the repository's `Dockerfile` if there is one at its root, otherwise with **Nixpacks**, which detects the language ([details](builder-detection.md)). You can change both on the **Build** tab.
+Paste a public clone URL (for example `https://github.com/you/my-app.git`) into the **git repo url** field and click **Deploy**. Switchyard creates an application named after the repository and builds its default branch: with the repository's `Dockerfile` if there is one at its root, otherwise with **Nixpacks**, which detects the language ([details](builder-detection.md)). You can change the builder on the **Build** tab and the branch on **Deploys**.
 
 The clone-URL field uses a direct public clone without a GitHub App. Builds take longer than image deploys; the service shows **Deploying** meanwhile, and the [Deploys tab](#deployment-history) records the attempt and lets you change the branch.
 
@@ -154,7 +154,7 @@ The tab row depends on the service kind:
 Most tabs have a section below. The others:
 
 - **Deploy** — number of containers, restart policy and health check.
-- **Build** — the image or repository, how it is built, and the start command.
+- **Build** — the image, or how the repository is built, and the start command.
 - **Schedules** — cron jobs that run a command inside the app's container.
 - **Volumes & mounts** — storage that survives deployments, and its size on disk.
 - **Console** — runs a command inside the container.
@@ -193,12 +193,12 @@ The format per engine:
 |---|---|
 | PostgreSQL | `postgresql://user:password@app-name:5432/database` |
 | MySQL / MariaDB | `mysql://user:password@app-name:3306/database` |
-| MongoDB | `mongodb://user:password@app-name:27017/?authSource=admin` |
+| MongoDB | `mongodb://user:password@app-name:27017/admin?authSource=admin` |
 | Redis | `redis://default:password@app-name:6379/0` |
 
 ### Environment variables
 
-The **Variables** tab (applications, databases, and compose stacks) supports row and raw editors. Raw syntax is one `KEY=value` per line, with `#` lines treated as comments. Comments and formatting are preserved. Choose **Review changes**, then **Confirm changes** to save; the review masks values. Saved changes take effect with the next deployment: the drawer counts them and offers **Deploy changes** ([details](pending-changes.md)).
+The **Variables** tab (applications, databases, and compose stacks) supports row and raw editors. Raw syntax is one `KEY=value` per line, with `#` lines treated as comments. Comments and formatting are preserved. Choose **Review changes**, then **Confirm changes** to save; the review masks values. Saved changes take effect with the next deployment. Once an app or a stack has been deployed successfully, the drawer counts them and offers **Deploy changes** ([details](pending-changes.md)).
 
 <img src="images/app-variables.png" width="480" alt="Variables tab of the app api: DATABASE_URL and REDIS_URL refer to the databases orders-db and cache, CURRENCY is a plain value, and a bar says 1 change not deployed">
 
@@ -243,7 +243,7 @@ For custom public hostnames:
 
 Attached domains appear as clickable rows above the form; Overview uses the first HTTPS domain as the Public URL, falling back to the first domain if none use HTTPS.
 
-**Auto-URL.** When `SWITCHYARD_HOST_IP` is set (the CLI detects it on Linux), quick-deploying an app attempts to mint a public URL automatically (a Dokploy `*.traefik.me` host, or `<app-name>.<server-ip>.sslip.io` — both resolve to the server with no DNS to configure) and it shows up as the Public URL on the Overview tab. Docker image quick deploy accepts an optional **Port**; leave it blank to use the app's `PORT` environment variable, then the lowest TCP port that the image exposes (80, 443 or from 1024 up, if it has one), then HTTP port `80`. For MailHog, Mailpit, Portainer and RabbitMQ with its management page, Switchyard takes the port of the web page instead of the lowest one. Until the image has been pulled, its port can be a guess, for example when the image is private. Switchyard corrects the URL's port once the image is there.
+**Auto-URL.** When `SWITCHYARD_HOST_IP` is set (the CLI detects it on Linux), quick-deploying an app attempts to mint a public URL automatically (a Dokploy `*.traefik.me` host, or `<app-name>-<random>-<server-ip>.sslip.io` — both resolve to the server with no DNS to configure) and it shows up as the Public URL on the Overview tab. Docker image quick deploy accepts an optional **Port**; leave it blank to use the app's `PORT` environment variable, then the lowest TCP port that the image exposes (80, 443 or from 1024 up, if it has one), then HTTP port `80`. For MailHog, Mailpit, Portainer and RabbitMQ with its management page, Switchyard takes the port of the web page instead of the lowest one. Until the image has been pulled, its port can be a guess, for example when the image is private. Switchyard corrects the URL's port once the image is there.
 
 For dashboard repo builds and CLI directory uploads, Switchyard supplies `PORT` before deployment when it can write variables and the app has no user-defined `PORT`. It uses the primary domain's port, or `3000` before the app has a domain. An app that has already been deployed without a domain and without `PORT` keeps its variables, because other apps may reach it on the port it chose itself. It receives `PORT` once it has a domain. The Variables tab labels this value **Switchyard-provided**. Edit the value to manage it yourself. If you remove the line, for example by pasting other variables, saving puts it back. When you change the primary domain's port, aliases on the managed listener follow it. Redeploy to apply the new environment to the app. You can edit a secondary domain independently.
 
@@ -267,7 +267,7 @@ to apply their updated routing labels. See the
 
 The **Deploys** tab (applications and compose stacks) lists every deployment, newest first. Each row shows a status dot (green done, red error, amber in progress), the deployment title, when it ran, how long it took, and the status as text. Above the list are the share of successful deployments and their usual duration. A never-deployed app shows "No deployments yet."
 
-The tab also carries the **push-to-deploy** controls for apps created from a public clone URL (`git` source): the branch, an auto-deploy toggle, watch paths, and the app's copyable Dokploy webhook URL — add it as a push webhook on your Git host and every push to the configured branch redeploys. GitHub App deployments use the App's webhook instead. Rows whose deployment produced a registry image snapshot show a **Roll back** button (Dokploy records these only when the app deploys to a registry with rollbacks enabled).
+The tab also carries the **push-to-deploy** controls for apps created from a public clone URL (`git` source): the branch and the app's copyable Dokploy webhook URL — add it as a push webhook on your Git host and every push to the configured branch redeploys. The auto-deploy switch and the watch paths are in **Settings**, under **Deploy triggers**. GitHub App deployments use the App's webhook instead. Rows whose deployment produced a registry image snapshot show a **Roll back** button (Dokploy records these only when the app deploys to a registry with rollbacks enabled).
 
 Click **View deployment** to open one. **Build Logs** shows how it was built, **Deploy Logs** what its containers print, and **Network (HTTP) Logs** the requests during its time ([details](network-logs.md)). These logs hide the values of variables with names such as `DB_PASSWORD` or `API_TOKEN`. If a deployment failed, the **Diagnosis** below it quotes the lines that matter, and suggests a fix for common errors.
 
@@ -292,7 +292,7 @@ The **Metrics** tab reads the container's CPU and memory every 5 seconds while t
 
 <img src="images/db-metrics.png" width="480" alt="Metrics tab of orders-db: CPU and memory now, and a chart of the last five minutes for each">
 
-The two cards show the latest sample — CPU percentage, and memory used "of" the container's limit (without a limit, the server's total). Below them, charts show the last five minutes; hover for exact values. The buttons **15m** to **24h** show recorded history. If it says **history off**, run `switchyard up` again, which sets up the store for it. **HTTP** shows the requests of the last minutes or hours. A stopped service shows "No metrics — the service isn't running."
+The two cards show the latest sample — CPU percentage, and memory used "of" the container's limit (without a limit, the server's total). Below them, charts show the last five minutes; hover for exact values. The buttons **15m** to **24h** show recorded history. If it says **history off**, run `switchyard up` again, which sets up the store for it. **HTTP** stays empty for now: to see an app's requests, open a deployment and choose **Network (HTTP) Logs**. A stopped service shows "Service not running."
 
 ### Settings and the danger zone
 
@@ -356,7 +356,7 @@ By status: **Idle** shows Deploy; **Running**, **Degraded** and **Starting... ·
 
 - **A login, but no encryption.** You sign in with your Dokploy account, and the dashboard speaks plain HTTP. Keep it local (the default) or put an HTTPS proxy in front ([details](getting-started.md#set-up-switchyard-both-platforms)).
 - **No two-factor sign-in yet.** Switchyard can't sign in to a Dokploy account that uses it. Turn it off in Dokploy under **Profile**, or use another account.
-- **Canvas layout is per-browser.** Node positions live in your browser's localStorage — another browser or machine sees the default column layout, and clearing site data resets yours.
+- **Canvas layout is per-browser.** Node positions live in your browser's localStorage — another browser or machine sees the default layout, and clearing site data resets yours.
 - **Edges show references and inferred hints.** Solid labeled arrows describe explicit env references; muted dashed arrows come from substring matches and may be false positives. Neither proves runtime connectivity.
 - **Source access.** The New service image and clone-URL fields take public sources; **From GitHub** supports private repositories through an installed GitHub App. The quick-deploy fields have no registry-credential or deploy-key inputs.
 - **Not there yet** (per the [dashboard roadmap](../dashboard/README.md#status)): database password rotation. (Backups and dashboard auth shipped — see the Backups tab and `/login`.)

@@ -97,7 +97,7 @@ src/lib/docker.ts     Server-only Docker API access (logs + stats) via the socke
 src/lib/connection.ts Connection-string builder shared by card and drawer
 src/app/actions.ts    Server Actions: create / lifecycle / save-env / create-project
 src/app/api/services/logs    SSE: streams container logs
-src/app/api/services/metrics SSE: streams container CPU/memory samples
+src/app/api/services/metrics JSON: the latest CPU/memory sample
 src/app/page.tsx      Server component: fetches the live tree, renders the workspace
 src/components/       Workspace, DatabaseCard, NewDatabaseDialog, StatusBadge
 src/components/canvas Railway-style React Flow canvas (FlowCanvas, ServiceNode)
@@ -108,9 +108,10 @@ src/components/service Service drawer + tabs (Overview, Variables, Metrics, Logs
 
 The BFF runs on the host with access to the Docker socket (the same one Dokploy
 uses), so live logs and metrics come straight from the **Docker API** — a
-service's `appName` maps to its Swarm task container. The browser consumes two
-Server-Sent-Event routes (`/api/services/logs`, `/api/services/metrics`); no
-Dokploy WebSocket reverse-engineering needed. `dockerode` is kept out of the
+service's `appName` maps to its Swarm task container. Logs arrive as
+Server-Sent Events (`/api/services/logs`), and the Metrics tab asks
+`/api/services/metrics` every 5 seconds; no Dokploy WebSocket reverse-engineering
+needed. `dockerode` is kept out of the
 bundle via `serverExternalPackages` in `next.config.ts`.
 
 ## Status
@@ -131,12 +132,13 @@ deployable on one canvas. See `src/lib/dokploy.ts` (`listServices`).
 - [x] **Railway-style canvas** (React Flow): draggable nodes (per-kind icon &
       colour), persisted layout, env-inferred connection arrows, minimap;
       live-syncs on data change
-- [x] Live **Logs** + **Metrics** straight from the Docker API (SSE)
+- [x] Live **Logs** + **Metrics** straight from the Docker API
 - [x] **Dashboard auth** — per-user Dokploy login at `/login`; every route and
       Server Action is gated by `src/proxy.ts`, and log/metric streams only
       attach to Dokploy-managed containers
 - [x] **Auto-URL** — deploying an app mints a public URL by default
-      (`*.traefik.me` via Dokploy's generate-domain, or `<app>.<ip>.sslip.io`)
+      (`*.traefik.me` via Dokploy's generate-domain, or
+      `<app>-<random>-<ip>.sslip.io`)
       on the Linux path
 - [x] **Push-to-deploy & rollback** — per-app webhook URL + branch/auto-deploy
       controls in the Deploys tab; history rows with a registry snapshot can be

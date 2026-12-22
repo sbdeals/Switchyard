@@ -185,6 +185,10 @@ Re-running `up` is safe: it converges, and upgrades when a newer version is
 out. Settings are changed *after* setup with
 `switchyard config set <key> <value>`. Full reference: [docs/cli.md](docs/cli.md).
 
+Commands written as `switchyard …` work after `npm install -g switchyard-cli`.
+Without installing it, put `npx switchyard-cli@latest` where it says `switchyard`.
+On Linux, put `sudo` in front of commands that change the install.
+
 The CLI and desktop app keep the dashboard's own files in the `switchyard-data`
 Docker volume, mounted at `/app/data`, across upgrades and container
 replacements. `switchyard down` keeps it; `switchyard down --purge` deletes it,
@@ -224,7 +228,7 @@ Claude Code here), `make doctor` (check prerequisites).
 ## Switchyard at a glance
 
 - **Unified canvas**: databases, applications, and compose stacks as draggable
-  nodes (React Flow) in a compact grid, with connection arrows inferred from
+  nodes (React Flow), laid out from left to right, with connection arrows inferred from
   env vars, a minimap, and per-browser persisted layout. Grid and per-project
   views included.
 - **Databases** (Postgres, MySQL, MariaDB, MongoDB, Redis): one-click deploy,
@@ -247,7 +251,7 @@ Claude Code here), `make doctor` (check prerequisites).
   basic-auth), Deploys, Schedules, Volumes, **Metrics** (CPU/memory, live +
   history), Logs, **Console** (run commands inside the container), Settings
   (limits + reservations, danger zone).
-- **Live logs & metrics**: streamed from the Docker Engine API over SSE, plus
+- **Live logs & metrics**: straight from the Docker Engine API, plus
   **persisted metric history** and **crash-loop alerts** through Dokploy's
   notification channels.
 - **Projects & environments**: create, rename, delete from the dashboard.
@@ -272,8 +276,6 @@ Claude Code here), `make doctor` (check prerequisites).
 > Dokploy. The first account can do everything. Keep the dashboard on localhost
 > (the default) or put an HTTPS proxy in front before `--expose`.
 
-*(Some screenshots predate the newest tabs; refreshing them is a TODO.)*
-
 ## Documentation
 
 | Doc | What's inside |
@@ -281,7 +283,7 @@ Claude Code here), `make doctor` (check prerequisites).
 | [CLI reference](docs/cli.md) | `switchyard up/config/status/...`: the one-command install, every flag, config keys, migration notes |
 | [Getting started](docs/getting-started.md) | The fast path on all platforms, plus the manual installs (Linux `make up`, Windows Docker Desktop) and the verification checklist |
 | [Dashboard guide](docs/dashboard-guide.md) | Feature tour with screenshots |
-| [Architecture](docs/architecture.md) | The BFF design, data model, SSE logs/metrics, canvas internals |
+| [Architecture](docs/architecture.md) | The BFF design, data model, live logs and metrics, canvas internals |
 | [Launch tooling](docs/launch-tooling.md) | Every make target and script, and why they exist |
 | [Troubleshooting](docs/troubleshooting.md) | Symptom → cause → fix, for both platforms |
 | [Licensing notes](docs/licensing-notes.md) | How Switchyard relates to Dokploy's dual license, and what to re-check on Dokploy upgrades |
