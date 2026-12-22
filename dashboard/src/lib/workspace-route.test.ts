@@ -1,5 +1,7 @@
 vi.mock("server-only", () => ({}));
 import type { Service } from "./dokploy";
+import { rememberFilledInVariables } from "./deployment-log-secrets";
+import { readReferenceEnvironment, storeReferenceEnvironment } from "./reference-environment";
 import { redactServiceForClient } from "./service-redaction";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -66,6 +68,18 @@ describe("workspace polling endpoint", () => {
     expect(data.services[1]).toMatchObject({ composeFile: null, serviceNames: ["db"], hasPostgres: true });
     expect(services).toEqual(original);
     expect(inferEdges).toHaveBeenCalledWith(services);
+  });
+
+  it("draws references to a renamed service without sending what the server remembers about them", async () => {
+    const stored = storeReferenceEnvironment("URL=${{Old name.PGPASSWORD}}", "URL=FILLED_IN_SENTINEL", new Map([["old name", "postgres-1"]]));
+    const scope = { projectId: "project", environmentId: "environment" };
+    loadWorkspace.mockResolvedValue({ projects, services: [
+      rememberFilledInVariables({ ...services[0], ...scope, name: "web", appName: "web-1", env: readReferenceEnvironment(stored) } as Service, stored),
+      { ...services[2], ...scope, name: "New name", appName: "postgres-1", env: null },
+    ] });
+    const data = await (await GET()).json();
+    expect(data.graph).toEqual({ edges: [{ source: "app", target: "db", kind: "reference", variables: ["PGPASSWORD"] }], warnings: {} });
+    expect(JSON.stringify(data)).not.toMatch(/old name|FILLED_IN_SENTINEL|switchyard:reference-source/i);
   });
 
   it("reloads the authenticated workspace on each request without sharing users' data", async () => {

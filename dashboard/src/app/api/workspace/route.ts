@@ -1,6 +1,7 @@
 import { apiSessionFailure } from "@/lib/api-auth";
 import { unstable_rethrow } from "next/navigation";
 
+import { rememberedAppNames } from "@/lib/deployment-log-secrets";
 import { inferEdges, loadWorkspace } from "@/lib/dokploy";
 import { redactServiceForClient } from "@/lib/service-redaction";
 import { buildServiceReferenceGraph } from "@/lib/service-references";
@@ -20,7 +21,7 @@ export async function GET(request?: Request) {
     // details. Fast polls enrich only the requested services, never arbitrary IDs.
     const { services, projects } = await loadWorkspace(serviceIds ? { serviceIds } : undefined);
     if (serviceIds) return Response.json({ services: services.map(redactServiceForClient), serviceIds }, { headers });
-    return Response.json({ services: services.map(redactServiceForClient), projects, edges: inferEdges(services), graph: buildServiceReferenceGraph(services) }, { headers });
+    return Response.json({ services: services.map(redactServiceForClient), projects, edges: inferEdges(services), graph: buildServiceReferenceGraph(services, rememberedAppNames) }, { headers });
   } catch (error) {
     const denied = apiSessionFailure(error);
     if (denied) return denied;

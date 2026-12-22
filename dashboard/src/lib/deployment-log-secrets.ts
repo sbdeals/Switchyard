@@ -2,6 +2,7 @@ import { DEFAULT_SCHEMA, load } from "js-yaml";
 import type { Service } from "./dokploy";
 import { parseEnvironment } from "./validation";
 import { entryLogSecrets, isSecretLogKey, urlLogSecrets } from "./log-secret-policy";
+import { linkedAppNames } from "./reference-environment";
 
 function record(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -60,6 +61,11 @@ const filledInVariables = new WeakMap<Service, string>();
 export function rememberFilledInVariables<T extends Service>(service: T, env: string | null | undefined): T {
   if (env) filledInVariables.set(service, env);
   return service;
+}
+
+/** The app name behind each name that the service's variables link to. */
+export function rememberedAppNames(service: Service): Map<string, string> {
+  return linkedAppNames(filledInVariables.get(service) ?? "");
 }
 
 /** Server-resolved service values only; never send this list to a client. */

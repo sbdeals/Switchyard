@@ -4,6 +4,7 @@ import { unstable_rethrow } from "next/navigation";
 import { cookies } from "next/headers";
 import { openSession, SESSION_COOKIE } from "@/lib/session";
 
+import { rememberedAppNames } from "@/lib/deployment-log-secrets";
 import { loadWorkspace } from "@/lib/dokploy";
 import { buildServiceReferenceGraph } from "@/lib/service-references";
 import { redactServiceForClient } from "@/lib/service-redaction";
@@ -77,7 +78,7 @@ export default async function Page() {
         <Workspace
           services={result.services.map(redactServiceForClient)}
           projects={projects}
-          graph={buildServiceReferenceGraph(result.services)}
+          graph={buildServiceReferenceGraph(result.services, rememberedAppNames)}
           userId={userId}
           notificationScope={notificationScope}
         />

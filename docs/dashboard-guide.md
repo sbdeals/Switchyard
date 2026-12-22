@@ -190,7 +190,7 @@ DATABASE_URL=${{Postgres.DATABASE_URL}}
 REDIS_URL=${{redis-cache.REDIS_URL}}
 ```
 
-The service name can be its Switchyard display name or Dokploy app name, matched **case-insensitively within the same project and environment**. For example, `${{Postgres.DATABASE_URL}}` and `${{postgres-zd9k.DATABASE_URL}}` can address the same database. Variable names are case-sensitive. If names are ambiguous, use the unique app name. Renaming a service does not break saved references to it; the canvas shows them as a **broken ref** until you write the new name.
+The service name can be its Switchyard display name or Dokploy app name, matched **case-insensitively within the same project and environment**. For example, `${{Postgres.DATABASE_URL}}` and `${{postgres-zd9k.DATABASE_URL}}` can address the same database. Variable names are case-sensitive. If names are ambiguous, use the unique app name. Renaming a service does not break saved references to it.
 
 Managed databases expose these variables without requiring you to add them to the database's Variables tab:
 

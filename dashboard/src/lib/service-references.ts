@@ -118,10 +118,13 @@ export function inferEdges(services: readonly ReferenceService[]): ServiceEdge[]
 
 /**
  * Display names and appNames resolve case-insensitively within the same scope.
+ * `appNames` finds services that were renamed, as saving and deploying does.
  * Self references draw no loop; missing or ambiguous targets become warnings.
  * Merge legacy inferred hints only for pairs without an explicit reference.
  */
-export function buildServiceReferenceGraph(services: readonly ReferenceService[]): ServiceReferenceGraph {
+export function buildServiceReferenceGraph<T extends ReferenceService>(
+  services: readonly T[], appNames: (service: T) => Map<string, string> = () => new Map(),
+): ServiceReferenceGraph {
   const scopeKey = (service: ReferenceService, name: string) =>
     JSON.stringify([service.projectId, service.environmentId, name.toLowerCase()]);
   const byName = new Map<string, ReferenceService[]>();
@@ -139,8 +142,12 @@ export function buildServiceReferenceGraph(services: readonly ReferenceService[]
   const warnings = new Map<string, ReferenceWarning[]>();
   for (const service of services) {
     const byTarget = new Map<string, ServiceReferenceEdge>();
+    const remembered = appNames(service);
     for (const reference of parseServiceReferences(service.env)) {
-      const candidates = byName.get(scopeKey(service, reference.serviceName)) ?? [];
+      let candidates = byName.get(scopeKey(service, reference.serviceName)) ?? [];
+      // Renamed since the last save, or another service got the same name.
+      const appName = remembered.get(reference.serviceName.toLowerCase());
+      if (candidates.length !== 1 && appName) candidates = byName.get(scopeKey(service, appName)) ?? [];
       if (candidates.length !== 1) {
         const serviceWarnings = warnings.get(service.id) ?? [];
         serviceWarnings.push({

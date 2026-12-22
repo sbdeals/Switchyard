@@ -168,6 +168,21 @@ describe("buildServiceReferenceGraph", () => {
     });
   });
 
+  it("finds a service that was renamed, or whose name another one got, by the app name of the last save", () => {
+    const api = service("api", { env: "URL=${{Postgres.HOST}}" });
+    const remembered = (source: ReferenceService) => new Map(source === api ? [["postgres", "postgres-zd9k"]] : []);
+    const db = (name: string) => service("db", { name, appName: "postgres-zd9k" });
+    const edge = { source: "api", target: "db", kind: "reference", variables: ["HOST"] };
+    for (const services of [[api, db("Main database")], [api, db("Postgres"), service("other", { name: "Postgres" })]]) {
+      expect(buildServiceReferenceGraph(services, remembered)).toEqual({ edges: [edge], warnings: {} });
+    }
+    // The name as it is now comes first, and a deleted service stays missing.
+    expect(buildServiceReferenceGraph([api, db("Main database"), service("other", { name: "Postgres" })], remembered).edges)
+      .toEqual([{ ...edge, target: "other" }]);
+    expect(buildServiceReferenceGraph([api, service("other")], remembered))
+      .toEqual({ edges: [], warnings: { api: [{ serviceName: "Postgres", variable: "HOST", reason: "missing" }] } });
+  });
+
   it("does not draw service warnings for native shared and vault references", () => {
     expect(buildServiceReferenceGraph([
       service("api", { env: "A=${{project.KEY}}\nB=${{environment.KEY}}\nC=${{vault.KEY}}\nD=${{vault.production.API_KEY}}\nE=${{project.NESTED.KEY}}" }),
