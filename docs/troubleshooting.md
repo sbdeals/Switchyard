@@ -79,8 +79,14 @@ Get-Process -Id (Get-NetTCPConnection -State Listen -LocalPort 3000).OwningProce
 
 Then either stop the squatter, or move this stack around it:
 
-- **Republish Dokploy on another port** (example: move the ingress mapping
-  from 3300 to 3301):
+- **On Linux**, a new install needs ports 80, 443 and 3000 for a moment, because
+  Dokploy's installer stops if one is taken. Stop the other program, run
+  `switchyard up` with `--dokploy-port 3300` (if it uses 3000) or
+  `--skip-traefik` (if it uses 80 or 443; your apps' links won't work), and
+  start it again. `--dokploy-port` also moves a Dokploy that's already running.
+
+- **On Windows and macOS, republish Dokploy on another port** (example: move the
+  ingress mapping from 3300 to 3301):
 
   ```powershell
   docker service update --publish-rm "published=3300,target=3000" --publish-add "published=3301,target=3000" dokploy

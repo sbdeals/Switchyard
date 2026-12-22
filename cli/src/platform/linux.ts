@@ -115,20 +115,22 @@ export const linuxPlatform: PlatformModule = {
     }
 
     // The upstream installer always publishes host-mode 3000; converge on the
-    // configured port when it differs.
-    if (cfg.dokployPort !== 3000) {
-      const current = await servicePublishedPort("dokploy");
-      if (!current || current.PublishedPort !== cfg.dokployPort) {
-        log(`Re-publishing Dokploy on port ${cfg.dokployPort} ...`);
-        const args = ["service", "update"];
-        // Docker only removes a published port when the mode matches too.
-        if (current) args.push("--publish-rm", `mode=${current.PublishMode},target=${current.TargetPort}`);
-        args.push("--publish-add", `mode=host,published=${cfg.dokployPort},target=3000`, "dokploy");
-        const res = await docker(args);
+    // configured port when it differs. A Dokploy without a port stays that way
+    // unless one was chosen: somebody may have closed it on purpose.
+    const current = await servicePublishedPort("dokploy");
+    if (current ? current.PublishedPort !== cfg.dokployPort : cfg.dokployPort !== 3000) {
+      log(`Re-publishing Dokploy on port ${cfg.dokployPort} ...`);
+      const update = async (...args: string[]) => {
+        const res = await docker(["service", "update", ...args, "dokploy"]);
         if (res.code !== 0) {
           throw new UserError(`Failed to re-publish dokploy on port ${cfg.dokployPort}:\n${res.stderr.trim()}`);
         }
-      }
+      };
+      const add = ["--publish-add", `mode=host,published=${cfg.dokployPort},target=3000`];
+      // Docker only removes a published port when the mode matches too.
+      await update("--publish-rm", "mode=host,target=3000", "--publish-rm", "mode=ingress,target=3000", ...add);
+      // And it doesn't add a port that was in the settings already.
+      if (!(await servicePublishedPort("dokploy"))) await update(...add);
     }
 
     if (cfg.skipTraefik) {

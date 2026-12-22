@@ -98,6 +98,8 @@ Credentials live in two Swarm secrets, `dokploy_postgres_password` and
 - Root access — the stack scripts run under `sudo`.
 - Docker Engine (`docker` CLI + `dockerd`). The scripts start the daemon
   themselves, with or without systemd.
+- Ports 80, 443 and 3000 free while it installs. Dokploy's installer stops if
+  one is taken.
 - `curl` — fetches the upstream Dokploy installer.
 - GNU `make` (optional; you can call the scripts directly).
 - Node.js 20+ and `npm` — for Switchyard, and for the Claude Code CLI.

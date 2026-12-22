@@ -120,34 +120,27 @@ export async function upCommand(flags: UpFlags): Promise<void> {
     if (dokployExists) {
       const pub = await servicePublishedPort("dokploy");
       if (pub && pub.PublishedPort !== cfg.dokployPort) {
-        if (flags.dokployPort !== undefined) {
-          warn(
-            `Existing install publishes Dokploy on :${pub.PublishedPort}; ignoring --dokploy-port ${flags.dokployPort}. ` +
-              (cfg.platform === "linux"
-                ? `To change it, run \`docker service update --publish-rm mode=host,target=3000 --publish-add mode=host,published=${flags.dokployPort},target=3000 dokploy\`, then \`switchyard up\`.`
-                : "(Tear down with `switchyard down` to change it.)"),
-          );
+        if (flags.dokployPort !== undefined && cfg.platform === "linux") {
+          if (!(await portFree(cfg.dokployPort))) {
+            cfg.dokployPort = await resolveBusyPort("Dokploy", cfg.dokployPort, "--dokploy-port", interactive);
+          }
+          info(`Moving Dokploy from port ${pub.PublishedPort} to ${cfg.dokployPort}. It restarts once.`);
         } else {
-          info(`Existing Dokploy install found — adopting its published port :${pub.PublishedPort}.`);
+          if (flags.dokployPort !== undefined) {
+            warn(
+              `Existing install publishes Dokploy on :${pub.PublishedPort}; ignoring --dokploy-port ${flags.dokployPort}. ` +
+                `(Tear down with \`switchyard down\` to change it.)`,
+            );
+          } else {
+            info(`Existing Dokploy install found — adopting its published port :${pub.PublishedPort}.`);
+          }
+          cfg.dokployPort = pub.PublishedPort;
         }
-        cfg.dokployPort = pub.PublishedPort;
       }
     } else {
+      if (cfg.platform === "linux") await assertInstallerPortsFree(cfg);
       if (!(await portFree(cfg.dokployPort))) {
         cfg.dokployPort = await resolveBusyPort("Dokploy", cfg.dokployPort, "--dokploy-port", interactive);
-      }
-      if (cfg.platform === "linux" && !cfg.skipTraefik) {
-        const busy = (!(await portFree(80)) && 80) || (!(await portFree(443)) && 443);
-        if (busy) {
-          if (interactive) {
-            cfg.skipTraefik = await askConfirm({
-              message: `Port ${busy} is already in use (Traefik wants 80/443). Skip Traefik? (Domains won't route.)`,
-              initialValue: true,
-            });
-          } else {
-            warn(`Port ${busy} is busy — Traefik may fail to start. Consider --skip-traefik.`);
-          }
-        }
       }
     }
 
@@ -333,6 +326,29 @@ function overlayFlags(cfg: SwitchyardConfig, flags: UpFlags): void {
   if (flags.adminName !== undefined) cfg.adminName = flags.adminName;
   if (flags.email !== undefined) cfg.adminEmail = flags.email;
   if (flags.password !== undefined) cfg.adminPassword = flags.password;
+}
+
+/**
+ * Dokploy's installer needs these ports, even when Dokploy moves to another one
+ * right after or runs without Traefik. Say so before anything is installed.
+ */
+async function assertInstallerPortsFree(cfg: SwitchyardConfig): Promise<void> {
+  const busy: number[] = [];
+  for (const port of [80, 443, 3000]) if (!(await portFree(port))) busy.push(port);
+  if (busy.length === 0) return;
+  const flags: string[] = [];
+  if (busy.includes(3000) && cfg.dokployPort === 3000) flags.push(`--dokploy-port ${(await nextFreePort(3001)) ?? "<free-port>"}`);
+  if ((busy.includes(80) || busy.includes(443)) && !cfg.skipTraefik) flags.push("--skip-traefik");
+  const [which, stop, them] = busy.length === 1
+    ? [`port ${busy[0]} is`, "the program that uses it", "that program"]
+    : [`ports ${new Intl.ListFormat("en").format(busy.map(String))} are`, "the programs that use them", "those programs"];
+  throw new UserError(
+    `Dokploy's installer needs ports 80, 443 and 3000, but ${which} already in use. Stop ${stop}, then run this again.\n` +
+      (flags.length > 0
+        ? `To start ${them} again after the install, add \`${flags.join(" ")}\` to the command.` +
+          (flags.includes("--skip-traefik") ? " Without Traefik, your apps' links don't work." : "")
+        : `You can start ${them} again after the install.`),
+  );
 }
 
 async function resolveBusyPort(

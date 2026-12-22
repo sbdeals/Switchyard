@@ -21,6 +21,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -489,6 +490,11 @@ async function fresh() {
     await switchyard(["down", "--purge", "--yes"]);
     assert.deepEqual(await volumes(/^(dokploy|switchyard)/), []);
     await database.check();
+    const other = createServer((request, answer) => answer.end("Not Dokploy")).listen(3000);
+    const { code, out } = await switchyard(["up", "--headless", "--dokploy-port", "3300"], { mayFail: true });
+    await new Promise((closed) => other.close(closed));
+    assert.notEqual(code, 0);
+    assert.match(out, /installer needs ports 80, 443 and 3000, but port 3000 is already in use/);
     await switchyard(["up", "--headless", "--email", email, "--dokploy-port", "3300"]);
     await useGeneratedPassword();
     dokploy = "http://localhost:3300";
@@ -500,6 +506,16 @@ async function fresh() {
     note("Dokploy answers on port 3300, and 3000 is closed");
   });
 }
+
+  await step("`switchyard up --dokploy-port 3000` moves the running Dokploy back", async () => {
+    await switchyard(["up", "--headless", "--dokploy-port", "3000"]);
+    dokploy = "http://localhost:3000";
+    cookie = "";
+    await everyName();
+    await assert.rejects(fetch("http://localhost:3300"), "Port 3300 is still open.");
+    await inDashboard("5-moved", (page) => add(page, postgres, { linked: false }));
+    assert.equal((await everyName()).length, 1);
+  });
 
 async function upgrade() {
   await step("The machine is empty: no Docker, no Node, free ports", startsEmpty);

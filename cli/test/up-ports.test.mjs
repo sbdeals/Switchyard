@@ -1,0 +1,163 @@
+import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import net from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough } from "node:stream";
+import test from "node:test";
+
+import { defaultConfig, loadConfig, portFree, saveConfig, upCommand } from "../dist/lib.js";
+
+const host = (port) => ({ Protocol: "tcp", TargetPort: 3000, PublishedPort: port, PublishMode: "host" });
+
+/** Changes the settings the way `docker service update` does. */
+function update(ports, args) {
+  const given = (flag) => args.flatMap((arg, i) => arg === flag ? [Object.fromEntries(args[i + 1].split(",").map((part) => part.split("=")))] : []);
+  const kept = ports.filter((port) => !given("--publish-rm").some((rm) => rm.mode === port.PublishMode && Number(rm.target) === port.TargetPort));
+  const added = given("--publish-add").map((add) => ({ ...host(Number(add.published)), PublishMode: add.mode }));
+  // Docker doesn't add a port that was in the settings already, even if it's being removed.
+  return [...kept, ...added.filter((add) => !ports.some((port) => port.PublishedPort === add.PublishedPort && port.PublishMode === add.PublishMode))];
+}
+
+/**
+ * `up` on Linux with a fake Docker, up to the sign-in. `ports` are the ones in the
+ * settings of an existing Dokploy, `busy` the ones in use, `launcher` its exit code.
+ */
+function setup(t, { ports, busy = [], launcher = 0 }) {
+  const dir = mkdtempSync(join(tmpdir(), "switchyard-ports-"));
+  const original = process.env.SWITCHYARD_CONFIG;
+  process.env.SWITCHYARD_CONFIG = join(dir, "config.json");
+  saveConfig({ ...defaultConfig(), platform: "linux", store: false, adminEmail: "admin@example.test", adminPassword: "Fixture-1" });
+
+  t.mock.method(net, "createServer", () => Object.assign(new EventEmitter(), {
+    unref() {},
+    close(done) { done(); },
+    listen({ port }, done) {
+      if (busy.includes(port)) this.emit("error", Object.assign(new Error("in use"), { code: "EADDRINUSE" }));
+      else done();
+    },
+  }));
+
+  const state = { ports, updates: 0, requests: [] };
+  const run = (command, args) => {
+    if (command !== "docker") return { code: launcher };
+    if (args[0] === "service" && args[1] === "inspect") {
+      if (!state.ports) return { code: 1 };
+      return { stdout: args.at(-1).includes("Ports") ? JSON.stringify(state.ports) : "id" };
+    }
+    if (args[0] === "service" && args[1] === "update") {
+      state.ports = update(state.ports, args);
+      state.updates++;
+    }
+    return args.includes("inspect") ? { code: 1 } : { stdout: "active" };
+  };
+  t.mock.method(childProcess, "spawn", (command, args) => {
+    const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough() });
+    queueMicrotask(() => {
+      const { stdout = "", code = 0 } = run(command, args);
+      child.stdout.end(stdout);
+      child.stderr.end();
+      child.emit("close", code);
+    });
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.mock.method(globalThis, "fetch", async (url) => {
+    state.requests.push(url);
+    if (url.endsWith("/settings.health")) return Response.json({ result: { data: { json: { status: "ok" } } } });
+    if (!url.includes("/api/")) return new Response("<!doctype html>");
+    return Response.json({ message: "Admin is already created" }, { status: url.endsWith("/sign-in/email") ? 401 : 400 });
+  });
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    if (original === undefined) delete process.env.SWITCHYARD_CONFIG;
+    else process.env.SWITCHYARD_CONFIG = original;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  return { state, up: (flags = {}) => upCommand({ headless: true, ...flags }), port: () => loadConfig().config.dokployPort };
+}
+
+const ingress = (port) => ({ ...host(port), PublishMode: "ingress" });
+for (const [what, before, wanted] of [
+  ["moves the port of an existing install", [host(3000)], 3300],
+  ["moves it back", [host(3300)], 3000],
+  ["moves it back after a move with 0.2.0", [host(3000), host(3300)], 3000],
+  ["closes the old port in ingress mode too", [ingress(3000)], 3300],
+]) {
+  test(`--dokploy-port ${what}`, async (t) => {
+    const { up, state, port } = setup(t, { ports: before, busy: [before.at(-1).PublishedPort] });
+    await assert.rejects(up({ dokployPort: wanted }), /already has an admin/);
+    assert.deepEqual(state.ports, [host(wanted)]);
+    assert.equal(port(), wanted);
+    assert.deepEqual([...new Set(state.requests.map((url) => new URL(url).origin))], [`http://localhost:${wanted}`]);
+  });
+}
+
+test("--dokploy-port leaves Dokploy alone when another program uses the new port", async (t) => {
+  const { up, state, port } = setup(t, { ports: [host(3000)], busy: [3000, 3300, 3301] });
+  await assert.rejects(up({ dokployPort: 3300 }), /Port 3300 for Dokploy is already in use\. Try --dokploy-port 3302\./);
+  assert.equal(state.updates, 0);
+  assert.equal(port(), 3000);
+});
+
+test("`up` doesn't open a port of its own accord", async (t) => {
+  const { up, state } = setup(t, { ports: [] });
+  await assert.rejects(up(), /already has an admin/);
+  assert.equal(state.updates, 0);
+});
+
+test("without the flag, `up` keeps the port of an existing install", async (t) => {
+  const { up, state, port } = setup(t, { ports: [host(3300)], busy: [3300] });
+  await assert.rejects(up(), /already has an admin/);
+  assert.equal(state.updates, 0);
+  assert.equal(port(), 3300);
+});
+
+// 0.2.0 only added the new port to the settings. Docker opens the last one.
+test("an install that 0.2.0 moved keeps the port that works", async (t) => {
+  for (const flags of [{}, { dokployPort: 3300 }]) {
+    await t.test(JSON.stringify(flags), async (t) => {
+      const { up, state, port } = setup(t, { ports: [host(3000), host(3300)], busy: [3300] });
+      await assert.rejects(up(flags), /already has an admin/);
+      assert.equal(state.updates, 0);
+      assert.equal(port(), 3300);
+    });
+  }
+});
+
+test("a new install says which ports Dokploy's installer needs, and what helps", async (t) => {
+  const cases = [
+    [{ busy: [3000] }, {}, "but port 3000 is already in use. Stop the program that uses it, then run this again.\nTo start that program again after the install, add `--dokploy-port 3001` to the command."],
+    [{ busy: [3000, 3300] }, { dokployPort: 3400 }, "but port 3000 is already in use. Stop the program that uses it, then run this again.\nYou can start that program again after the install."],
+    [{ busy: [80, 443] }, {}, "but ports 80 and 443 are already in use. Stop the programs that use them, then run this again.\nTo start those programs again after the install, add `--skip-traefik` to the command. Without Traefik, your apps' links don't work."],
+    [{ busy: [80] }, { skipTraefik: true }, "You can start that program again after the install."],
+    [{ busy: [80, 443, 3000, 3001] }, {}, "but ports 80, 443, and 3000 are already in use. Stop the programs that use them, then run this again.\nTo start those programs again after the install, add `--dokploy-port 3002 --skip-traefik` to the command."],
+  ];
+  for (const [options, flags, text] of cases) {
+    await t.test(`${JSON.stringify(options)} ${JSON.stringify(flags)}`, async (t) => {
+      const { up } = setup(t, options);
+      await assert.rejects(up(flags), (error) => {
+        assert.ok(error.message.startsWith("Dokploy's installer needs ports 80, 443 and 3000, but "), error.message);
+        assert.ok(error.message.includes(text), error.message);
+        return true;
+      });
+    });
+  }
+});
+
+test("a new install goes on when the ports are free", async (t) => {
+  const { up } = setup(t, { launcher: 1 });
+  await assert.rejects(up({ dokployPort: 3300 }), /The Dokploy launcher failed/);
+});
+
+test("a port that only root may open isn't in use", { skip: process.platform !== "linux" }, async (t) => {
+  t.mock.method(net, "createServer", () => Object.assign(new EventEmitter(), {
+    unref() {},
+    listen() { this.emit("error", Object.assign(new Error("not allowed"), { code: "EACCES" })); },
+  }));
+  assert.equal(await portFree(80), true);
+});

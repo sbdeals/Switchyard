@@ -43,7 +43,8 @@ curl -fsSL .../install.sh | bash -s -- --headless --email you@example.com
 2. **Detects existing installs and port conflicts** — an already-deployed
    `dokploy` service has its published port *adopted* into the config; busy
    ports get an interactive suggestion or a `--dokploy-port`/`--dashboard-port`
-   hint.
+   hint. On Linux, a new install needs ports 80, 443 and 3000 to be free, because
+   Dokploy's installer stops otherwise.
 3. **Stands up Dokploy** (idempotent):
    - *Linux*: runs the repo's `scripts/dokploy-up.sh` under sudo — same code
      path as `make up`, including the no-systemd, registry-mirror, and dnsrr
@@ -140,11 +141,11 @@ You then have two ways on:
 
 | Flag | Meaning |
 |---|---|
-| `--dokploy-port <n>` | Host port for Dokploy (default 3000; ignored when an existing install is adopted) |
+| `--dokploy-port <n>` | Host port for Dokploy (default 3000, or the port of an existing install). On Linux it also moves an existing install. On Windows and macOS, run `down` first |
 | `--dashboard-port <n>` | Host port for the dashboard (default 3001) |
 | `--host-ip <IPv4>` | Pin the host address used for automatic URLs; persisted as an explicit override |
 | `--expose` | Publish the dashboard on all interfaces — a Dokploy login is required but there's **no TLS**; requires confirmation (`--yes` in scripts) |
-| `--skip-traefik` | Don't run the Traefik proxy (domains won't route); default on Docker Desktop |
+| `--skip-traefik` | Don't run the Traefik proxy (domains won't route); default on Docker Desktop. On Linux, a new install still needs ports 80 and 443 free until it's done |
 | `--tag <tag>` | Dashboard image tag (default: the CLI's own version; `latest` works too) |
 | `--email` / `--password` / `--admin-name` | Dokploy admin identity (otherwise prompted or generated) |
 | `--headless` | Never prompt; generate missing credentials; implies `--no-claude` |

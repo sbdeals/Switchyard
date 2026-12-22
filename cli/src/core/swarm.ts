@@ -12,7 +12,10 @@ export async function serviceExists(name: string): Promise<boolean> {
   return dockerOk(["service", "inspect", name, "--format", "{{.ID}}"]);
 }
 
-/** The host port a Swarm service publishes for a target port, if any. */
+/**
+ * The host port a Swarm service publishes for a target port, if any. Docker only
+ * opens the last one if the settings list several, as after a move with 0.2.0.
+ */
 export async function servicePublishedPort(
   name: string,
   targetPort = 3000,
@@ -29,8 +32,8 @@ export async function servicePublishedPort(
   if (!txt || txt === "null") return null;
   try {
     const ports = JSON.parse(txt) as PublishedPort[];
-    return ports.find((p) => p && p.TargetPort === targetPort && (p.Protocol ?? "tcp") === "tcp" &&
-      Number.isInteger(p.PublishedPort) && p.PublishedPort >= 1 && p.PublishedPort <= 65535) ?? null;
+    return ports.filter((p) => p && p.TargetPort === targetPort && (p.Protocol ?? "tcp") === "tcp" &&
+      Number.isInteger(p.PublishedPort) && p.PublishedPort >= 1 && p.PublishedPort <= 65535).at(-1) ?? null;
   } catch {
     return null;
   }

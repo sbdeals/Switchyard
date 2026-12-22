@@ -9,7 +9,8 @@ export function portFree(port: number, host = "0.0.0.0"): Promise<boolean> {
   return new Promise((resolve) => {
     const srv = net.createServer();
     srv.unref();
-    srv.once("error", () => resolve(false));
+    // Without root, Linux refuses low ports even when nobody uses them.
+    srv.once("error", (error: NodeJS.ErrnoException) => resolve(process.platform === "linux" && error.code === "EACCES"));
     srv.listen({ port, host, exclusive: true }, () => {
       srv.close(() => resolve(true));
     });
