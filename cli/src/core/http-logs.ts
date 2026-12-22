@@ -172,8 +172,8 @@ export async function ensureHttpLogs(
   if (result.changed || result.restartRequired) {
     const proxies = await runningProxies(runDocker);
     if (await restartProxies(proxies, log, runDocker, waitMs)) {
-      cfg.httpLogs = false; // Or the next `up` would take the sites down again.
       await stopRecording(log, runDocker, waitMs, proxies);
+      cfg.httpLogs = false; // Or the next `up` would take the sites down again.
       throw new UserError("HTTP logs are off, because Traefik didn't keep running with them. Its old settings are back, and it runs again. To try once more: `switchyard up --http-logs`.");
     }
     const acknowledged = await runHelper("acknowledge", runDocker);

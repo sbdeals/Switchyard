@@ -302,7 +302,7 @@ test("when Traefik doesn't restart properly without HTTP logs either, `up` says 
         error.message === "Traefik, which serves your sites, didn't restart properly. `docker logs dokploy-traefik` says why.", what);
       const after = steps(fake).slice(steps(fake).indexOf("remove"));
       assert.ok(!after.includes("acknowledge") && !after.some((step) => step.startsWith("rm")), `${what}: ${after}`);
-      assert.equal(cfg.httpLogs, false);
+      assert.equal(cfg.httpLogs, httpLogs, "Traefik's problem isn't the HTTP logs, so the setting stays.");
     }
   }
 });
