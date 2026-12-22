@@ -262,6 +262,7 @@ for (const buildType of ["nixpacks", "dockerfile", "railpack", "static", "heroku
     await deployDirectory(path, { service: "web", detach: true }, client, { ...quiet, log: (s) => output.push(s) });
     client.done();
     assert.ok(output.includes(`Builder: ${buildType} (preserved).`));
+    assert.equal(output.some((line) => line.includes("use the Dockerfile") && line.includes("--builder dockerfile")), buildType !== "dockerfile");
   });
 }
 
@@ -274,6 +275,7 @@ test("an explicit CLI builder takes precedence over Dockerfile detection and the
   await deployDirectory(path, { service: "web", detach: true, builder: "nixpacks" }, client, { ...quiet, log: (s) => output.push(s) });
   client.done();
   assert.ok(output.includes("Builder: nixpacks (chosen)."));
+  assert.ok(output.every((line) => !line.includes("--builder dockerfile")));
 });
 
 test("explicit Dockerfile switches from Nixpacks with root Dockerfile settings", async (t) => {
@@ -680,6 +682,38 @@ test("redeploying an existing private app leaves it private by default and with 
     assert.ok(output.some((line) => line.includes("No domain configured")));
   }
 });
+
+const done = { deploymentId: "old", status: "done" };
+const notes = { guess: /^No port was found in the Dockerfile, so port 3000 is a guess\./, other: /^The Dockerfile names port 8123, but the address uses port 3000\./ };
+for (const [label, expected, { dockerfile = "FROM nginx:alpine\n", builder, previous = [], env = "", port = 3000, saved = {} }] of [
+  ["no EXPOSE line", "guess", {}],
+  ["no EXPOSE line, after a failed deployment", "guess", { env: providedPort(3000), previous: [{ ...done, status: "error" }] }],
+  ["no EXPOSE line, but a deployment has worked", undefined, { env: providedPort(3000), previous: [done], saved: { buildType: "dockerfile" } }],
+  ["no EXPOSE line, but the user's PORT", undefined, { env: "PORT=3000" }],
+  ["no EXPOSE line, but a port chosen for the URL", undefined, { port: 80 }],
+  ["an EXPOSE line for the URL's port", undefined, { dockerfile: "FROM nginx:alpine\nEXPOSE 3000\n" }],
+  ["an EXPOSE line added later", "other", { dockerfile: "FROM nginx:alpine\nEXPOSE 8123\n", env: providedPort(3000), previous: [done], saved: { buildType: "dockerfile" } }],
+  ["an EXPOSE line, once the Dockerfile is chosen", "other", { dockerfile: "FROM nginx:alpine\nEXPOSE 8123\n", builder: "dockerfile", env: providedPort(3000), previous: [done], saved: { buildType: "nixpacks" } }],
+  ["no EXPOSE line, once the Dockerfile is chosen", "guess", { builder: "dockerfile", env: providedPort(3000), previous: [done], saved: { buildType: "nixpacks" } }],
+  ["another builder", undefined, { dockerfile: "FROM nginx:alpine\nEXPOSE 8123\n", builder: "nixpacks" }],
+  ["another Dockerfile", undefined, { builder: "dockerfile", saved: { buildType: "dockerfile", dockerfile: "docker/Dockerfile" } }],
+]) {
+  test(`says when a URL's port may be wrong: ${label}`, async (t) => {
+    const path = await fixture(t);
+    await writeFile(join(path, "Dockerfile"), dockerfile);
+    const current = { ...app, ...saved, env, domains: [{ ...domains[0], port }] };
+    const client = {
+      request: async (request) => request === "project.all" ? [project] : request === deployments ? previous : current,
+      upload: async () => {},
+    };
+    const output = [];
+    await deployDirectory(path, { service: "web", detach: true, builder }, client, { ...quiet, log: (line) => output.push(line) });
+    assert.ok(output.includes("URL: https://web.203.0.113.10.traefik.me"));
+    for (const [name, note] of Object.entries(notes)) {
+      assert.equal(output.filter((line) => note.test(line)).length, name === expected ? 1 : 0, name);
+    }
+  });
+}
 
 for (const [label, previous, current, noted] of [
   ["before the first success", [{ deploymentId: "old", status: "error" }], { ...app, domains }, true],

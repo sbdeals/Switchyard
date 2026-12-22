@@ -4,7 +4,7 @@ import { Command, Option } from "commander";
 import { configPath, dokployBaseUrl, isLocalDokployEndpoint, loadConfig, type SwitchyardConfig } from "../core/config.js";
 import { packDirectory } from "../core/deploy-pack.js";
 import { createDeploymentLogStream, deployLogRedactor, ensureDeployDomain, publicDomainUrl, type DeployDomain } from "../core/deploy-output.js";
-import { uploadPortEnvironment } from "../core/app-port-env.js";
+import { managedAppPort, uploadPortEnvironment } from "../core/app-port-env.js";
 import { applicationEnv, connectDokployClient, DokployAuthError, DokployHttpError, environmentPayload } from "../core/dokploy-api.js";
 import { sessionPath } from "../core/dokploy-session.js";
 import { UserError } from "../core/errors.js";
@@ -138,9 +138,12 @@ export async function deployDirectory(
   const buildType = flags.builder ?? (existing?.buildType || (packed.hasDockerfile ? "dockerfile" : "nixpacks"));
   const origin = flags.builder ? "chosen" : preserved ? "preserved" : packed.hasDockerfile ? "auto-detected" : "auto";
   log(`Builder: ${buildType} (${origin}).`);
+  if (preserved && packed.hasDockerfile && buildType !== "dockerfile") {
+    log(`Found a Dockerfile, but this app builds with ${buildType}. To use the Dockerfile, run this again with --builder dockerfile.`);
+  }
   // Only the packed root Dockerfile's final stage was read, so ignore its port
   // when this app builds from another file or stops at another stage.
-  const rootDockerfile = buildType === "dockerfile" && (existing?.buildType !== "dockerfile" ||
+  const rootDockerfile = packed.hasDockerfile && buildType === "dockerfile" && (existing?.buildType !== "dockerfile" ||
     ((existing.dockerfile || "Dockerfile").replace(/^(?:\.?\/)+/, "") === "Dockerfile" && !existing.dockerBuildStage));
   const dockerfilePort = rootDockerfile ? packed.dockerfilePort : undefined;
   const deploymentPath = `deployment.all?applicationId=${encodeURIComponent(applicationId)}`;
@@ -290,9 +293,19 @@ export async function deployDirectory(
     if (url) log(`URL: ${url}`);
     else log("Could not display a configured domain. Check its hostname in the dashboard.");
   }
-  if (!domains.length) log("No domain configured. Add one in the dashboard or use --domain to expose this application.");
-  // Say this once: until a deployment has worked, nobody can have opened the URL.
-  else if (!previous.some((d) => d.status === "done")) {
-    log("This address is public: anyone who can reach your server can open it. To remove it, use the Networking tab in the dashboard. With --no-domain, a new app gets no address.");
+  if (!domains.length) {
+    log("No domain configured. Add one in the dashboard or use --domain to expose this application.");
+    return;
+  }
+  // Until a deployment has worked, nobody can have opened the URL.
+  const worked = previous.some((d) => d.status === "done");
+  if (!worked) log("This address is public: anyone who can reach your server can open it. To remove it, use the Networking tab in the dashboard. With --no-domain, a new app gets no address.");
+  // Port 3000 is Switchyard's default. An image can ignore PORT and use its own.
+  if (rootDockerfile && managedAppPort(env) === 3000 && dockerfilePort !== 3000) {
+    if (dockerfilePort) {
+      log(`The Dockerfile names port ${dockerfilePort}, but the address uses port 3000. If the address doesn't open, change its port to ${dockerfilePort} (Networking tab in the dashboard).`);
+    } else if (!worked || existing?.buildType !== "dockerfile") {
+      log("No port was found in the Dockerfile, so port 3000 is a guess. If the address doesn't open, change its port to the one your app listens on (Networking tab in the dashboard).");
+    }
   }
 }

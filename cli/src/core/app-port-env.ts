@@ -14,6 +14,11 @@ function managedAssignment(env: string, ports: DotenvAssignment[]) {
   return { assignment, port };
 }
 
+/** The PORT that Switchyard provides, unless the user has set one. */
+export function managedAppPort(env: string): number | undefined {
+  return managedAssignment(env, dotenvAssignments(env, false).filter(({ key }) => key === "PORT"))?.port;
+}
+
 /** An explicit CLI edit transfers PORT ownership to the user. */
 export function removeManagedAppPortMarker(env: string): string {
   const ports = dotenvAssignments(env, false).filter(({ key }) => key === "PORT");

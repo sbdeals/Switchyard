@@ -79,7 +79,8 @@ fails the save instead of risking a subsequent automatic override.
 CLI uploads inspect the packed root `Dockerfile`. New/unconfigured apps select
 Dockerfile or Nixpacks automatically. Existing builders and custom Dockerfile
 settings are preserved; `switchyard deploy --builder dockerfile` explicitly
-switches a builder. The CLI prints the selected builder and its origin.
+switches a builder. The CLI prints the selected builder and its origin. It also
+says when the app doesn't use the `Dockerfile`, and when that file names no port.
 
 ## Verification on a test Dokploy host
 
