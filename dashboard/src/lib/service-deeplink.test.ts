@@ -429,6 +429,10 @@ describe("newly created service links", () => {
     expect(hook.history.replaceState).not.toHaveBeenCalled();
     const created = { ...services[0], id: "new-app" };
     hook.finishRefresh();
+    // The polling store hands over the refreshed list one render after the refresh ends.
+    expect(hook.render()).toMatchObject({ service: null, notFound: false });
+    hook.render([...services, created]);
+    vi.advanceTimersByTime(0);
     expect(hook.render([...services, created])).toMatchObject({ service: created, tab: "overview", notFound: false });
     expect(hook.history.pushState).toHaveBeenCalledExactlyOnceWith(
       null, "", "/?service=new-app&tab=overview",
@@ -441,6 +445,8 @@ describe("newly created service links", () => {
     hook.render().onDeployed("new-app");
     hook.render();
     hook.finishRefresh();
+    hook.render();
+    vi.advanceTimersByTime(0);
     expect(hook.render()).toMatchObject({ service: null, notFound: true });
     expect(hook.location.href).toBe("http://localhost:3067/");
     expect(hook.history.pushState).not.toHaveBeenCalled();

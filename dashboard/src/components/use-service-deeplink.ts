@@ -117,14 +117,17 @@ export function useServiceDeeplink(services: Service[]) {
 
   useEffect(() => {
     if (refreshing || deployedId === null) return;
-    // Consume this request once when the external router refresh completes.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setDeployedId(null);
     // A creation result is not authority to display a service: wait for it to
     // arrive in the signed-in workspace before asking to abandon the old form.
-    if (services.some((service) => service.id === deployedId)) navigate(deployedId, "overview");
-    else setNotice(deployedId);
-  }, [refreshing, deployedId, services, navigate]);
+    // The polling store hands over the refreshed list one render after the
+    // refresh ends, so look once that render is done.
+    const timer = window.setTimeout(() => {
+      setDeployedId(null);
+      if (latestServices.current.some((service) => service.id === deployedId)) navigate(deployedId, "overview");
+      else setNotice(deployedId);
+    });
+    return () => window.clearTimeout(timer);
+  }, [refreshing, deployedId, navigate]);
 
   return {
     service: services.find((service) => service.id === serviceId) ?? null,
