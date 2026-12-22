@@ -55,6 +55,15 @@ describe("resolveAppPort", () => {
     expect(resolveAppPort({ exposedPorts: ["3000/tcp", "443/tcp", "8080/tcp"] })).toBe(443);
   });
 
+  it.each([
+    ["Gitea", ["22/tcp", "3000/tcp"], 3000],
+    ["GitLab", ["22/tcp", "80/tcp", "443/tcp"], 80],
+    ["Pi-hole", ["53/tcp", "53/udp", "80/tcp", "443/tcp"], 80],
+    ["an image without any other", ["25/tcp", "587/tcp"], 25],
+  ])("skips the ports of SSH, DNS and mail for a link: %s", (_, exposedPorts, port) => {
+    expect(resolveAppPort({ image: "example/app", exposedPorts })).toBe(port);
+  });
+
   it("ignores malformed, UDP, and out-of-range exposed ports", () => {
     expect(resolveAppPort({ exposedPorts: ["0/tcp", "65536/tcp", "80/udp", "8000", "1e3/tcp", "80/HTTP"] })).toBe(3000);
   });

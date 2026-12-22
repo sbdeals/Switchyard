@@ -2209,22 +2209,33 @@ export async function ensureAutoDomain(applicationId: string, explicitPort?: num
 /**
  * Before the first pull, an image's port can be a guess: its registry may be
  * private, one we don't ask, or refuse because of too many requests. So look at
- * the image once Dokploy has pulled it, and correct the port of the app's URL,
+ * the image once Dokploy has pulled it, and correct the port of the app's URLs,
  * unless somebody has changed it by then.
  */
 export async function correctImagePort(applicationId: string, minutes = 15): Promise<void> {
-  const guess = primaryApplicationDomain(await readApplicationPortSettings(applicationId));
-  if (typeof guess?.port !== "number") return;
+  let guess: number | null | undefined;
   for (const end = Date.now() + minutes * 60_000; Date.now() < end; await new Promise((next) => setTimeout(next, 5000))) {
-    // Read again each time: somebody may correct the image's name or set PORT.
-    const { sourceType, dockerImage: image, serverId, env } = await readApplicationPortSettings(applicationId);
-    // An app on another server never has its image here.
-    if (sourceType !== "docker" || !image || serverId) return;
-    const exposedPorts = await readLocalImagePorts(image);
-    if (!exposedPorts) continue;
-    const port = resolveAppPort({ env, image, exposedPorts });
-    if (port !== guess.port) await updateDomain(guess.domainId, { applicationId, expectedPort: guess.port, port });
-    return;
+    try {
+      // Read again each time: somebody may correct the image's name, set PORT or add a URL.
+      const detail = await readApplicationPortSettings(applicationId);
+      const { sourceType, dockerImage: image, serverId, env } = detail;
+      guess ??= primaryApplicationDomain(detail)?.port;
+      // An app on another server never has its image here.
+      if (!guess || sourceType !== "docker" || !image || serverId) return;
+      const exposedPorts = await readLocalImagePorts(image);
+      if (!exposedPorts) continue;
+      const port = resolveAppPort({ env, image, exposedPorts });
+      if (port === guess) return;
+      for (const domain of detail.domains ?? []) {
+        if (domain.port !== guess || domain.enabled === false) continue;
+        await updateDomain(domain.domainId, { applicationId, expectedPort: guess, port });
+      }
+      return;
+    } catch (error) {
+      unstable_rethrow(error);
+      if (error instanceof Error && error.message === "Service unavailable.") return; // The app is gone.
+      // Dokploy can be too busy to answer while it pulls the image.
+    }
   }
 }
 

@@ -218,6 +218,53 @@ describe("port preparation before the first deployment", () => {
       expect(domainUpdates().map(({ port }) => port)).toEqual(ports);
     });
 
+    it.each([0, 5])("goes on when Dokploy doesn't answer for a moment, %i seconds after the deploy", async (seconds) => {
+      const answer = fetchMock.getMockImplementation()!;
+      const busy = async () => new Response("Bad Gateway", { status: 502 });
+      if (!seconds) fetchMock.mockImplementation(busy);
+      const done = afterResponse();
+      await vi.advanceTimersByTimeAsync(5000);
+      fetchMock.mockImplementation(busy);
+      await vi.advanceTimersByTimeAsync(10_000);
+      fetchMock.mockImplementation(answer);
+      vi.mocked(readLocalImagePorts).mockResolvedValue(["8080/tcp"]);
+      await vi.advanceTimersByTimeAsync(5000);
+      await done;
+      expect(domainUpdates()).toEqual([{ domainId: "domain-1", host, port: 8080 }]);
+    });
+
+    it("corrects every link that has the guess, also one added meanwhile", async () => {
+      const done = afterResponse();
+      await vi.advanceTimersByTimeAsync(5000);
+      const own = { domainId: "domain-2", host: "www.example.test" };
+      detail.domains.push({ ...domain(80), ...own }, { ...domain(3000), domainId: "domain-3" }, { ...domain(80), domainId: "domain-4", enabled: false });
+      vi.mocked(readLocalImagePorts).mockResolvedValue(["8080/tcp"]);
+      await vi.advanceTimersByTimeAsync(5000);
+      await done;
+      expect(domainUpdates()).toEqual([{ domainId: "domain-1", host, port: 8080 }, { ...own, port: 8080 }]);
+    });
+
+    it("corrects a link that has replaced the first one", async () => {
+      const done = afterResponse();
+      await vi.advanceTimersByTimeAsync(5000);
+      detail.domains = [{ ...domain(80), domainId: "domain-2" }];
+      vi.mocked(readLocalImagePorts).mockResolvedValue(["8080/tcp"]);
+      await vi.advanceTimersByTimeAsync(5000);
+      await done;
+      expect(domainUpdates()).toEqual([{ domainId: "domain-2", host, port: 8080 }]);
+    });
+
+    it("ends when the app has been deleted", async () => {
+      const done = afterResponse();
+      await vi.advanceTimersByTimeAsync(5000);
+      owned = false;
+      await vi.advanceTimersByTimeAsync(5000);
+      await done;
+      const requests = fetchMock.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetchMock.mock.calls.length).toBe(requests);
+    });
+
     it("doesn't wait for an image on another server", async () => {
       detail.serverId = "server-1";
       await afterResponse();

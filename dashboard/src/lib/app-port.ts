@@ -29,6 +29,7 @@ export function resolveAppPort(input: {
 }): number {
   // Precedence: explicit port > env PORT > lowest exposed TCP port > known image
   // default > HTTP (images) / 3000 (repo builds). Sort EXPOSE for determinism.
+  // Of the ports below 1024, only 80 and 443 are for web pages: Gitea also exposes 22 for SSH.
   const explicit = parseAppPort(input.port);
   if (explicit !== undefined) return explicit;
 
@@ -40,7 +41,7 @@ export function resolveAppPort(input: {
     .map((key) => validPort(key.split("/")[0]))
     .filter((port): port is number => port !== undefined)
     .sort((a, b) => a - b);
-  if (exposed.length > 0) return exposed[0];
+  if (exposed.length > 0) return exposed.find((port) => port === 80 || port === 443 || port >= 1024) ?? exposed[0];
 
   const image = (input.image ?? "").trim().split("@")[0].replace(/:[^/]*$/, "");
   if (/^(?:(?:docker\.io|index\.docker\.io)\/)?(?:library\/)?(?:nginx|httpd)$/.test(image)) {
