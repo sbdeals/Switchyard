@@ -500,12 +500,15 @@ export async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
     let secrets: string[] | undefined;
     try {
       if (variables[2] === "saveEnvironment") {
-        if (typeof body?.env !== "string") throw new ReferenceVariableError("Variables must be text.");
-        const env = await prepareReferenceEnvironment(requestDokploy, type, id, body.env);
-        return await trackServiceMutation(type, id, () =>
-          requestDokploy<T>(path, { ...init, body: { ...body, env } }));
+        const text = body?.env;
+        if (typeof text !== "string") throw new ReferenceVariableError("Variables must be text.");
+        return await withVariablesLock(id, async () => {
+          const env = await prepareReferenceEnvironment(requestDokploy, type, id, text);
+          return trackServiceMutation(type, id, () => requestDokploy<T>(path, { ...init, body: { ...body, env } }));
+        });
       }
-      secrets = await prepareReferenceDeployment(requestDokploy, type, id);
+      // It reads the variables, fills in the links and saves them. Nobody else may save in between.
+      secrets = await withVariablesLock(id, () => prepareReferenceDeployment(requestDokploy, type, id));
       return await requestDokploy<T>(path, init);
     } catch (error) {
       unstable_rethrow(error);
@@ -548,6 +551,7 @@ export async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
   return withBackupErrors(() => requestDokploy<T>(path, init), input);
 }
 
+const NOT_ALLOWED = "Your Dokploy account isn't allowed to do this. An owner or admin of the organization can change that.";
 const DEPLOY_ERROR = "Could not deploy the service. Check your session, service access and deployment variables.";
 
 /** Dokploy keeps no log of a database's deployment, so pass its reason on. */
@@ -648,7 +652,7 @@ async function fetchDokploy<T>(cookie: string, path: string, init: ReqInit = {})
     // Dokploy also answers 401 if the account may not do something. Only then its answer has a code.
     const answer: unknown = await res.json().catch(() => null);
     if (answer && typeof answer === "object" && "code" in answer) {
-      throw Object.assign(new Error("Your Dokploy account isn't allowed to do this. An owner or admin of the organization can change that."), { status: 403 });
+      throw Object.assign(new Error(NOT_ALLOWED), { status: 403 });
     }
     throw Object.assign(new Error("Dokploy session expired."), { status: 401 });
   }
@@ -1823,6 +1827,9 @@ async function withApplicationPortLock<T>(id: string, operation: () => Promise<T
     if (applicationPortWrites.get(id) === done) applicationPortWrites.delete(id);
   }
 }
+
+const withVariablesLock = <T>(id: string, operation: () => Promise<T>) =>
+  withApplicationPortLock(`variables:${id}`, operation);
 
 async function syncApplicationPort(id: string, current: RawApplicationDetail, port?: number): Promise<void> {
   if (!current.buildType && current.sourceType !== "docker" && current.sourceType !== "drop" && !isGitSource(current.sourceType)) return;
@@ -3057,7 +3064,10 @@ async function restoreBackupWithLogs(input: RestoreBackupInput): Promise<void> {
     headers: { Accept: "text/event-stream", Origin: workingOrigin, Cookie: await userCookie() },
     cache: "no-store",
   });
-  if (res.status === 401) redirect("/api/session/expired");
+  if (res.status === 401) {
+    await requestDokploy("user.get"); // Leads to the sign-in page if the session has ended.
+    throw new Error(NOT_ALLOWED);
+  }
   if (!res.ok) {
     const body = await res.text();
     throw new Error(`Dokploy restore failed (${res.status}): ${body}`);

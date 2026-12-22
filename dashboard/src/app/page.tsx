@@ -33,7 +33,6 @@ export default async function Page() {
     // session) propagate instead of rendering them as an error panel.
     unstable_rethrow(e);
     const kind = classifyWorkspaceError(e);
-    if (kind === "auth") throw e;
     const scrubbedDetails = redactErrorMessage(e, "Could not load workspace.");
     if (kind === "unreachable") {
       return (
@@ -49,7 +48,8 @@ export default async function Page() {
     return (
       <>
         <LogoutButton />
-        <ErrorPanel reference={reference} scrubbedDetails={scrubbedDetails}>
+        {/* For example, an account without an organization. "Sign out" above is its way out. */}
+        <ErrorPanel message={kind === "auth" ? scrubbedDetails : undefined} reference={reference} scrubbedDetails={scrubbedDetails}>
           {/* Reload to retry the server-side workspace load. */}
           {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
           <a href="/" className="rounded-lg bg-[var(--color-brand-strong)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--color-brand-deep)]">

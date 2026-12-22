@@ -354,7 +354,7 @@ describe.each([
         backupFile: "test-backup.sql", destinationId: "test-destination-id",
       }));
     expect(target).toBe("/api/session/expired");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(kind === "request" ? 1 : 2);
     const response = expireSession(new Request(`http://dashboard.test${target}`, {
       headers: proto === null ? {} : { "x-forwarded-proto": proto },
     }));
@@ -365,6 +365,17 @@ describe.each([
     expect(response.headers.get("location")).toBe("/login?expired=1");
     expect(response.headers.get("cache-control")).toBe("no-store");
   });
+});
+
+it("says that the account may not restore a backup, instead of asking for a new sign-in", async () => {
+  ctx.token = sealed();
+  fetchMock.mockImplementation(async (url: string) => url.includes("restoreBackup")
+    ? Response.json({ error: { message: "Permission denied" } }, { status: 401 })
+    : Response.json({ role: "member" }));
+  const dokploy = await import("@/lib/dokploy");
+  await expect(dokploy.restoreBackup({
+    databaseId: "db-1", engine: "postgres", databaseName: "test-db", backupFile: "test-backup.sql", destinationId: "destination-1",
+  })).rejects.toThrow("Your Dokploy account isn't allowed to do this.");
 });
 
 describe.each(secureCases)("session clearing attributes ($proto, $env)", ({ proto, env, secure }) => {

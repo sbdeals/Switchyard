@@ -151,14 +151,12 @@ describe("workspace load failures", () => {
     expect(mocks.unstableRethrow).toHaveBeenCalledWith(error);
   });
 
-  it.each([
-    Object.assign(new Error("Unauthorized"), { status: 401 }),
-    Object.assign(new Error("Forbidden"), { status: 403 }),
-  ])("keeps rethrowing auth failures: %s", async (error) => {
-    mocks.loadWorkspace.mockRejectedValueOnce(error);
-    await expect(Page()).rejects.toBe(error);
-    expect(mocks.unstableRethrow).toHaveBeenCalledWith(error);
-    expect(console.error).not.toHaveBeenCalled();
+  it("says what an account without an organization can do, and lets it sign out", async () => {
+    mocks.loadWorkspace.mockRejectedValueOnce(Object.assign(new Error("Your Dokploy account isn't allowed to do this."), { status: 403 }));
+    const html = renderToStaticMarkup(await Page());
+    expect(html).toContain("Your Dokploy account isn&#x27;t allowed to do this.");
+    expect(html).not.toContain("We couldn&#x27;t load this page.");
+    expect(html).toContain("Sign out");
   });
 });
 
