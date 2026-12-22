@@ -87,11 +87,16 @@ test("saving runtime env does not write if current build settings cannot be read
 });
 
 const links = "# switchyard:reference-source:v1:eyJzb3VyY2UiOiIifQ";
-for (const { name, database, current, env, expected, error } of [
+const port = "PORT=8080 # Switchyard-provided PORT (managed:8080)";
+for (const { name, database, current, env, expected, error, note = /^Env replaced\. / } of [
   { name: "keeps the line that remembers the app's links", current: `URL=a\n\n${links}\n`, env: "URL=a\nNEW=1\n", expected: `URL=a\nNEW=1\n\n${links}\n` },
   { name: "adds the line only once", current: `URL=a\n${links}\n`, env: `URL=b\n${links}`, expected: `URL=b\n${links}` },
   { name: "can remove everything", current: `URL=a\n${links}\n`, env: "", expected: "" },
   { name: "leaves other text alone", current: "URL=a\n# note", env: "URL=b", expected: "URL=b" },
+  { name: "keeps the port that the app got from Switchyard", current: `A=1\n${port}\n`, env: "A=2", expected: `${port}\nA=2`, note: /except for PORT=8080/ },
+  { name: "keeps that port when everything else is removed", current: port, env: "", expected: `${port}\n`, note: /except for PORT=8080/ },
+  { name: "takes a new port", current: port, env: "PORT=80", expected: "PORT=80" },
+  { name: "can remove a port that somebody has set", current: "PORT=8080", env: "A=2", expected: "A=2" },
   {
     name: "accepts names that Dokploy fills in", current: "", expected: "A=${{project.KEY}} ${{B}}\nB=1\n# ${{Postgres.DATABASE_URL}}\nx.y=2\nC=${{x.y}}",
     env: "A=${{project.KEY}} ${{B}}\nB=1\n# ${{Postgres.DATABASE_URL}}\nx.y=2\nC=${{x.y}}",
@@ -146,5 +151,6 @@ for (const { name, database, current, env, expected, error } of [
     }
     assert.equal(result.isError, undefined, result.content[0].text);
     assert.deepEqual(saved, [expected]);
+    assert.match(JSON.parse(result.content[0].text).note, note);
   });
 }
