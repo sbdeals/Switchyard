@@ -970,32 +970,37 @@ export async function readDeploymentRuntimeLogs(
         // service, and shared references are resolved only in the task env.
         // These values stay server-side and are used solely for redaction.
         for (const value of environmentLogSecrets(info.Config?.Env ?? [])) secrets.add(value);
-        const raw = await new Promise<Duplex>((resolve, reject) => {
-          // Keep the finite read as a stream so a single enormous log line can
-          // never force dockerode to buffer an unbounded response in memory.
-          docker.modem.dial({
-            path: `/containers/${encodeURIComponent(candidate.Id)}/logs?`,
-            method: "GET",
-            isStream: true,
-            abortSignal: controller.signal,
-            options: {
-              follow: false,
-              stdout: true,
-              stderr: true,
-              timestamps: true,
-              tail: DEPLOYMENT_RUNTIME_LINE_LIMIT,
-              since: Math.floor(window.since / 1000),
-              ...(window.until === null ? {} : { until: Math.ceil(window.until / 1000) }),
-            },
-            statusCodes: { 200: true, 404: "container unavailable", 500: "log read failed" },
-          }, (error, data) => {
-            if (error) reject(error);
-            else resolve(data as Duplex);
-          });
-        }).catch(skipRemoved);
-        if (!raw) continue;
         const byteLimit = Math.floor(bytesLeft / (selected.length - index));
-        const slice = await readBoundedLogStream(raw, byteLimit, controller.signal);
+        const read = async (tail: number) => {
+          const raw = await new Promise<Duplex>((resolve, reject) => {
+            // Keep the finite read as a stream so a single enormous log line can
+            // never force dockerode to buffer an unbounded response in memory.
+            docker.modem.dial({
+              path: `/containers/${encodeURIComponent(candidate.Id)}/logs?`,
+              method: "GET",
+              isStream: true,
+              abortSignal: controller.signal,
+              options: {
+                follow: false,
+                stdout: true,
+                stderr: true,
+                timestamps: true,
+                tail,
+                since: Math.floor(window.since / 1000),
+                ...(window.until === null ? {} : { until: Math.ceil(window.until / 1000) }),
+              },
+              statusCodes: { 200: true, 404: "container unavailable", 500: "log read failed" },
+            }, (error, data) => {
+              if (error) reject(error);
+              else resolve(data as Duplex);
+            });
+          });
+          return readBoundedLogStream(raw, byteLimit, controller.signal);
+        };
+        // Docker needs seconds to send thousands of long lines, and the newest ones can be enough.
+        let slice = await read(DEPLOYMENT_RUNTIME_LINE_LIMIT / 10).catch(skipRemoved);
+        if (slice && !slice.full) slice = await read(DEPLOYMENT_RUNTIME_LINE_LIMIT).catch(skipRemoved);
+        if (!slice) continue;
         containers++;
         bytesLeft -= slice.bytes.length;
         allLines.push(...parseDockerLogLines(slice.bytes, NaN));
@@ -1014,12 +1019,14 @@ export async function readDeploymentRuntimeLogs(
 }
 
 /** Read a finite log to its end, and keep the newest whole lines that fit into maxBytes.
- * A line that doesn't fit on its own is left out, so that it can't push out the others. */
+ * A line that doesn't fit on its own is left out, so that it can't push out the others.
+ * Full means that there is no room for older lines. The oldest line doesn't tell that:
+ * it can be the rest of one that is left out. */
 function readBoundedLogStream(
   stream: Duplex,
   maxBytes: number,
   signal: AbortSignal,
-): Promise<{ bytes: Buffer; truncated: boolean }> {
+): Promise<{ bytes: Buffer; truncated: boolean; full: boolean }> {
   return new Promise((resolve, reject) => {
     const lines: Buffer[] = [];
     // A long line comes in pieces, and those of stdout and stderr can be mixed.
@@ -1028,6 +1035,7 @@ function readBoundedLogStream(
     let tty: boolean | undefined;
     let length = 0;
     let truncated = false;
+    let dropped = 0;
     let done = false;
     const endLine = (line: (typeof unfinished)[number]) => {
       if (line.length <= maxBytes) {
@@ -1038,7 +1046,7 @@ function readBoundedLogStream(
       line.length = 0;
       while (length > maxBytes) {
         length -= lines.shift()!.length;
-        truncated = true;
+        dropped++;
       }
     };
     const finish = (error?: Error) => {
@@ -1048,7 +1056,7 @@ function readBoundedLogStream(
       if (error) reject(error);
       else {
         unfinished.forEach(endLine);
-        resolve({ bytes: Buffer.concat(lines), truncated });
+        resolve({ bytes: Buffer.concat(lines), truncated: truncated || dropped > 0, full: dropped > 1 });
       }
       stream.destroy();
     };

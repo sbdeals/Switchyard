@@ -157,7 +157,27 @@ describe("readDeploymentRuntimeLogs", () => {
       expect(truncated).toBe(true);
       expect(names).toEqual(numbered(2_500, 0).slice(-names.length).map(nameOf));
       expect(names.length * width).toBeGreaterThan(DEPLOYMENT_RUNTIME_BYTE_LIMIT / 2);
-      expect(docker.dial).toHaveBeenCalledTimes(1);
+    });
+
+    it("asks Docker for older lines only when the newest ones leave room", async () => {
+      const tails = () => docker.dial.mock.calls.map(([{ options }]) => options.tail);
+      serveLogs({ one: numbered(400, 16_000) });
+      const { names } = await read();
+      expect(names).toEqual(numbered(400, 0).slice(-names.length).map(nameOf));
+      expect(names.length * 16_000).toBeGreaterThan(DEPLOYMENT_RUNTIME_BYTE_LIMIT / 2);
+      expect(tails()).toEqual([200]);
+
+      docker.dial.mockClear();
+      serveLogs({ one: numbered(400, 1_000) });
+      expect((await read()).names).toHaveLength(400);
+      expect(tails()).toEqual([200, 2_000]);
+    });
+
+    it("keeps older lines when the newest ones start with the rest of a line that is too long", async () => {
+      serveLogs({ one: [...numbered(300, 3_000, "early"), tooLong(since + 3_000), ...numbered(170, 4_000, "late", since + 5_000)] });
+      const { names } = await read();
+      expect(names.slice(-170)).toEqual(numbered(170, 0, "late").map(nameOf));
+      expect(names.filter((name) => name.startsWith("early")).length).toBeGreaterThan(100);
     });
 
     it("keeps the newest lines of every container, and gives unused room to the newest one", async () => {
@@ -257,7 +277,7 @@ describe("readDeploymentRuntimeLogs", () => {
     const result = await readDeploymentRuntimeLogs("owned", window, allowed);
     expect(result.containers).toBe(DEPLOYMENT_RUNTIME_CONTAINER_LIMIT);
     expect(result.truncated).toBe(true);
-    expect(docker.dial).toHaveBeenCalledTimes(DEPLOYMENT_RUNTIME_CONTAINER_LIMIT);
+    expect(new Set(docker.dial.mock.calls.map(([{ path }]) => path)).size).toBe(DEPLOYMENT_RUNTIME_CONTAINER_LIMIT);
   });
 
   it("aborts an in-flight response and destroys its socket stream", async () => {
