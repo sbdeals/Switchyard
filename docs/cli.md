@@ -219,7 +219,7 @@ defaults to the upload directory name when no link or `--service` is supplied.
 The directory needs a root `Dockerfile`, or a project Dokploy can build with
 Nixpacks: Node (`package.json`), Python (`requirements.txt`, `pyproject.toml`,
 or `Pipfile`), or Go (`go.mod`). Other projects need a `Dockerfile`, or
-`--builder` with every deploy.
+`--builder` with every deploy: `--builder static` for a plain website.
 
 The CLI uploads a ZIP using Dokploy's drop deployment source. Reusing an
 application replaces its source; its builder, variables, and domains remain
@@ -255,7 +255,7 @@ URL before the upload, so the application keeps it if its first deployment
 fails. The run that creates the URL shows it right away and says that it's
 public. The URL and the injected `PORT` use your own `PORT` variable if you set
 one, then the first port the root `Dockerfile` exposes (80, 443 or from 1024
-up, if it has one), then 3000.
+up, if it has one) or port 80 for the `static` builder, then 3000.
 An application that has already been deployed without a public URL keeps
 its variables, because other applications may reach it on its current port.
 An existing private application requires `--domain` to opt in, and gets its URL

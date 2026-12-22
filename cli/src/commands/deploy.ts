@@ -85,7 +85,7 @@ export async function deployDirectory(
   }
   const nixpacksFiles = ["package.json", "requirements.txt", "pyproject.toml", "Pipfile", "go.mod"];
   if (flags.builder === undefined && !packed.hasDockerfile && !nixpacksFiles.some((file) => packed.files.includes(file))) {
-    throw new UserError("No Dockerfile or supported buildpack manifest in the packed directory. Add a root Dockerfile, or a Node.js, Python, or Go manifest for Nixpacks; check your ignore rules.");
+    throw new UserError("No Dockerfile or supported buildpack manifest in the packed directory. Add a root Dockerfile, or a Node.js, Python, or Go manifest for Nixpacks; check your ignore rules. For a plain website, add --builder static to every deploy.");
   }
   log(`Packed ${packed.files.length} files (${packed.archive.length} bytes).`);
   if (packed.skippedSymlinks.length > 0) {
@@ -145,7 +145,8 @@ export async function deployDirectory(
   // when this app builds from another file or stops at another stage.
   const rootDockerfile = packed.hasDockerfile && buildType === "dockerfile" && (existing?.buildType !== "dockerfile" ||
     ((existing.dockerfile || "Dockerfile").replace(/^(?:\.?\/)+/, "") === "Dockerfile" && !existing.dockerBuildStage));
-  const dockerfilePort = rootDockerfile ? packed.dockerfilePort : undefined;
+  // Dokploy serves a static build with nginx on port 80, whatever PORT says.
+  const imagePort = buildType === "static" ? 80 : rootDockerfile ? packed.dockerfilePort : undefined;
   const deploymentPath = `deployment.all?applicationId=${encodeURIComponent(applicationId)}`;
   const previous = await client.request<Deployment[]>(deploymentPath);
   const active = previous.find((d) => d.status === "running" || d.status === "queued");
@@ -165,7 +166,7 @@ export async function deployDirectory(
     // Other apps may already call an app without an address on its current port.
     // A stopped app is idle again, and somebody can delete an app's deployments.
     const deployed = previous.length > 0 || (current.applicationStatus ?? "idle") !== "idle";
-    env = uploadPortEnvironment({ env: before, domains: current.domains }, dockerfilePort, deployed && !createDomain);
+    env = uploadPortEnvironment({ env: before, domains: current.domains }, imagePort, deployed && !createDomain);
     if (env !== before) {
       try {
         await client.request("application.saveEnvironment", {
@@ -207,7 +208,7 @@ export async function deployDirectory(
   // it would have no URL for good if its first deployment failed.
   if (createDomain && applications.length === 0) {
     try {
-      const created = await ensureDeployDomain(client, current, env, options.hostIp, dockerfilePort);
+      const created = await ensureDeployDomain(client, current, env, options.hostIp, imagePort);
       const url = created && publicDomainUrl(created);
       // Say it now: the build goes on if somebody stops this command.
       if (url) {
@@ -290,7 +291,7 @@ export async function deployDirectory(
     const detail = await client.request<Application>(`application.one?applicationId=${encodeURIComponent(applicationId)}`);
     domains = detail.domains ?? [];
     if (createDomain && !domains.length) {
-      const generated = await ensureDeployDomain(client, detail, env, options.hostIp, dockerfilePort);
+      const generated = await ensureDeployDomain(client, detail, env, options.hostIp, imagePort);
       if (generated) domains = [generated];
     }
   } catch (error) {
@@ -311,11 +312,9 @@ export async function deployDirectory(
   const worked = previous.some((d) => d.status === "done");
   // An image can ignore PORT and use its own. Port 3000 is Switchyard's default.
   const port = managedAppPort(env);
-  if (rootDockerfile && port && dockerfilePort !== port) {
-    if (dockerfilePort) {
-      log(`The Dockerfile names port ${dockerfilePort}, but the address uses port ${port}. If the address doesn't open, change its port to ${dockerfilePort} (Networking tab in the dashboard).`);
-    } else if (port === 3000 && (!worked || existing?.buildType !== "dockerfile")) {
-      log("No port was found in the Dockerfile, so port 3000 is a guess. If the address doesn't open, change its port to the one your app listens on (Networking tab in the dashboard).");
-    }
+  if (port && imagePort && imagePort !== port) {
+    log(`${buildType === "static" ? "A static site uses" : "The Dockerfile names"} port ${imagePort}, but the address uses port ${port}. If the address doesn't open, change its port to ${imagePort} (Networking tab in the dashboard).`);
+  } else if (rootDockerfile && !imagePort && port === 3000 && (!worked || existing?.buildType !== "dockerfile")) {
+    log("No port was found in the Dockerfile, so port 3000 is a guess. If the address doesn't open, change its port to the one your app listens on (Networking tab in the dashboard).");
   }
 }

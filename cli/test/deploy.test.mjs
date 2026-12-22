@@ -255,7 +255,8 @@ for (const buildType of ["nixpacks", "dockerfile", "railpack", "static", "heroku
       { path: "project.all", value: [{ ...project, environments: [{ ...environment, applications: [{ ...app, buildType: "nixpacks" }] }] }] },
       { path: detail, value: { ...app, buildType, dockerfile: "custom/Dockerfile", dockerContextPath: "custom", dockerBuildStage: "release" } },
       { path: deployments, value: [] },
-      ...startSteps().slice(3, 5), // the app's variables gain PORT, its builder is left alone
+      // The app's variables gain PORT, its builder is left alone.
+      ...startSteps([], buildType, app, providedPort(buildType === "static" ? 80 : 3000)).slice(3, 5),
       { path: "upload" },
       { path: detail, value: app },
     ]);
@@ -298,11 +299,22 @@ test("reselecting Dockerfile preserves its saved custom paths and stage", async 
   client.done();
 });
 
-test("explicit builders can build without a Nixpacks manifest", async (t) => {
+test("a static site needs no Nixpacks manifest and gets nginx's port 80", async (t) => {
   const path = await fixture(t, "index.html");
-  const client = clientFor([...startSteps([], "static"), { path: detail, value: app }]);
-  await deployDirectory(path, { service: "web", detach: true, builder: "static" }, client, quiet);
+  await assert.rejects(deployDirectory(path, { service: "web" }, clientFor([]), quiet), /For a plain website, add --builder static to every deploy\./);
+  const [generated, created] = domainSteps();
+  const client = clientFor([
+    { path: "project.all", value: [{ ...project, environments: [{ ...environment, applications: [] }] }] },
+    { path: "application.create", method: "POST", value: app },
+    ...startSteps([], "static", app, providedPort(80)).slice(2, -1),
+    generated, { ...created, body: { ...created.body, port: 80 } },
+    { path: "upload" },
+    { path: detail, value: { ...app, domains } },
+  ]);
+  const output = [];
+  await deployDirectory(path, { service: "web", detach: true, builder: "static" }, client, { ...quiet, log: (line) => output.push(line) });
   client.done();
+  assert.ok(output.every((line) => !/ port \d/.test(line)));
 });
 
 test("invalid direct builder input fails before packing or API calls", async () => {
@@ -688,6 +700,7 @@ const done = { deploymentId: "old", status: "done" };
 const notes = (port) => ({
   guess: /^No port was found in the Dockerfile, so port 3000 is a guess\./,
   other: new RegExp(`^The Dockerfile names port 8123, but the address uses port ${port}\\. .* change its port to 8123 `),
+  static: new RegExp(`^A static site uses port 80, but the address uses port ${port}\\. .* change its port to 80 `),
 });
 for (const [label, expected, { dockerfile = "FROM nginx:alpine\n", builder, previous = [], env = "", port = 3000, saved = {} }] of [
   ["no EXPOSE line", "guess", {}],
@@ -703,6 +716,8 @@ for (const [label, expected, { dockerfile = "FROM nginx:alpine\n", builder, prev
   ["no EXPOSE line, once the Dockerfile is chosen", "guess", { builder: "dockerfile", env: providedPort(3000), previous: [done], saved: { buildType: "nixpacks" } }],
   ["another builder", undefined, { dockerfile: "FROM nginx:alpine\nEXPOSE 8123\n", builder: "nixpacks" }],
   ["another Dockerfile", undefined, { builder: "dockerfile", saved: { buildType: "dockerfile", dockerfile: "docker/Dockerfile" } }],
+  ["a static site, once it's chosen", "static", { dockerfile: "FROM nginx:alpine\nEXPOSE 3000\n", builder: "static", env: providedPort(3000), previous: [done], saved: { buildType: "nixpacks" } }],
+  ["a static site on its own port", undefined, { env: providedPort(3000), port: 80, previous: [done], saved: { buildType: "static" } }],
 ]) {
   test(`says when a URL's port may be wrong: ${label}`, async (t) => {
     const path = await fixture(t);
