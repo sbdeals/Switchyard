@@ -94,12 +94,27 @@ test("old cached host IPs migrate to automatic detection and explicit overrides 
 test("persisted host IP and source reject malformed input", () => {
   withTempConfig((file) => {
     for (const value of [
-      { hostIp: "not-an-ip" }, { hostIp: 123 }, { hostIp: "999.1.2.3" },
-      { hostIpSource: false }, { hostIpSource: "cached" },
+      { hostIp: 123 }, { hostIpSource: false }, { hostIpSource: "cached" },
     ]) {
       writeFileSync(file, JSON.stringify(value));
       assert.throws(() => loadConfig(), /hostIp/);
     }
+  });
+});
+
+test("a host name or IPv6 address that 0.2.0 has stored is ignored with one warning", (t) => {
+  withTempConfig((file) => {
+    const said = t.mock.method(console, "error", () => {});
+    const stored = ["server.example.test", "2001:db8::1"];
+    for (const hostIp of stored) {
+      writeFileSync(file, JSON.stringify({ hostIp, hostIpSource: "explicit", dashboardPort: 3101 }));
+      for (let read = 0; read < 2; read++) {
+        const { config } = loadConfig();
+        assert.deepEqual([config.hostIp, config.hostIpSource, config.dashboardPort], ["", "auto", 3101]);
+      }
+    }
+    assert.deepEqual(said.mock.calls.map((call) => call.arguments[0]), stored.map((hostIp) =>
+      `The stored server address "${hostIp}" isn't an IPv4 address, so it's ignored. \`switchyard up\` looks for the address itself, or you can set it with \`switchyard config set hostIp <address>\`.`));
   });
 });
 

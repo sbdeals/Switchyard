@@ -395,6 +395,9 @@ cached IPs can recover: another public address that `up` finds replaces it, and
 while retaining the last known address until detection succeeds, use
 `switchyard config set hostIpSource auto`.
 
+Up to 0.2.0, `hostIp` could also be a host name or an IPv6 address. Such a value
+is ignored now. Commands say so until `up` finds the address or you set one.
+
 If service DNS doesn't work in your setup, point the container at the host
 instead:
 

@@ -334,6 +334,9 @@ export function assertLocalDokployEndpoint(config: SwitchyardConfig): void {
   }
 }
 
+/** Some commands load the config twice, but one warning is enough. */
+const ignoredHostIps = new Set<string>();
+
 export function loadConfig(path = configPath()): LoadedConfig {
   let contents: string;
   try {
@@ -370,7 +373,15 @@ export function loadConfig(path = configPath()): LoadedConfig {
     if (typeof config.hostIp !== "string" || typeof config.hostIpSource !== "string") {
       throw new UserError("hostIp and hostIpSource must be strings.");
     }
-    coerceConfigValue("hostIp", config.hostIp);
+    if (config.hostIp && !isIPv4(config.hostIp)) {
+      // Up to 0.2.0, this could also be a host name or an IPv6 address.
+      if (!ignoredHostIps.has(config.hostIp)) {
+        console.error(`The stored server address ${JSON.stringify(config.hostIp)} isn't an IPv4 address, so it's ignored. \`switchyard up\` looks for the address itself, or you can set it with \`switchyard config set hostIp <address>\`.`);
+      }
+      ignoredHostIps.add(config.hostIp);
+      config.hostIp = "";
+      config.hostIpSource = "auto";
+    }
     coerceConfigValue("hostIpSource", config.hostIpSource);
   } catch (e) {
     throw new UserError(`Invalid config file ${path}: ${e instanceof Error ? e.message : e}`);
