@@ -56,8 +56,9 @@ tasks_drained() {
 }
 
 log "Waiting until they have stopped (up to 60 seconds)..."
-for _ in $(seq 1 30); do
+for attempt in $(seq 1 30); do
   tasks_drained && break
+  [ "$attempt" != "30" ] || die "Dokploy didn't stop. No data was deleted. Try again."
   sleep 2
 done
 

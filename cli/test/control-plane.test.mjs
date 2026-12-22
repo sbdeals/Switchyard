@@ -148,6 +148,16 @@ test("reset waits for control-plane tasks but not user service tasks", async () 
   assert.deepEqual(fake.remaining, workloads);
 });
 
+test("a plain stop waits for them too, so that the next up finds port 3000 free", async () => {
+  let polls = 0;
+  const fake = fakeDocker(undefined, (args) => args[0] === "ps" && args.includes("--filter")
+    ? { code: 0, stdout: ++polls === 1 ? "dokploy\ndokploy-user-service" : "dokploy-user-service", stderr: "" }
+    : undefined);
+  let waits = 0;
+  await downControlPlane(false, quiet, fake.run, async () => { waits++; });
+  assert.equal(waits, 1);
+});
+
 test("failed service removal stops reset before deleting metadata", async () => {
   const fake = fakeDocker(undefined, (args) => args[0] === "service" && args[1] === "rm"
     ? { code: 1, stdout: "", stderr: "permission denied" }
@@ -167,7 +177,7 @@ test("a task-drain timeout preserves control-plane data", async () => {
   const fake = fakeDocker(undefined, (args) => args[0] === "ps" && args.includes("--filter")
     ? { code: 0, stdout: "dokploy", stderr: "" }
     : undefined);
-  await assert.rejects(downControlPlane(true, quiet, fake.run, noWait), /tasks did not stop/);
+  await assert.rejects(downControlPlane(true, quiet, fake.run, noWait), /Dokploy didn't stop. No data was deleted/);
   assert.ok(removals(fake.calls).every((args) => args[0] !== "volume" && args[0] !== "secret"));
 });
 

@@ -72,26 +72,29 @@ export async function downControlPlane(
   const plan = planControlPlaneDown(inventory, purge);
   log(purge ? CONTROL_PLANE_RESET_NOTICE : CONTROL_PLANE_STOP_NOTICE);
   const services = RESOURCES.filter((item) => item.kind === "service").map((item) => item.name);
-  let drained = false;
+  // Swarm service removal returns before its task containers disappear. Until
+  // then they hold the data that a reset deletes and the port that `up` needs.
+  let stopped = false;
+  const waitUntilStopped = async () => {
+    log("Waiting until they have stopped (up to 60 seconds) ...");
+    for (let attempt = 0; ; attempt++) {
+      const remainingServices = await runDocker(["service", "ls", "--format", "{{.Name}}"]);
+      const ps = await runDocker([
+        "ps", "--all", "--filter", "label=com.docker.swarm.service.name",
+        "--format", '{{.Label "com.docker.swarm.service.name"}}',
+      ]);
+      if (remainingServices.code !== 0 || ps.code !== 0) {
+        throw new UserError(`Checking control-plane tasks failed: ${remainingServices.stderr.trim()} ${ps.stderr.trim()}`);
+      }
+      if (!`${remainingServices.stdout}\n${ps.stdout}`.split(/\r?\n/).some((line) => services.includes(line.trim()))) break;
+      if (attempt === 30) throw new UserError("Dokploy didn't stop. No data was deleted. Try again.");
+      await wait(2000);
+    }
+    stopped = true;
+  };
   const failures: string[] = [];
   for (const { kind, name } of plan) {
-    if (kind !== "container" && kind !== "service" && !drained) {
-      // Swarm service removal returns before its task containers disappear.
-      for (let attempt = 0; ; attempt++) {
-        const remainingServices = await runDocker(["service", "ls", "--format", "{{.Name}}"]);
-        const ps = await runDocker([
-          "ps", "--all", "--filter", "label=com.docker.swarm.service.name",
-          "--format", '{{.Label "com.docker.swarm.service.name"}}',
-        ]);
-        if (remainingServices.code !== 0 || ps.code !== 0) {
-          throw new UserError(`Checking control-plane tasks failed: ${remainingServices.stderr.trim()} ${ps.stderr.trim()}`);
-        }
-        if (!`${remainingServices.stdout}\n${ps.stdout}`.split(/\r?\n/).some((line) => services.includes(line.trim()))) break;
-        if (attempt === 30) throw new UserError("Control-plane tasks did not stop; data volumes were kept. Retry the reset.");
-        await wait(2000);
-      }
-      drained = true;
-    }
+    if (kind !== "container" && kind !== "service" && !stopped) await waitUntilStopped();
     log(`Removing control-plane ${kind} ${name} ...`);
     const args = kind === "container" ? ["rm", "-f", name] : [kind, "rm", name];
     let res = await runDocker(args);
@@ -116,5 +119,6 @@ export async function downControlPlane(
       failures.push(message);
     }
   }
+  if (!stopped) await waitUntilStopped();
   if (failures.length) throw new UserError(failures.join("\n"));
 }

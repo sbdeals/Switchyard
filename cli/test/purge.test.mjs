@@ -271,3 +271,14 @@ test("shell stop waits until the containers are gone, so that port 3000 is free 
   assert.equal(result.status, 0, output(result));
   assert.equal(f.state().containerPolls, 0, "It didn't wait for the containers.");
 });
+
+for (const purge of [false, true]) {
+  test(`shell ${purge ? "purge" : "stop"} deletes nothing and says so when Dokploy doesn't stop`, unix, (t) => {
+    const f = fixture(t, "linux", {}, { servicePolls: 99 });
+    const result = f.runScript(purge);
+    assert.equal(result.status, 1, output(result));
+    assert.match(output(result), /Dokploy didn't stop/);
+    assert.doesNotMatch(output(result), /stack stopped/);
+    assert.deepEqual(f.state().attempts, {});
+  });
+}
