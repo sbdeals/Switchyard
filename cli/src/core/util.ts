@@ -8,7 +8,7 @@ export function sha256(input: string): string {
 export const PASSWORD_RULE =
   "at least 8 characters, including a capital letter, a small letter, a number and a special character";
 
-/** Dokploy's rule for the password of a new account, since 0.31.13. */
+/** Dokploy's rule for the password of a new account, since 0.31.5. */
 export function isStrongPassword(password: string): boolean {
   return /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/.test(password);
 }

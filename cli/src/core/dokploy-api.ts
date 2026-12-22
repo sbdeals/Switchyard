@@ -449,7 +449,7 @@ export async function signUp(
 
 /**
  * Switchyard 0.2.0 generated passwords that Dokploy refuses for a new account
- * since 0.31.13, which left installs without an admin. Those get a new password.
+ * since 0.31.5, which left installs without an admin. Those get a new password.
  * With an account, the stored one can be the only copy of one that works.
  */
 export async function replaceWeakPassword(cfg: SwitchyardConfig, base: string, path: string): Promise<boolean> {

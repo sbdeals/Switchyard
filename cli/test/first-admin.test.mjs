@@ -6,7 +6,7 @@ import test from "node:test";
 
 import { connectDokployClient, ensureAdmin, generatePassword, isStrongPassword, isValidEmail } from "../dist/lib.js";
 
-// Dokploy's own rule for the password of a new account, since 0.31.13.
+// Dokploy's own rule for the password of a new account, since 0.31.5.
 const dokploysRule = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/;
 // Switchyard 0.2.0 generated passwords like this one.
 const oldPassword = "kT7mWq2ZrB8vNs4XcD6hJp3F";

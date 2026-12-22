@@ -148,7 +148,7 @@ sudo bash scripts/dokploy-down.sh --purge    # or: make down PURGE=1, then: make
 Dokploy ends with "registration was rejected" and asks for an existing admin's
 email and password.
 
-**Cause.** Since version 0.31.13, Dokploy refuses an admin password without a
+**Cause.** Since version 0.31.5, Dokploy refuses an admin password without a
 capital letter, a small letter, a number and a special character. Switchyard
 0.2.0 generated passwords without a special character.
 
