@@ -36,44 +36,63 @@ ADVERTISE_ADDR="$(detect_advertise_addr)"
 [ -n "$ADVERTISE_ADDR" ] || die "Could not detect an advertise address; set ADVERTISE_ADDR."
 log "Using Swarm advertise address: $ADVERTISE_ADDR"
 
-# Dokploy encrypts the variables and passwords it stores with a key made from its
-# auth secret, and the installer replaces that secret. Dokploy also tries the keys
-# in /etc/dokploy/encryption.key, so add the old one there first. Swarm shows a
-# secret only to a service, so a short-lived one does it.
-keep_encryption_key() {
-  local state=""
-  docker secret inspect dokploy_auth_secret >/dev/null 2>&1 || return 0
-  log "Keeping the key for the variables and passwords Dokploy has stored..."
+# Dokploy signs people in with its auth secret, and encrypts the variables and
+# passwords it stores with a key made from it. The installer makes a new secret,
+# so fetch the old one for it. Swarm shows a secret only to a service: a
+# short-lived one hands it over. It also adds the key to
+# /etc/dokploy/encryption.key, where Dokploy looks for older keys, in case the
+# installer can't be given the secret one day.
+auth_secret=""
+keep_auth_secret() {
+  local image="dokploy/dokploy:${DOKPLOY_VERSION:-latest}" secrets="" secret dir state=""
+  local lost="Without it, the variables and passwords Dokploy has stored can't be read, so nothing was changed.
+To go on without them, run 'docker swarm leave --force' first. That deletes the secret for good."
+  if [ "$(docker info --format '{{.Swarm.LocalNodeState}}')" != inactive ]; then
+    secrets="$(docker secret ls --format '{{.Name}}')" || die "Docker can't show Dokploy's secret (see above). $lost"
+  fi
+  # Dokploy's own security update for older installs writes the name with hyphens.
+  if ! secret="$(grep -xE -m1 'dokploy[_-]auth[_-]secret' <<<"$secrets")"; then
+    warn "Dokploy's old secret isn't on this machine. If variables look like \"enc:v1:...\" afterwards, enter them again.
+If two-factor sign-in keeps you out: https://github.com/sbdeals/Switchyard/blob/main/docs/troubleshooting.md"
+    return 0
+  fi
+  log "Keeping Dokploy's secret, for sign-ins and the variables and passwords it has stored..."
+  docker pull "$image" || docker image inspect "$image" >/dev/null 2>&1 \
+    || die "Couldn't download Dokploy, so nothing was changed. Try again later."
   mkdir -p /etc/dokploy
+  dir="$(mktemp -d /etc/dokploy/.keep-XXXXXX)"
+  # shellcheck disable=SC2064 # The folder's name is known now.
+  trap "docker service rm switchyard-key >/dev/null 2>&1 || true; rm -rf '$dir'" EXIT
   docker service rm switchyard-key >/dev/null 2>&1 || true
   # shellcheck disable=SC2016 # The script is JavaScript.
   if docker service create --detach --quiet --name switchyard-key --restart-condition none \
     --constraint "node.id==$(docker info --format '{{.Swarm.NodeID}}')" \
-    --secret dokploy_auth_secret \
+    --secret "source=$secret,target=dokploy_auth_secret" \
     --mount type=bind,source=/etc/dokploy,target=/etc/dokploy \
-    "dokploy/dokploy:${DOKPLOY_VERSION:-latest}" node -e '
+    "$image" node -e '
       const { createHmac } = require("node:crypto");
       const { existsSync, readFileSync, writeFileSync } = require("node:fs");
-      const file = "/etc/dokploy/encryption.key";
       const secret = readFileSync("/run/secrets/dokploy_auth_secret", "utf8").trim();
+      writeFileSync(`${process.argv[1]}/auth-secret`, secret);
+      const file = "/etc/dokploy/encryption.key";
       const key = createHmac("sha256", secret).update("dokploy:db-encryption:v1").digest("hex");
       const keys = existsSync(file) ? readFileSync(file, "utf8").split("\n").filter(Boolean) : [];
       writeFileSync(file, [...new Set([...keys, key])].join("\n") + "\n", { mode: 0o600 });
-    ' >/dev/null
+    ' "$dir" >/dev/null
   then
-    for _ in $(seq 1 300); do
+    for _ in $(seq 1 60); do
       state="$(docker service ps switchyard-key --no-trunc --format '{{.CurrentState}} {{.Error}}' 2>/dev/null || true)"
       case "$state" in Complete*|Failed*|Rejected*) break ;; esac
       sleep 2
     done
-    docker service rm switchyard-key >/dev/null 2>&1 || true
   fi
   case "$state" in
-    Complete*) ;;
-    *) die "Couldn't keep the key for the variables and passwords Dokploy has stored${state:+ ($state)}.
-Installing Dokploy again would make them unreadable, so nothing was changed. To go on without
-them, run 'docker swarm leave --force' first." ;;
+    Complete*) auth_secret="$(cat "$dir/auth-secret")" ;;
+    *) die "Couldn't fetch Dokploy's secret${state:+ ($state)}. $lost" ;;
   esac
+  docker service rm switchyard-key >/dev/null 2>&1 || true
+  rm -rf "$dir"
+  trap - EXIT
 }
 
 # Re-install trap: the installer runs `docker swarm leave --force`, which removes
@@ -87,7 +106,7 @@ if docker volume inspect dokploy-postgres >/dev/null 2>&1; then
 FORCE=1 installs Dokploy again. It keeps your projects, settings and stored data, but you
 then have to deploy every app and database again.
 To delete Dokploy's data and start fresh: scripts/dokploy-down.sh --purge"
-  keep_encryption_key
+  keep_auth_secret
 fi
 
 # Cleanup trap: if a previous install created the Traefik container before the
@@ -109,6 +128,13 @@ log "Running the official Dokploy installer (forcing --endpoint-mode dnsrr)..."
 # silently becomes a URL, producing an invalid image tag.
 tmp="$(mktemp)"
 curl -fsSL https://dokploy.com/install.sh -o "$tmp"
+if [ -n "$auth_secret" ]; then
+  # shellcheck disable=SC2016 # The installer expands it.
+  sed -i 's/AUTH_SECRET=\$(openssl rand -hex 32)/AUTH_SECRET=${OLD_AUTH_SECRET}/' "$tmp"
+  grep -q 'OLD_AUTH_SECRET' "$tmp" \
+    || warn "Dokploy will make a new secret. Variables stay readable, but two-factor sign-in has to be set up again."
+fi
+OLD_AUTH_SECRET="$auth_secret" \
 ADVERTISE_ADDR="$ADVERTISE_ADDR" \
 DOKPLOY_VERSION="${DOKPLOY_VERSION:-latest}" \
 container=lxc \

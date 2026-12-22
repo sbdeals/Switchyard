@@ -31,6 +31,7 @@ fi
 
 log "Removing Dokploy services and Traefik..."
 docker service rm dokploy dokploy-postgres dokploy-redis 2>/dev/null || true
+docker service rm switchyard-key >/dev/null 2>&1 || true # Left when dokploy-up.sh was killed. It holds a secret.
 docker rm -f dokploy-traefik 2>/dev/null || true
 docker rm -f switchyard-http-logs 2>/dev/null || true
 
@@ -45,10 +46,10 @@ tasks_drained() {
   services=$(docker service ls --format '{{.Name}}' 2>/dev/null) || services="" # No Swarm, no services.
   for service in $services; do
     case "$service" in
-      dokploy|dokploy-postgres|dokploy-redis|switchyard-metrics) return 1 ;;
+      dokploy|dokploy-postgres|dokploy-redis|switchyard-metrics|switchyard-key) return 1 ;;
     esac
   done
-  for service in dokploy dokploy-postgres dokploy-redis switchyard-metrics; do
+  for service in dokploy dokploy-postgres dokploy-redis switchyard-metrics switchyard-key; do
     containers=$(docker ps -a -q --filter "label=com.docker.swarm.service.name=$service" 2>/dev/null) || return 1
     [ -z "$containers" ] || return 1
   done

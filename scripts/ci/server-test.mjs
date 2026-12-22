@@ -479,8 +479,10 @@ async function fresh() {
   });
 
   await step("`switchyard up --force` brings back the projects, but not the apps", async () => {
+    const signedIn = cookie;
     await switchyard(["up", "--headless", "--force"]);
     assert.deepEqual(await everyName(), names, "Services are missing in Dokploy.");
+    assert.equal(cookie, signedIn, "Dokploy has a new secret: people who were signed in aren't any more.");
     assert.deepEqual(await swarmServices(), [], "Apps are still running. The guide says only Compose stacks do.");
     assert(await stack.container(), "The app from the catalog stopped. The guide says Compose stacks keep running.");
   });

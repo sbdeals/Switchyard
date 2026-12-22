@@ -133,9 +133,7 @@ You then have two ways on:
   account, projects and settings come back, and stored data is kept. Then deploy
   every app and database again: databases and apps from an image, Git or a folder
   have stopped. Compose stacks, such as catalog apps, keep running, but their
-  links don't work until then. Two-factor sign-in in Dokploy has to be set up
-  again. If it keeps you out, this switches it off for the owner's account:
-  `sudo docker exec $(sudo docker ps -qf name=dokploy.1.) node -r dotenv/config dist-server/reset-2fa.mjs`
+  links don't work until then.
 - `switchyard down --purge` deletes Dokploy's data for a fresh start. The next
   `up` also removes databases and apps from an image, Git or a folder that are
   still running. Compose stacks keep running, but the new Dokploy doesn't know

@@ -123,6 +123,15 @@ switchyard up --force                    # with the CLI
 sudo FORCE=1 bash scripts/dokploy-up.sh  # with the scripts
 ```
 
+This also keeps Dokploy's secret, which is stored in Docker Swarm. If you ran
+`docker swarm leave` or moved the data here from another machine, that secret is
+gone: enter variables that now look like `enc:v1:...` again. If two-factor
+sign-in keeps you out of Dokploy, this switches it off for the owner's account:
+
+```bash
+sudo docker exec $(sudo docker ps -qf name=dokploy.1.) node -r dotenv/config dist-server/reset-2fa.mjs
+```
+
 To start fresh, delete Dokploy's data first (this destroys all Dokploy state):
 
 ```bash
