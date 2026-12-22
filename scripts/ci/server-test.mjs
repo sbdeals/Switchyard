@@ -100,7 +100,7 @@ function run(command, args = [], { path = loginPath, mayFail = false, quiet = fa
     let timer;
     const waitForMore = () => {
       clearTimeout(timer);
-      timer = setTimeout(() => fail(new Error(`\`${line}\` printed nothing for ${minutes} minutes.\n${out.slice(-2000)}`)), minutes * 60_000);
+      timer = setTimeout(() => fail(new Error(`\`${line}\` printed nothing for ${minutes} minutes.\n${hide(out).slice(-2000)}`)), minutes * 60_000);
     };
     waitForMore();
     for (const stream of [child.stdout, child.stderr]) {
@@ -115,7 +115,7 @@ function run(command, args = [], { path = loginPath, mayFail = false, quiet = fa
     child.on("close", (code) => {
       clearTimeout(timer);
       if (code === 0 || mayFail) done({ code, out });
-      else fail(new Error(`\`${line}\` ended with code ${code}.\n${out.slice(-2000)}`));
+      else fail(new Error(`\`${line}\` ended with code ${code}.\n${hide(out).slice(-2000)}`));
     });
   });
 }

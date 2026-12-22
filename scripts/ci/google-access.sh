@@ -14,6 +14,8 @@
 #   their own. Other servers in the project stay out of its reach.
 # - No keys or passwords are made. GitHub tells Google which job is asking.
 # - The setup is free. A test server costs about 8 cents an hour while it exists.
+#   Google can't limit how many the job makes, or how big. A budget alert tells
+#   you if something goes wrong: Billing > Budgets & alerts.
 
 set -euo pipefail
 
@@ -225,7 +227,7 @@ undo() {
   echo
   if [ -z "$left" ]; then
     echo "ALL GONE. GitHub can no longer reach this project."
-    echo "Two lists of permissions stay. Nobody has them, and Google blocks deleted names for weeks."
+    echo "The Google services stay on, and two lists of permissions that nobody has. Both are free."
     return
   fi
   echo "NOT FINISHED. Paste the line again, or send a photo of this:"
