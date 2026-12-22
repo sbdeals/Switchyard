@@ -24,6 +24,7 @@ let detail: {
   appName: string; sourceType: string; buildType: string; env: string; dockerImage: string;
   registryUrl?: string; username?: string;
   domains: Domain[]; buildArgs: string; buildSecrets: string; createEnvFile: boolean;
+  applicationStatus?: string; deployments?: { deploymentId: string; status: string }[];
 };
 let owned: boolean;
 let writes: { procedure: string; body: Record<string, unknown> }[];
@@ -251,6 +252,84 @@ describe("port preparation before the first deployment", () => {
     expect(writes.filter((w) => w.procedure === "application.deploy")).toHaveLength(1);
     await expect(saveApplicationEnvironment("app-1", "TOKEN=rotated")).rejects.toThrow();
     expect(detail.env).toBe("OTHER=keep-me");
+  });
+});
+
+describe("apps that have been deployed before", () => {
+  const deployment = (status: string) => ({ deploymentId: `deployment-${status}`, status });
+  const deployed = { applicationStatus: "done", deployments: [deployment("done")] };
+
+  it.each([
+    ["runs", deployed],
+    ["was uploaded", { ...deployed, sourceType: "drop" }],
+    ["has been stopped", { ...deployed, applicationStatus: "idle" }],
+    ["failed to deploy the last time", { applicationStatus: "error", deployments: [deployment("error"), deployment("done")] }],
+    ["is being deployed for the first time", { applicationStatus: "running", deployments: [deployment("running")] }],
+    ["has no deployment list any more", { applicationStatus: "done", deployments: [] }],
+    ["has a disabled URL", { ...deployed, domains: [{ ...domain(8080), enabled: false }] }],
+  ])("keeps the variables of an app without a URL that %s", async (_, state) => {
+    Object.assign(detail, state);
+    await applicationAction("app-1", "deploy");
+    await updateApplication("app-1", { name: "new-name" });
+    await saveAppBuildType("app-1", { buildType: "railpack" });
+    expect(envWrites()).toHaveLength(0);
+    await expect(saveApplicationEnvironment("app-1", "OTHER=changed")).resolves.toBe("OTHER=changed");
+    expect(detail.env).toBe("OTHER=changed");
+  });
+
+  it.each(["git", "drop"])("gives a %s app its PORT with its first URL, and keeps it when the URL is removed", async (sourceType) => {
+    Object.assign(detail, deployed, { sourceType });
+    await createDomain("app-1", domain(8080));
+    expect(detail.env).toBe(withManagedAppPort("OTHER=keep-me", 8080));
+    await deleteDomain("domain-1", "app-1");
+    await applicationAction("app-1", "deploy");
+    expect(detail.env).toBe(withManagedAppPort("OTHER=keep-me", 8080));
+  });
+
+  it("gives an app its PORT before an automatic URL", async () => {
+    Object.assign(detail, deployed);
+    await ensureAutoDomain("app-1");
+    expect(detail.env).toBe(withManagedAppPort("OTHER=keep-me", 3000));
+    expect(domains()[0].body).toMatchObject({ port: 3000 });
+  });
+
+  it("gives an app its PORT with the next deploy when the URL was added in Dokploy", async () => {
+    Object.assign(detail, deployed, { domains: [domain(8080)] });
+    await applicationAction("app-1", "deploy");
+    expect(managedAppPort(detail.env)).toBe(8080);
+  });
+
+  it("keeps the PORT of an app whose first deploy failed", async () => {
+    await quickDeployRepoAction("https://example.test/web.git", "main", "environment-1");
+    const { env } = detail;
+    expect(managedAppPort(env)).toBe(3000);
+    Object.assign(detail, { applicationStatus: "error", deployments: [deployment("error")] });
+    await applicationAction("app-1", "deploy");
+    expect(detail.env).toBe(env);
+  });
+
+  it.each([3000, 8080])("keeps an app without a URL on its PORT %i when somebody replaces its variables", async (port) => {
+    Object.assign(detail, deployed, { env: withManagedAppPort("OTHER=keep-me", port) });
+    const replaced = withManagedAppPort("OTHER=changed\nNEW=1", port);
+    await expect(saveApplicationEnvironment("app-1", "OTHER=changed\nNEW=1")).resolves.toBe(replaced);
+    await applicationAction("app-1", "deploy");
+    expect(detail.env).toBe(replaced);
+  });
+
+  it("lets somebody replace or delete a PORT of their own", async () => {
+    Object.assign(detail, deployed, { env: withManagedAppPort("", 3000) });
+    await expect(saveApplicationEnvironment("app-1", "PORT=5006")).resolves.toBe("PORT=5006");
+    await expect(saveApplicationEnvironment("app-1", "OTHER=changed")).resolves.toBe("OTHER=changed");
+    await applicationAction("app-1", "deploy");
+    expect(detail.env).toBe("OTHER=changed");
+  });
+
+  it("leaves a PORT to somebody who has edited it", async () => {
+    Object.assign(detail, deployed, { env: withManagedAppPort("", 3000) });
+    const saved = await saveApplicationEnvironment("app-1", detail.env.replace("PORT=3000", "PORT=5006"));
+    await saveApplicationEnvironment("app-1", saved.replace("5006", "3000"));
+    expect(managedAppPort(detail.env)).toBeUndefined();
+    expect(detail.env.trim()).toBe("PORT=3000");
   });
 });
 

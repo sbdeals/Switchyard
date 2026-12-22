@@ -137,9 +137,12 @@ export async function deployDirectory(
   log(`Deploying ${project.name}/${environment.name}/${name} (${applicationId}).`);
   const detailPath = `application.one?applicationId=${encodeURIComponent(applicationId)}`;
   try {
-    const current = await client.request<Application>(detailPath);
+    const current = await client.request<Application & { applicationStatus?: string }>(detailPath);
     const before = applicationEnv(current);
-    const env = uploadPortEnvironment({ env: before, domains: current.domains });
+    // Other apps may already call an app without an address on its current port.
+    // A stopped app is idle again, and somebody can delete an app's deployments.
+    const deployed = previous.length > 0 || (current.applicationStatus ?? "idle") !== "idle";
+    const env = uploadPortEnvironment({ env: before, domains: current.domains }, deployed);
     if (env !== before) {
       try {
         await client.request("application.saveEnvironment", {
