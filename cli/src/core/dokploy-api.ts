@@ -40,14 +40,23 @@ export async function waitHttpReady(
 
 export type SignInResult = "ok" | "invalid" | "unreachable";
 
+/** Dokploy allows three sign-ins in ten seconds, for all people together. After more, wait once. */
+async function postSignIn(base: string, email: string, password: string, patient = true): Promise<Response> {
+  const res = await fetch(`${base}/api/auth/sign-in/email`, {
+    method: "POST",
+    headers: headers(base),
+    body: JSON.stringify({ email, password }),
+    signal: AbortSignal.timeout(15000),
+  });
+  const seconds = Number(res.headers.get("x-retry-after") ?? 10);
+  if (res.status !== 429 || !patient || !(seconds <= 15)) return res;
+  await sleep((seconds + 1) * 1000);
+  return postSignIn(base, email, password, false);
+}
+
 export async function signInProbe(base: string, email: string, password: string): Promise<SignInResult> {
   try {
-    const res = await fetch(`${base}/api/auth/sign-in/email`, {
-      method: "POST",
-      headers: headers(base),
-      body: JSON.stringify({ email, password }),
-      signal: AbortSignal.timeout(15000),
-    });
+    const res = await postSignIn(base, email, password);
     return res.ok ? "ok" : "invalid";
   } catch {
     return "unreachable";
@@ -66,12 +75,7 @@ export async function signInCookie(
   password: string,
 ): Promise<string | null> {
   try {
-    const res = await fetch(`${base}/api/auth/sign-in/email`, {
-      method: "POST",
-      headers: headers(base),
-      body: JSON.stringify({ email, password }),
-      signal: AbortSignal.timeout(15000),
-    });
+    const res = await postSignIn(base, email, password);
     if (!res.ok) return null;
     const setCookie = res.headers.get("set-cookie");
     if (!setCookie) return null;

@@ -368,7 +368,15 @@ async function authFetch(
 }
 
 export async function signInToDokploy(email: string, password: string): Promise<string> {
-  const res = await authFetch("/api/auth/sign-in/email", { email, password });
+  let res = await authFetch("/api/auth/sign-in/email", { email, password });
+  if (res.status === 429) {
+    // Dokploy allows three sign-ins in ten seconds, for all people together.
+    const seconds = Number(res.headers.get("x-retry-after")) || 10;
+    if (seconds <= 15) {
+      await new Promise((resolve) => setTimeout(resolve, (seconds + 1) * 1000));
+      res = await authFetch("/api/auth/sign-in/email", { email, password });
+    }
+  }
   if (!res.ok) {
     const body = await res.text();
     throw new Error(`Dokploy sign-in failed (${res.status}): ${body.slice(0, 200)}`);

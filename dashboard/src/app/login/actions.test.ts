@@ -139,6 +139,20 @@ describe.each(["loginAction", "signupAction"] as const)("%s session cookie", (na
   });
 });
 
+it("waits out Dokploy's limit of three sign-ins in ten seconds", async () => {
+  vi.useFakeTimers();
+  fetchMock.mockImplementationOnce(async () => new Response("{}", { status: 429, headers: { "x-retry-after": "4" } }));
+  const form = new FormData();
+  form.set("email", "user@example.test");
+  form.set("password", "synthetic-user-password");
+  const target = redirectedTo(() => actions.loginAction({}, form));
+  await vi.advanceTimersByTimeAsync(4_900);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(await target).toBe("/");
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
 it.each(["Short-1", "no-capital-1", "NO-SMALL-1", "No-number", "Nospecial1"])("signupAction says what %s lacks before asking Dokploy", async (password) => {
   const form = new FormData();
   form.set("name", "Test User");

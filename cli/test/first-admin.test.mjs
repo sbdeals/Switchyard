@@ -57,6 +57,19 @@ test("generated passwords and the check follow Dokploy's rule", () => {
   }
 });
 
+test("a short limit for sign-ins is waited out", async (t) => {
+  const { cfg, output, signIn } = await setup(t, "Right-password-1");
+  dokploy(t, { email, password: cfg.adminPassword });
+  const answer = globalThis.fetch;
+  let signIns = 0;
+  t.mock.method(globalThis, "fetch", (url, init) => ++signIns === 1
+    ? Response.json({ message: "Too many requests. Please try again later." }, { status: 429, headers: { "x-retry-after": "0" } })
+    : answer(url, init));
+  await signIn();
+  assert.equal(signIns, 2);
+  assert.match(output(), /Signed into Dokploy as admin@example.test/);
+});
+
 test("a new Dokploy gets its admin with a generated password", async (t) => {
   const state = dokploy(t);
   const { cfg, signIn } = await setup(t, generatePassword());
