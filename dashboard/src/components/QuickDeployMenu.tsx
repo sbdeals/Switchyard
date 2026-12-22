@@ -324,7 +324,7 @@ export function QuickDeployMenu({
                   onChange={(e) => setRepo(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && repo.trim() && busy === null && deployRepo()}
                   data-autofocus={cards || undefined}
-                  placeholder="git repo url (Nixpacks build)"
+                  placeholder="git repo url"
                   aria-label="Git repository URL"
                   className="min-w-0 flex-1 rounded-md border border-[var(--color-border-control)] bg-[var(--color-surface)] px-2 py-1.5 text-xs outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-brand)] focus-visible:ring-2 focus-visible:ring-[var(--color-brand)]/50"
                 />

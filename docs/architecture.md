@@ -75,7 +75,7 @@ The action surface, one line each:
 
 | Group | Actions |
 |---|---|
-| Quick deploy | `quickDeployDatabaseAction` (random name + password, latest engine version, then deploy), `quickDeployImageAction` (Docker image), `quickDeployRepoAction` (public Git repo, Nixpacks build), `quickDeployGithubAction` (GitHub App, including private repos), `createComposeAction` (starter YAML) |
+| Quick deploy | `quickDeployDatabaseAction` (random name + password, latest engine version, then deploy), `quickDeployImageAction` (Docker image), `quickDeployRepoAction` (public Git repo, built with its Dockerfile or with Nixpacks), `quickDeployGithubAction` (GitHub App, including private repos), `createComposeAction` (starter YAML) |
 | Lifecycle | `lifecycleAction` / `appLifecycleAction` / `composeLifecycleAction` — `deploy`, `start`, `stop`, `remove` (compose maps `remove` to Dokploy's `compose.delete`) |
 | Settings | `updateDatabaseAction` (reloads the container when image/resources/port change), `updateApplicationAction` (optional redeploy), `saveComposeFileAction` |
 | Env vars | `saveEnvironmentAction` (databases), `saveApplicationEnvAction`, `saveComposeEnvAction` |
