@@ -47,6 +47,12 @@ export function mergeServiceSnapshot(current: WorkspaceData, next: ServiceSnapsh
   } };
 }
 
+/** Only a page load measures how much space the volumes use. A refresh keeps what it found. */
+function keepVolumeSizes(current: WorkspaceData, next: WorkspaceData): WorkspaceData {
+  const sizes = new Map(current.projects.map((project) => [project.projectId, project.volumeSizeBytes]));
+  return { ...next, projects: next.projects.map((project) => ({ volumeSizeBytes: sizes.get(project.projectId), ...project })) };
+}
+
 /** Timer/request owner shared by drawer, deployment history, grid and canvas. */
 export function startWorkspacePolling(options: {
   initial: WorkspaceData;
@@ -192,7 +198,7 @@ export function startWorkspacePolling(options: {
     try {
       const next = await options.load(serviceIds, controller.signal);
       if (closed || controller.signal.aborted || version !== revision) return;
-      snapshot = "serviceIds" in next ? mergeServiceSnapshot(snapshot, next) : next;
+      snapshot = "serviceIds" in next ? mergeServiceSnapshot(snapshot, next) : keepVolumeSizes(snapshot, next);
       if (!("serviceIds" in next)) lastFull = Date.now();
       reconcile();
       trackConvergence();

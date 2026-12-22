@@ -47,6 +47,15 @@ describe("shared workspace polling", () => {
     expect(load).toHaveBeenCalledTimes(2);
     poller.close();
   });
+  it("keeps the size of a project's volumes, which a refresh does not contain", async () => {
+    const initial = workspace();
+    const { requests, onData, poller } = setup({ ...initial, projects: [{ ...initial.projects[0], volumeSizeBytes: 4096 }, initial.projects[1]] });
+    await vi.advanceTimersByTimeAsync(20_000);
+    requests[0].resolve(workspace());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onData.mock.lastCall?.[0].projects).toEqual([{ projectId: "one", volumeSizeBytes: 4096 }, { projectId: "two" }]);
+    poller.close();
+  });
   it("polls only active services quickly, then returns to slow polling when done", async () => {
     const { requests, load, poller } = setup(workspace([service({ deployments: [deployment("queued")] })]));
     await vi.advanceTimersByTimeAsync(2500);
