@@ -168,6 +168,7 @@ setup() {
   echo
   echo "IT WORKED. Send back this number: $number"
   echo "(It is not a password.)"
+  echo "The job keeps this access until you paste the same line with the word undo at its end."
 }
 
 # ---- take it back ------------------------------------------------------------
