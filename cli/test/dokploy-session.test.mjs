@@ -365,11 +365,13 @@ test("concurrent CLI processes share one sign-in, including after an abandoned l
 
 /** Windows says EPERM when a folder is moved onto another one, or is being removed. */
 test("a lock that disappears at the same moment, as seen on Windows, doesn't end the sharing", async (t) => {
-  for (const [what, call, refusals, shared] of [
+  for (const [what, call, refusals, shared, code = "EPERM"] of [
     ["another command has just let go of it", "renameSync", 1, true],
     ["another command is just removing it", "lstatSync", 1, true],
     ["another command is just removing its marker", "rmdirSync", 1, true],
+    ["another program is just looking at it", "renameSync", 1, true, "EBUSY"],
     ["it's never possible to take one", "renameSync", Infinity, false],
+    ["another program never lets go of it", "renameSync", Infinity, false, "EBUSY"],
   ]) {
     await t.test(what, async (t) => {
       const options = await fixture(t);
@@ -383,7 +385,7 @@ test("a lock that disappears at the same moment, as seen on Windows, doesn't end
         if (String(about).startsWith(lock) && count < refusals) {
           count++;
           fs.rmSync(lock, { recursive: true, force: true });
-          throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+          throw Object.assign(new Error("operation not permitted"), { code });
         }
         return original(path, ...rest);
       });
@@ -394,6 +396,34 @@ test("a lock that disappears at the same moment, as seen on Windows, doesn't end
       assert.ok(count >= 1);
       assert.equal(fs.existsSync(sessionPath(options.configPath)), shared);
       assert.deepEqual((await readdir(dirname(options.configPath))).filter((name) => name.startsWith(".")), []);
+    });
+  }
+});
+
+test("a lock that Windows refuses to remove for a moment, or for good, doesn't fail a command that is done", async (t) => {
+  for (const [what, folder, refusals, left, code = "EPERM"] of [
+    ["another command is reading the folder", /\.lock$/, 1, 0],
+    ["another command is reading the marker", /\.lock.+/, 1, 0],
+    ["another program is looking at it", /\.lock$/, 1, 0, "EBUSY"],
+    ["it stays open", /\.lock$/, Infinity, 1],
+  ]) {
+    await t.test(what, async (t) => {
+      const options = await fixture(t);
+      const original = fs.rmdirSync;
+      let count = 0;
+      t.mock.method(fs, "rmdirSync", (path) => {
+        if (folder.test(path) && ++count <= refusals) throw Object.assign(new Error("operation not permitted"), { code });
+        return original(path);
+      });
+      syncBuiltinESMExports();
+      t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+      t.mock.method(globalThis, "fetch", async () => signedIn());
+      await connectDokployClient(options);
+      assert.ok(count >= 1);
+      assert.ok(fs.existsSync(sessionPath(options.configPath)));
+      const locks = (await readdir(dirname(options.configPath))).filter((name) => name.endsWith(".lock"));
+      assert.equal(locks.length, left);
+      for (const lock of locks) assert.deepEqual(await readdir(join(dirname(options.configPath), lock)), []); // The next command clears it away.
     });
   }
 });

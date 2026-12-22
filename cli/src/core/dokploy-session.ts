@@ -51,7 +51,7 @@ export function readSession(configFilePath: string, base: string, email: string)
     return session as DokploySession;
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT" || code === "ELOOP" || code === "EACCES" || code === "EPERM" || error instanceof SyntaxError) return undefined;
+    if (code === "ENOENT" || code === "ELOOP" || isRefusal(error) || error instanceof SyntaxError) return undefined;
     throw cacheError(path, error);
   } finally {
     if (fd !== undefined) closeSync(fd);
@@ -96,13 +96,14 @@ export function clearSession(configFilePath: string): void {
 }
 
 function removeLock(directory: string, owner?: string): void {
-  try {
-    // A successor owns a different marker. rmdir also refuses nonempty directories.
-    if (owner) rmdirSync(join(directory, owner));
-    rmdirSync(directory);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== "ENOENT" && code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
+  // A successor owns a different marker. rmdir also refuses nonempty directories.
+  for (const folder of owner ? [join(directory, owner), directory] : [directory]) {
+    try {
+      rmdirSync(folder);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTEMPTY" && code !== "EEXIST") throw error;
+    }
   }
 }
 
@@ -130,7 +131,8 @@ function recoverAbandonedLock(lock: string): boolean {
   }
 }
 
-const isRefusal = (error: unknown): boolean => ["EPERM", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "");
+/** Windows says EBUSY when another program, such as a virus scanner, has it open. */
+const isRefusal = (error: unknown): boolean => ["EPERM", "EACCES", "EBUSY"].includes((error as NodeJS.ErrnoException).code ?? "");
 
 /** Serialize cache misses and 401 refreshes across CLI processes. On read-only
  * mounts the command can still authenticate and use its session in memory. */
@@ -177,11 +179,20 @@ export async function withSessionLock<T>(
         }
       }
     } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code !== "EROFS" && code !== "EACCES" && code !== "EPERM") throw error;
+      if ((error as NodeJS.ErrnoException).code !== "EROFS" && !isRefusal(error)) throw error;
     }
     return await operation(writable);
   } finally {
-    if (holding) removeLock(holding, markerCreated ? owner : undefined);
+    // Windows refuses while another command reads or removes the folder. The next command
+    // clears away what stays.
+    for (let tries = 0; holding && tries < 20; tries++) {
+      try {
+        removeLock(holding, markerCreated ? owner : undefined);
+        holding = undefined;
+      } catch (error) {
+        if (!isRefusal(error)) throw error;
+        await sleep(50);
+      }
+    }
   }
 }
