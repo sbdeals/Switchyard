@@ -93,6 +93,18 @@ describe("shared service status", () => {
     expect(resolveServiceState("idle")).toBe("idle");
   });
 
+  it("says that the live status is unknown when only the last deployment is known, such as on another server", () => {
+    const service = { deployments: [deployment("done")] };
+    const display = resolveServiceDisplay("done", undefined, service);
+    expect(display).toMatchObject({ label: "Deployed", detail: "live status unknown", attention: true });
+    expect(display.color).not.toBe(resolveServiceDisplay("done", running, service).color);
+    const html = renderToStaticMarkup(createElement(StatusBadge, { status: "done", service }));
+    expect(html).toContain("Deployed");
+    expect(html).toContain("live status unknown");
+    // It counts as running for everything else: Stop stays available.
+    expect(resolveServiceAction("done", undefined, service)).toBe("stop");
+  });
+
   it("respects Stop without runtime instead of treating an older successful deploy as Running", () => {
     const service = { deployments: [deployment("done")] };
     expect(resolveServiceState("idle", undefined, service)).toBe("stopped");

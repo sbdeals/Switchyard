@@ -177,7 +177,9 @@ export function resolveServiceDisplay(status: string, runtime?: ServiceRuntime, 
   };
   if (state === "idle" || state === "error") return STATUS_META[state];
   if (state === "stopped") return { ...STATUS_META.idle, label: "Stopped" };
+  // On another server, or without an answer from Docker, only the last deployment is known.
+  if (!runtime) return { ...STATUS_META.idle, label: "Deployed", detail: "live status unknown", attention: true };
   const meta = RUNTIME_META[state as ServiceRuntime["health"]];
-  if (state === "running" || !runtime) return meta;
+  if (state === "running") return meta;
   return { ...meta, detail: `${runtime.running}/${runtime.total} containers running` };
 }

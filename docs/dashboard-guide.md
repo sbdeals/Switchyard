@@ -57,11 +57,17 @@ Every badge and canvas dot uses the same states:
 | Badge | Meaning |
 |---|---|
 | Idle (gray) | Created but not deployed — nothing is running yet |
-| Deploying (amber, pulsing) | A deployment is in progress |
+| Deploying... (amber, pulsing) | A deployment is in progress. Queued, Starting..., Stopping... and the like look the same |
 | Running (green) | Deployed and up |
-| Error (red) | The last operation failed |
+| Degraded (amber) | Some of its containers aren't running |
+| Not running (red) | It should be up, but none of its containers is running |
+| Stopped (gray) | It was stopped, for example with **Stop** |
+| Deployed · live status unknown (gray) | The last deployment succeeded, but Switchyard can't see whether the service runs now: it is on another server, or Docker doesn't answer |
+| Error (red) | The last deployment failed, and Switchyard can't see whether an earlier version still runs |
 
-The page renders from live Dokploy state on every load, and every action (deploy, save, destroy) refreshes it — but statuses do **not** poll in the background. If a deployment finishes while you're just looking at the canvas, click **Refresh** to see the badge flip. The Logs and Metrics tabs are the genuinely live parts. If instead of the workspace you see a red "Couldn't reach Dokploy" card, Switchyard can't talk to the Dokploy API — see [troubleshooting](troubleshooting.md#switchyard-shows-the-couldnt-reach-dokploy-card).
+The badge shows what runs now. **Last deploy** in the drawer shows how the last deployment went: a service can be Running although its last deployment failed.
+
+Badges refresh by themselves while the page is visible: every 20 seconds, and every few seconds while a service changes. If instead of the workspace you see a red "Couldn't reach Dokploy" card, Switchyard can't talk to the Dokploy API — see [troubleshooting](troubleshooting.md#switchyard-shows-the-couldnt-reach-dokploy-card).
 
 ## Creating services
 
@@ -325,10 +331,10 @@ All three kinds share the same verbs. The buttons on Overview change with the cu
 | Deploy | Overview (when Idle), or the card in grid view | First deployment: pull/build and start |
 | Redeploy | Overview (any deployed state) | Re-run the deployment — pick up new images, variables, or compose edits |
 | Stop | Overview (when Running) | Stop the container; configuration and data volumes stay |
-| Start | Overview (after a stop, failed deploy, or while one is in flight) | Start it again without a full redeploy |
+| Start | Overview (when Stopped, Not running or Error) | Start it again without a full redeploy |
 | Destroy | Settings → Danger zone | Remove the service and its container(s), after a confirmation — irreversible |
 
-By status: **Idle** shows Deploy; **Running** shows Stop and Redeploy; **Deploying** and **Error** show Start and Redeploy.
+By status: **Idle** shows Deploy; **Running** and **Degraded** show Stop and Redeploy; **Stopped**, **Not running** and **Error** show Start and Redeploy, or only Deploy if its containers are gone. While a deployment or another action is in progress, Redeploy and Destroy are greyed out.
 
 ## Tips and limits
 
@@ -336,6 +342,5 @@ By status: **Idle** shows Deploy; **Running** shows Stop and Redeploy; **Deployi
 - **No two-factor sign-in yet.** Switchyard can't sign in to a Dokploy account that uses it. Turn it off in Dokploy under **Profile**, or use another account.
 - **Canvas layout is per-browser.** Node positions live in your browser's localStorage — another browser or machine sees the default column layout, and clearing site data resets yours.
 - **Edges show references and inferred hints.** Solid labeled arrows describe explicit env references; muted dashed arrows come from substring matches and may be false positives. Neither proves runtime connectivity.
-- **Statuses don't auto-refresh.** Click **Refresh** to see a background deployment finish; only Logs and Metrics stream live.
 - **Source access.** The New service image and clone-URL fields take public sources; **From GitHub** supports private repositories through an installed GitHub App. The quick-deploy fields have no registry-credential or deploy-key inputs.
 - **Not there yet** (per the [dashboard roadmap](../dashboard/README.md#status)): per-deployment build logs and database password rotation. (Backups and dashboard auth shipped — see the Backups tab and `/login`.)
