@@ -78,6 +78,7 @@ function fixture(t, platform, failures = {}, extraState = {}, extraConfig = {}) 
   return {
     run: (flags = ["--purge", "--yes"]) => run(process.execPath, [localCli, "down", ...flags]),
     runScript: (purge = true) => run("bash", [join(scripts, "dokploy-down.sh"), ...(purge ? ["--purge"] : [])]),
+    runScriptAlone: () => run("setsid", ["bash", join(scripts, "dokploy-down.sh"), "--purge"]), // Ctrl+C reaches a whole group of processes.
     config: () => JSON.parse(readFileSync(configPath, "utf8")),
     sessionExists: () => existsSync(sessionPath),
     state: () => JSON.parse(readFileSync(statePath, "utf8")),
@@ -291,6 +292,13 @@ test("docker-desktop: up can undo a plain down, so nothing changes there", unix,
   assert.equal(result.status, 0, output(result));
   assert.match(output(result), /`switchyard up` restores management/);
   assert.doesNotMatch(output(result), /--force/);
+});
+
+test("Ctrl+C stops a shell purge", { skip: process.platform !== "linux" }, (t) => {
+  const f = fixture(t, "linux", {}, { ctrlC: "service rm" });
+  const result = f.runScriptAlone();
+  assert.equal(f.state().resources.volume.length, 4, output(result));
+  assert.equal(result.status, 130, output(result));
 });
 
 test("shell stop without purge leaves all resources alone", unix, (t) => {

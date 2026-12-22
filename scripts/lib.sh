@@ -12,6 +12,7 @@
 #      which resolves service names straight to task IPs and bypasses IPVS.
 
 set -euo pipefail
+trap 'exit 130' INT # Docker's commands end by themselves after Ctrl+C, and bash would go on.
 
 # The CLI passes secrets across sudo via a private file instead of argv.
 # Direct callers can continue exporting the same variables themselves.
