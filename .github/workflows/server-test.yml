@@ -4,8 +4,8 @@ name: server-test
 # uses it there: see scripts/ci/server-test.mjs. One of them is a virtual server
 # inside GitHub's machine, because GitHub's own can't restart. None of them can be
 # reached from the internet, so this doesn't cover a public address and its
-# certificates. The desktop app gets a machine too, but not Windows or macOS with
-# Docker Desktop.
+# certificates. The desktop app gets a Windows machine, with Docker in WSL instead
+# of Docker Desktop. This doesn't cover macOS.
 
 on:
   pull_request:
@@ -132,64 +132,96 @@ jobs:
           retention-days: 7
 
   desktop-app:
-    name: desktop app on ubuntu-24.04
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    name: desktop app on windows-latest
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      DOCKER_HOST: tcp://127.0.0.1:2375
+      SWITCHYARD_CONFIG: ${{ github.workspace }}/../switchyard.json
+      WSL_UTF8: 1
     steps:
+      - run: git config --global core.autocrlf input # The dashboard is built from these files, on Linux.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
 
+      # Docker Desktop runs Docker there too, but somebody has to accept its terms first.
+      - name: Start Docker in Windows' virtual machine for Linux (WSL)
+        run: |
+          # With IPv6, Windows would also pass on [::1], where nothing answers.
+          printf '[wsl2]\nkernelCommandLine=ipv6.disable=1\n' > "$USERPROFILE/.wslconfig"
+          wsl --install --distribution Ubuntu-24.04 --no-launch
+          wsl --distribution Ubuntu-24.04 --user root -- bash -s <<'END'
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -qq --yes docker.io docker-buildx > /dev/null
+          systemctl disable --now docker.socket docker
+          END
+          wsl --distribution Ubuntu-24.04 --user root -- bash -s > "$RUNNER_TEMP/dockerd.log" 2>&1 <<'END' &
+          exec dockerd --host unix:///var/run/docker.sock --host tcp://127.0.0.1:2375 --tls=false
+          END
+          for i in $(seq 60); do docker info > /dev/null 2>&1 && break; sleep 2; done
+          docker version || { cat "$RUNNER_TEMP/dockerd.log"; exit 1; }
+
       - name: Build this checkout's dashboard
-        run: docker build --build-arg SWITCHYARD_VERSION=server-test --tag ghcr.io/sbdeals/switchyard:server-test dashboard
+        run: wsl --distribution Ubuntu-24.04 --user root -- docker build --build-arg SWITCHYARD_VERSION=server-test --tag ghcr.io/sbdeals/switchyard:server-test dashboard
+
+      - name: Pack this checkout's CLI
+        working-directory: cli
+        run: |
+          npm ci
+          npm pack --pack-destination "$RUNNER_TEMP"
+          mv "$RUNNER_TEMP"/switchyard-cli-*.tgz "$RUNNER_TEMP/cli.tgz"
 
       - name: The app installs everything and signs in, then opens again
         working-directory: desktop
-        env:
-          SWITCHYARD_CONFIG: ${{ runner.temp }}/switchyard.json
         run: |
-          echo '{"platform": "docker-desktop", "imageTag": "server-test"}' > "$SWITCHYARD_CONFIG"
-          sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 # Electron's sandbox needs this.
-          # Docker Desktop opens a Swarm service's port on all of localhost, Docker on Linux only on 127.0.0.1.
-          sudo sed --in-place '/^::1/d' /etc/hosts
+          echo '{"imageTag": "server-test"}' > "$SWITCHYARD_CONFIG"
           npm ci
-          xvfb-run --auto-servernum npm run smoke
-          xvfb-run --auto-servernum npm run smoke
+          npm run smoke
+          npm run smoke
 
-      - name: "`switchyard down` and `switchyard up`, the way they work on Windows and macOS"
-        working-directory: cli
-        env:
-          SWITCHYARD_CONFIG: ${{ runner.temp }}/switchyard.json
+      - name: "`switchyard deploy`, `down` and `up`, in PowerShell"
+        timeout-minutes: 15
+        shell: pwsh
         run: |
-          npm ci
-          npm run build
-          node dist/cli.js down --yes
-          node dist/cli.js up --headless
+          $PSNativeCommandUseErrorActionPreference = $true
+          Set-Location (New-Item -ItemType Directory "$env:RUNNER_TEMP/node-app")
+          '{ "name": "node-app", "private": true, "scripts": { "start": "node server.js" } }' > package.json
+          'require("node:http").createServer((_, page) => page.end("hello from a folder")).listen(process.env.PORT);' > server.js
+          npx --yes --package "$env:RUNNER_TEMP/cli.tgz" switchyard deploy
+          while ((docker service ls --filter name=node-app --format '{{.Replicas}}') -ne '1/1') { Start-Sleep 2 }
+          npx --yes --package "$env:RUNNER_TEMP/cli.tgz" switchyard down --yes
+          npx --yes --package "$env:RUNNER_TEMP/cli.tgz" switchyard up --headless
+          npx --yes --package "$env:RUNNER_TEMP/cli.tgz" switchyard status
 
       # As a failed install of 0.2.0 left it: a password that Dokploy refuses, and no account.
       - name: The app on a new computer where another program uses port 3000
         working-directory: desktop
-        env:
-          SWITCHYARD_CONFIG: ${{ runner.temp }}/switchyard.json
         run: |
-          node ../cli/dist/cli.js down --purge --yes
-          echo '{"platform": "docker-desktop", "imageTag": "server-test", "adminEmail": "old@example.com", "adminPassword": "Old1password"}' > "$SWITCHYARD_CONFIG"
+          npx --yes --package "$RUNNER_TEMP/cli.tgz" switchyard down --purge --yes
+          echo '{"imageTag": "server-test", "adminEmail": "old@example.com", "adminPassword": "Old1password"}' > "$SWITCHYARD_CONFIG"
           node --eval 'require("http").createServer((request, answer) => answer.end("Not Dokploy")).listen(3000)' &
-          xvfb-run --auto-servernum npm run smoke
+          npm run smoke
           jq --exit-status '[.dokployPort, .dashboardPort] == [3002, 3001] and .adminPassword != "Old1password"' "$SWITCHYARD_CONFIG"
 
       - name: State of the machine
         if: failure()
         run: |
           set +e -x
-          getent ahosts localhost
           docker service ls
           docker ps --all
           docker service ps --no-trunc dokploy
           docker service logs --tail 40 dokploy
           for host in localhost 127.0.0.1 '[::1]'; do curl --silent --show-error --head --max-time 5 "http://$host:3000"; done
           docker logs --tail 40 switchyard
+          tail -60 "$RUNNER_TEMP/dockerd.log"
+          wsl --distribution Ubuntu-24.04 --user root -- bash -c 'ss -ltn; ip -brief address; free -m; uname -r'
 
   tell:
     name: when the daily run fails, try again, then open an issue
