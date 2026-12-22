@@ -152,12 +152,17 @@ export async function deployDirectory(
   const previousIds = new Set(previous.map((d) => d.deploymentId));
   log(`Deploying ${project.name}/${environment.name}/${name} (${applicationId}).`);
   const detailPath = `application.one?applicationId=${encodeURIComponent(applicationId)}`;
-  let current: Application & { buildArgs?: string | null; buildSecrets?: string | null };
+  let current: Application & { applicationStatus?: string; buildArgs?: string | null; buildSecrets?: string | null };
+  let createDomain: boolean;
   let env: string;
   try {
     current = await client.request<Application>(detailPath);
+    createDomain = !current.domains?.length && (flags.domain ?? (applications.length === 0 && options.autoDomain !== false));
     const before = applicationEnv(current);
-    env = uploadPortEnvironment({ env: before, domains: current.domains }, dockerfilePort);
+    // Other apps may already call an app without an address on its current port.
+    // A stopped app is idle again, and somebody can delete an app's deployments.
+    const deployed = previous.length > 0 || (current.applicationStatus ?? "idle") !== "idle";
+    env = uploadPortEnvironment({ env: before, domains: current.domains }, dockerfilePort, deployed && !createDomain);
     if (env !== before) {
       try {
         await client.request("application.saveEnvironment", {
@@ -262,7 +267,6 @@ export async function deployDirectory(
   try {
     const detail = await client.request<Application>(`application.one?applicationId=${encodeURIComponent(applicationId)}`);
     domains = detail.domains ?? [];
-    const createDomain = flags.domain ?? (applications.length === 0 && options.autoDomain !== false);
     if (createDomain && !domains.length) {
       const generated = await ensureDeployDomain(client, detail, env, options.hostIp, dockerfilePort);
       if (generated) domains = [generated];

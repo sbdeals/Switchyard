@@ -153,6 +153,7 @@ describe("reference variable actions and request interception", () => {
   it("keeps the reference source readable when a managed PORT is added to an older reference app", async () => {
     const raw = "DATABASE_URL=${{Postgres.DATABASE_URL}}";
     const state = installApi(storeReferenceEnvironment(raw, `DATABASE_URL=postgresql://appuser:${password}@postgres-zd9k:5432/appdb`));
+    Object.assign(state.app, { domains: [{ domainId: "domain-1", host: "web.example.test", port: 3000 }] });
 
     expect(await deployOptionsAction("app-1", { kind: "redeploy" })).toEqual({ ok: true });
     expect(readReferenceEnvironment(state.app.env)).toContain(raw);

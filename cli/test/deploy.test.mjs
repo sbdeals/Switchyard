@@ -107,7 +107,7 @@ test("reuse: configure, upload once, ignore old success, track new deploy, print
   const path = await fixture(t);
   const old = { deploymentId: "old", status: "done" };
   const client = clientFor([
-    ...startSteps([old]),
+    ...startSteps([old], "dockerfile", app, null),
     { path: deployments, value: [old] },
     { path: deployments, value: [{ deploymentId: "new", status: "running" }, old] },
     { path: "deployment.readLogs?deploymentId=new&tail=10000", value: "Building image\n" },
@@ -322,6 +322,36 @@ test("synchronizes the dashboard-provided PORT to the existing route before a Ni
   client.done();
 });
 
+for (const [label, previous, current] of [
+  ["runs", [{ deploymentId: "old", status: "done" }], {}],
+  ["failed to deploy the last time", [{ deploymentId: "old", status: "error" }], { applicationStatus: "error" }],
+  ["has no deployment list any more", [], { applicationStatus: "done" }],
+  ["has a disabled address", [{ deploymentId: "old", status: "done" }], { domains: [{ host: "web.example.test", port: 8080, enabled: false }] }],
+  ["got its PORT before", [{ deploymentId: "old", status: "done" }], { env: providedPort(3000) }],
+]) {
+  test(`a deploy keeps the variables of an app without an address that ${label}`, async (t) => {
+    const path = await fixture(t);
+    await writeFile(join(path, "Dockerfile"), "FROM scratch\nEXPOSE 8123\n");
+    const saved = { ...app, env: "TOKEN=keep", ...current };
+    const client = clientFor([...startSteps(previous, "dockerfile", saved, null), { path: detail, value: saved }]);
+    await deployDirectory(path, { service: "web", detach: true }, client, quiet);
+    client.done();
+  });
+}
+
+test("a deployed app gets its PORT once it has an address", async (t) => {
+  const path = await fixture(t);
+  const previous = [{ deploymentId: "old", status: "done" }];
+  const current = { ...app, env: "TOKEN=keep", applicationStatus: "done" };
+  const routed = { ...current, domains: [{ host: "web.example.test", port: 8080 }] };
+  const added = clientFor([...startSteps(previous, "dockerfile", routed, `TOKEN=keep\n${providedPort(8080)}`), { path: detail, value: routed }]);
+  await deployDirectory(path, { service: "web", detach: true }, added, quiet);
+  added.done();
+  const requested = clientFor([...startSteps(previous, "dockerfile", current, `TOKEN=keep\n${providedPort(3000)}`), { path: detail, value: current }, ...domainSteps()]);
+  await deployDirectory(path, { service: "web", detach: true, domain: true }, requested, quiet);
+  requested.done();
+});
+
 for (const env of ["PORT=5006", "export PORT='5006'", "PORT=", "PORT=invalid", "PORT=${{project.PORT}}", "PORT=5006\nPORT=8000"]) {
   test(`upload preserves a user-owned ${env}`, async (t) => {
     const path = await fixture(t);
@@ -446,7 +476,7 @@ test("never retries an upload with an uncertain result", async (t) => {
 test("times out if only a stale successful deployment is returned", async (t) => {
   const path = await fixture(t);
   const old = { deploymentId: "old", status: "done" };
-  const client = clientFor([...startSteps([old]), { path: deployments, value: [old] }]);
+  const client = clientFor([...startSteps([old], "dockerfile", app, null), { path: deployments, value: [old] }]);
   await assert.rejects(deployDirectory(path, { service: "web" }, client, { ...quiet, timeoutMs: 0 }), /Timed out waiting for deployment to start/);
   client.done();
 });

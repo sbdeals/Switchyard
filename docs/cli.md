@@ -250,7 +250,9 @@ endpoint or a local installation with Traefik enabled, deploy requests a public
 URL after success (after upload acceptance with `--detach`). The URL and the
 injected `PORT` use your own `PORT` variable if you set one, then the first port
 the root `Dockerfile` exposes (80, 443 or from 1024 up, if it has one), then
-3000. An existing private application requires `--domain` to opt in. A configured
+3000. An application that has already been deployed without a public URL keeps
+its variables, because other applications may reach it on its current port.
+An existing private application requires `--domain` to opt in. A configured
 `hostIp` is used in the generated address, as in dashboard quick deploy, unless
 it's private and Dokploy knows a public one. If automatic domain creation is
 unavailable, deployment continues with guidance to attach a domain in the
