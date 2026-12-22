@@ -423,7 +423,12 @@ async function installAndDeploy() {
   const apps = [];
   const appears = async (app, note) => {
     apps.push(app);
-    note(`its link opened after ${await opens(app, 300)} s`);
+    // Traefik asks for a certificate once. After a refusal, it only asks again when it restarts or gets another app.
+    const seconds = options.public && await opens(app, 120).catch(async () => {
+      note(`no certificate yet, so Traefik asks again: ${stripVTControlCharacters(await docker("logs", "dokploy-traefik")).match(/urn:ietf:params:acme.*?(?=" ACME)/g)?.at(-1) ?? "its log has no reason"}`);
+      await docker("restart", "dokploy-traefik");
+    });
+    note(`its link opened after ${seconds || await opens(app, 300)} s`);
   };
 
   await step("Deploy a Node app from a folder", async (note) => {
