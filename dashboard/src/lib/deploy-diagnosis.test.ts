@@ -187,9 +187,27 @@ describe("diagnoseDeployment", () => {
     expect(result.excerpt.length).toBeLessThan(5_000);
   });
 
+  it("recognizes the same errors at the start and at the end of a very long line", () => {
+    const long = " installing dependencies ".repeat(400);
+    for (const { name, log, ruleId } of fixtures) {
+      const lines = log.split("\n");
+      expect(diagnoseDeployment(lines.map((line) => line + long).join("\n")).ruleId, name).toBe(ruleId);
+      expect(diagnoseDeployment(lines.map((line) => long + line).join("\n")).ruleId, name).toBe(ruleId);
+    }
+  });
+
   it("needs no noticeable time for a very long line", () => {
     const started = performance.now();
     diagnoseDeployment("railpack cannot ".repeat(2_000));
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
+  it.each(["railpack can't create ", "validating .yml ", "npm ci "])("needs no noticeable time for 1 MB of long lines (%s)", (text) => {
+    // Just below the length from which a line is shortened.
+    const log = Array(1_000).fill(text.repeat(200).slice(0, 999)).join("\n");
+    const started = performance.now();
+    expect(diagnoseDeployment(log).ruleId).toBeNull();
+    // A fraction of a second on a quiet machine; the limit is for slow ones.
     expect(performance.now() - started).toBeLessThan(2_000);
   });
 

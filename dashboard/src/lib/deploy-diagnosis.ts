@@ -10,11 +10,20 @@ export interface DeploymentDiagnosis {
 
 interface DiagnosisRule {
   id: string;
-  patterns: RegExp[];
+  patterns: Pick<RegExp, "test">[];
   cause: string;
   fix: string;
   tab: DiagnosisTab;
 }
+
+/** Finds these texts in this order. One pattern with ".*" between them would try all their combinations. */
+const inOrder = (...texts: RegExp[]) => ({
+  test: (line: string) => texts.every((text) => {
+    const found = text.exec(line);
+    if (found) line = line.slice(found.index + found[0].length);
+    return found;
+  }),
+});
 
 // Order is priority, independent of log order. Specific root causes win over
 // downstream healthcheck failures and generic package-install errors.
@@ -46,7 +55,7 @@ const RULES: DiagnosisRule[] = [
   {
     id: "language-detection",
     patterns: [
-      /(?:nixpacks|railpack).*(?:unable|failed|could not|cannot|can't).*(?:detect|(?:generate|create).*plan|determine how to build)/i,
+      inOrder(/nixpacks|railpack/i, /unable|failed|could not|cannot|can't/i, /detect|(?:generate|create).*plan|determine how to build/i),
       /(?:unable|failed|could not|cannot|can't) to (?:detect|determine).*(?:language|build plan|provider)/i,
       /no (?:supported )?(?:language|build provider|providers?) (?:was |were )?(?:detected|found)/i,
     ],
@@ -129,7 +138,7 @@ const RULES: DiagnosisRule[] = [
       /(?:mapping values are not allowed|did not find expected key|could not find expected ':')/i,
       /flow sequence in block collection must be sufficiently indented and end with a \]/i,
       /(?:services|networks|volumes)(?:\.[\w-]+)* must be a (?:mapping|list)/i,
-      /validating .*\.(?:ya?ml).*?(?:additional propert|must be|is not allowed)/i,
+      inOrder(/validating /i, /\.ya?ml/i, /additional propert|must be|is not allowed/i),
     ],
     cause: "Compose YAML is invalid",
     fix: "Fix the reported YAML line or field in the Compose editor. Check indentation and validate the file with docker compose config before deploying again.",
@@ -173,7 +182,7 @@ const RULES: DiagnosisRule[] = [
 ];
 
 /** A line can be a whole minified file. The error is at its start or its end. */
-const shorten = (line: string) => line.length > 4_000 ? `${line.slice(0, 2_000)} … ${line.slice(-2_000)}` : line;
+const shorten = (line: string) => line.length > 1_000 ? `${line.slice(0, 500)} … ${line.slice(-500)}` : line;
 
 export function diagnoseDeployment(log: string): DeploymentDiagnosis {
   // Keep excerpts as plain text: React escapes them when rendering. Strip
