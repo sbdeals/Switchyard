@@ -3,24 +3,31 @@
 // person would. GitHub runs it on new machines: .github/workflows/server-test.yml
 //
 //   node scripts/ci/server-test.mjs fresh|upgrade|rescue --cli FILE.tgz --image FILE.tar --tag TAG [--out DIR]
+//   node scripts/ci/server-test.mjs restart --server USER@ADDRESS --key FILE [--public] --cli ...
 //
 //   fresh     install as the README says, deploy apps and open their links,
 //             restart Docker, stop, start again, start over
 //   upgrade   install the published version, deploy apps, upgrade to this checkout
 //   rescue    finish an install that version 0.2.0 left without an admin account
+//   restart   install and deploy on another server over SSH, restart it, and cut its power
 //
 //   --cli     this checkout's CLI, from `npm pack` in cli/
 //   --image   this checkout's dashboard, from `docker save`
 //   --tag     that image's tag, which must not be a published one
 //   --out     folder for the screenshots
+//   --server  the other server
+//   --key     the private SSH key for it
+//   --public  that server has a public address: open its links as anyone would,
+//             and check their certificates
 //
-// It takes over the machine, so it only starts where Docker and Node aren't
-// installed. Needs sudo without a password, and playwright-core with Chromium.
+// It takes over the server, so it only starts where Docker and Node aren't
+// installed. Needs sudo without a password there, and playwright-core with
+// Chromium here.
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -36,18 +43,30 @@ const { positionals: [scenario], values: options } = parseArgs({
     image: { type: "string" },
     tag: { type: "string" },
     out: { type: "string", default: "." },
+    server: { type: "string", default: "" },
+    key: { type: "string", default: "" },
+    public: { type: "boolean", default: false },
   },
 });
-const scenarios = { fresh, upgrade, rescue };
-if (!scenarios[scenario] || !options.cli || !options.image || !options.tag) {
-  console.error("Usage: server-test.mjs fresh|upgrade|rescue --cli FILE.tgz --image FILE.tar --tag TAG [--out DIR]");
+const scenarios = { fresh, upgrade, rescue, restart };
+const remote = scenario === "restart";
+if (!scenarios[scenario] || !options.cli || !options.image || !options.tag
+  || remote !== /^[^@]+@[\d.]+$/.test(options.server) || remote !== Boolean(options.key) || options.public && !remote) {
+  console.error("Usage: server-test.mjs fresh|upgrade|rescue|restart --cli FILE.tgz --image FILE.tar --tag TAG [--out DIR]\n"
+    + "       restart also needs: --server USER@ADDRESS --key FILE [--public]");
   process.exit(2);
 }
 
-const installScript = fileURLToPath(new URL("../../install.sh", import.meta.url));
 const hostIpScript = fileURLToPath(new URL("../host-ip.sh", import.meta.url));
-const scratch = mkdtempSync(join(tmpdir(), "server-test-"));
 mkdirSync(options.out, { recursive: true });
+// What the server needs. On another server, it gets the same path there.
+const scratch = mkdtempSync(join(tmpdir(), "server-test-"));
+const installScript = join(scratch, "install.sh");
+const cli = join(scratch, "cli.tgz");
+const dashboard = join(scratch, "dashboard.tar");
+copyFileSync(new URL("../../install.sh", import.meta.url), installScript);
+copyFileSync(options.cli, cli);
+copyFileSync(options.image, dashboard);
 
 const email = "owner@example.com";
 let password = `${randomBytes(12).toString("hex")}-Aa1`;
@@ -59,12 +78,24 @@ const hide = (text) => text.replaceAll(password, "***").replace(/(admin .* )\S+(
 const loginPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 const login = { HOME: process.env.HOME, USER: process.env.USER, LANG: "C.UTF-8", TERM: "xterm" };
 
-/** Runs a command, shows its output and returns it. Throws when it fails, unless `mayFail`, or prints nothing for `minutes`. */
-function run(command, args = [], { path = loginPath, mayFail = false, quiet = false, minutes = 5, onOutput } = {}) {
+const [, address] = options.server.split("@");
+const ssh = [
+  "-i", resolve(options.key), "-o", `UserKnownHostsFile=${scratch}/known-hosts`, "-o", "StrictHostKeyChecking=accept-new",
+  "-o", `ControlPath=${scratch}/connection`, "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5", "-o", "LogLevel=ERROR",
+];
+const quoted = (text) => `'${text.replaceAll("'", "'\\''")}'`;
+
+/**
+ * Runs a command, shows its output and returns it. With --server it runs there, unless `here`.
+ * Throws when it fails, unless `mayFail`, or prints nothing for `minutes`.
+ */
+function run(command, args = [], { path = loginPath, mayFail = false, quiet = false, minutes = 5, onOutput, here = !remote } = {}) {
   const line = hide([command, ...args].join(" "));
   if (!quiet) console.log(`$ ${line}`);
+  const overSsh = [...ssh, options.server, ["env", `PATH=${path}`, "LANG=C.UTF-8", "TERM=xterm", command, ...args].map(quoted).join(" ")];
   return new Promise((done, fail) => {
-    const child = spawn(command, args, { env: { ...login, PATH: path }, stdio: [onOutput ? "pipe" : "ignore", "pipe", "pipe"] });
+    const child = spawn(...here ? [command, args] : ["ssh", overSsh],
+      { env: { ...login, PATH: here ? path : loginPath }, stdio: [onOutput ? "pipe" : "ignore", "pipe", "pipe"] });
     let out = "";
     let timer;
     const waitForMore = () => {
@@ -111,6 +142,16 @@ async function inTerminal(command, answers, path) {
 }
 
 const quiet = { quiet: true };
+const here = { ...quiet, here: true };
+
+/** Opens the connection that all commands share, and the way to both dashboards that the guide describes. */
+const connect = () => until("a connection to the server", () => run("ssh", [
+  ...ssh, "-M", "-N", "-f", "-o", "ExitOnForwardFailure=yes", "-L", "3000:localhost:3000", "-L", "3001:127.0.0.1:3001", options.server,
+], here), 300);
+
+/** Copies something from the scratch folder to the same place on the other server. */
+const copyOver = async (path) => remote && run("scp", [...ssh, "-r", path, `${options.server}:${path}`], here);
+
 const docker = async (...args) => (await run("sudo", ["docker", ...args], quiet)).out.trim();
 const switchyard = (args, settings) => run("sudo", ["switchyard", ...args], settings);
 
@@ -155,9 +196,9 @@ async function step(name, action) {
 writeFileSync(join(scratch, "npx"), `#!/bin/bash
 set -euo pipefail
 PATH="\${PATH#*:}"
-docker load --quiet --input '${resolve(options.image)}'
+docker load --quiet --input '${dashboard}'
 shift 2 # --yes switchyard-cli@latest
-exec npx --yes --package '${resolve(options.cli)}' switchyard "$@"
+exec npx --yes --package '${cli}' switchyard "$@"
 `, { mode: 0o755 });
 const withThisCheckout = `${scratch}:${loginPath}`;
 const upWithThisCheckout = () => run("sudo", [
@@ -165,6 +206,10 @@ const upWithThisCheckout = () => run("sudo", [
 ]);
 
 async function startsEmpty() {
+  if (remote) {
+    await connect();
+    await copyOver(scratch);
+  }
   for (const tool of ["docker", "node"]) {
     const { code, out } = await run("bash", ["-c", `command -v ${tool}`], { mayFail: true, quiet: true });
     assert.notEqual(code, 0, `${tool} is already installed: ${out}`);
@@ -254,10 +299,11 @@ async function theStack() {
   };
 }
 
-function folder(name, files) {
+async function folder(name, files) {
   const path = join(scratch, name);
   mkdirSync(path);
   for (const [file, content] of Object.entries(files)) writeFileSync(join(path, file), content);
+  await copyOver(path);
   return path;
 }
 
@@ -268,11 +314,12 @@ async function deploy(path) {
   return new URL(url).href;
 }
 
-// GitHub's machines can't be reached from outside. So links are opened on the
-// machine itself, and nobody can issue a certificate for them.
+// GitHub's machines can't be reached from outside. So their links are opened on
+// the machine itself, and nobody can issue a certificate for them.
 const curl = (url) => run("curl", [
-  "--silent", "--show-error", "--location", "--insecure", "--max-time", "10", "--connect-to", "::127.0.0.1:", url,
-], { mayFail: true, quiet: true });
+  "--silent", "--show-error", "--location", "--max-time", "10",
+  ...options.public ? [] : ["--insecure", "--connect-to", `::${address ?? "127.0.0.1"}:`], url,
+], { ...here, mayFail: true });
 
 /** Opens a link until its page contains `text`, and returns how many seconds that took. */
 async function opens({ url, text }, seconds = 120) {
@@ -285,7 +332,7 @@ async function opens({ url, text }, seconds = 120) {
 
 /** Links look like https://node-app-10-1-0-4.sslip.io, which leads to 10.1.0.4. */
 const leadsTo = (url, address) => assert(address && url.includes(address.replaceAll(".", "-")), `${url} doesn't lead to ${address}.`);
-const leadsHere = async (url) => leadsTo(url, (await run("bash", [hostIpScript], quiet)).out.trim());
+const leadsHere = async (url) => leadsTo(url, address ?? (await run("bash", [hostIpScript], quiet)).out.trim());
 
 // ---- the dashboard, in a browser -------------------------------------------
 
@@ -341,13 +388,15 @@ const showsRunning = async (page, ...names) => {
 // ---- the tests -------------------------------------------------------------
 
 const whoami = { text: "Hostname:" };
-const imageWithPort = image("nginxinc/nginx-unprivileged:alpine"); // It listens on 8080, which only the image itself says.
+// It listens on 8080. The dashboard learns that from the image once it's there, because it doesn't ask this registry.
+const imageWithPort = image("quay.io/nginx/nginx-unprivileged:alpine");
 
-async function fresh() {
+/** Installs this checkout and adds every kind of app. */
+async function installAndDeploy() {
   await step("The machine is empty: no Docker, no Node, free ports", startsEmpty);
 
   await step("Install with the command from the README and answer its questions", async (note) => {
-    const updates = installsItsUpdates(20);
+    const updates = !remote && installsItsUpdates(20); // A new server does that by itself.
     await sleep(2000);
     const out = await inTerminal(`cat '${installScript}' | bash -s -- --tag ${options.tag}`, [
       ["Admin email", email],
@@ -355,18 +404,20 @@ async function fresh() {
       ["Claude Code CLI not found", "n"],
     ], withThisCheckout);
     await updates;
-    assert.match(out, /probably its own updates\. Waiting/);
+    const waited = /probably its own updates\. Waiting/.test(out);
+    if (remote) note(waited ? "waited for the server's own updates" : "the server wasn't installing updates");
+    else assert(waited, "It didn't wait for the other install.");
     await useGeneratedPassword();
     assert.equal(await dashboardVersion(), options.tag);
     note(`Docker ${await docker("version", "--format", "{{.Server.Version}}")}, Dokploy ${await api("settings.getDokployVersion")}`);
-    await run("sudo", ["npm", "install", "--global", resolve(options.cli)]);
+    await run("sudo", ["npm", "install", "--global", cli]);
   });
 
-  const node = folder("node-app", {
+  const node = await folder("node-app", {
     "package.json": JSON.stringify({ name: "node-app", private: true, scripts: { start: "node server.js" } }),
     "server.js": 'require("node:http").createServer((_, page) => page.end(`hello from a folder, ${process.env.GREETING}`)).listen(process.env.PORT);\n',
   });
-  const dockerfile = folder("dockerfile-app", {
+  const dockerfile = await folder("dockerfile-app", {
     Dockerfile: 'FROM traefik/whoami\nEXPOSE 8080\nCMD ["--port", "8080", "--name", "from a Dockerfile"]\n',
   });
   const apps = [];
@@ -432,6 +483,11 @@ async function fresh() {
     for (const app of apps) await opens(app);
     await database.check();
   };
+  return { apps, node, dockerfile, database, stack, everythingWorks };
+}
+
+async function fresh() {
+  const { apps, node, dockerfile, database, stack, everythingWorks } = await installAndDeploy();
 
   await step("Restart Docker: everything comes back by itself", async (note) => {
     const started = Date.now();
@@ -529,6 +585,27 @@ async function fresh() {
     await inDashboard("5-moved", (page) => add(page, postgres, { linked: false }));
     assert.equal((await everyName()).length, 1);
   });
+}
+
+async function restart() {
+  const { everythingWorks } = await installAndDeploy();
+  const bootId = async () => (await run("cat", ["/proc/sys/kernel/random/boot_id"], quiet)).out;
+  for (const [name, command] of [
+    ["Restart the server: everything comes back by itself", "systemctl reboot"],
+    ["Cut the server's power: everything comes back by itself", "echo b > /proc/sysrq-trigger"],
+  ]) {
+    await step(name, async (note) => {
+      const before = await bootId();
+      const started = Date.now();
+      await run("sudo", ["sh", "-c", `(sleep 1; ${command}) > /dev/null 2>&1 &`]);
+      await run("ssh", [...ssh, "-O", "exit", options.server], { ...here, mayFail: true });
+      await until("the restart", async () => await bootId() !== before, 300);
+      await connect();
+      await until("the dashboard coming back", dashboardVersion, 300);
+      await everythingWorks();
+      note(`after ${Math.round((Date.now() - started) / 1000)} s`);
+    });
+  }
 }
 
 async function upgrade() {
@@ -636,7 +713,8 @@ const summary = [
   `### ${failure ? "✘ Failed" : "✔ Works"}: ${scenario}, ${Math.round((Date.now() - started) / 60_000)} minutes`,
   "", "| | Step | Time | |", "|---|---|---|---|",
   ...results.map((result) => `| ${result.ok ? "✔" : "✘"} | ${result.name} | ${result.seconds} s | ${result.notes.join("; ")} |`),
-  "", "Links were opened on the machine itself, and certificates weren't checked.",
+  "", options.public ? "Links were opened from another machine, and their certificates were checked."
+    : "Links have private addresses here, so their certificates weren't checked.",
   ...(failure ? code(failure) : []), ...measured.flatMap(code), "",
 ].join("\n");
 console.log(summary);
