@@ -46,6 +46,10 @@ function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboar
 
   const state = { ports, updates: 0, requests: [] };
   const run = (command, args) => {
+    if (args.some((arg) => arg.endsWith("dokploy-up.sh")) && !launcher) {
+      dockerOff = false;
+      state.ports ??= [host(3000)];
+    }
     if (command !== "docker") return { code: launcher, stdout: args[0]?.endsWith("host-ip.sh") ? hostIp : "" };
     if (dockerOff) return { code: 1 };
     const answer = docker(args);
@@ -75,6 +79,8 @@ function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboar
   syncBuiltinESMExports();
   t.mock.method(globalThis, "fetch", async (url, init) => {
     state.requests.push(url);
+    const port = Number(new URL(url).port);
+    if (!url.includes("/api/health") && !busy.includes(port) && state.ports?.at(-1)?.PublishedPort !== port) throw new TypeError("fetch failed");
     if (url.endsWith("/settings.health")) return Response.json({ result: { data: { json: { status: "ok" } } } });
     if (url.endsWith("/settings.isAdminPresent")) return Response.json({ result: { data: { json: !newAccount } } });
     if (!url.includes("/api/")) return new Response("<!doctype html>");
@@ -102,9 +108,11 @@ for (const [what, before, wanted] of [
   ["moves it back", [host(3300)], 3000],
   ["moves it back after a move with 0.2.0", [host(3000), host(3300)], 3000],
   ["closes the old port in ingress mode too", [ingress(3000)], 3300],
+  ["opens a closed port", [], 3000],
+  ["opens another port than the closed one", [], 3300],
 ]) {
-  test(`--dokploy-port ${what}`, async (t) => {
-    const { up, state, port } = setup(t, { ports: before, busy: [before.at(-1).PublishedPort] });
+  test(`--dokploy-port ${what}`, { timeout: 20_000 }, async (t) => {
+    const { up, state, port } = setup(t, { ports: before, busy: before.slice(-1).map((old) => old.PublishedPort) });
     await assert.rejects(up({ dokployPort: wanted }), /already has an admin/);
     assert.deepEqual(state.ports, [host(wanted)]);
     assert.equal(port(), wanted);
@@ -113,14 +121,37 @@ for (const [what, before, wanted] of [
 }
 
 test("--dokploy-port leaves Dokploy alone when another program uses the new port", async (t) => {
-  const { up, state, port } = setup(t, { ports: [host(3000)], busy: [3000, 3300, 3301] });
-  await assert.rejects(up({ dokployPort: 3300 }), /Port 3300 for Dokploy is already in use\. Try --dokploy-port 3302\./);
-  assert.equal(state.updates, 0);
-  assert.equal(port(), 3000);
+  for (const ports of [[host(3000)], []]) {
+    await t.test(ports.length ? "open port" : "closed port", async (t) => {
+      const { up, state, port } = setup(t, { ports, busy: [3000, 3300, 3301] });
+      await assert.rejects(up({ dokployPort: 3300 }), /Port 3300 for Dokploy is already in use\. Try --dokploy-port 3302\./);
+      assert.equal(state.updates, 0);
+      assert.equal(port(), 3000);
+    });
+  }
 });
 
-test("`up` doesn't open a port of its own accord", async (t) => {
-  const { up, state } = setup(t, { ports: [] });
+// Dokploy's own guide closes the port once Dokploy has a domain.
+test("`up` doesn't open a closed port of its own accord, and says at once how to do it", { timeout: 60_000 }, async (t) => {
+  const services = (args) => args[1] === "ls" ? { stdout: ["dokploy-postgres", "dokploy-redis", "dokploy"].map((Name) => JSON.stringify({ Name, Replicas: "1/1" })).join("\n") } : undefined;
+  for (const [platform, dokployPort, help] of [
+    ["linux", 3000, "`switchyard up --dokploy-port 3000` opens it and goes on. To close it again afterwards: `docker service update --publish-rm mode=host,target=3000 dokploy`."],
+    ["linux", 3300, "`switchyard up --dokploy-port 3300` opens it and goes on. To close it again afterwards: `docker service update --publish-rm mode=host,target=3000 dokploy`."],
+    ["docker-desktop", 3000, "Run `switchyard down`, then `switchyard up`."],
+  ]) {
+    await t.test(`${platform} ${dokployPort}`, { timeout: 10_000 }, async (t) => {
+      const { up, state } = setup(t, { platform, ports: [], docker: services, account: { adminEmail: "admin@example.test", adminPassword: "Fixture-1", dokployPort } });
+      await assert.rejects(up(), (error) => {
+        assert.equal(error.message, `Dokploy's port is closed, and \`switchyard up\` needs it. ${help}`);
+        return true;
+      });
+      assert.equal(state.updates, 0);
+    });
+  }
+});
+
+test("with Dokploy's port closed, `up` goes on when something else answers on it", async (t) => {
+  const { up, state } = setup(t, { ports: [], busy: [3000] });
   await assert.rejects(up(), /already has an admin/);
   assert.equal(state.updates, 0);
 });

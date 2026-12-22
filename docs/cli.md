@@ -168,7 +168,7 @@ You then have two ways on:
 
 | Flag | Meaning |
 |---|---|
-| `--dokploy-port <n>` | Host port for Dokploy (default 3000, or the port of an existing install). On Linux it also moves an existing install. On Windows and macOS, run `down` first |
+| `--dokploy-port <n>` | Host port for Dokploy (default 3000, or the port of an existing install). On Linux it also moves an existing install, and opens a port that was closed. On Windows and macOS, run `down` first |
 | `--dashboard-port <n>` | Host port for the dashboard (default 3001) |
 | `--host-ip <IPv4>` | Pin the host address used for automatic URLs; persisted as an explicit override |
 | `--expose` | Publish the dashboard on all interfaces — a Dokploy login is required but there's **no TLS**; requires confirmation (`--yes` in scripts) |
@@ -183,6 +183,17 @@ You then have two ways on:
 
 Environment passthrough: `ADVERTISE_ADDR` and `DOKPLOY_VERSION` are honored
 exactly as documented for `scripts/dokploy-up.sh`.
+
+If you closed Dokploy's port on Linux, for example because Dokploy has its own
+domain, `up` stops and says so. `switchyard up --dokploy-port 3000` opens it and
+goes on. Afterwards you can close it again:
+
+```bash
+docker service update --publish-rm mode=host,target=3000 dokploy
+```
+
+The dashboard works without this port. `switchyard deploy` and other commands on
+the server need it.
 
 ### Deploy a directory
 

@@ -122,9 +122,9 @@ export const linuxPlatform: PlatformModule = {
 
     // The upstream installer always publishes host-mode 3000; converge on the
     // configured port when it differs. A Dokploy without a port stays that way
-    // unless one was chosen: somebody may have closed it on purpose.
+    // unless `--dokploy-port` was given: somebody may have closed it on purpose.
     const current = await servicePublishedPort("dokploy");
-    if (current ? current.PublishedPort !== cfg.dokployPort : cfg.dokployPort !== 3000) {
+    if (current ? current.PublishedPort !== cfg.dokployPort : opts.openPort) {
       log(`Re-publishing Dokploy on port ${cfg.dokployPort} ...`);
       const update = async (...args: string[]) => {
         const res = await docker(["service", "update", ...args, "dokploy"]);

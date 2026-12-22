@@ -247,6 +247,11 @@ export class Orchestrator extends EventEmitter {
       this.setStep("services", "done");
 
       this.setStep("dokploy", "active");
+      if (!(await servicePublishedPort("dokploy")) && (await portFree(cfg.dokployPort))) {
+        throw new UserError(
+          'Dokploy\'s port is closed, and Switchyard needs it. In Switchyard\'s menu, choose "Stop control plane", then "Start control plane".',
+        );
+      }
       const base = `http://localhost:${cfg.dokployPort}`;
       const ready = await waitHttpReady(base, 5 * 60_000, (elapsed) =>
         this.setStep("dokploy", "active", `waiting ${Math.round(elapsed / 1000)}s ...`),

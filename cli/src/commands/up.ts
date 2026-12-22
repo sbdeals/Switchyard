@@ -122,13 +122,13 @@ export async function upCommand(flags: UpFlags): Promise<void> {
     dokployExists = await serviceExists("dokploy");
     if (dokployExists) {
       const pub = await servicePublishedPort("dokploy");
-      if (pub && pub.PublishedPort !== cfg.dokployPort) {
+      if (pub?.PublishedPort !== cfg.dokployPort) {
         if (flags.dokployPort !== undefined && cfg.platform === "linux") {
           if (!(await portFree(cfg.dokployPort))) {
             cfg.dokployPort = await resolveBusyPort("Dokploy", cfg.dokployPort, "--dokploy-port", interactive, cfg.dashboardPort);
           }
-          info(`Moving Dokploy from port ${pub.PublishedPort} to ${cfg.dokployPort}. It restarts once.`);
-        } else {
+          info(`${pub ? `Moving Dokploy from port ${pub.PublishedPort} to` : "Opening Dokploy's port"} ${cfg.dokployPort}. It restarts once.`);
+        } else if (pub) {
           if (flags.dokployPort !== undefined) {
             warn(
               `Existing install publishes Dokploy on :${pub.PublishedPort}; ignoring --dokploy-port ${flags.dokployPort}. ` +
@@ -211,8 +211,14 @@ export async function upCommand(flags: UpFlags): Promise<void> {
   info(`Config: ${loaded.path}`);
 
   // ---- Dokploy ----------------------------------------------------------
-  await platform.ensureDokploy(cfg, { force: !!flags.force }, log);
+  await platform.ensureDokploy(cfg, { force: !!flags.force, openPort: flags.dokployPort !== undefined }, log);
 
+  // Somebody may have closed the port on purpose. Then waiting only helps if another program passes it on.
+  if (!(await servicePublishedPort("dokploy")) && (await portFree(cfg.dokployPort))) {
+    throw new UserError("Dokploy's port is closed, and `switchyard up` needs it. " + (cfg.platform === "linux"
+      ? `\`switchyard up --dokploy-port ${cfg.dokployPort}\` opens it and goes on. To close it again afterwards: \`docker service update --publish-rm mode=host,target=3000 dokploy\`.`
+      : "Run `switchyard down`, then `switchyard up`."));
+  }
   const base = `http://localhost:${cfg.dokployPort}`;
   const spin = p.spinner();
   spin.start(`Waiting for Dokploy at ${base}`);

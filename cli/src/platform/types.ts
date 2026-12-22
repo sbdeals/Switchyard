@@ -2,6 +2,8 @@ import type { Platform, SwitchyardConfig } from "../core/config.js";
 
 export interface EnsureDokployOptions {
   force: boolean;
+  /** `--dokploy-port` was given, so open Dokploy's port if it's closed (Linux). */
+  openPort?: boolean;
 }
 
 export interface DownOptions {
