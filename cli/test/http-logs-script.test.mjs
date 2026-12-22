@@ -39,6 +39,8 @@ else if (args[0] === 'inspect' && args[1] === 'switchyard-http-logs') {
   if (process.env.HTTP_TEST_EXISTING) console.log(process.env.HTTP_TEST_EXISTING);
   else process.exitCode = 1;
 } else if (args[0] === 'inspect') console.log(process.env.HTTP_TEST_TRAEFIK ?? 'true');
+else if (args[0] === 'network') console.log(process.env.HTTP_TEST_NETWORK ?? '');
+else if (args[0] === 'service' && args[1] === 'inspect') console.log(process.env.HTTP_TEST_PORTS ?? '');
 else if (args[0] === 'container') {
   const calls = readFileSync(process.env.HTTP_TEST_RECORD, 'utf8'); // This one is in it already.
   const recording = calls.lastIndexOf('"configure"') > calls.lastIndexOf('"remove"');
@@ -165,6 +167,31 @@ test("dokploy-status.sh says when Traefik is down, because no site can be reache
       assert.equal(result.code, 0, result.output);
       assert.equal(/Traefik isn't running, so your sites can't be reached\./.test(result.output), Boolean(crashes), result.output);
     }
+  });
+});
+
+test("dokploy-status.sh names the port that Dokploy really has", { skip: process.platform !== "linux" }, async () => {
+  await fixture(async (env, calls, dir) => {
+    for (const [ports, set, expected] of [["3300", "", 3300], ["3000\n3300", "", 3300], ["", "", 3000], ["3300", "4000", 4000]]) {
+      const result = await runCopy("dokploy-status.sh", [], { ...env, HTTP_TEST_PORTS: ports, DOKPLOY_PORT: set }, dir);
+      assert.equal(result.code, 0, result.output);
+      assert.ok(result.output.includes(`(also http://localhost:${expected} on this host)`), result.output);
+    }
+  });
+});
+
+test("local-ingress.sh starts its Traefik again when the network was deleted, because nobody reaches it any more", { skip: process.platform !== "linux" }, async () => {
+  await fixture(async (env, calls, dir) => {
+    const up = async (existing, network) => {
+      const before = (await calls()).length;
+      const result = await runCopy("local-ingress.sh", ["up"], { ...env, SWITCHYARD_HTTP_LOGS: "0", HTTP_TEST_TRAEFIK: existing, HTTP_TEST_NETWORK: network }, dir);
+      assert.equal(result.code, 0, result.output);
+      return (await calls()).slice(before).find((args) => args.includes("--name"));
+    };
+    const hash = (await up("", "first")).find((arg) => arg.startsWith("switchyard.config-hash=")).split("=")[1];
+    assert.equal(await up(`${hash}|true|first`, "first"), undefined);
+    assert.ok(await up(`${hash}|true|first`, "second"));
+    assert.ok(await up(`${hash}|true|`, "second"));
   });
 });
 

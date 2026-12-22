@@ -68,6 +68,8 @@ stopped at "registration was rejected".
 - Closing the page during a restart no longer leaves the service stopped.
 - An app can't be set to 0 replicas any more, which blocked every deployment for
   ten minutes. Use Stop.
+- `switchyard up --force` also brings the dashboard back after `make down`, or
+  after this computer left the Swarm.
 - The map is laid out from left to right.
 
 Accounts with two-factor sign-in still can't be used to sign in to Switchyard.

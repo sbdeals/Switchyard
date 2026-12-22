@@ -49,7 +49,7 @@ export {
 } from "./core/control-plane.js";
 export { UserError } from "./core/errors.js";
 export { refreshHostIp, setHostIp } from "./core/host-ip.js";
-export { LOCAL_INGRESS_CONTAINER, renderLocalIngress } from "./core/local-ingress.js";
+export { LOCAL_INGRESS_CONTAINER, ensureLocalIngress, renderLocalIngress } from "./core/local-ingress.js";
 export { nextFreePort, portFree } from "./core/ports.js";
 export {
   collectComposeIds,

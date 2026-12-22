@@ -141,7 +141,8 @@ export async function ensureSwitchyard(
   validateConfigPorts(cfg);
   const plan = renderContainer(cfg, cliVersion);
 
-  if (!(await dockerOk(["network", "inspect", NETWORK_NAME]))) {
+  const network = await docker(["network", "inspect", NETWORK_NAME, "--format", "{{.Id}}"]);
+  if (network.code !== 0) {
     throw new UserError(
       `Network ${NETWORK_NAME} does not exist — the Dokploy install looks incomplete. Re-run \`switchyard up\`.`,
     );
@@ -151,13 +152,11 @@ export async function ensureSwitchyard(
     "inspect",
     CONTAINER_NAME,
     "--format",
-    `{{ index .Config.Labels "${HASH_LABEL}" }}|{{ .State.Running }}`,
+    `{{ index .Config.Labels "${HASH_LABEL}" }}|{{ .State.Running }}|{{ with index .NetworkSettings.Networks "${NETWORK_NAME}" }}{{ .NetworkID }}{{ end }}`,
   ]);
   const exists = existing.code === 0;
-  if (exists) {
-    const [hash, running] = existing.stdout.trim().split("|");
-    if (hash === plan.hash && running === "true") return "unchanged";
-  }
+  // Leaving the Swarm deletes the network. A new one has the same name, but nobody reaches this container through it.
+  if (existing.stdout.trim() === `${plan.hash}|true|${network.stdout.trim()}`) return "unchanged";
 
   // Pull first so the old container keeps serving until the swap.
   log(`Pulling ${plan.image} ...`);

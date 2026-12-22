@@ -37,7 +37,9 @@ case "$traefik" in
   running*|none) ;;
   *) warn "Traefik isn't running, so your sites can't be reached. 'docker logs dokploy-traefik' says why." ;;
 esac
-port="${DOKPLOY_PORT:-3000}"
+# `switchyard up --dokploy-port` moves it.
+port="${DOKPLOY_PORT:-$(docker service inspect dokploy --format '{{range .Endpoint.Ports}}{{if eq .TargetPort 3000}}{{println .PublishedPort}}{{end}}{{end}}' 2>/dev/null | grep . | tail -1 || true)}"
+port="${port:-3000}"
 log "Dashboard: http://${addr:-<server-ip>}:${port}  (also http://localhost:${port} on this host)"
 http_logs="$(docker inspect switchyard --format '{{range .Config.Env}}{{if eq . "SWITCHYARD_NETWORK_LOGS=1"}}on{{end}}{{end}}' 2>/dev/null || true)"
 log "HTTP logs in the dashboard: ${http_logs:-off}"

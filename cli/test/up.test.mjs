@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 
-import { defaultConfig, isStrongPassword, loadConfig, portFree, saveConfig, upCommand } from "../dist/lib.js";
+import { defaultConfig, ensureLocalIngress, ensureSwitchyard, isStrongPassword, loadConfig, portFree, saveConfig, upCommand } from "../dist/lib.js";
 
 const host = (port) => ({ Protocol: "tcp", TargetPort: 3000, PublishedPort: port, PublishMode: "host" });
 
@@ -421,7 +421,7 @@ test("`up` says once that the AI key of the old chat is deleted", async (t) => {
     await t.test(what, async (t) => {
       const dashboard = { hash, key };
       const { up } = setup(t, { ...working, version, docker: (args) => {
-        if (args[0] === "inspect" && args[1] === "switchyard") return dashboard.hash ? { stdout: `${dashboard.hash}|true` } : { code: 1 };
+        if (args[0] === "inspect" && args[1] === "switchyard") return dashboard.hash ? { stdout: `${dashboard.hash}|true|` } : { code: 1 };
         if (args[0] === "image") return { stdout: `[NODE_VERSION=22.23.4 SWITCHYARD_VERSION=${version}]` };
         if (args[0] === "exec") return { code: dashboard.hash && dashboard.key === "container" ? 0 : 1 };
         if (args.includes("switchyard-data:/app/data:ro")) return { code: dashboard.key === "volume" ? 0 : 1 };
@@ -436,6 +436,31 @@ test("`up` says once that the AI key of the old chat is deleted", async (t) => {
     });
   }
 });
+
+for (const [what, ensure, name] of [
+  ["dashboard", (cfg, log) => ensureSwitchyard(cfg, "0.3.0", log), "switchyard"],
+  ["local ingress", ensureLocalIngress, "switchyard-traefik"],
+]) {
+  test(`the ${what} is started again when its network was deleted, because nobody reaches it any more`, async (t) => {
+    let network = "first";
+    let container, format;
+    setup(t, { docker: (args) => {
+      if (args[0] === "network") return { stdout: `${network}\n` };
+      if (args[0] === "inspect" && args[1] === name) {
+        format = args.at(-1);
+        return container ? { stdout: `${container.hash}|true|${container.network}\n` } : { code: 1 };
+      }
+      if (args.includes("--name")) container = { hash: args.find((arg) => arg.startsWith("switchyard.config-hash=")).split("=")[1], network };
+      return { stdout: "" };
+    } });
+    const results = [];
+    for (network of ["first", "first", "second", "second"]) results.push(await ensure(defaultConfig("docker-desktop"), () => {}));
+    container.network = ""; // Docker lists no network at all once it's deleted.
+    results.push(await ensure(defaultConfig("docker-desktop"), () => {}));
+    assert.deepEqual(results, ["created", "unchanged", "recreated", "unchanged", "recreated"]);
+    assert.ok(format.endsWith('{{ with index .NetworkSettings.Networks "dokploy-network" }}{{ .NetworkID }}{{ end }}'), format);
+  });
+}
 
 test("only without --force, a failed launcher is a reason to suggest --force", async (t) => {
   for (const force of [false, true]) {
