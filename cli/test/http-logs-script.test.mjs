@@ -64,7 +64,7 @@ for (const sourcePath of [dedicated, legacy]) {
       const recorded = await calls();
       const launch = recorded.find((args) => args.includes("--name"));
       assert.deepEqual(launch, renderHttpLogsRotation(sourcePath, fileId).runArgs);
-      assert.deepEqual(recorded.filter((args) => args[0] === "restart").map((args) => args[1]), ["dokploy-traefik", "switchyard-traefik"]);
+      assert.deepEqual(recorded.filter((args) => args[0] === "restart").map((args) => args.at(-1)), ["dokploy-traefik", "switchyard-traefik"]);
       assert.ok(recorded.at(-1).includes("acknowledge"));
     });
   });

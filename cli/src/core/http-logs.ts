@@ -98,7 +98,8 @@ export async function ensureHttpLogs(
       const inspected = await runDocker(["inspect", container, "--format", "{{.State.Running}}"]);
       if (inspected.code === 0 && inspected.stdout.trim() === "true") {
         log(`Restarting ${container} to apply HTTP logging.`);
-        if ((await runDocker(["restart", container])).code !== 0) {
+        // While it waits for open connections, Traefik lets no new visitors in. Docker's default is ten seconds.
+        if ((await runDocker(["restart", "-t", "3", container])).code !== 0) {
           throw new UserError(`HTTP logging is configured but ${container} could not restart. Restart it to apply the static config.`);
         }
       }

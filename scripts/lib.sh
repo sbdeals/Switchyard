@@ -247,7 +247,7 @@ converge_traefik_metrics() {
   ensure_traefik_metrics || changed=$?
   if [ "$changed" = "10" ] && docker inspect dokploy-traefik >/dev/null 2>&1; then
     log "Restarting dokploy-traefik to apply the metrics config"
-    docker restart dokploy-traefik >/dev/null 2>&1 \
+    docker restart -t 3 dokploy-traefik >/dev/null 2>&1 \
       || warn "Could not restart dokploy-traefik — restart it manually to apply metrics."
   fi
 }

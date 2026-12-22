@@ -54,7 +54,7 @@ fi
 if [[ "$result" == *'"changed":true'* || "$result" == *'"restartRequired":true'* ]]; then
   for proxy in dokploy-traefik switchyard-traefik; do
     running="$(docker inspect "$proxy" --format '{{.State.Running}}' 2>/dev/null || true)"
-    if [ "$running" = "true" ]; then docker restart "$proxy" >/dev/null; fi
+    if [ "$running" = "true" ]; then docker restart -t 3 "$proxy" >/dev/null; fi
   done
   helper acknowledge >/dev/null
 fi

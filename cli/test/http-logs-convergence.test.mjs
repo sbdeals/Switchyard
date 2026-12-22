@@ -30,7 +30,7 @@ function scenario(result = { enabled: true, changed: false, sourcePath: DEDICATE
       const running = options.proxies?.[args[1]];
       return running === undefined ? failure : success(String(running));
     }
-    if (args[0] === "restart") return options.restartFailure === args[1] ? failure : success();
+    if (args[0] === "restart") return options.restartFailure === args.at(-1) ? failure : success();
     assert.fail(`Unexpected Docker operation: ${args.slice(0, 4).join(" ")}`);
   };
   return { calls, messages, run, log: (message) => messages.push(message) };
@@ -151,7 +151,7 @@ for (const pending of [false, true]) {
     const cfg = defaultConfig();
     const fake = scenario({ enabled: true, changed: !pending, restartRequired: pending, sourcePath: DEDICATED }, { existing: true, proxies: { "dokploy-traefik": true, "switchyard-traefik": false } });
     await ensureHttpLogs(cfg, fake.log, fake.run);
-    assert.deepEqual(fake.calls.filter(({ args }) => args[0] === "restart").map(({ args }) => args), [["restart", "dokploy-traefik"]]);
+    assert.deepEqual(fake.calls.filter(({ args }) => args[0] === "restart").map(({ args }) => args), [["restart", "-t", "3", "dokploy-traefik"]]);
     const acknowledged = fake.calls.findIndex(({ args }) => args.includes("acknowledge"));
     assert.ok(acknowledged > fake.calls.findIndex(({ args }) => args[0] === "restart"));
     assert.equal(cfg.httpLogsSource, DEDICATED);
