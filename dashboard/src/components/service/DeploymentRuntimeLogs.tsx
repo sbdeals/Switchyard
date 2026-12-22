@@ -106,7 +106,7 @@ function RuntimeLogView({ service, deploymentId }: { service: Service; deploymen
       </p>
       <div role="status" className="text-xs text-[var(--color-fg-muted)]">
         {error ? "Disconnected" : !result ? "Connecting…" : result.live ? follow ? "Live · refreshes every 3 seconds" : "Follow paused" : "Historical snapshot"}
-        {result?.truncated ? " · Output capped to keep log reads bounded." : ""}
+        {result?.truncated ? " · Older lines are left out." : ""}
       </div>
       {notice && <p role="status" className="text-xs text-[var(--color-fg-muted)]">{notice}</p>}
       {error && (

@@ -97,6 +97,69 @@ describe("readDeploymentRuntimeLogs", () => {
     expect(result.lines).toEqual([]);
   });
 
+  describe("when a log is too long to show", () => {
+    type Line = { at: number; text: string };
+    const numbered = (count: number, width: number, name = "line", start = since + 1000): Line[] =>
+      Array.from({ length: count }, (_, index) => ({ at: start + index, text: `${name} ${index + 1} ${"x".repeat(width)}` }));
+
+    /** Answers like Docker: takes the last lines, then sends the oldest of them first. */
+    function serveLogs(logs: Record<string, Line[]>) {
+      docker.listContainers.mockResolvedValue(Object.keys(logs).map((Id, index) => ({ ...owned, Id, Created: owned.Created + index })));
+      docker.dial.mockImplementation(({ path, options }, callback) => {
+        const lines = logs[path.split("/")[2]].slice(-options.tail)
+          .filter(({ at }) => at >= options.since * 1000 && at <= options.until * 1000);
+        callback(null, Readable.from([Buffer.concat(lines.map(({ at, text }) => {
+          const line = Buffer.from(`${new Date(at).toISOString()} ${text}\n`);
+          const header = Buffer.from([1, 0, 0, 0, 0, 0, 0, 0]);
+          header.writeUInt32BE(line.length, 4);
+          return Buffer.concat([header, line]);
+        }))]));
+      });
+    }
+    const read = async () => {
+      const result = await readDeploymentRuntimeLogs("owned", window, allowed);
+      return { ...result, names: result.lines.map((line) => line.text.split(" ", 2).join(" ")) };
+    };
+
+    it.each([500, 1_000, 2_000])("keeps the newest lines (%i characters each)", async (width) => {
+      serveLogs({ one: numbered(2_500, width) });
+      const { names, truncated } = await read();
+      expect(truncated).toBe(true);
+      expect(names).toEqual(numbered(2_500, 0).slice(-names.length).map((line) => line.text.trim()));
+      expect(names.length * width).toBeGreaterThan(DEPLOYMENT_RUNTIME_BYTE_LIMIT / 2);
+      expect(docker.dial).toHaveBeenCalledTimes(2);
+    });
+
+    it("keeps the newest lines of every container, and gives unused room to the newest one", async () => {
+      serveLogs({ first: numbered(20, 100, "first"), second: numbered(500, 200, "second", since + 5_000), third: numbered(2_500, 1_000, "third", since + 9_000) });
+      const { names } = await read();
+      for (const name of ["first 1", "first 20", "second 1", "second 500", "third 2500"]) expect(names).toContain(name);
+      // An equal share would be room for 330 lines.
+      expect(names.filter((name) => name.startsWith("third")).length).toBeGreaterThan(400);
+    });
+
+    it("keeps the newest lines when they are much longer than the older ones", async () => {
+      serveLogs({ one: [...numbered(1_900, 50, "short"), ...numbered(100, 16_000, "long", since + 5_000)] });
+      const { names } = await read();
+      expect(names.at(-1)).toBe("long 100");
+      expect(names.length).toBeGreaterThan(40);
+    });
+
+    it("keeps the newest lines before the next deployment started", async () => {
+      serveLogs({ one: [...numbered(2_500, 1_000), ...numbered(600, 1_000, "later", until + 5_000)] });
+      const { names } = await read();
+      expect(names.at(-1)).toBe("line 2500");
+      expect(names.length).toBeGreaterThan(400);
+    });
+
+    it("shows what comes before a single line that is too long", async () => {
+      serveLogs({ one: [...numbered(2_500, 10), { at: since + 9_000, text: "x".repeat(DEPLOYMENT_RUNTIME_BYTE_LIMIT) }] });
+      const { names, truncated } = await read();
+      expect(truncated).toBe(true);
+      expect(names.at(-1)).toMatch(/^line 24\d\d$/);
+    });
+  });
+
   it("does not assign a timestamp to unscoped malformed log records", async () => {
     docker.dial.mockImplementation((_options, callback) => callback(null, Readable.from([Buffer.from("missing timestamp\n")])));
     expect((await readDeploymentRuntimeLogs("owned", window, allowed)).lines).toEqual([]);

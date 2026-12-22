@@ -25,6 +25,7 @@ import {
   DEPLOYMENT_RUNTIME_BYTE_LIMIT,
   DEPLOYMENT_RUNTIME_CONTAINER_LIMIT,
   DEPLOYMENT_RUNTIME_LINE_LIMIT,
+  readNewestLines,
   scopeDeploymentRuntimeLines,
   type DeploymentRuntimeWindow,
 } from "./deployment-runtime-logs";
@@ -924,8 +925,9 @@ export async function readDeploymentRuntimeLogs(
         .filter((container) => container.Created * 1000 >= Math.floor(window.since / 1000) * 1000 &&
           (window.containersUntil === null || container.Created * 1000 < window.containersUntil))
         .sort((a, b) => b.Created - a.Created);
-      const selected = candidates.slice(0, DEPLOYMENT_RUNTIME_CONTAINER_LIMIT);
-      const byteLimit = Math.floor(DEPLOYMENT_RUNTIME_BYTE_LIMIT / Math.max(1, selected.length));
+      // Oldest first, so that newer containers can use what older ones leave.
+      const selected = candidates.slice(0, DEPLOYMENT_RUNTIME_CONTAINER_LIMIT).reverse();
+      let bytesLeft = DEPLOYMENT_RUNTIME_BYTE_LIMIT;
       const allLines: LogLine[] = [];
       const secrets = new Set<string>();
       let containers = 0;
@@ -933,7 +935,7 @@ export async function readDeploymentRuntimeLogs(
 
       // A small sequential batch bounds socket work and shares one overall
       // deadline. No collector history or current-container fallback is used.
-      for (const candidate of selected) {
+      for (const [index, candidate] of selected.entries()) {
         if (controller.signal.aborted) throw new Error("Log read cancelled.");
         const info = await docker.getContainer(candidate.Id).inspect({ abortSignal: controller.signal });
         if (!containerInDeploymentWindow(info.Created, window)) continue;
@@ -943,39 +945,44 @@ export async function readDeploymentRuntimeLogs(
         // These values stay server-side and are used solely for redaction.
         for (const value of environmentLogSecrets(info.Config?.Env ?? [])) secrets.add(value);
         containers++;
-        const raw = await new Promise<Duplex>((resolve, reject) => {
-          // Keep the finite read as a stream so a single enormous log line can
-          // never force dockerode to buffer an unbounded response in memory.
-          docker.modem.dial({
-            path: `/containers/${encodeURIComponent(candidate.Id)}/logs?`,
-            method: "GET",
-            isStream: true,
-            abortSignal: controller.signal,
-            options: {
-              follow: false,
-              stdout: true,
-              stderr: true,
-              timestamps: true,
-              tail: DEPLOYMENT_RUNTIME_LINE_LIMIT,
-              since: Math.floor(window.since / 1000),
-              ...(window.until === null ? {} : { until: Math.ceil(window.until / 1000) }),
-            },
-            statusCodes: { 200: true, 404: "container unavailable", 500: "log read failed" },
-          }, (error, data) => {
-            if (error) reject(error);
-            else resolve(data as Duplex);
+        const byteLimit = Math.floor(bytesLeft / (selected.length - index));
+        const slice = await readNewestLines(async (tail) => {
+          const raw = await new Promise<Duplex>((resolve, reject) => {
+            // Keep the finite read as a stream so a single enormous log line can
+            // never force dockerode to buffer an unbounded response in memory.
+            docker.modem.dial({
+              path: `/containers/${encodeURIComponent(candidate.Id)}/logs?`,
+              method: "GET",
+              isStream: true,
+              abortSignal: controller.signal,
+              options: {
+                follow: false,
+                stdout: true,
+                stderr: true,
+                timestamps: true,
+                tail,
+                since: Math.floor(window.since / 1000),
+                ...(window.until === null ? {} : { until: Math.ceil(window.until / 1000) }),
+              },
+              statusCodes: { 200: true, 404: "container unavailable", 500: "log read failed" },
+            }, (error, data) => {
+              if (error) reject(error);
+              else resolve(data as Duplex);
+            });
           });
+          const { bytes, truncated } = await readBoundedLogStream(raw, byteLimit, controller.signal);
+          let lines = parseDockerLogLines(truncated ? completeDockerLogFrames(bytes) : bytes, NaN);
+          if (truncated) {
+            // A valid frame can itself end halfway through a message. Discard the
+            // last line of each stream instead of exposing partial credentials.
+            const last = new Map<LogStream | undefined, number>();
+            lines.forEach((line, index) => last.set(line.stream, index));
+            lines = lines.filter((line, index) => last.get(line.stream) !== index);
+          }
+          return { lines, truncated, size: bytes.length };
         });
-        const slice = await readBoundedLogStream(raw, byteLimit, controller.signal);
-        let lines = parseDockerLogLines(slice.truncated ? completeDockerLogFrames(slice.bytes) : slice.bytes, NaN);
-        if (slice.truncated) {
-          // A valid frame can itself end halfway through a message. Discard the
-          // last line of each stream instead of exposing partial credentials.
-          const last = new Map<LogStream | undefined, number>();
-          lines.forEach((line, index) => last.set(line.stream, index));
-          lines = lines.filter((line, index) => last.get(line.stream) !== index);
-        }
-        allLines.push(...lines);
+        bytesLeft -= slice.size;
+        allLines.push(...slice.lines);
         truncated ||= slice.truncated;
       }
       truncated ||= allLines.length > DEPLOYMENT_RUNTIME_LINE_LIMIT;

@@ -89,6 +89,29 @@ export function scopeDeploymentRuntimeLines(
     .slice(-DEPLOYMENT_RUNTIME_LINE_LIMIT);
 }
 
+/** Docker sends the oldest of the requested lines first. When they don't all fit,
+ * look for the number of lines that does, so that the newest ones are kept. */
+export async function readNewestLines<T extends { lines: ExportLogLine[]; truncated: boolean }>(
+  read: (tail: number) => Promise<T>,
+): Promise<T> {
+  const first = await read(DEPLOYMENT_RUNTIME_LINE_LIMIT);
+  if (!first.truncated) return first;
+  let best = first;
+  let fits = 0;
+  let tooMany = DEPLOYMENT_RUNTIME_LINE_LIMIT;
+  let tail = Math.floor(first.lines.length * 0.9);
+  while (tail > fits && tail < tooMany) {
+    const next = await read(tail);
+    if (next.lines.length && (!next.truncated || best.truncated)) best = next;
+    if (next.truncated) tooMany = tail;
+    // Newer lines can be longer, or be left out because they are too new.
+    else if (next.lines.length >= first.lines.length / 2) break;
+    else fits = tail;
+    tail = Math.floor((fits + tooMany) / 2);
+  }
+  return { ...best, truncated: true };
+}
+
 /** Recognize structured levels before prose; stderr alone is not an error. */
 export function runtimeLogSeverity(text: string): RuntimeSeverity {
   const plain = stripAnsi(text);
