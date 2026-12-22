@@ -350,7 +350,7 @@ test("`up` doesn't say Ready while Traefik is down, because no site can be reach
       const { up } = setup(t, { ...working, docker: (args) => args[0] === "container" && args[2] === "dokploy-traefik" ? traefik ? { stdout: traefik() } : { code: 1 } : network(args) });
       const shown = terminal(t, []);
       if (ready) await up({ httpLogs: false, ...flags });
-      else await assert.rejects(up({ httpLogs: false, ...flags }), /^UserError: The dashboard works, but your sites can't be reached, because Traefik isn't running\..*docker logs dokploy-traefik.*--skip-traefik/s);
+      else await assert.rejects(up({ httpLogs: false, ...flags }), /^UserError: The dashboard works, but your sites can't be reached, because Traefik isn't running\..*docker logs dokploy-traefik.*--skip-traefik`\. That removes Dokploy's Traefik, and Switchyard doesn't bring it back\.$/s);
       assert.equal(/Ready/.test(shown()), ready, shown());
       assert.match(shown(), /Switchyard +http:\/\/127\.0\.0\.1:3001/);
     });

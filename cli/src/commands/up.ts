@@ -340,7 +340,7 @@ export async function upCommand(flags: UpFlags): Promise<void> {
     throw new UserError(
       "The dashboard works, but your sites can't be reached, because Traefik isn't running.\n" +
         "`docker logs dokploy-traefik` says why. When that's fixed, run `docker restart dokploy-traefik`.\n" +
-        "If another program serves your sites, run `switchyard up --skip-traefik`.",
+        "If another program serves your sites, run `switchyard up --skip-traefik`. That removes Dokploy's Traefik, and Switchyard doesn't bring it back.",
     );
   }
   p.outro(

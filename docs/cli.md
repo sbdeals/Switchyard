@@ -168,7 +168,7 @@ You then have two ways on:
 | `--dashboard-port <n>` | Host port for the dashboard (default 3001) |
 | `--host-ip <IPv4>` | Pin the host address used for automatic URLs; persisted as an explicit override |
 | `--expose` | Publish the dashboard on all interfaces — a Dokploy login is required but there's **no TLS**; requires confirmation (`--yes` in scripts) |
-| `--skip-traefik` | Don't run the Traefik proxy (domains won't route); default on Docker Desktop. On Linux, a new install still needs ports 80 and 443 free until it's done |
+| `--skip-traefik` | Don't run the Traefik proxy (domains won't route); default on Docker Desktop. On Linux, this removes Dokploy's Traefik, and Switchyard doesn't bring it back. A new install still needs ports 80 and 443 free until it's done |
 | `--no-http-logs` | Stop recording visits to your sites, and turn off the dashboard's HTTP Logs view. Stays off in later runs until you use `--http-logs` |
 | `--tag <tag>` | Dashboard image tag (default: the CLI's own version; `latest` works too). It's stored as `imageTag` |
 | `--email` / `--password` / `--admin-name` | Dokploy admin identity (otherwise prompted or generated) |
