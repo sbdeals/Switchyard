@@ -144,6 +144,13 @@ Already have Node 20+ and Docker? Skip the bootstrap:
 sudo npx switchyard-cli up
 ```
 
+**On a rented server**, the dashboard isn't open to the internet. Run this on
+your own computer, leave it running, and open http://localhost:3001 there:
+
+```bash
+ssh -L 3001:127.0.0.1:3001 you@your-server
+```
+
 ### Windows 11 (and macOS)
 
 Prerequisites:
