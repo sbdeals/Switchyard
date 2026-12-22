@@ -34,7 +34,7 @@ import { appLifecycleAction, composeLifecycleAction, lifecycleAction } from "@/l
 import { DeleteConfirmDialog } from "@/components/DeleteConfirmDialog";
 import { serviceDeleteImpact } from "@/lib/delete-impact";
 import { StatusBadge } from "@/components/StatusBadge";
-import { isServiceTransitioning, resolveServiceAction, type ServiceStatusContext } from "@/lib/service-meta";
+import { isServiceTransitioning, resolveServiceAction, resolveServiceState, type ServiceStatusContext } from "@/lib/service-meta";
 import { cn } from "@/lib/utils";
 import { preferredPublicDomain } from "@/lib/domain-https";
 
@@ -427,6 +427,11 @@ export function DangerZone({
       >
         <Trash2 className="size-3.5" /> Destroy {service.name}
       </button>
+      {service.kind !== "database" && resolveServiceState(service.status, service.runtime, service) === "deploying" && (
+        <p className="mt-2 text-xs text-[var(--color-fg-muted)]">
+          You can destroy it after the deployment. If the build hangs, stop it in Dokploy: open this service there, then Deployments, then Kill Build.
+        </p>
+      )}
       {open && (
         <DeleteConfirmDialog
           name={service.name}
