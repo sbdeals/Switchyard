@@ -21,8 +21,11 @@ function markerLines(value: string): RegExpMatchArray[] {
   return [...value.matchAll(MARKER_LINE)];
 }
 
+/** Fails for a comment that was damaged. The first ones had no checksum of their own. */
 function decode(marker: string) {
-  return JSON.parse(Buffer.from(marker.slice(MARKER_PREFIX.length), "base64url").toString("utf8"));
+  const { check, ...content } = JSON.parse(Buffer.from(marker.slice(MARKER_PREFIX.length), "base64url").toString("utf8"));
+  if (check !== undefined && check !== digest(JSON.stringify(content))) throw new Error("Damaged comment");
+  return content;
 }
 
 /**
@@ -104,8 +107,7 @@ export function storeReferenceEnvironment(
   // Where the value of each link is: in which variables, from which character, how long.
   const links = [...filledIn].flatMap(([link, value]) => Object.keys(values).filter((key) => filled[key].includes(value))
     .map((key) => [link, key, filled[key].indexOf(value), value.length]));
-  const metadata = Buffer.from(JSON.stringify({
-    source, sha256: digest(resolved), values, appNames: Object.fromEntries(appNames), links,
-  }), "utf8").toString("base64url");
+  const content = { source, sha256: digest(resolved), values, appNames: Object.fromEntries(appNames), links };
+  const metadata = Buffer.from(JSON.stringify({ ...content, check: digest(JSON.stringify(content)) }), "utf8").toString("base64url");
   return `${resolved}\n${MARKER_PREFIX}${metadata}\n`;
 }

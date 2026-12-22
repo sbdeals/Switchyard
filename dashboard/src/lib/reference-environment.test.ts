@@ -47,6 +47,7 @@ describe("reference environment persistence", () => {
       values: { URL: sha256("postgresql://db:resolved-only-password@internal/app"), PASSWORD: sha256("resolved-only-password") },
       appNames: { postgres: "postgres-zd9k" },
       links: [["postgres-zd9k.PGPASSWORD", "URL", 16, 22], ["postgres-zd9k.PGPASSWORD", "PASSWORD", 0, 22]],
+      check: expect.stringMatching(/^[a-f0-9]{64}$/),
     });
     expect(decoded).not.toContain("resolved-only-password");
     expect(readReferenceEnvironment(stored)).not.toContain("resolved-only-password");
@@ -126,6 +127,28 @@ describe("variables changed outside the dashboard", () => {
     expect(read).not.toContain("switchyard:reference-source");
     // What was read can be stored and read again.
     expect({ ...variableValues(readReferenceEnvironment(storeReferenceEnvironment(read, `${read}\nFILLED=1`))) }).toEqual(expected);
+  });
+
+  it("takes the filled-in values when the comment was damaged, wherever that is", () => {
+    const names = new Map([["postgres", "postgres-zd9k"]]);
+    const places = new Map([["postgres-zd9k.PGHOST", "db"]]);
+    const intact = storeReferenceEnvironment("URL=${{Postgres.DATABASE_URL}}\nHOST=${{Postgres.PGHOST}}\n", `URL=${url}\nHOST=db\n`, names, places);
+    const code = intact.indexOf(prefix) + prefix.length;
+    let ignored = 0;
+    for (let at = code; at < intact.length - 1; at++) {
+      for (const [removed, added] of [[1, intact[at] === "A" ? "B" : "A"], [1, ""], [4, ""], [40, ""]] as const) {
+        const damaged = intact.slice(0, at) + added + intact.slice(at + removed).trimEnd();
+        const read = { ...variableValues(readReferenceEnvironment(damaged)) };
+        if (read.URL === links.URL) {
+          // The part that matters is still there, for example only a spare bit has changed.
+          expect([read, linkedAppNames(damaged), filledInLinks(damaged)]).toEqual([links, names, places]);
+        } else {
+          ignored++;
+          expect([read, linkedAppNames(damaged), filledInLinks(damaged)]).toEqual([{ URL: url, HOST: "db" }, new Map(), new Map()]);
+        }
+      }
+    }
+    expect(ignored).toBeGreaterThan((intact.length - code) * 3);
   });
 
   it("keeps comments, line breaks and other text as they are now", () => {
