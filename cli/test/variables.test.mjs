@@ -146,6 +146,26 @@ test("set on empty environment uses the last value supplied for a duplicate key"
   client.done();
 });
 
+for (const link of ["${{Postgres.DATABASE_URL}}", "${{ My DB.DATABASE_URL }}", "${{web-1.MODE}}"]) {
+  test(`set refuses ${link}, which only the dashboard can fill in`, async () => {
+    const client = clientFor("A=old\n");
+    await assert.rejects(variables("set", ["A=new", `URL=x${link}?ssl=true`], { ...selected, deploy: true }, client, quiet), (error) => {
+      assert.equal(error.message, `${link} is a link to another service. Only the dashboard can fill it in, so nothing was saved. Set URL in the app's Variables tab instead.`);
+      return true;
+    });
+    client.done();
+  });
+}
+
+for (const value of ["${{A}}", "${{project.KEY}}", "${{environment.KEY}}", "${{vault.main.KEY}}", "${{dotted.key}}", "{{x.y}}", "$x.y"]) {
+  test(`set accepts ${value}, which needs no other service`, async () => {
+    const env = "A=old\ndotted.key=1\n";
+    const client = clientFor(env, [save(`${env}B=${value}\n`)]);
+    await variables("set", [`B=${value}`], selected, client, quiet);
+    client.done();
+  });
+}
+
 test("unquoted values ending in a backslash round-trip through set, list, and unset", async () => {
   const expected = "A=space\\\nB=ends'\n";
   const setter = clientFor(null, [save(expected)]);

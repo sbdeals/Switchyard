@@ -99,6 +99,15 @@ export async function variables(
   }
 
   const present = new Set(entries.map((entry) => entry.key));
+  for (const [key, value] of updates) {
+    // Dokploy fills in shared variables and the app's own. Any other name would
+    // make the next deployment fail.
+    const link = [...value.matchAll(/\$\{\{(.*?)\}\}/g)].find(([, name]) =>
+      name!.includes(".") && !/^(project|environment|vault)\./.test(name!) && !present.has(name!));
+    if (link) {
+      throw new UserError(`${link[0]} is a link to another service. Only the dashboard can fill it in, so nothing was saved. Set ${key} in the app's Variables tab instead.`);
+    }
+  }
   // Work backwards so replacing a multiline value cannot invalidate offsets.
   for (const entry of entries.reverse()) {
     if (!updates.has(entry.key)) continue;

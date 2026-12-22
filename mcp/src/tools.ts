@@ -247,6 +247,13 @@ export const TOOLS: ToolDef[] = [
         return text({ service: svc.name, kind: svc.kind, env: svc.env ?? "" });
       }
       if (env === undefined) throw new Error("env is required when mode is 'replace'.");
+      // Dokploy fills in shared variables and the service's own. Any other name
+      // would make the next deployment fail.
+      const link = [...env.replace(/^\s*#.*$/gm, "").matchAll(/\$\{\{(.*?)\}\}/g)].find(([, name]) =>
+        name!.includes(".") && !/^(project|environment|vault)\./.test(name!) && !env.includes(`${name}=`));
+      if (link) {
+        throw new Error(`${link[0]} is a link to another service. Only the dashboard can fill it in, so nothing was saved. Set it in the service's Variables tab, or use the value itself.`);
+      }
       // The dashboard remembers links such as ${{Postgres.DATABASE_URL}} in this line.
       const links = svc.env?.match(/^# switchyard:reference-source.*$/m)?.[0];
       const next = links && env.trim() && !env.includes(links) ? `${env}\n${links}\n` : env;

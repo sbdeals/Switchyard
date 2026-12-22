@@ -87,11 +87,19 @@ test("saving runtime env does not write if current build settings cannot be read
 });
 
 const links = "# switchyard:reference-source:v1:eyJzb3VyY2UiOiIifQ";
-for (const { name, current, env, expected } of [
+for (const { name, current, env, expected, error } of [
   { name: "keeps the line that remembers the app's links", current: `URL=a\n\n${links}\n`, env: "URL=a\nNEW=1\n", expected: `URL=a\nNEW=1\n\n${links}\n` },
   { name: "adds the line only once", current: `URL=a\n${links}\n`, env: `URL=b\n${links}`, expected: `URL=b\n${links}` },
   { name: "can remove everything", current: `URL=a\n${links}\n`, env: "", expected: "" },
   { name: "leaves other text alone", current: "URL=a\n# note", env: "URL=b", expected: "URL=b" },
+  {
+    name: "accepts names that Dokploy fills in", current: "", expected: "A=${{project.KEY}} ${{B}}\nB=1\n# ${{Postgres.DATABASE_URL}}\nx.y=2\nC=${{x.y}}",
+    env: "A=${{project.KEY}} ${{B}}\nB=1\n# ${{Postgres.DATABASE_URL}}\nx.y=2\nC=${{x.y}}",
+  },
+  {
+    name: "refuses a link that only the dashboard can fill in", current: "URL=a", env: "A=1\nURL=${{Postgres.DATABASE_URL}}",
+    error: "Error: ${{Postgres.DATABASE_URL}} is a link to another service. Only the dashboard can fill it in, so nothing was saved. Set it in the service's Variables tab, or use the value itself.",
+  },
 ]) {
   test(`manage_env ${name}`, async (t) => {
     // Credentials are read when the module loads.
@@ -113,6 +121,11 @@ for (const { name, current, env, expected } of [
 
     const result = await TOOLS.find((tool) => tool.name === "manage_env").handler({ service: "web", mode: "replace", env });
 
+    if (error) {
+      assert.equal(result.isError, true);
+      assert.equal(result.content[0].text, error);
+      return assert.deepEqual(saved, []);
+    }
     assert.equal(result.isError, undefined, result.content[0].text);
     assert.deepEqual(saved, [expected]);
   });
