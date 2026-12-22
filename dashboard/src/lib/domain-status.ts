@@ -1,3 +1,5 @@
+import { isPrivateIpv4 } from "./auto-domains";
+
 export type DomainErrorKind =
   | "dns-not-found"
   | "timeout"
@@ -168,7 +170,10 @@ export function createDomainStatusChecker(network: DomainStatusNetwork, now: () 
       result.reachability.error = dnsError;
       if (input.https) result.tls = { ...EMPTY_CERTIFICATE, daysLeft: null, error: dnsError };
     } else {
-      if (input.expectedIps.length) result.dns.matchesExpected = result.dns.addresses.every((ip) => input.expectedIps.includes(ip));
+      const { addresses } = result.dns;
+      // Behind a router, the server only knows its private address. That says nothing about a public one.
+      const comparable = addresses.some(isPrivateIpv4) || input.expectedIps.some((ip) => !isPrivateIpv4(ip));
+      if (input.expectedIps.length && comparable) result.dns.matchesExpected = addresses.every((ip) => input.expectedIps.includes(ip));
       let blockedAddress: string | undefined;
       await Promise.all([
         (async () => {
