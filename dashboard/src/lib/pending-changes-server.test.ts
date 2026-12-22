@@ -110,24 +110,52 @@ describe("durable pending changes", () => {
     expect(await readdir(directory)).toHaveLength(3);
   });
 
-  it("fails before mutation when metadata is corrupted, using value-free diagnostics", async () => {
+  it.each([
+    ["empty", () => ""],
+    ["cut off", (text: string) => text.slice(0, 80)],
+    ["not a record", () => "[]"],
+    ["written by a newer version", (text: string) => JSON.stringify({ ...JSON.parse(text), version: 99 })],
+  ])("starts a new record when the file is %s", async (_, damage) => {
     await readPendingChanges("application", "app", { env: "A=one" });
-    const [file] = await readdir(directory);
-    await writeFile(path.join(directory, file), "private-corrupted-secret");
-    const mutate = vi.fn(async () => undefined);
-    await expect(withPendingChangeTracking("application", "app", async () => ({ env: "A=one" }), mutate))
-      .rejects.toThrow("Could not record deployment changes.");
-    expect(mutate).not.toHaveBeenCalled();
-    await expect(readPendingChanges("application", "app", { env: "A=one" })).rejects.not.toThrow("private-corrupted-secret");
+    const file = path.join(directory, (await readdir(directory))[0]);
+    await writeFile(file, damage(await readFile(file, "utf8")));
+    expect((await readPendingChanges("application", "app", { env: "A=two" })).count).toBe(0);
+
+    await writeFile(file, damage(await readFile(file, "utf8")));
+    let detail = { env: "A=two" };
+    vi.setSystemTime(200);
+    expect(await withPendingChangeTracking("application", "app", async () => detail, async () => {
+      detail = { env: "A=three" };
+      return "saved";
+    })).toBe("saved");
+    expect((await readPendingChanges("application", "app", detail)).count).toBe(1);
   });
 
-  it("fails before mutation when the configured storage path cannot be written", async () => {
-    const file = path.join(directory, "private-path-sentinel");
-    await writeFile(file, "not a directory");
-    vi.stubEnv("SWITCHYARD_PENDING_CHANGES_DIR", file);
-    const mutate = vi.fn(async () => undefined);
-    await expect(withPendingChangeTracking("application", "app", async () => ({ env: "A=one" }), mutate))
-      .rejects.toThrow("Could not record deployment changes.");
-    expect(mutate).not.toHaveBeenCalled();
+  it("keeps reading and saving when records cannot be written, and logs that once", async () => {
+    await writeFile(path.join(directory, "file"), "not a directory");
+    const blocked = path.join(directory, "file", "records");
+    vi.stubEnv("SWITCHYARD_PENDING_CHANGES_DIR", blocked);
+    const log = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const mutate = vi.fn(async () => "saved");
+    const detail = { env: "PRIVATE_NAME=secret-value" };
+
+    expect(await withPendingChangeTracking("application", "private-service-id", async () => detail, mutate)).toBe("saved");
+    expect(mutate).toHaveBeenCalledOnce();
+    expect((await readPendingChanges("application", "private-service-id", detail)).count).toBe(0);
+    expect(log.mock.calls).toEqual([["[pending changes] could not save a record:", "ENOTDIR"]]);
+
+    vi.stubEnv("SWITCHYARD_PENDING_CHANGES_DIR", directory);
+    await readPendingChanges("application", "private-service-id", detail);
+    vi.stubEnv("SWITCHYARD_PENDING_CHANGES_DIR", blocked);
+    await readPendingChanges("application", "private-service-id", detail);
+    expect(log).toHaveBeenCalledTimes(2);
+    log.mockRestore();
+  });
+
+  it("reports a stored change as saved when the settings cannot be read afterwards", async () => {
+    const read = vi.fn().mockResolvedValueOnce({ env: "A=one" }).mockRejectedValueOnce(new Error("Dokploy is busy"));
+    expect(await withPendingChangeTracking("application", "app", read, async () => "saved")).toBe("saved");
+    vi.setSystemTime(200);
+    expect((await readPendingChanges("application", "app", { env: "A=two" })).count).toBe(1);
   });
 });

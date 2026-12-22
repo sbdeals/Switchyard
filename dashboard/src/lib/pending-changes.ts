@@ -140,7 +140,6 @@ export function observePendingChanges(
   return { version: 1, revision: changed ? randomUUID() : previous.revision, baseline, snapshots, successfulStartedAt };
 }
 
-/** Treat corrupt metadata as an error instead of silently forgetting changes. */
 export function validPendingChangesState(value: unknown): value is PendingChangesState {
   if (!value || typeof value !== "object") return false;
   const state = value as PendingChangesState;

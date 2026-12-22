@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { readReferenceEnvironment } from "./reference-environment";
@@ -157,6 +157,21 @@ describe("saved deployment changes", () => {
     expect(await saveApplicationEnvAction("app-1", original)).toMatchObject({ ok: true });
     expect(await readPendingChanges("application", "app-1", state.app)).toMatchObject({ count: 0 });
     expect(state.queuedEnvironments).toEqual([]);
+  });
+
+  it("loads the workspace and saves variables although a record is damaged", async () => {
+    const state = installApi();
+    const { saveApplicationEnvAction } = await import("../app/actions");
+    const { loadWorkspace } = await import("./dokploy");
+    const damage = async () => {
+      for (const file of await readdir(directory)) await writeFile(path.join(directory, file), "{");
+    };
+    await loadWorkspace({ includeRuntime: false });
+    await damage();
+    expect((await loadWorkspace({ includeRuntime: false })).services.map(({ id }) => id).sort()).toEqual(["app-1", "db-1"]);
+    await damage();
+    expect(await saveApplicationEnvAction("app-1", "PORT=3000\nFIRST=changed")).toMatchObject({ ok: true });
+    expect(state.app.env).toBe("PORT=3000\nFIRST=changed");
   });
 
   it("tracks build settings, command, published ports and domains as saved changes", async () => {

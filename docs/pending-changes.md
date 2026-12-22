@@ -32,6 +32,11 @@ installations can set `SWITCHYARD_PENDING_CHANGES_DIR` to a writable persistent
 directory; development defaults to `dashboard/data/pending-changes`. Multiple
 dashboard processes writing the same directory are not supported.
 
+The count never blocks the dashboard or a save. A damaged file counts as no
+record yet, and tracking starts again from the current settings. If a file can't
+be written, for example because the disk is full, the dashboard logs that once
+and the count can be missing or out of date until writing works again.
+
 ## Verify on a test Dokploy host
 
 1. Run this dashboard build with persistent data storage and sign in with a test

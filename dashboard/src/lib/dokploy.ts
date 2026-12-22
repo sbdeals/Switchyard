@@ -554,8 +554,7 @@ function trackServiceMutation<T>(type: MountServiceType, id: string, mutate: () 
 }
 
 function workspacePendingChanges(type: MountServiceType, id: string, detail: Record<string, unknown>, observedAt: number) {
-  // The background metrics collector needs no apply-flow metadata. A storage
-  // failure must not interrupt its independent metrics/log collection.
+  // The background metrics collector needs no apply-flow metadata.
   return systemSession.getStore() ? undefined : readPendingChanges(type, id, detail, observedAt);
 }
 

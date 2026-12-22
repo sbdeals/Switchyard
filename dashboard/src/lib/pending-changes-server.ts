@@ -8,9 +8,9 @@ import {
   type PendingChanges, type PendingChangesState,
 } from "./pending-changes";
 
-const STORAGE_ERROR = "Could not record deployment changes. Check dashboard data storage and try again.";
 const runtime = globalThis as unknown as { __switchyardPendingChangeLocks?: Map<string, Promise<void>> };
 const locks = runtime.__switchyardPendingChangeLocks ??= new Map<string, Promise<void>>();
+let writeFailed = false;
 
 function metadataPath(type: string, id: string): string {
   const directory = process.env.SWITCHYARD_PENDING_CHANGES_DIR?.trim()
@@ -33,25 +33,28 @@ async function exclusive<T>(file: string, operation: () => Promise<T>): Promise<
   }
 }
 
+/** An unreadable file counts as no record yet: tracking starts again. */
 async function load(file: string): Promise<PendingChangesState | null> {
   try {
     const value: unknown = JSON.parse(await readFile(file, "utf8"));
-    if (!validPendingChangesState(value)) throw new Error();
-    return value;
-  } catch (error) {
-    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return null;
-    throw new Error(STORAGE_ERROR);
+    return validPendingChangesState(value) ? value : null;
+  } catch {
+    return null;
   }
 }
 
+/** The count is only a hint: a full disk must not stop the dashboard or a save. */
 async function persist(file: string, state: PendingChangesState): Promise<void> {
   const temporary = `${file}.${randomUUID()}.tmp`;
   try {
     await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
     await writeFile(temporary, JSON.stringify(state), { encoding: "utf8", mode: 0o600, flag: "wx" });
     await rename(temporary, file);
-  } catch {
-    throw new Error(STORAGE_ERROR);
+    writeFailed = false;
+  } catch (error) {
+    // The dashboard reads every few seconds; log a lasting problem only once.
+    if (!writeFailed) console.warn("[pending changes] could not save a record:", (error as NodeJS.ErrnoException).code);
+    writeFailed = true;
   } finally {
     await unlink(temporary).catch(() => undefined);
   }
@@ -93,11 +96,12 @@ export async function withPendingChangeTracking<T>(
     }
   };
   return exclusive(file, async () => {
-    // Persist before changing Dokploy, so storage failures cannot silently lose
-    // the only observation of the previously deployed configuration.
+    // The configuration before the first change is the baseline to compare with.
     await observe(file, await readSettings());
     const result = await mutate();
-    await observe(file, await readSettings());
+    // The change is stored now, so a failed read must not report it as failed.
+    // The next workspace read records it.
+    await readDetail().then((detail) => observe(file, detail)).catch(unstable_rethrow);
     return result;
   });
 }
