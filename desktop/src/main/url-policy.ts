@@ -44,6 +44,21 @@ export function navigationDecision(
   return isHttpUrl(dashboard) && target.origin === dashboard.origin ? "allow" : "external";
 }
 
+/**
+ * The dashboard's page to open after a new sign-in, if `url` is where it goes when its
+ * session has ended. Null for all other pages, also for the sign-in page after "Sign out".
+ */
+export function pageAfterSignIn(url: string, dashboardUrl?: string): string | null {
+  const target = parseUrl(url);
+  const dashboard = dashboardUrl ? parseUrl(dashboardUrl) : null;
+  if (!target || !dashboard || target.origin !== dashboard.origin) return null;
+  const next = target.searchParams.get("next");
+  if (target.pathname !== "/api/session/expired"
+    && !(target.pathname === "/login" && (next !== null || target.searchParams.has("expired")))) return null;
+  const page = next === null ? null : URL.parse(next, dashboard.href);
+  return page?.origin === dashboard.origin ? page.href : dashboard.href;
+}
+
 /** Copy buttons may write plain text; all other browser permissions stay denied. */
 export function permissionDecision(
   permission: string,

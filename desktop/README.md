@@ -23,7 +23,9 @@ source of truth for HOW the stack is provisioned.
 4. **Auto-login**: mints the dashboard's `switchyard_session` cookie itself
    (it knows the admin credentials and the session secret from config.json)
    and injects it into Electron's cookie jar — the window opens straight into
-   the workspace. Mirror of `dashboard/src/lib/session.ts`; keep in sync.
+   the workspace. Mirror of `dashboard/src/lib/session.ts`; keep in sync. When
+   that session ends, after a week or after three days without use, the app
+   signs in again the same way.
 5. **Tray**: open dashboard/Dokploy, start/stop/restart the control plane, reset
    control-plane data (purge + reinstall), start-at-login toggle, update check, quit
    (the stack keeps running — containers are `restart unless-stopped`).

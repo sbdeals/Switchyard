@@ -22,7 +22,7 @@ import { augmentPath, DOCKER_INSTALL_DOCS_URL, DOCKER_LICENSE_URL } from "./prer
 import { loadSettings, saveSettings } from "./settings.js";
 import { createTray, refreshTray, TrayDeps } from "./tray.js";
 import { checkForUpdatesInteractive, initUpdater } from "./updater.js";
-import { isTrustedIpcSender, navigationDecision, permissionDecision } from "./url-policy.js";
+import { isTrustedIpcSender, navigationDecision, pageAfterSignIn, permissionDecision } from "./url-policy.js";
 
 const SMOKE = process.env.SWITCHYARD_DESKTOP_SMOKE === "1";
 const SMOKE_TIMEOUT_MS = 12 * 60_000;
@@ -33,6 +33,8 @@ const EXTERNAL_URL_ALLOWLIST = [DOCKER_LICENSE_URL, DOCKER_INSTALL_DOCS_URL];
 
 let win: BrowserWindow | null = null;
 let currentView: "status" | "dashboard" = "status";
+let ready: ReadyInfo | null = null;
+let signedInAt = 0;
 let quitting = false;
 
 const orchestrator = new Orchestrator();
@@ -136,8 +138,14 @@ function createWindow(show: boolean): void {
   // everything else (deployed app URLs, GitHub, Dokploy) opens in the browser.
   const decideNavigation = (url: string) =>
     navigationDecision(url, STATUS_FILE_PATH, orchestrator.snapshot().dashboardUrl);
+  const afterSignIn = (url: string) => pageAfterSignIn(url, orchestrator.snapshot().dashboardUrl);
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (decideNavigation(url) !== "deny") {
+    if (afterSignIn(url)) {
+      void signInAgain().then((ok) => {
+        if (!ok) return loadDashboard(url);
+        if (win) void dialog.showMessageBox(win, { type: "info", title: "Switchyard", message: "You're signed in again.", detail: "Repeat your last step." });
+      });
+    } else if (decideNavigation(url) !== "deny") {
       const { protocol } = new URL(url);
       if (protocol === "http:" || protocol === "https:") void shell.openExternal(url);
     }
@@ -150,6 +158,12 @@ function createWindow(show: boolean): void {
       if (decision === "external") void shell.openExternal(url);
     }
   };
+  const onNavigated = (_e: unknown, url: string) => {
+    const page = afterSignIn(url);
+    if (page) void signInAgain().then((ok) => { if (ok) void loadDashboard(page); });
+  };
+  win.webContents.on("did-navigate", onNavigated);
+  win.webContents.on("did-navigate-in-page", onNavigated);
   win.webContents.on("will-navigate", guardNavigation);
   win.webContents.on("will-redirect", guardNavigation);
   win.webContents.session.setPermissionCheckHandler(
@@ -201,6 +215,17 @@ async function loadDashboard(url: string): Promise<void> {
   await win.loadURL(url).catch(() => {});
 }
 
+/**
+ * The dashboard's session ends after a week, or after three days without use. The app made
+ * the account's password and has never shown it, so nobody could sign in there. If this
+ * doesn't help, the sign-in page stays.
+ */
+async function signInAgain(): Promise<boolean> {
+  if (!ready || Date.now() - signedInAt < 60_000) return false;
+  signedInAt = Date.now();
+  return establishDashboardSession(session.defaultSession, ready.cfg);
+}
+
 function showWindow(): void {
   if (!win) return;
   if (!win.isVisible()) win.show();
@@ -229,6 +254,7 @@ function wireOrchestrator(): void {
   });
 
   orchestrator.on("ready", (info: ReadyInfo) => {
+    ready = info;
     void (async () => {
       await establishDashboardSession(session.defaultSession, info.cfg);
       await loadDashboard(info.dashboardUrl);

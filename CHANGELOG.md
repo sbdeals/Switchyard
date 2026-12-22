@@ -75,6 +75,8 @@ stopped at "registration was rejected".
 - An install that was cut off no longer stays without Traefik, which serves your
   sites. The next `switchyard up` or `make up` starts it. Before, `up` said
   "Ready" although no site could be reached.
+- The desktop app signs in again itself when your session has ended. Before, it
+  asked for a password that it had made itself and never shown you.
 - The map is laid out from left to right.
 
 Accounts with two-factor sign-in still can't be used to sign in to Switchyard.
