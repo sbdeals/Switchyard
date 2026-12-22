@@ -247,6 +247,46 @@ describe("saved deployment changes", () => {
     expect(await readPendingChanges("application", "app-1", state.app)).toMatchObject({ count: 0 });
   });
 
+  it("clears the PORT that a deployment adds just before it starts", async () => {
+    const state = installApi("FIRST=original");
+    const { deployOptionsAction } = await import("../app/deploy-actions");
+    const { loadWorkspace } = await import("./dokploy");
+    await loadWorkspace({ includeRuntime: false });
+
+    vi.setSystemTime(new Date("2026-01-02T00:00:10Z"));
+    expect(await deployOptionsAction("app-1", { kind: "redeploy" })).toEqual({ ok: true });
+    expect(variableValues(state.queuedEnvironments[0])).toEqual({ FIRST: "original", PORT: "3000" });
+    state.app.deployments.push({
+      deploymentId: "next", status: "done", title: "Manual deployment",
+      createdAt: "2026-01-02T00:00:11Z", startedAt: "2026-01-02T00:00:11Z", finishedAt: "2026-01-02T00:01:00Z",
+    });
+    vi.setSystemTime(new Date("2026-01-02T00:01:05Z"));
+    const app = (await loadWorkspace({ includeRuntime: false })).services.find(({ id }) => id === "app-1");
+    expect(app?.pendingChanges).toMatchObject({ count: 0 });
+  });
+
+  it.each([["done", 1], ["error", 2]])("shows no count for a new service until its first deployment is %s", async (status, count) => {
+    const state = installApi();
+    state.app.deployments = [];
+    const { saveApplicationEnvAction } = await import("../app/actions");
+    const { loadWorkspace } = await import("./dokploy");
+    const pending = async () => (await loadWorkspace({ includeRuntime: false })).services.find(({ id }) => id === "app-1")?.pendingChanges?.count ?? 0;
+
+    expect(await saveApplicationEnvAction("app-1", "PORT=3000\nFIRST=changed\nSECOND=original")).toMatchObject({ ok: true });
+    expect(await pending()).toBe(0);
+    state.app.deployments.push({
+      deploymentId: "first", status: "running", title: "Manual deployment",
+      createdAt: "2026-01-02T00:00:02Z", startedAt: "2026-01-02T00:00:02Z",
+    });
+    vi.setSystemTime(new Date("2026-01-02T00:00:03Z"));
+    expect(await pending()).toBe(0);
+    expect(await saveApplicationEnvAction("app-1", "PORT=3000\nFIRST=changed\nSECOND=during-the-build")).toMatchObject({ ok: true });
+    expect(await pending()).toBe(0);
+    vi.setSystemTime(new Date("2026-01-02T00:01:00Z"));
+    state.app.deployments[0].status = status;
+    expect(await pending()).toBe(count);
+  });
+
   it("requires an explicit deploy and resolves current reference values before queueing it without losing pending changes", async () => {
     const state = installApi("PORT=3000");
     const { saveApplicationEnvAction } = await import("../app/actions");

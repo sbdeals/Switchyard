@@ -152,6 +152,29 @@ describe("durable pending changes", () => {
     log.mockRestore();
   });
 
+  it("counts a change made elsewhere as deployed when a deployment started since the last read", async () => {
+    await readPendingChanges("application", "app", { env: "A=one" }, 90);
+    vi.setSystemTime(700);
+    const deployments = [{ status: "done", createdAt: new Date(400).toISOString(), startedAt: new Date(400).toISOString() }];
+    expect((await readPendingChanges("application", "app", { env: "A=two", deployments }, 690)).count).toBe(0);
+    vi.setSystemTime(1000);
+    expect((await readPendingChanges("application", "app", { env: "A=three", deployments }, 990)).count).toBe(1);
+  });
+
+  it.each([400, 705])("keeps an edit saved during a deployment that started at %i and that no workspace read had seen", async (started) => {
+    await readPendingChanges("application", "app", { env: "A=one" }, 90);
+    const deployment = { status: "running", createdAt: new Date(started).toISOString(), startedAt: new Date(started).toISOString() };
+    let detail: Record<string, unknown> = { env: "A=one", deployments: started < 700 ? [deployment] : [] };
+    vi.setSystemTime(700);
+    await withPendingChangeTracking("application", "app", async () => detail, async () => {
+      vi.setSystemTime(710);
+      detail = { env: "A=two", deployments: [deployment] };
+    });
+    vi.setSystemTime(900);
+    deployment.status = "done";
+    expect((await readPendingChanges("application", "app", detail, 890)).count).toBe(1);
+  });
+
   it("reports a stored change as saved when the settings cannot be read afterwards", async () => {
     const read = vi.fn().mockResolvedValueOnce({ env: "A=one" }).mockRejectedValueOnce(new Error("Dokploy is busy"));
     expect(await withPendingChangeTracking("application", "app", read, async () => "saved")).toBe("saved");

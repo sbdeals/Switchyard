@@ -8,8 +8,13 @@ import {
   type PendingChanges, type PendingChangesState,
 } from "./pending-changes";
 
-const runtime = globalThis as unknown as { __switchyardPendingChangeLocks?: Map<string, Promise<void>> };
+const runtime = globalThis as unknown as {
+  __switchyardPendingChangeLocks?: Map<string, Promise<void>>;
+  __switchyardPendingChangeReads?: Map<string, number>;
+};
 const locks = runtime.__switchyardPendingChangeLocks ??= new Map<string, Promise<void>>();
+/** When the settings were last read. Any other change happened after that. */
+const reads = runtime.__switchyardPendingChangeReads ??= new Map<string, number>();
 let writeFailed = false;
 
 function metadataPath(type: string, id: string): string {
@@ -67,7 +72,9 @@ async function observe(file: string, detail: Record<string, unknown>, observedAt
   if (previous && observedAt !== undefined && observedAt <= previous.snapshots.at(-1)!.capturedAt) {
     return pendingChangesSummary(previous);
   }
-  const next = observePendingChanges(previous, detail);
+  const now = Date.now();
+  const next = observePendingChanges(previous, detail, now, reads.get(file) ?? 0);
+  reads.set(file, observedAt ?? now);
   if (JSON.stringify(previous) !== JSON.stringify(next)) await persist(file, next);
   return pendingChangesSummary(next);
 }
@@ -99,6 +106,8 @@ export async function withPendingChangeTracking<T>(
     // The configuration before the first change is the baseline to compare with.
     await observe(file, await readSettings());
     const result = await mutate();
+    // A deployment that started before this moment may not include the change.
+    reads.set(file, Date.now());
     // The change is stored now, so a failed read must not report it as failed.
     // The next workspace read records it.
     await readDetail().then((detail) => observe(file, detail)).catch(unstable_rethrow);

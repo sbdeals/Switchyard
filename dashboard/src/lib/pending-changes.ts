@@ -86,10 +86,10 @@ function timestamp(value: unknown): number | null {
   return Number.isFinite(result) && result >= 0 ? result : null;
 }
 
-function successfulDeployments(detail: Record<string, unknown>, now: number): { startedAt: number; cutoff: number }[] {
+function startedDeployments(detail: Record<string, unknown>, now: number): { startedAt: number; cutoff: number; done: boolean }[] {
   if (!Array.isArray(detail.deployments)) return [];
   return detail.deployments.flatMap((deployment) => {
-    if (!deployment || typeof deployment !== "object" || deployment.status !== "done") return [];
+    if (!deployment || typeof deployment !== "object") return [];
     // rollbackId identifies an available image snapshot on ordinary deployments,
     // not a rollback execution. Explicit rollback markers/titles are different.
     if (deployment.isRollback === true || deployment.rollback === true
@@ -98,7 +98,7 @@ function successfulDeployments(detail: Record<string, unknown>, now: number): { 
     const startedAt = timestamp(deployment.startedAt);
     if (startedAt === null || startedAt > now) return [];
     const createdAt = timestamp(deployment.createdAt);
-    return [{ startedAt, cutoff: createdAt === null ? startedAt : Math.min(startedAt, createdAt) }];
+    return [{ startedAt, cutoff: createdAt === null ? startedAt : Math.min(startedAt, createdAt), done: deployment.status === "done" }];
   }).sort((a, b) => a.startedAt - b.startedAt);
 }
 
@@ -113,14 +113,20 @@ export function pendingChangesSummary(state: PendingChangesState): PendingChange
  * First observation establishes a baseline; older untracked edits cannot be
  * inferred. A completed deploy adopts only a snapshot observed before both
  * queueing and starting, preserving edits made while a build is in flight.
+ *
+ * A change made elsewhere, for example with the command line, has no known time
+ * between `lastRead` and now. If a deployment started in that time, the change
+ * is taken to be older, because it is usually made to be deployed.
  */
 export function observePendingChanges(
   previous: PendingChangesState | null,
   detail: Record<string, unknown>,
   now = Date.now(),
+  lastRead = now,
 ): PendingChangesState {
   const fields = configurationHashes(detail);
-  const deployments = successfulDeployments(detail, now);
+  const started = startedDeployments(detail, now);
+  const deployments = started.filter(({ done }) => done);
   if (!previous) return {
     version: 2, revision: randomUUID(), baseline: fields, snapshots: [{ capturedAt: now, fields }],
     successfulStartedAt: deployments.at(-1)?.startedAt ?? 0,
@@ -130,7 +136,8 @@ export function observePendingChanges(
   let successfulStartedAt = previous.successfulStartedAt;
   const last = snapshots[snapshots.length - 1];
   if (canonical(last.fields) !== canonical(fields)) {
-    snapshots = [...snapshots, { capturedAt: Math.max(now, last.capturedAt), fields }];
+    const deployment = started.findLast(({ cutoff }) => cutoff > Math.max(lastRead, last.capturedAt));
+    snapshots = [...snapshots, { capturedAt: deployment ? deployment.cutoff - 1 : Math.max(now, last.capturedAt), fields }];
   }
   for (const deployment of deployments) {
     if (deployment.startedAt <= successfulStartedAt) continue;

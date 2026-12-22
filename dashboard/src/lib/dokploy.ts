@@ -553,9 +553,14 @@ function trackServiceMutation<T>(type: MountServiceType, id: string, mutate: () 
   ), mutate);
 }
 
-function workspacePendingChanges(type: MountServiceType, id: string, detail: Record<string, unknown>, observedAt: number) {
+async function workspacePendingChanges(
+  type: MountServiceType, id: string, detail: Record<string, unknown> & { deployments?: RawDeployment[] }, observedAt: number,
+) {
   // The background metrics collector needs no apply-flow metadata.
-  return systemSession.getStore() ? undefined : readPendingChanges(type, id, detail, observedAt);
+  if (systemSession.getStore()) return undefined;
+  const changes = await readPendingChanges(type, id, detail, observedAt);
+  // Until its first deployment ends, a new service has nothing to compare with.
+  return detail.deployments?.every(({ status }) => status === "running") ? undefined : changes;
 }
 
 async function withBackupErrors<T>(

@@ -7,6 +7,9 @@ action, including reference resolution immediately before deployment. **Later**
 collapses the controls; the count remains visible and **Show** restores them.
 Reloading restores the full prompt.
 
+A new service shows no count until its first deployment has ended, because there
+is nothing to compare its settings with.
+
 Databases show no count, because Dokploy does not record when a database was
 deployed. Use **Redeploy** in a database's Overview tab to apply saved changes;
 this restarts the database.
@@ -24,6 +27,12 @@ The baseline comes from configuration observed before both queuing and starting
 that deployment. Failed deployments and edits saved during deployment remain
 pending. Missing timing data conservatively leaves the prompt visible. Tracking
 starts at the first observation or save; earlier untracked edits cannot be inferred.
+
+A change made elsewhere, for example with the command line, is noticed the next
+time the dashboard reads the service. If a deployment has started since the
+previous read, the change is taken to be part of it. This misses one case: a
+change that was made after that deployment, while no dashboard was open, is not
+counted although it still needs a deployment.
 
 Metadata contains hashes of field identifiers and values, timestamps, and an
 opaque revision. It contains no plaintext configuration or variable names. Only
@@ -56,7 +65,9 @@ and the count can be missing or out of date until writing works again.
    clears after success. Verify the running application now uses the new values.
 5. Repeat with a deliberately failing build; confirm the changes remain pending
    and retry works. During a longer deployment, save another variable and confirm
-   that edit remains pending after the first deployment succeeds.
+   that edit remains pending after the first deployment succeeds. Close the
+   dashboard, run `switchyard variables set A=1 --service <name> --deploy`, and
+   open the dashboard after the deployment; confirm nothing counts as pending.
 6. Repeat a save-only edit for build settings, a published port, and the domain
    of a Compose service. Confirm the same prompt and explicit deployment flow. Add
    a domain to an application; confirm it works right away and does not count. Check
