@@ -166,15 +166,14 @@ describe("prepareReferenceDeployment", () => {
     expect(state.mutations()).toEqual([]);
   });
 
-  it("does not overwrite runtime variables edited outside Switchyard", async () => {
-    const stored = storeReferenceEnvironment(raw, "URL=previous-value");
-    const state = fixture(stored.replace("URL=previous-value", "URL=external-edit"));
+  it("keeps variables changed outside the dashboard and refreshes the links nobody touched", async () => {
+    const filled = "URL=previous-value\nPGPASSWORD=previous-password\n";
+    const state = fixture(storeReferenceEnvironment(raw, filled).replace("previous-value", "external-edit") + "ADDED=1\n");
 
-    await expect(prepareReferenceDeployment(state.request, "application", "app-1"))
-      .rejects.toThrow("changed outside Switchyard");
+    await prepareReferenceDeployment(state.request, "application", "app-1");
 
-    expect(state.calls.map(({ path }) => path)).toEqual([appPath]);
-    expect(state.mutations()).toEqual([]);
+    expect({ ...variableValues(state.app.env as string) }).toEqual({ URL: "external-edit", PGPASSWORD: "fresh:@/# password", ADDED: "1" });
+    expect(readReferenceEnvironment(state.app.env as string)).toBe("URL=external-edit\nPGPASSWORD=${{postgres-zd9k.PGPASSWORD}}\nADDED=1\n");
   });
 
   it.each([appPath, "project.all", databasePath, "application.saveEnvironment"])("redacts backend errors from %s", async (path) => {
@@ -246,6 +245,21 @@ describe("prepareReferenceEnvironment", () => {
       "project.all", "environment.one?environmentId=env-owned", appPath, databasePath,
     ]));
     expect(state.calls.some(({ path }) => path.includes("other-env") || path.includes("other-project"))).toBe(false);
+  });
+
+  it("fills in links to an app whose variables were changed outside the dashboard", async () => {
+    const state = fixture();
+    state.tree[0].environments[0].applications.push({ applicationId: "app-2" });
+    state.responses.set("application.one?applicationId=app-2", {
+      name: "API", appName: "api-5678",
+      env: storeReferenceEnvironment("PASSWORD=${{Postgres.PGPASSWORD}}\nMODE=old", "PASSWORD=previous\nMODE=old").replace("MODE=old", "MODE=new") + "ADDED=1\n",
+    });
+    const source = "PASSWORD=${{API.PASSWORD}}\nMODE=${{API.MODE}}\nADDED=${{API.ADDED}}";
+
+    const prepared = await prepareReferenceEnvironment(state.request, "application", "app-1", source);
+
+    expect(variableValues(prepared)).toMatchObject({ PASSWORD: "fresh:@/# password", MODE: "new", ADDED: "1" });
+    expect(readReferenceEnvironment(prepared)).toBe(source);
   });
 
   it("validates and preserves native project/environment references without reading unrelated service secrets", async () => {

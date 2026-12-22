@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
+import { setVariable, variableValues } from "./shared-variables";
 
 const MARKER_PREFIX = "# switchyard:reference-source:v1:";
-const MARKER_LINE = /^[ \t]*# switchyard:reference-source[^\r\n]*/gm;
-const INVALID_METADATA = "Stored reference metadata is invalid. In Dokploy, remove the trailing switchyard:reference-source comment to adopt the current variables, then reopen Variables and restore any reference expressions.";
-const EXTERNAL_CHANGE = "Environment variables changed outside Switchyard. In Dokploy, remove the trailing switchyard:reference-source comment to adopt those changes, then reopen Variables and restore any reference expressions.";
+/** The comment with the line breaks that storing adds before and after it. */
+const MARKER_LINE = /\n?^[ \t]*(# switchyard:reference-source[^\r\n]*)(?:\r\n|[\r\n])?/gm;
 
 /** Only deliberate, value-free diagnostics may cross the server action boundary. */
 export class ReferenceVariableError extends Error {
@@ -23,53 +23,40 @@ function markerLines(value: string): RegExpMatchArray[] {
 
 /**
  * Recover the user's original source from the materialized Dokploy environment.
- * The checksum detects external edits; it is not authentication. Callers must
+ * The command line, the MCP server or Dokploy's own page may have changed the
+ * text since. Then the text counts as it is now, and only links whose filled-in
+ * value is still there come back. A comment that cannot be used is ignored.
+ * The checksums detect such edits; they are not authentication. Callers must
  * still authorize the service and revalidate every reference's target scope.
  */
 export function readReferenceEnvironment(stored: string): string {
-  if (typeof stored !== "string") throw new ReferenceVariableError(INVALID_METADATA);
-  const markers = markerLines(stored);
-  if (markers.length === 0) return stored;
-  if (markers.length !== 1) throw new ReferenceVariableError(INVALID_METADATA);
+  let text = stored.replace(MARKER_LINE, (line, _comment, start: number) =>
+    /[^\r\n]$/.test(stored.slice(0, start)) && start + line.length < stored.length ? "\n" : "");
+  for (const marker of markerLines(stored).reverse()) {
+    if (!marker[1].startsWith(MARKER_PREFIX)) continue;
+    try {
+      const { source, sha256, values } = JSON.parse(
+        Buffer.from(marker[1].slice(MARKER_PREFIX.length), "base64url").toString("utf8"));
+      if (typeof source !== "string") continue;
+      const start = marker.index!;
+      if (digest(stored.slice(0, start)) === sha256 && !stored.slice(start + marker[0].length).trim()) return source;
+      text = restoreLinks(text, variableValues(source), values ?? {});
+    } catch { /* The current values stand. */ }
+  }
+  return text;
+}
 
-  const marker = markers[0];
-  const start = marker.index!;
-  const line = marker[0];
-  const tail = stored.slice(start + line.length);
-  // A generated manifest is a final comment, separated from the exact runtime
-  // bytes by one additional LF. Do not guess after hand edits or truncation.
-  if (!line.startsWith(MARKER_PREFIX) || start === 0 || stored[start - 1] !== "\n"
-    || (tail !== "" && tail !== "\n")) {
-    throw new ReferenceVariableError(INVALID_METADATA);
+/** Literal values are never taken from the original: they may be outdated. */
+function restoreLinks(text: string, original: Record<string, string>, checksums: Record<string, string>): string {
+  const current = variableValues(text);
+  for (const [key, checksum] of Object.entries(checksums)) {
+    if (!Object.hasOwn(current, key) || digest(current[key]) !== checksum) continue;
+    // A link that uses a variable removed elsewhere could not be filled in again.
+    const complete = [...original[key].matchAll(/\$\{\{(.*?)\}\}/g)]
+      .every(([, name]) => !Object.hasOwn(original, name) || Object.hasOwn(current, name));
+    if (complete) text = setVariable(text, key, original[key]);
   }
-
-  const encoded = line.slice(MARKER_PREFIX.length);
-  let metadata: unknown;
-  try {
-    if (!/^[A-Za-z0-9_-]+$/.test(encoded)) throw new Error();
-    const bytes = Buffer.from(encoded, "base64url");
-    const json = bytes.toString("utf8");
-    if (bytes.toString("base64url") !== encoded || !Buffer.from(json, "utf8").equals(bytes)) {
-      throw new Error();
-    }
-    metadata = JSON.parse(json);
-  } catch {
-    // JSON errors may quote source text or credentials. Never preserve a cause.
-    throw new ReferenceVariableError(INVALID_METADATA);
-  }
-  if (!metadata || typeof metadata !== "object" || Array.isArray(metadata)
-    || !("source" in metadata) || typeof metadata.source !== "string"
-    || !("sha256" in metadata) || typeof metadata.sha256 !== "string"
-    || !/^[a-f0-9]{64}$/.test(metadata.sha256)
-    || Object.keys(metadata).length !== 2 || markerLines(metadata.source).length > 0) {
-    throw new ReferenceVariableError(INVALID_METADATA);
-  }
-
-  const materialized = stored.slice(0, start - 1);
-  if (digest(materialized) !== metadata.sha256) {
-    throw new ReferenceVariableError(EXTERNAL_CHANGE);
-  }
-  return metadata.source;
+  return text;
 }
 
 /**
@@ -78,14 +65,14 @@ export function readReferenceEnvironment(stored: string): string {
  * this entire env block must retain the existing secret access restrictions.
  */
 export function storeReferenceEnvironment(source: string, resolved: string): string {
-  if (typeof source !== "string" || typeof resolved !== "string") {
-    throw new ReferenceVariableError(INVALID_METADATA);
-  }
   if (markerLines(source).length > 0 || markerLines(resolved).length > 0) {
     throw new ReferenceVariableError("The switchyard:reference-source comment is reserved. Remove it from the variable source before saving.");
   }
   if (source === resolved) return source;
-  const metadata = Buffer.from(JSON.stringify({ source, sha256: digest(resolved) }), "utf8")
+  const original = variableValues(source);
+  const values = Object.fromEntries(Object.entries(variableValues(resolved))
+    .filter(([key, value]) => value !== original[key]).map(([key, value]) => [key, digest(value)]));
+  const metadata = Buffer.from(JSON.stringify({ source, sha256: digest(resolved), values }), "utf8")
     .toString("base64url");
   return `${resolved}\n${MARKER_PREFIX}${metadata}\n`;
 }

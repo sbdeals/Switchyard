@@ -85,3 +85,35 @@ test("saving runtime env does not write if current build settings cannot be read
     { path: "/api/application.one?applicationId=app-1", method: "GET", body: undefined },
   ]);
 });
+
+const links = "# switchyard:reference-source:v1:eyJzb3VyY2UiOiIifQ";
+for (const { name, current, env, expected } of [
+  { name: "keeps the line that remembers the app's links", current: `URL=a\n\n${links}\n`, env: "URL=a\nNEW=1\n", expected: `URL=a\nNEW=1\n\n${links}\n` },
+  { name: "adds the line only once", current: `URL=a\n${links}\n`, env: `URL=b\n${links}`, expected: `URL=b\n${links}` },
+  { name: "can remove everything", current: `URL=a\n${links}\n`, env: "", expected: "" },
+  { name: "leaves other text alone", current: "URL=a\n# note", env: "URL=b", expected: "URL=b" },
+]) {
+  test(`manage_env ${name}`, async (t) => {
+    // Credentials are read when the module loads.
+    process.env.DOKPLOY_EMAIL = "test@example.com";
+    process.env.DOKPLOY_PASSWORD = "test-password";
+    const { TOOLS } = await import("../dist/tools.js");
+    const saved = [];
+    t.mock.method(globalThis, "fetch", async (url, init) => {
+      const { pathname } = new URL(url);
+      if (pathname === "/api/auth/sign-in/email") return new Response("{}", { headers: { "set-cookie": "session=test" } });
+      if (pathname === "/api/project.all") {
+        return Response.json([{ projectId: "p", name: "P", environments: [{ environmentId: "e", name: "E", applications: [{ applicationId: "app-1" }] }] }]);
+      }
+      if (pathname === "/api/application.one") return Response.json({ name: "web", appName: "web-1", env: current });
+      assert.equal(pathname, "/api/application.saveEnvironment");
+      saved.push(JSON.parse(init.body).env);
+      return new Response("{}");
+    });
+
+    const result = await TOOLS.find((tool) => tool.name === "manage_env").handler({ service: "web", mode: "replace", env });
+
+    assert.equal(result.isError, undefined, result.content[0].text);
+    assert.deepEqual(saved, [expected]);
+  });
+}

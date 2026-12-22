@@ -161,27 +161,26 @@ describe("reference variable actions and request interception", () => {
     expect(await deployOptionsAction("app-1", { kind: "redeploy" })).toEqual({ ok: true });
   });
 
-  it("rejects a stale save after external edits without overwriting the current runtime env", async () => {
-    const stored = storeReferenceEnvironment(source, "DATABASE_URL=old-runtime-value");
-    const external = stored.replace("DATABASE_URL=old-runtime-value", "DATABASE_URL=externally-edited");
-    const state = installApi(external);
+  it.each<[string, (env: string) => string, Record<string, string>, string]>([
+    ["a variable was added", (env) => `${env}LOG_LEVEL=debug\n`,
+      { DATABASE_URL: "${{Postgres.DATABASE_URL}}", PORT: "3000", LOG_LEVEL: "debug" }, "rotated"],
+    ["the linked variable got another value", (env) => env.replace(password, "mine"),
+      { DATABASE_URL: "postgresql://appuser:mine@postgres-zd9k:5432/appdb", PORT: "3000" }, "mine"],
+  ])("opens, deploys and saves variables after %s outside the dashboard", async (_change, edit, expected, deployedPassword) => {
+    const url = `postgresql://appuser:${password}@postgres-zd9k:5432/appdb`;
+    const state = installApi(edit(storeReferenceEnvironment(source, source.replace("${{Postgres.DATABASE_URL}}", url))));
+    state.database.databasePassword = "rotated";
 
-    const result = await saveApplicationEnvAction("app-1", source);
+    const opened = await loadServiceEnvAction("application", "app-1");
+    expect(opened).toMatchObject({ ok: true, env: expect.stringContaining("# retain my source") });
+    const env = opened.ok ? opened.env : "";
+    expect({ ...variableValues(env) }).toEqual(expected);
+    expect(await deployOptionsAction("app-1", { kind: "redeploy" })).toEqual({ ok: true });
+    expect(await saveApplicationEnvAction("app-1", `${env}SAVED=1\n`)).toEqual({ ok: true, env: `${env}SAVED=1\n` });
+    expect(await deployOptionsAction("app-1", { kind: "redeploy" })).toEqual({ ok: true });
 
-    expect(result).toMatchObject({ ok: false, error: expect.stringContaining("changed outside Switchyard") });
-    expect(result).toMatchObject({ error: expect.stringContaining("remove the trailing") });
-    expect(state.mutations()).toEqual([]);
-    expect(state.app.env).toBe(external);
-  });
-
-  it("shows metadata recovery guidance when reopening externally changed variables", async () => {
-    const stored = storeReferenceEnvironment(source, "DATABASE_URL=old-runtime-value");
-    installApi(stored.replace("old-runtime-value", "changed-runtime-value"));
-
-    const result = await loadServiceEnvAction("application", "app-1");
-
-    expect(result).toMatchObject({ ok: false, error: expect.stringContaining("changed outside Switchyard") });
-    expect(JSON.stringify(result)).not.toContain("changed-runtime-value");
+    const deployed = { ...expected, DATABASE_URL: `postgresql://appuser:${deployedPassword}@postgres-zd9k:5432/appdb` };
+    expect(state.queuedEnvironments.map((queued) => ({ ...variableValues(queued) }))).toEqual([deployed, { ...deployed, SAVED: "1" }]);
   });
 
   it.each(["postgres.one?postgresId=db-1", "application.saveEnvironment"])("redacts echoed backend credentials during save at %s", async (path) => {

@@ -247,8 +247,11 @@ export const TOOLS: ToolDef[] = [
         return text({ service: svc.name, kind: svc.kind, env: svc.env ?? "" });
       }
       if (env === undefined) throw new Error("env is required when mode is 'replace'.");
-      if (svc.kind === "database") await saveDatabaseEnvironment(svc.engine!, svc.id, env);
-      else if (svc.kind === "application") await saveApplicationEnvironment(svc.id, env);
+      // The dashboard remembers links such as ${{Postgres.DATABASE_URL}} in this line.
+      const links = svc.env?.match(/^# switchyard:reference-source.*$/m)?.[0];
+      const next = links && env.trim() && !env.includes(links) ? `${env}\n${links}\n` : env;
+      if (svc.kind === "database") await saveDatabaseEnvironment(svc.engine!, svc.id, next);
+      else if (svc.kind === "application") await saveApplicationEnvironment(svc.id, next);
       else throw new Error("Replacing env is supported for databases and applications only.");
       return text({ ok: true, service: svc.name, kind: svc.kind, note: "Env replaced. Redeploy the service to apply." });
     }),

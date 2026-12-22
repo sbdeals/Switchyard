@@ -60,16 +60,7 @@ export function configurationHashes(detail: Record<string, unknown>): Configurat
   }
   for (const field of ["env", "buildArgs", "buildSecrets"]) {
     const stored = typeof detail[field] === "string" ? detail[field] as string : "";
-    let source = stored;
-    if (field === "env") {
-      try { source = readReferenceEnvironment(stored); }
-      catch {
-        // A malformed reference manifest must still block edits/deploys in the
-        // existing validator, but must not make the whole workspace unreadable.
-        add("env:unreadable-source", stored);
-        continue;
-      }
-    }
+    const source = field === "env" ? readReferenceEnvironment(stored) : stored;
     for (const [key, value] of Object.entries(variableValues(source))) add(`${field}:${key}`, value);
   }
   for (const [collection, schema] of Object.entries(collectionFields)) {

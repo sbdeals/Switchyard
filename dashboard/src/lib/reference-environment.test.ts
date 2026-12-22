@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { readReferenceEnvironment, ReferenceVariableError, storeReferenceEnvironment } from "./reference-environment";
+import { readReferenceEnvironment, storeReferenceEnvironment } from "./reference-environment";
 import { variableValues } from "./shared-variables";
 
 const prefix = "# switchyard:reference-source:v1:";
@@ -33,16 +33,18 @@ describe("reference environment persistence", () => {
     expect(readReferenceEnvironment(stored)).toBe(source);
   });
 
-  it("stores only the user's source and a digest in the manifest, without resolved secrets", () => {
-    const source = "URL=${{Postgres.DATABASE_URL}}\nPASSWORD=${{Postgres.PGPASSWORD}}";
-    const resolved = "URL=postgresql://db:resolved-only-password@internal/app\nPASSWORD=resolved-only-password";
+  it("stores only the user's source and checksums in the manifest, without resolved secrets", () => {
+    const source = "URL=${{Postgres.DATABASE_URL}}\nPASSWORD=${{Postgres.PGPASSWORD}}\nMODE=plain";
+    const resolved = "URL=postgresql://db:resolved-only-password@internal/app\nPASSWORD=resolved-only-password\nMODE=plain";
     const stored = storeReferenceEnvironment(source, resolved);
     const payload = stored.slice(stored.indexOf(prefix) + prefix.length).trim();
     const decoded = Buffer.from(payload, "base64url").toString("utf8");
+    const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 
     expect(JSON.parse(decoded)).toEqual({
       source,
-      sha256: createHash("sha256").update(resolved).digest("hex"),
+      sha256: sha256(resolved),
+      values: { URL: sha256("postgresql://db:resolved-only-password@internal/app"), PASSWORD: sha256("resolved-only-password") },
     });
     expect(decoded).not.toContain("resolved-only-password");
     expect(readReferenceEnvironment(stored)).not.toContain("resolved-only-password");
@@ -53,61 +55,16 @@ describe("reference environment persistence", () => {
     encodedMetadata(null),
     encodedMetadata([]),
     encodedMetadata({ source: "URL=${{db.URL}}" }),
-    encodedMetadata({ source: 12, sha256: "a".repeat(64) }),
+    encodedMetadata({ source: 12, sha256: createHash("sha256").update("URL=runtime").digest("hex") }),
     encodedMetadata({ source: "URL=${{db.URL}}", sha256: "invalid" }),
-    encodedMetadata({ source: "URL=${{db.URL}}", sha256: "a".repeat(64), extra: true }),
+    encodedMetadata({ source: "URL=${{db.URL}}", sha256: "a".repeat(64), values: null }),
+    encodedMetadata({ source: "", sha256: "a".repeat(64), values: { URL: createHash("sha256").update("runtime").digest("hex") } }),
     encodedMetadata({ source: `${prefix}nested`, sha256: "a".repeat(64) }),
     "!!!invalid!!!",
     "ab",
-  ])("fails closed on malformed manifest payload %j", (payload) => {
-    expect(() => readReferenceEnvironment(`URL=runtime-secret\n${prefix}${payload}\n`))
-      .toThrow(ReferenceVariableError);
-  });
-
-  it("rejects unsupported versions, duplicate markers, misplaced markers, and trailing text", () => {
-    const stored = storeReferenceEnvironment("URL=${{db.URL}}", "URL=runtime-secret");
-    const marker = stored.slice(stored.indexOf(prefix));
-    for (const edited of [
-      stored.replace(":v1:", ":v2:"),
-      stored.slice(0, stored.indexOf(prefix)) + "# switchyard:reference-source",
-      `${stored}${marker}`,
-      marker,
-      `${stored}UNTRACKED=secret`,
-      stored.replace(prefix, `  ${prefix}`),
-    ]) {
-      expect(() => readReferenceEnvironment(edited)).toThrow(ReferenceVariableError);
-    }
-  });
-
-  it("fails closed after external changes to materialized values, comments, or line endings", () => {
-    const source = "# preserve\nURL=${{db.URL}}\n";
-    const resolved = "# preserve\nURL=runtime-secret\n";
-    const stored = storeReferenceEnvironment(source, resolved);
-    for (const edited of [
-      stored.replace("runtime-secret", "changed-secret"),
-      stored.replace("# preserve", "# external edit"),
-      stored.replace("# preserve\n", "# preserve\r\n"),
-      `OTHER=value\n${stored}`,
-    ]) {
-      expect(() => readReferenceEnvironment(edited)).toThrow("changed outside Switchyard");
-      expect(() => readReferenceEnvironment(edited)).toThrow("remove the trailing");
-    }
-  });
-
-  it("never includes malformed metadata, resolved values, or parser causes in diagnostics", () => {
-    const secret = "never-echo-this-password";
-    const malformed = Buffer.from(`{\"source\":\"${secret}\" broken-json`).toString("base64url");
-    const edited = storeReferenceEnvironment("URL=${{db.URL}}", `URL=${secret}`).replace(`URL=${secret}`, "URL=edited");
-    for (const stored of [`URL=${secret}\n${prefix}${malformed}\n`, edited]) {
-      try {
-        readReferenceEnvironment(stored);
-        expect.unreachable("Expected a safe validation failure");
-      } catch (error) {
-        expect(error).toBeInstanceOf(ReferenceVariableError);
-        expect((error as Error).message).not.toContain(secret);
-        expect((error as Error).cause).toBeUndefined();
-      }
-    }
+    "",
+  ])("takes the variables as they are when the comment cannot be used: %j", (payload) => {
+    expect(readReferenceEnvironment(`URL=runtime\n${prefix}${payload}\n`)).toBe("URL=runtime");
   });
 
   it("reserves manifest comments instead of accepting ambiguous user source", () => {
@@ -117,7 +74,94 @@ describe("reference environment persistence", () => {
       .toThrow("comment is reserved");
   });
 
-  it("allows removing a manifest in Dokploy to explicitly adopt externally edited values", () => {
+  it("takes over the filled-in values when the comment was removed", () => {
     expect(readReferenceEnvironment("URL=adopted-external-value\n")).toBe("URL=adopted-external-value\n");
+  });
+});
+
+describe("variables changed outside the dashboard", () => {
+  const url = "postgresql://app:pw@db:5432/app";
+  const source = "# my app\nURL='${{Postgres.DATABASE_URL}}' # database\nHOST=${{Postgres.PGHOST}}\nMODE=old-mode\n";
+  const stored = storeReferenceEnvironment(source, `# my app\nURL=${url} # database\nHOST=db\nMODE=old-mode\n`);
+  const comment = stored.slice(stored.indexOf(prefix)).trimEnd();
+  const links = { URL: "${{Postgres.DATABASE_URL}}", HOST: "${{Postgres.PGHOST}}" };
+
+  it.each<[string, string, Record<string, string>]>([
+    ["nothing but a blank line", `${stored}\n`, { ...links, MODE: "old-mode" }],
+    ["a variable added after the comment", `${stored}NEW=1\n`, { ...links, MODE: "old-mode", NEW: "1" }],
+    ["a variable added on top", `NEW=1\n${stored}`, { ...links, MODE: "old-mode", NEW: "1" }],
+    ["another variable changed", stored.replace("old-mode", "new-mode"), { ...links, MODE: "new-mode" }],
+    ["another variable removed", stored.replace("MODE=old-mode\n", ""), links],
+    ["a linked variable changed", stored.replace(url, "mine"), { URL: "mine", HOST: links.HOST, MODE: "old-mode" }],
+    ["a linked variable emptied", stored.replace(url, ""), { URL: "", HOST: links.HOST, MODE: "old-mode" }],
+    ["a linked variable removed", stored.replace(`URL=${url} # database\n`, ""), { HOST: links.HOST, MODE: "old-mode" }],
+    ["a linked variable renamed", stored.replace("HOST=", "DB_HOST="), { URL: links.URL, DB_HOST: "db", MODE: "old-mode" }],
+    ["two linked variables swapped", stored.replace(url, "db").replace("HOST=db", `HOST=${url}`), { URL: "db", HOST: url, MODE: "old-mode" }],
+    ["another order", `MODE=old-mode\nHOST=db\nURL=${url}\n${comment}\n`, { ...links, MODE: "old-mode" }],
+    ["other quotes", stored.replace("HOST=db", "export HOST = \"db\" # host"), { ...links, MODE: "old-mode" }],
+    ["Windows line endings", stored.replace(/\n/g, "\r\n"), { ...links, MODE: "old-mode" }],
+    ["a linked variable set again with another value", `${stored}URL=mine\n`, { URL: "mine", HOST: links.HOST, MODE: "old-mode" }],
+    ["a linked variable listed twice with the same value", `${stored}URL=${url}\n`, { ...links, MODE: "old-mode" }],
+    ["the comment on top", `${comment}\nURL=${url}\nHOST=db\n`, links],
+    ["the comment indented", stored.replace(prefix, `  ${prefix}`), { ...links, MODE: "old-mode" }],
+    ["the comment twice", `${stored}${comment}\n`, { ...links, MODE: "old-mode" }],
+    ["the comment cut short", stored.slice(0, -40), { URL: url, HOST: "db", MODE: "old-mode" }],
+    ["only the start of the comment left", stored.replace(comment, prefix), { URL: url, HOST: "db", MODE: "old-mode" }],
+    ["a newer kind of comment", stored.replace(":v1:", ":v2:"), { URL: url, HOST: "db", MODE: "old-mode" }],
+  ])("reads the current text after %s", (_change, text, expected) => {
+    const read = readReferenceEnvironment(text);
+    expect({ ...variableValues(read) }).toEqual(expected);
+    expect(read).not.toContain("switchyard:reference-source");
+    // What was read can be stored and read again.
+    expect({ ...variableValues(readReferenceEnvironment(storeReferenceEnvironment(read, `${read}\nFILLED=1`))) }).toEqual(expected);
+  });
+
+  it("keeps comments, line breaks and other text as they are now", () => {
+    expect(readReferenceEnvironment(`${stored.replace("# my app", "# renamed\r\n")}NEW='a # b'\n`))
+      .toBe("# renamed\r\n\nURL=${{Postgres.DATABASE_URL}} # database\nHOST=${{Postgres.PGHOST}}\nMODE=old-mode\nNEW='a # b'\n");
+    expect(readReferenceEnvironment(`${storeReferenceEnvironment("URL=${{db.URL}}", "URL=filled-in")}NEW=1`))
+      .toBe("URL=${{db.URL}}\nNEW=1");
+    // Repeated changes don't pile up blank lines.
+    expect(readReferenceEnvironment(stored.replace("old-mode", "new-mode"))).toBe(source.replace("old-mode", "new-mode").replaceAll("'", ""));
+  });
+
+  it("never takes an old value from the comment", () => {
+    const secrets = "URL=${{db.URL}}\nTOKEN=old-token\nTOKEN_COPY='old-token'\n";
+    const text = storeReferenceEnvironment(secrets, secrets.replace("${{db.URL}}", "filled-in"));
+    for (const edited of [text.replaceAll("old-token", "new-token"), text.replace(/^TOKEN.*\n/gm, ""), `${text}TOKEN=new\nTOKEN_COPY=new\n`]) {
+      expect(Object.values(variableValues(readReferenceEnvironment(edited)))).not.toContain("old-token");
+      expect(variableValues(readReferenceEnvironment(edited)).URL).toBe("${{db.URL}}");
+    }
+  });
+
+  it.each([
+    ["several lines", "KEY=\"first\n${{db.CERT}}\nlast\"\n", "KEY='first\n# not a comment\nlast'\n"],
+    ["a hash sign", "KEY='#${{db.PGPASSWORD}}'\n", "KEY='#pa#ss'\n"],
+    ["quotes", "KEY=`it's \"${{db.PGPASSWORD}}\"`\n", "KEY=`it's \"p'w\"`\n"],
+    ["escaped line breaks", "KEY=\"first\\n${{db.PGHOST}}\"\n", "KEY='first\nhost'\n"],
+  ])("keeps a link inside a value with %s", (_kind, original, filled) => {
+    const text = storeReferenceEnvironment(original, filled);
+    expect(readReferenceEnvironment(text)).toBe(original);
+    expect({ ...variableValues(readReferenceEnvironment(`${text}NEW=1\n`)) }).toEqual({ ...variableValues(original), NEW: "1" });
+    expect(variableValues(readReferenceEnvironment(`${text}KEY='mine # \n2'\n`)).KEY).toBe("mine # \n2");
+  });
+
+  it("follows the last line when the same variable is there twice", () => {
+    const twice = "URL=first\nURL=${{db.URL}}\n";
+    const text = storeReferenceEnvironment(twice, "URL=first\nURL=filled-in\n");
+    expect(readReferenceEnvironment(`${text}NEW=1\n`)).toBe("URL=first\nURL=${{db.URL}}\nNEW=1\n");
+    expect(variableValues(readReferenceEnvironment(text.replace("URL=filled-in\n", ""))).URL).toBe("first");
+    expect(variableValues(readReferenceEnvironment("URL=filled-in\nURL=first\n" + text.slice(text.indexOf(prefix)))).URL).toBe("first");
+  });
+
+  it("keeps the filled-in value of a link that uses a variable removed elsewhere", () => {
+    const chain = "HOST=${{db.PGHOST}}\nURL=http://${{HOST}}/${{db.PGUSER}}\nMODE=a\n";
+    const text = storeReferenceEnvironment(chain, "HOST=db\nURL=http://db/app\nMODE=a\n");
+    expect({ ...variableValues(readReferenceEnvironment(text.replace("MODE=a", "MODE=b"))) })
+      .toEqual({ HOST: "${{db.PGHOST}}", URL: "http://${{HOST}}/${{db.PGUSER}}", MODE: "b" });
+    expect({ ...variableValues(readReferenceEnvironment(text.replace("HOST=db\n", ""))) }).toEqual({ URL: "http://db/app", MODE: "a" });
+    // Changed is not removed: the link then uses the new value.
+    expect({ ...variableValues(readReferenceEnvironment(text.replace("HOST=db\n", "HOST=mine\n"))) })
+      .toEqual({ HOST: "mine", URL: "http://${{HOST}}/${{db.PGUSER}}", MODE: "a" });
   });
 });

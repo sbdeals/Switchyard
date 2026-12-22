@@ -487,8 +487,6 @@ export async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
     try {
       if (variables[2] === "saveEnvironment") {
         if (typeof body?.env !== "string") throw new ReferenceVariableError("Variables must be text.");
-        const current = await requestDokploy<{ env?: string | null }>(`${type}.one?${type}Id=${encodeURIComponent(id)}`);
-        readReferenceEnvironment(current.env ?? "");
         const env = await prepareReferenceEnvironment(requestDokploy, type, id, body.env);
         return await trackServiceMutation(type, id, () =>
           requestDokploy<T>(path, { ...init, body: { ...body, env } }));
@@ -820,11 +818,8 @@ export async function getServiceEnvironment(type: MountServiceType, id: string):
   return readReferenceEnvironment(detail.env ?? "");
 }
 
-/** Keep graph/onboarding reads available when an external edit needs recovery. */
 function workspaceEnvironment(env: string | null | undefined): string | null {
-  if (env == null) return null;
-  try { return readReferenceEnvironment(env); }
-  catch { return env; }
+  return env == null ? null : readReferenceEnvironment(env);
 }
 
 export async function getServiceWebhook(id: string): Promise<string | null> {
@@ -1772,8 +1767,8 @@ async function syncApplicationPort(id: string, current: RawApplicationDetail, po
   if (typeof current.env !== "string" && current.env !== null) {
     throw new Error("Could not load application port settings.");
   }
-  // A stored env can end in the reference-source marker: edit the user's source,
-  // then re-materialize it, or the marker is no longer last and deploys fail.
+  // Edit the user's source and fill its links in again, so that the comment that
+  // remembers them stays up to date.
   const source = readReferenceEnvironment(current.env ?? "");
   const env = applicationPortEnvironment(current, source, port);
   if (env !== source) await writeApplicationEnvironment(id, env, current, {}, true);
