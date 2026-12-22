@@ -38,6 +38,29 @@ docker rm -f switchyard-http-logs 2>/dev/null || true
 log "Removing the Switchyard metrics store..."
 docker service rm switchyard-metrics 2>/dev/null || true
 
+# Swarm removes services asynchronously. Until their containers are gone, they
+# hold data that --purge deletes, and port 3000, which the next `up` needs.
+tasks_drained() {
+  local services containers service
+  services=$(docker service ls --format '{{.Name}}' 2>/dev/null) || services="" # No Swarm, no services.
+  for service in $services; do
+    case "$service" in
+      dokploy|dokploy-postgres|dokploy-redis|switchyard-metrics) return 1 ;;
+    esac
+  done
+  for service in dokploy dokploy-postgres dokploy-redis switchyard-metrics; do
+    containers=$(docker ps -a -q --filter "label=com.docker.swarm.service.name=$service" 2>/dev/null) || return 1
+    [ -z "$containers" ] || return 1
+  done
+  return 0
+}
+
+log "Waiting until they have stopped (up to 60 seconds)..."
+for _ in $(seq 1 30); do
+  tasks_drained && break
+  sleep 2
+done
+
 if [ "$PURGE" = "1" ]; then
   # Match core/network-workloads.ts: busy endpoints alone do not establish
   # workload ownership. Exact control-plane names/labels are the only exclusions.
@@ -63,28 +86,6 @@ if [ "$PURGE" = "1" ]; then
     done
     return 1
   }
-
-  # Swarm removes services asynchronously; their containers may still hold data.
-  tasks_drained() {
-    local services containers service
-    services=$(docker service ls --format '{{.Name}}' 2>/dev/null) || return 1
-    for service in $services; do
-      case "$service" in
-        dokploy|dokploy-postgres|dokploy-redis|switchyard-metrics) return 1 ;;
-      esac
-    done
-    for service in dokploy dokploy-postgres dokploy-redis switchyard-metrics; do
-      containers=$(docker ps -a -q --filter "label=com.docker.swarm.service.name=$service" 2>/dev/null) || return 1
-      [ -z "$containers" ] || return 1
-    done
-    return 0
-  }
-
-  log "Waiting for Swarm tasks to drain (up to 60 seconds)..."
-  for _ in $(seq 1 30); do
-    tasks_drained && break
-    sleep 2
-  done
 
   remove_resource() {
     local kind="$1" name="$2" attempt output

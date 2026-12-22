@@ -264,3 +264,10 @@ test("shell stop without purge leaves all resources alone", unix, (t) => {
   assert.deepEqual(f.state().attempts, {});
   assert.equal(f.state().resources.volume.length, 4);
 });
+
+test("shell stop waits until the containers are gone, so that port 3000 is free for the next up", unix, (t) => {
+  const f = fixture(t, "linux", {}, { servicePolls: 1, containerPolls: 2 });
+  const result = f.runScript(false);
+  assert.equal(result.status, 0, output(result));
+  assert.equal(f.state().containerPolls, 0, "It didn't wait for the containers.");
+});
