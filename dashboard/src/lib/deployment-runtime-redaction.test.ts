@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { redactDeploymentRuntimeLines } from "./deployment-runtime-redaction";
+import { createErrorRedactor } from "./error-redaction";
+
+vi.mock("./error-redaction", { spy: true });
 
 const records = (texts: string[]) => texts.map((text, ts) => ({ ts, text }));
 
@@ -36,5 +39,12 @@ describe("runtime log redaction", () => {
     ]), ["known-secret-value"]);
     expect(JSON.stringify(redacted)).not.toMatch(/known-secret|unknown-token|unknown-password/);
     expect(redacted[2].severity).toBe("error");
+  });
+
+  it("prepares the known values once for all lines", () => {
+    vi.mocked(createErrorRedactor).mockClear();
+    const redacted = redactDeploymentRuntimeLines(records(["first known-secret", "second known-secret", "third"]), ["known-secret"]);
+    expect(redacted.map((line) => line.text)).toEqual(["first ***", "second ***", "third"]);
+    expect(createErrorRedactor).toHaveBeenCalledTimes(1);
   });
 });

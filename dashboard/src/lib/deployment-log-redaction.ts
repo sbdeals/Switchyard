@@ -1,5 +1,5 @@
 import { parseAnsi, type AnsiStyle } from "./ansi";
-import { redactErrorMessage } from "./error-redaction";
+import { createErrorRedactor } from "./error-redaction";
 
 function colorCodes(color: string | undefined, background = false): number[] {
   if (!color) return [];
@@ -21,8 +21,12 @@ function sgr(style: AnsiStyle): string {
   return codes.length ? `\u001b[${codes.join(";")}m` : "";
 }
 
-/** Remove control payloads before redaction, including ANSI inserted inside secrets. */
-export function redactDeploymentLog(logs: string, secrets: readonly string[] = []): string {
+/** Remove control payloads before redaction, including ANSI inserted inside secrets.
+ * Pass a prepared redactor when masking many lines with the same secrets. */
+export function redactDeploymentLog(
+  logs: string,
+  secrets: readonly string[] | ReturnType<typeof createErrorRedactor> = [],
+): string {
   const parsed = parseAnsi(logs);
   // A bounded upstream tail can start halfway through a PEM. Suppress that
   // leading fragment through its END marker before handling complete blocks.
@@ -34,7 +38,8 @@ export function redactDeploymentLog(logs: string, secrets: readonly string[] = [
     .replace(/(["'](?:[\w-]*[_-])?(?:token|secret|password|api[_-]?key|private[_-]?key)["']\s*:\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/gi, "$1\"***\"");
   // Structural scrubbing must precede literal secrets: a secret such as
   // "password" must not hide a field name before its unknown value is removed.
-  const redacted = redactErrorMessage(withoutKeys, "", secrets);
+  const redact = typeof secrets === "function" ? secrets : createErrorRedactor(secrets, "");
+  const redacted = redact(withoutKeys);
   // Redact against the complete visible text, so a credential split across
   // multiple colored spans cannot escape matching. Changed text is plain.
   if (redacted !== parsed.text) return redacted;

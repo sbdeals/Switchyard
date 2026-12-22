@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { redactErrorMessage } from "./error-redaction";
+import { createErrorRedactor, redactErrorMessage } from "./error-redaction";
 
 const fallback = "Could not save settings.";
 
@@ -37,6 +37,53 @@ describe("redactErrorMessage", () => {
     const message = "x".repeat(256_000);
     expect(redactErrorMessage(message, fallback)).toBe(message);
     expect(redactErrorMessage(`${message}@example.test`, fallback)).toBe(`${message}@example.test`);
+  });
+
+  describe("a line of 256 KB", () => {
+    const size = 256 * 1024;
+    const repeated = (text: string) => text.repeat(Math.ceil(size / text.length)).slice(0, size);
+    const random = (alphabet: string) => {
+      let state = 1;
+      return Array.from({ length: size }, () => {
+        state = (state * 1_664_525 + 1_013_904_223) % 2 ** 32;
+        return alphabet[Math.floor(state / 2 ** 32 * alphabet.length)];
+      }).join("");
+    };
+    const letters = "abcdefghijklmnopqrstuvwxyz";
+
+    it.each([
+      ["one letter", "x".repeat(size)],
+      ["one digit", "1".repeat(size)],
+      ["dots", ".".repeat(size)],
+      ["random letters", random(letters)],
+      ["hex", random("0123456789abcdef")],
+      ["base64", random(`${letters}${letters.toUpperCase()}0123456789+/`)],
+      ...["\"", "'", "://", ":/@", "http://", "?token=", "authorization:", "TOKEN", "TOKEN_", " TOKEN=\"", "bearer ", "a@", " "]
+        .map((text) => [`${JSON.stringify(text)} repeated`, repeated(text)]),
+    ])("is masked without delay: %s", (_, line) => {
+      // A few milliseconds each on a quiet machine; the limit is for slow ones.
+      for (const text of [line, `/:/@/${line}`, `${line}@://`, ` ${line}=<`]) {
+        const started = performance.now();
+        redactErrorMessage(text, fallback, ["submitted-secret"]);
+        expect(performance.now() - started).toBeLessThan(2_000);
+      }
+    });
+  });
+
+  it.each([
+    ["1https:/user:SECRET@host/path", "1https:/host/path"],
+    ["12://user:SECRET@host/path", "12://host/path"],
+    ["at 12:/00@13", "at 12:/00@13"],
+    ["https://user:SECRET@host:/foo@bar", "https://host:/foo@bar"],
+    ["MY_TOKEN_TOKEN_ID=SECRET", "MY_TOKEN_TOKEN_ID=***"],
+    ["name=TOKEN=SECRET", "name=TOKEN=***"],
+  ])("finds the start of a URL or name inside longer words (%s)", (message, expected) => {
+    expect(redactErrorMessage(message, fallback)).toBe(expected);
+  });
+
+  it("can prepare the submitted values once for many messages", () => {
+    const redact = createErrorRedactor(["hunter22"], fallback);
+    expect(["wrong password hunter22", "", "no secret here"].map(redact)).toEqual(["wrong password ***", fallback, "no secret here"]);
   });
 
   it("preserves scp Git syntax and noncredential URL path text", () => {

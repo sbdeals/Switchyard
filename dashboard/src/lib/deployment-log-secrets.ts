@@ -13,13 +13,14 @@ function record(value: unknown): Record<string, unknown> {
 function collectMalformedComposeValues(file: string, add: (value: unknown) => void) {
   let secretBlockIndent: number | null = null;
   for (const line of file.split(/\r?\n/)) {
-    for (const url of line.matchAll(/[a-z][a-z\d+.-]*:\/\/[^\s"'<>\]}]+/gi)) {
-      for (const credential of urlLogSecrets(url[0])) add(credential);
+    // Both patterns start once per word: a value can be one very long word.
+    for (const [rest, scheme] of line.matchAll(/:(?<=([a-z][a-z\d+.-]*):)\/\/[^\s"'<>\]}]+/gi)) {
+      for (const credential of urlLogSecrets(scheme + rest)) add(credential);
     }
     const indent = line.length - line.trimStart().length;
     if (line.trim() && secretBlockIndent !== null && indent <= secretBlockIndent) secretBlockIndent = null;
     const values: string[] = secretBlockIndent !== null ? [line] : [];
-    for (const assignment of line.matchAll(/["']?([\w.-]+)["']?\s*[:=]\s*("(?:\\.|[^"\\])*"?|'(?:''|[^'])*'?|[^,\[\]{}]*)/g)) {
+    for (const assignment of line.matchAll(/["']?(?<![\w.-])([\w.-]+)["']?\s*[:=]\s*("(?:\\.|[^"\\])*"?|'(?:''|[^'])*'?|[^,\[\]{}]*)/g)) {
       if (!isSecretLogKey(assignment[1])) continue;
       const value = assignment[2].trim();
       if (!value || /^[|>][-+\d]*$/.test(value)) secretBlockIndent = indent;

@@ -22,9 +22,10 @@ export function logDownloadFilename(service: string, format: LogFormat, now = ne
   return `${name}-${now.toISOString().replace(/[:.]/g, "-")}.${format}`;
 }
 
-/** Strip CSI styling/cursor codes, OSC links/titles, and other ANSI escapes. */
+/** Strip CSI styling/cursor codes, OSC links/titles, and other ANSI escapes. A
+ * link or title that never ends is dropped up to the end, as in the log view. */
 export function stripAnsi(text: string): string {
-  return text.replace(/(?:\x1b\][\s\S]*?(?:\x07|\x1b\\)|\x9d[\s\S]*?(?:\x07|\x9c)|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~])/g, "");
+  return text.replace(/(?:\x1b\][\s\S]*?(?:\x07|\x1b\\|$)|\x9d[\s\S]*?(?:\x07|\x9c|$)|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~])/g, "");
 }
 
 export function formatVisibleLogs(lines: readonly ExportLogLine[]): string {

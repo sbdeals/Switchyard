@@ -1,19 +1,16 @@
-import { stripUrlCredentials } from "./url-credentials";
-
+/** Log lines have any length, so each pattern must take time in proportion to the
+ * text: start a match once per word, not at every letter. */
 function stripErrorCredentials(message: string): string {
   // Error prose may contain several quoted URLs, unlike a URL input field.
-  // These delimiters are necessary for every URL matched below. Avoid scanning
-  // long plain build-log lines for a scheme at each possible starting position.
-  const withoutUserinfo = message.includes("@") && (message.includes(":/") || message.includes("//")) ? message.replace(
-    /(?:[a-z][a-z\d+.-]*:\/{1,2}|\/\/)[^/?#"'<>\\\r\n]*@[^/?#"'<>\\\s]*/gi,
-    stripUrlCredentials,
-  ) : message;
-  return withoutUserinfo.replace(/\/api\/deploy\/[^/\s"'<>?\\#]+/gi, "/api/deploy/***")
+  // Find the "://" first and only then look back at the scheme before it.
+  return message.replace(/(:(?<=[a-z][a-z\d+.-]*:)\/{1,2}|\/\/)[^/?#"'<>\\\r\n]*@([^/?#"'<>\\\s]*)/gi, "$1$2")
+    .replace(/\/api\/deploy\/[^/\s"'<>?\\#]+/gi, "/api/deploy/***")
     .replace(/(\b(?:(?:proxy-)?authorization|set-cookie|cookie|x-api-key)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\r\n"'<>]+)/gi, "$1***")
     .replace(/(\bBearer\s+)(?:"[^"]*"|'[^']*'|[^\s"'<>]+)/gi, "$1***")
     .replace(/([?&](?:[a-z\d_-]*[_-])?(?:token|secret|password|api[_-]?key|auth(?:orization)?)=)[^&#\s"'<>\\]*/gi, "$1***")
-    // Keep query parameters out of env matching so URL fragments survive.
-    .replace(/((?:^|[^\w?&-])(?:[a-z\d_]*_)?(?:TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY|ACCESS_KEY)(?:_[a-z\d_]*)?\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s"'<>]+)/gi, "$1***");
+    // Keep query parameters out of env matching so URL fragments survive. The
+    // lookahead finds the value once, before the parts of a long name are tried.
+    .replace(/((?:^|[^\w?&-])(?=\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'<>]))(?:[a-z\d_]*_)?(?:TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY|ACCESS_KEY)(?:_[a-z\d_]*)?\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s"'<>]+)/gi, "$1***");
 }
 
 /** Prepare secret variants once when redacting many lines of output. */
@@ -48,20 +45,28 @@ export function createTextRedactor(secrets: readonly (string | null | undefined)
   }
 }
 
-/** Keep useful diagnostics without echoing credentials or submitted secrets. */
+/** Keep useful diagnostics without echoing credentials or submitted secrets.
+ * The secrets are prepared once, so one redactor can handle many lines. */
+export function createErrorRedactor(secrets: readonly (string | null | undefined)[], fallback: string) {
+  const redact = createTextRedactor(secrets, fallback);
+  return (error: unknown): string => {
+    try {
+      const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+      if (!message.trim()) return fallback;
+      // A truncated backend body may only contain part of a submitted secret.
+      const body = message.match(/^Dokploy .+ failed \(\d+\): ([\s\S]*)$/)?.[1];
+      if (body && body.length >= 300) return fallback;
+      return redact(message) || fallback;
+    } catch {
+      return fallback;
+    }
+  };
+}
+
 export function redactErrorMessage(
   error: unknown,
   fallback: string,
   secrets: readonly (string | null | undefined)[] = [],
 ): string {
-  try {
-    const message = error instanceof Error ? error.message : typeof error === "string" ? error : "";
-    if (!message.trim()) return fallback;
-    // A truncated backend body may only contain part of a submitted secret.
-    const body = message.match(/^Dokploy .+ failed \(\d+\): ([\s\S]*)$/)?.[1];
-    if (body && body.length >= 300) return fallback;
-    return createTextRedactor(secrets, fallback)(message) || fallback;
-  } catch {
-    return fallback;
-  }
+  return createErrorRedactor(secrets, fallback)(error);
 }

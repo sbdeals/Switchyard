@@ -1,6 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Service } from "./dokploy";
 import { ACCESS_LOG_MAX_LINE, accessLogRoutes, filterAccessLogs, maskClientIp, parseAccessLogLine, selectAccessLogs } from "./access-logs";
+
+const masked = vi.hoisted(() => [] as unknown[]);
+vi.mock("./error-redaction", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./error-redaction")>();
+  return {
+    ...original,
+    createErrorRedactor: (...args: Parameters<typeof original.createErrorRedactor>) => {
+      const redact = original.createErrorRedactor(...args);
+      return (text: unknown) => { masked.push(text); return redact(text); };
+    },
+  };
+});
 
 const timestamp = "2026-01-01T12:00:00.000Z";
 const record = (overrides: Record<string, unknown> = {}) => JSON.stringify({
@@ -86,6 +98,26 @@ describe("Traefik JSON access logs", () => {
     expect(accessLogRoutes(service({ kind: "database" }))).toEqual([]);
     expect(accessLogRoutes(service({ domains: [{ host: "user:secret@app.example.test", uniqueConfigKey: 1 }] }))).toEqual([]);
     expect(accessLogRoutes(service({ kind: "compose", composeType: "unknown" }))).toEqual([]);
+  });
+
+  it("masks only the requests it returns", () => {
+    masked.length = 0;
+    const lines = [
+      record({ RequestPath: "/api/other-site", RequestHost: "other.example.test" }),
+      record({ RequestPath: "/api/other-app", RouterName: "other-app-router-42@file", ServiceName: "other-app-service-42@file" }),
+      record({ RequestPath: "/api/too-old", StartUTC: "2026-01-01T11:00:00.000Z" }),
+      record({ RequestPath: "/api/returned" }),
+    ];
+    expect(selectAccessLogs(lines, accessLogRoutes(service()), window).entries.map((entry) => entry.path)).toEqual(["/api/returned"]);
+    expect(masked).toEqual(["/api/returned"]);
+  });
+
+  it.each([["app.example.test", 60], ["other.example.test", 0]])("reads very long addresses without delay (%s)", (host, rows) => {
+    const lines = Array.from({ length: 60 }, () => record({ RequestHost: host, RequestPath: `/api/:/@/${"abcdefgh".repeat(2_000)}` }));
+    const started = performance.now();
+    expect(selectAccessLogs(lines, accessLogRoutes(service()), window, ["submitted-secret"]).entries).toHaveLength(rows);
+    // Less than 0.1 seconds on a quiet machine; the limit is for slow ones.
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 
   it("returns a bounded newest-first selection and reports omitted records", () => {

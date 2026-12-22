@@ -1,5 +1,5 @@
 import type { AppDomain, Service } from "./dokploy";
-import { redactErrorMessage } from "./error-redaction";
+import { createErrorRedactor } from "./error-redaction";
 import { parseAnsi } from "./ansi";
 
 export const ACCESS_LOG_MAX_LINE = 64 * 1024;
@@ -17,7 +17,8 @@ export interface AccessLogEntry {
 }
 
 interface ParsedAccessLog {
-  entry: AccessLogEntry;
+  /** Without the path: it still has to be masked with safePath. */
+  entry: Omit<AccessLogEntry, "path">;
   host: string;
   rawPath: string;
   router: string;
@@ -50,20 +51,21 @@ function requestPath(value: unknown): string | null {
   return value.split(/[?#]/, 1)[0];
 }
 
-function safePath(path: string, secrets: readonly string[]): string {
+const utf8 = new TextDecoder("utf-8", { ignoreBOM: true });
+
+function safePath(path: string, redact: (path: string) => string): string {
   // Decode before redaction so credentials hidden in percent escapes match.
+  // TextDecoder marks broken escapes; an exception for each one is slow.
   const decoded = path.replace(/(?:%[\da-f]{2})+/gi, (encoded) => {
-    try { return decodeURIComponent(encoded); } catch { return "[invalid encoding]"; }
+    const text = utf8.decode(Uint8Array.from(encoded.slice(1).split("%"), (byte) => parseInt(byte, 16)));
+    return text.includes("\uFFFD") ? "[invalid encoding]" : text;
   });
-  const printable = [...parseAnsi(decoded).text].filter((char) => {
-    const code = char.charCodeAt(0);
-    return code >= 32 && !(code >= 127 && code <= 159);
-  }).join("");
-  return redactErrorMessage(printable, "/", secrets).slice(0, 2_048);
+  const printable = parseAnsi(decoded).text.replace(/[\x00-\x1f\x7f-\x9f]/g, "");
+  return redact(printable).slice(0, 2_048);
 }
 
 /** Parse JSON access logs; malformed, oversized and non-HTTP records are ignored. */
-export function parseAccessLogLine(line: string, secrets: readonly string[] = []): ParsedAccessLog | null {
+function readAccessLogLine(line: string): ParsedAccessLog | null {
   if (!line.trim() || line.length > ACCESS_LOG_MAX_LINE) return null;
   let record: Record<string, unknown>;
   try {
@@ -81,7 +83,7 @@ export function parseAccessLogLine(line: string, secrets: readonly string[] = []
   const duration = record.Duration;
   return {
     entry: {
-      time: new Date(time).toISOString(), method, path: safePath(path, secrets), status,
+      time: new Date(time).toISOString(), method, status,
       // Traefik Duration is nanoseconds, including response-body transfer.
       durationMs: typeof duration === "number" && Number.isFinite(duration) && duration >= 0 ? duration / 1_000_000 : null,
       client: maskClientIp(record.ClientHost ?? record.ClientAddr),
@@ -91,6 +93,11 @@ export function parseAccessLogLine(line: string, secrets: readonly string[] = []
     router: typeof record.RouterName === "string" ? record.RouterName : "",
     service: typeof record.ServiceName === "string" ? record.ServiceName : "",
   };
+}
+
+export function parseAccessLogLine(line: string, secrets: readonly string[] = []): { entry: AccessLogEntry } | null {
+  const log = readAccessLogLine(line);
+  return log && { entry: { ...log.entry, path: safePath(log.rawPath, createErrorRedactor(secrets, "/")) } };
 }
 
 export interface AccessLogRoute {
@@ -137,15 +144,17 @@ export function selectAccessLogs(
   secrets: readonly string[] = [],
 ): { entries: AccessLogEntry[]; truncated: boolean } {
   const entries: AccessLogEntry[] = [];
+  const redact = createErrorRedactor(secrets, "/");
   const bounded = lines.slice(-ACCESS_LOG_MAX_LINES);
   let truncated = lines.length > ACCESS_LOG_MAX_LINES;
   for (let index = bounded.length - 1; index >= 0; index--) {
-    const log = parseAccessLogLine(bounded[index], secrets);
+    const log = readAccessLogLine(bounded[index]);
     if (!log || !matchesRoute(log, routes)) continue;
     const time = Date.parse(log.entry.time);
     if (time < window.since || (window.until !== null && time >= window.until)) continue;
     if (entries.length === ACCESS_LOG_MAX_ROWS) { truncated = true; break; }
-    entries.push(log.entry);
+    // Mask last, so only the rows that are returned take time.
+    entries.push({ ...log.entry, path: safePath(log.rawPath, redact) });
   }
   // Buffered requests can be written out of order; order the bounded result.
   entries.sort((a, b) => b.time.localeCompare(a.time));

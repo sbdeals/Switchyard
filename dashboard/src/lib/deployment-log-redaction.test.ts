@@ -58,4 +58,14 @@ describe("deployment log redaction", () => {
     expect(result).toContain("Cannot parse YAML at line 7:");
     for (const secret of secrets) expect(result).not.toContain(secret);
   });
+
+  it.each(["LABEL", "API_KEY"])("reads a very long value in a Compose file that cannot be parsed without delay (%s)", (name) => {
+    const value = "0123456789abcdef".repeat(16 * 1024);
+    const composeFile = `services:\n  app:\n    environment:\n      ${name}: ${value}\n      URL: https://user:compose-password@host/path\nbroken: [\n`;
+    const started = performance.now();
+    const secrets = serviceLogSecrets({ kind: "compose", env: null, composeFile } as Service);
+    // A few milliseconds on a quiet machine; the limit is for slow ones.
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(secrets).toEqual(name === "API_KEY" ? ["compose-password", value].reverse() : ["compose-password"]);
+  });
 });

@@ -47,6 +47,15 @@ describe("log export helpers", () => {
     expect(stripAnsi("plain Ω\nnext\tcolumn")).toBe("plain Ω\nnext\tcolumn");
   });
 
+  it("drops a link or title that never ends, without delay on long lines", () => {
+    expect(stripAnsi("before \x1b]0;title")).toBe("before ");
+    expect(stripAnsi("before \x9d0;title")).toBe("before ");
+    const started = performance.now();
+    expect(stripAnsi("\x1b]".repeat(128 * 1024))).toBe("");
+    // A few milliseconds on a quiet machine; the limit is for slow ones.
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
   it("formats only the visible lines with timestamps and no ANSI", () => {
     expect(formatVisibleLogs([{ ts, text: "\x1b[31mvisible\x1b[0m" }]))
       .toBe(`${timestamp} visible`);
