@@ -21,7 +21,7 @@ echo "== Dokploy / Docker =="
 if command -v docker >/dev/null 2>&1; then pass "docker: $(docker --version)"; else fail "docker not installed"; fi
 if docker info >/dev/null 2>&1; then
   pass "docker daemon is running"
-  if docker info 2>/dev/null | grep -q "mirror.gcr.io"; then pass "registry mirror configured"; else info "registry mirror not set (Docker Hub rate limits may apply)"; fi
+  if docker info 2>/dev/null | grep "mirror.gcr.io" >/dev/null; then pass "registry mirror configured"; else info "registry mirror not set (Docker Hub rate limits may apply)"; fi
   state=$(docker info 2>/dev/null | awk -F': ' '/Swarm:/{print $2}')
   info "swarm: ${state:-unknown}"
   if docker service inspect dokploy >/dev/null 2>&1; then pass "dokploy service deployed"; else info "dokploy not deployed yet (run: make up)"; fi
@@ -33,7 +33,7 @@ echo "== Kernel quirks handled by these scripts =="
 # Capture first to avoid pipefail being poisoned by zcat's non-zero exit on
 # /proc/config.gz (it warns about trailing garbage).
 ipvs_cfg="$(zcat /proc/config.gz 2>/dev/null | grep 'CONFIG_IP_VS' || true)"
-if echo "$ipvs_cfg" | grep -q '=y'; then
+if [[ "$ipvs_cfg" == *=y* ]]; then
   info "IP_VS present -> Swarm VIP routing works (dnsrr still safe)"
 else
   info "IP_VS absent -> services use --endpoint-mode dnsrr (handled by these scripts)"
