@@ -67,14 +67,18 @@ jobs:
       - name: Install a browser for the test
         run: |
           npm install --no-save --no-package-lock playwright-core@1.66.1
-          npx playwright-core install --with-deps --only-shell chromium
+          npx playwright-core install --only-shell chromium
 
       - name: Start a virtual server from Ubuntu's image for clouds
         if: matrix.scenario == 'restart'
+        timeout-minutes: 10
         working-directory: ${{ runner.temp }}
         run: |
-          sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils
+          packages="qemu-system-x86 qemu-utils cloud-image-utils"
+          # The nearest package server sometimes sends only a few kB per second. Then leave it out.
+          sudo timeout 90 sh -c "apt-get update && apt-get install --yes --download-only --no-install-recommends $packages" ||
+            { sudo sed --in-place /azure/d /etc/apt/apt-mirrors.txt; sudo apt-get update; }
+          sudo apt-get install --yes --no-install-recommends $packages
           curl --fail --silent --show-error --output disk.img https://cloud-images.ubuntu.com/noble/current/noble-server-cloudimg-amd64.img
           qemu-img resize disk.img 40G
           ssh-keygen -q -t ed25519 -N '' -f key
@@ -134,7 +138,9 @@ jobs:
   desktop-app:
     name: desktop app on windows-latest
     runs-on: windows-latest
-    timeout-minutes: 45
+    # Some of GitHub's Windows machines freeze when WSL starts, and then only this limit ends
+    # the job, as cancelled: https://github.com/actions/runner-images/issues/14938
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -171,6 +177,7 @@ jobs:
           docker version || { cat "$RUNNER_TEMP/dockerd.log"; exit 1; }
 
       - name: Build this checkout's dashboard
+        timeout-minutes: 10
         run: wsl --distribution Ubuntu-24.04 --user root -- docker build --build-arg SWITCHYARD_VERSION=server-test --tag ghcr.io/sbdeals/switchyard:server-test dashboard
 
       - name: Pack this checkout's CLI
@@ -181,6 +188,7 @@ jobs:
           mv "$RUNNER_TEMP"/switchyard-cli-*.tgz "$RUNNER_TEMP/cli.tgz"
 
       - name: The app installs everything and signs in, then opens again
+        timeout-minutes: 10
         working-directory: desktop
         run: |
           echo '{"imageTag": "server-test"}' > "$SWITCHYARD_CONFIG"
@@ -189,7 +197,7 @@ jobs:
           npm run smoke
 
       - name: "`switchyard deploy`, `down` and `up`, in PowerShell"
-        timeout-minutes: 15
+        timeout-minutes: 10
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -204,6 +212,7 @@ jobs:
 
       # As a failed install of 0.2.0 left it: a password that Dokploy refuses, and no account.
       - name: The app on a new computer where another program uses port 3000
+        timeout-minutes: 10
         working-directory: desktop
         run: |
           npx --yes --package "$RUNNER_TEMP/cli.tgz" switchyard down --purge --yes
@@ -245,8 +254,9 @@ jobs:
         if: github.event_name == 'schedule'
         run: gh workflow run server-test.yml --field second_try=true
 
+      # Not for a frozen Windows machine: that says nothing about Switchyard.
       - name: Open an issue
-        if: inputs.second_try
+        if: ${{ inputs.second_try && (needs.server-test.result != 'success' || needs.desktop-app.result != 'cancelled') }}
         run: |
           open=$(gh issue list --search "in:title \"$TITLE\"" --json number --jq length)
           [ "$open" -gt 0 ] || gh issue create --title "$TITLE" --assignee "$GITHUB_REPOSITORY_OWNER" \
