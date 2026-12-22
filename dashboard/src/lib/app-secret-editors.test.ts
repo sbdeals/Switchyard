@@ -119,10 +119,11 @@ describe("application builder labels", () => {
   });
 
   it.each([
-    [null, "relative to the repo root"], ["/", "relative to the repo root"], ["/services/api", "relative to services/api"],
-  ])("says where the Dockerfile path starts for the build path %s", (buildPath, hint) => {
+    ["git", null, "relative to the repo root"], ["git", "/", "relative to the repo root"], ["git", "/services/api", "relative to services/api"],
+    ["drop", null, "relative to the uploaded folder"], ["drop", "/services/api", "relative to services/api"],
+  ] as const)("says where the Dockerfile path starts for a %s source with the build path %s", (sourceType, buildPath, hint) => {
     const html = renderToStaticMarkup(createElement(DirtyGuardProvider, null,
-      createElement(AppBuildTab, { app: { ...app, buildType: "dockerfile", buildPath } }),
+      createElement(AppBuildTab, { app: { ...app, sourceType, buildType: "dockerfile", buildPath } }),
     ));
     expect(html).toContain(hint);
   });

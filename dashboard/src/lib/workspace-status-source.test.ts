@@ -79,6 +79,19 @@ describe("scoped workspace status snapshots", () => {
     expect(mocks.fetch).toHaveBeenCalledTimes(5);
   });
 
+  it.each([
+    ["github", "/github"], ["gitlab", "/gitlab"], ["bitbucket", "/bitbucket"], ["gitea", "/gitea"],
+    ["azure-devops", "/azure"], ["git", "/git"], ["drop", "/upload"], ["docker", null], [null, null],
+  ])("knows the folder that Dokploy builds an app from if its source is %s", async (sourceType, folder) => {
+    // An app keeps the folders of the sources that it had before.
+    mocks.fetch.mockImplementation(async (url: string) => Response.json(url.endsWith("project.all") ? tree() : {
+      appName: "app", sourceType, buildPath: "/github", gitlabBuildPath: "/gitlab", bitbucketBuildPath: "/bitbucket",
+      giteaBuildPath: "/gitea", azureDevopsBuildPath: "/azure", customGitBuildPath: "/git", dropBuildPath: "/upload",
+    }));
+    const { services } = await loadWorkspace({ includeRuntime: false, serviceIds: ["alice-app"] });
+    expect(services[0]).toMatchObject({ kind: "application", buildPath: folder });
+  });
+
   it("asks for the project tree once per page load, however many services there are", async () => {
     mocks.fetch.mockImplementation(async (url: string) => Response.json(
       url.endsWith("project.all") ? tree() : url.includes("mounts.listByServiceId") ? [] : { appName: "app" }));

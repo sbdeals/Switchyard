@@ -175,7 +175,7 @@ export interface Database extends ServiceBase {
   deployments?: AppDeployment[];
 }
 
-export type AppSource = "github" | "gitlab" | "bitbucket" | "gitea" | "git" | "docker" | "drop";
+export type AppSource = "github" | "gitlab" | "bitbucket" | "gitea" | "azure-devops" | "git" | "docker" | "drop";
 
 /** Build strategies Dokploy supports (the `buildType` pgEnum). */
 export const BUILD_TYPES = [
@@ -316,7 +316,7 @@ export interface Application extends ServiceBase {
   cleanCache: boolean;
   /** Branch the webhook must match to trigger a deploy (customGitBranch). */
   branch: string | null;
-  /** Build path within the repo (customGitBuildPath). */
+  /** Folder within the repo or upload that Dokploy builds from. */
   buildPath: string | null;
   /** Raw clone URL for a custom-git source (customGitUrl), else null. */
   gitUrl: string | null;
@@ -1134,6 +1134,11 @@ interface RawApplicationDetail extends DeploymentSource {
   repository?: string | null;
   branch?: string | null;
   buildPath?: string | null;
+  gitlabBuildPath?: string | null;
+  bitbucketBuildPath?: string | null;
+  giteaBuildPath?: string | null;
+  azureDevopsBuildPath?: string | null;
+  dropBuildPath?: string | null;
   dockerImage?: string | null;
   dockerfile?: string | null;
   dockerContextPath?: string | null;
@@ -1313,7 +1318,11 @@ async function listApplications(tree: RawProject[], serviceIds?: ReadonlySet<str
         triggerType: d.triggerType ?? null,
         cleanCache: d.cleanCache ?? false,
         branch: d.branch ?? d.customGitBranch ?? null,
-        buildPath: d.sourceType === "github" ? d.buildPath ?? null : d.customGitBuildPath ?? null,
+        // Each kind of source has its own field, and the fields of earlier sources stay filled.
+        buildPath: {
+          github: d.buildPath, gitlab: d.gitlabBuildPath, bitbucket: d.bitbucketBuildPath, gitea: d.giteaBuildPath,
+          "azure-devops": d.azureDevopsBuildPath, git: d.customGitBuildPath, drop: d.dropBuildPath, docker: null,
+        }[d.sourceType ?? "docker"] ?? null,
         gitUrl: d.customGitUrl ?? null,
         watchPaths: d.watchPaths ?? [],
         webhookUrl: d.refreshToken
