@@ -229,7 +229,7 @@ describe("saved deployment changes", () => {
 
     expect(await pending()).toBe(0);
     vi.setSystemTime(new Date("2026-01-02T00:00:01Z"));
-    expect(await saveEnvironmentAction("postgres", "db-1", "TZ=UTC")).toEqual({ ok: true });
+    expect(await saveEnvironmentAction("postgres", "db-1", "TZ=UTC")).toEqual({ ok: true, env: "TZ=UTC" });
     expect(await pending()).toBe(0);
     vi.setSystemTime(new Date("2026-01-02T00:00:02Z"));
     expect(await lifecycleAction("postgres", "db-1", "deploy")).toEqual({ ok: true });

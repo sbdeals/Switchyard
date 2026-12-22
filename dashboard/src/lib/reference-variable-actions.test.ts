@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { duplicateServiceAction, loadServiceEnvAction, saveApplicationEnvAction } from "../app/actions";
+import { duplicateServiceAction, loadServiceEnvAction, saveApplicationEnvAction, saveComposeEnvAction, saveEnvironmentAction } from "../app/actions";
 import { deployOptionsAction } from "../app/deploy-actions";
 import { applicationAction, request } from "./dokploy";
 import { readReferenceEnvironment, storeReferenceEnvironment } from "./reference-environment";
@@ -182,6 +182,45 @@ describe("reference variable actions and request interception", () => {
 
     const deployed = { ...expected, DATABASE_URL: `postgresql://appuser:${deployedPassword}@postgres-zd9k:5432/appdb` };
     expect(state.queuedEnvironments.map((queued) => ({ ...variableValues(queued) }))).toEqual([deployed, { ...deployed, SAVED: "1" }]);
+  });
+
+  it("keeps what another tab saved and a deployment refreshed since this one was opened", async () => {
+    const state = installApi("");
+    const deployed = `${source}FIRST=1\r\n`;
+    expect(await saveApplicationEnvAction("app-1", deployed, "")).toEqual({ ok: true, env: deployed });
+    state.database.databasePassword = "rotated";
+    expect(await deployOptionsAction("app-1", { kind: "redeploy" })).toEqual({ ok: true });
+
+    // This tab was opened when only the source was there.
+    expect(await saveApplicationEnvAction("app-1", `${source}SECOND=2\r\n`, source))
+      .toEqual({ ok: true, env: `${source}SECOND=2\r\nFIRST=1\r\n` });
+    expect({ ...variableValues(state.app.env) }).toEqual({
+      DATABASE_URL: "postgresql://appuser:rotated@postgres-zd9k:5432/appdb", PORT: "3000", FIRST: "1", SECOND: "2",
+    });
+    const saved = state.app.env;
+    expect(await saveApplicationEnvAction("app-1", `${source}FIRST=private-mine\r\n`, source))
+      .toEqual({ ok: false, error: "Nothing was saved: FIRST was changed somewhere else too. Reload the page to see its new value." });
+    expect(state.app.env).toBe(saved);
+  });
+
+  it.each([
+    ["postgres", "db-1", (env: string, loaded: string) => saveEnvironmentAction("postgres", "db-1", env, loaded)],
+    ["compose", "stack-1", (env: string, loaded: string) => saveComposeEnvAction("stack-1", env, loaded)],
+  ] as const)("keeps what somebody else saved for a %s service", async (type, id, save) => {
+    const state = installApi("");
+    Object.assign(state.tree[0].environments[0], { compose: [{ composeId: "stack-1" }] });
+    let env = "A=1\nTHEIRS=1\n";
+    const api = mocks.fetch.getMockImplementation()!;
+    mocks.fetch.mockImplementation(async (input: string, init?: RequestInit) => {
+      const path = input.split("/api/")[1];
+      if (path === `${type}.one?${type}Id=${id}`) return Response.json({ ...state.database, name: "Service", env });
+      if (path !== `${type}.saveEnvironment`) return api(input, init);
+      env = JSON.parse(String(init?.body)).env;
+      return Response.json(true);
+    });
+
+    expect(await save("A=1\nMINE=1\n", "A=1\n")).toEqual({ ok: true, env: "A=1\nMINE=1\nTHEIRS=1\n" });
+    expect({ ...variableValues(env) }).toEqual({ A: "1", MINE: "1", THEIRS: "1" });
   });
 
   it.each([

@@ -198,7 +198,7 @@ The format per engine:
 
 ### Environment variables
 
-The **Variables** tab (applications, databases, and compose stacks) supports row and raw editors. Raw syntax is one `KEY=value` per line, with `#` lines treated as comments. Comments and formatting are preserved. Choose **Review changes**, then **Confirm changes** to save; the review masks values. Saved changes take effect with the next deployment. Once an app or a stack has been deployed successfully, the drawer counts them and offers **Deploy changes** ([details](pending-changes.md)).
+The **Variables** tab (applications, databases, and compose stacks) supports row and raw editors. Raw syntax is one `KEY=value` per line, with `#` lines treated as comments. Comments and formatting are preserved. Choose **Review changes**, then **Confirm changes** to save; the review masks values. If somebody else changed variables while the tab was open, saving keeps their changes too; if you both changed the same one, nothing is saved and the tab names it. Saved changes take effect with the next deployment. Once an app or a stack has been deployed successfully, the drawer counts them and offers **Deploy changes** ([details](pending-changes.md)).
 
 <img src="images/app-variables.png" width="480" alt="Variables tab of the app api: DATABASE_URL and REDIS_URL refer to the databases orders-db and cache, CURRENCY is a plain value, and a bar says 1 change not deployed">
 

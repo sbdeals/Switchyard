@@ -97,19 +97,20 @@ export function VariablesTab({ service }: { service: Service }) {
   }
 
   function save() {
-    if (editor.review === null || invalid || !dirty) return;
+    if (editor.review === null || editor.baseline === null || invalid || !dirty) return;
     const value = editor.review;
+    const loaded = editor.baseline;
     setError(null);
     start(async () => {
       try {
         const res =
           service.kind === "database"
-            ? await saveEnvironmentAction(service.engine, service.id, value)
+            ? await saveEnvironmentAction(service.engine, service.id, value, loaded)
             : service.kind === "compose"
-              ? await saveComposeEnvAction(service.id, value)
-              : await saveApplicationEnvAction(service.id, value);
+              ? await saveComposeEnvAction(service.id, value, loaded)
+              : await saveApplicationEnvAction(service.id, value, loaded);
         if (res.ok) {
-          dispatch({ type: "saved", text: value, savedText: "env" in res && typeof res.env === "string" ? res.env : value });
+          dispatch({ type: "saved", text: value, savedText: res.env });
           flashSaved();
         } else setError(res.error);
       } catch {

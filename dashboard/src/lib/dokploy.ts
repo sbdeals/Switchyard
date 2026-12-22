@@ -38,6 +38,7 @@ import { isGitSource, parseDeployTriggers, type DeployTriggerKind } from "./depl
 import { hasPublicLetsEncryptEmail } from "./domain-https";
 import { variableValues, type SharedScope, type SharedVariables, type SharedVariableKeys } from "./shared-variables";
 import { readReferenceEnvironment, ReferenceVariableError } from "./reference-environment";
+import { keepOutsideChanges } from "./variable-merge";
 import { rememberFilledInVariables } from "./deployment-log-secrets";
 import { prepareReferenceDeployment, prepareReferenceEnvironment } from "./reference-variables-server";
 import { readPendingChanges, withChangeTime, withPendingChangeTracking } from "./pending-changes-server";
@@ -1834,10 +1835,13 @@ export async function saveApplicationEnvironment(
   id: string,
   env: string,
   settings: { buildArgs?: string; buildSecrets?: string; createEnvFile?: boolean } = {},
+  /** The text that the editor started with, to keep what changed elsewhere since then. */
+  loaded?: string,
 ): Promise<string> {
   return withApplicationPortLock(id, async () => {
     const current = await readApplicationPortSettings(id);
-    const savedEnv = applicationPortEnvironment(current, env);
+    const wanted = loaded === undefined ? env : keepOutsideChanges(loaded, readReferenceEnvironment(current.env ?? ""), env);
+    const savedEnv = applicationPortEnvironment(current, wanted);
     await writeApplicationEnvironment(id, savedEnv, current, settings);
     return savedEnv;
   });

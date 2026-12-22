@@ -133,6 +133,7 @@ import type { VolumeUsage } from "@/lib/volume-usage";
 import { duplicateService } from "@/lib/service-duplicate-operation";
 import type { DuplicateServiceRef } from "@/lib/service-duplicate";
 import { parseEnvironment, validateCron, validatePort } from "@/lib/validation";
+import { keepOutsideChanges } from "@/lib/variable-merge";
 import { updateResourceSettings } from "@/lib/resource-settings";
 import type { ResourceInputs } from "@/lib/resource-limits";
 import { normalizeServiceNotes } from "@/lib/service-notes";
@@ -324,14 +325,25 @@ export async function updateDatabaseAction(
   }, "Could not save database settings.", secrets);
 }
 
-export async function saveEnvironmentAction(
-  engine: Engine,
-  id: string,
-  env: string
-): Promise<ActionResult> {
+type SavedEnvironment = { ok: true; env: string } | ActionFailure;
+
+/** `loaded` is the text that the editor started with: what changed elsewhere since then stays. */
+async function saveVariables(env: string, fallback: string, save: () => Promise<string>): Promise<SavedEnvironment> {
   const { error } = parseEnvironment(env);
   if (error) return { ok: false, error };
-  return wrapSensitive(() => saveEnvironment(engine, id, env), "Could not save environment variables.", null);
+  let savedEnv = env;
+  const result = await wrapSensitive(async () => {
+    savedEnv = await save();
+  }, fallback, null);
+  return result.ok ? { ok: true, env: savedEnv } : result;
+}
+
+export async function saveEnvironmentAction(engine: Engine, id: string, env: string, loaded?: string): Promise<SavedEnvironment> {
+  return saveVariables(env, "Could not save environment variables.", async () => {
+    const next = loaded === undefined ? env : keepOutsideChanges(loaded, await getServiceEnvironment(engine, id), env);
+    await saveEnvironment(engine, id, next);
+    return next;
+  });
 }
 
 /** Persist resource settings without deploying or reloading a container. */
@@ -620,14 +632,8 @@ export async function updateApplicationAction(
   }, "Could not save application settings.", hasFreeText ? null : []);
 }
 
-export async function saveApplicationEnvAction(id: string, env: string): Promise<{ ok: true; env: string } | ActionFailure> {
-  const { error } = parseEnvironment(env);
-  if (error) return { ok: false, error };
-  let savedEnv = env;
-  const result = await wrapSensitive(async () => {
-    savedEnv = await saveApplicationEnvironment(id, env);
-  }, "Could not save application variables.", null);
-  return result.ok ? { ok: true, env: savedEnv } : result;
+export async function saveApplicationEnvAction(id: string, env: string, loaded?: string): Promise<SavedEnvironment> {
+  return saveVariables(env, "Could not save application variables.", () => saveApplicationEnvironment(id, env, {}, loaded));
 }
 
 /** Set an application's build strategy (Nixpacks / Dockerfile / Railpack / …). */
@@ -1060,10 +1066,12 @@ export async function saveComposeFileAction(
   }, "Could not save compose file.", null);
 }
 
-export async function saveComposeEnvAction(id: string, env: string): Promise<ActionResult> {
-  const { error } = parseEnvironment(env);
-  if (error) return { ok: false, error };
-  return wrapSensitive(() => saveComposeEnvironment(id, env), "Could not save environment variables.", null);
+export async function saveComposeEnvAction(id: string, env: string, loaded?: string): Promise<SavedEnvironment> {
+  return saveVariables(env, "Could not save environment variables.", async () => {
+    const next = loaded === undefined ? env : keepOutsideChanges(loaded, await getServiceEnvironment("compose", id), env);
+    await saveComposeEnvironment(id, next);
+    return next;
+  });
 }
 
 // --- backups ----------------------------------------------------------------
