@@ -15,6 +15,8 @@ on:
       - "dashboard/**"
       - "desktop/**"
       - ".github/workflows/server-test.yml"
+  schedule:
+    - cron: "23 5 * * *" # New installs get the newest Dokploy, which can break them without a change here.
   workflow_dispatch:
 
 permissions:
@@ -104,6 +106,22 @@ jobs:
         run: |
           echo '{"platform": "docker-desktop", "imageTag": "server-test"}' > "$SWITCHYARD_CONFIG"
           sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 # Electron's sandbox needs this.
+          # Docker Desktop opens a Swarm service's port on all of localhost, Docker on Linux only on 127.0.0.1.
+          sudo sed --in-place '/^::1/d' /etc/hosts
+          sudo modprobe ip_vs
           npm ci
           xvfb-run --auto-servernum npm run smoke
           xvfb-run --auto-servernum npm run smoke
+
+      - name: State of the machine
+        if: failure()
+        run: |
+          set +e -x
+          getent ahosts localhost
+          lsmod | grep ip_vs
+          docker service ls
+          docker ps --all
+          docker service ps --no-trunc dokploy
+          docker service logs --tail 40 dokploy
+          for host in localhost 127.0.0.1 '[::1]'; do curl --silent --show-error --head --max-time 5 "http://$host:3000"; done
+          docker logs --tail 40 switchyard

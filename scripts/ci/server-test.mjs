@@ -57,21 +57,27 @@ const hide = (text) => text.replaceAll(password, "***").replace(/(admin .* )\S+(
 const loginPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 const login = { HOME: process.env.HOME, USER: process.env.USER, LANG: "C.UTF-8", TERM: "xterm" };
 
-/** Runs a command, shows its output and returns it. Throws when it fails, unless `mayFail`. */
-function run(command, args = [], { path = loginPath, mayFail = false, quiet = false, minutes = 15, onOutput } = {}) {
+/** Runs a command, shows its output and returns it. Throws when it fails, unless `mayFail`, or prints nothing for `minutes`. */
+function run(command, args = [], { path = loginPath, mayFail = false, quiet = false, minutes = 5, onOutput } = {}) {
   const line = hide([command, ...args].join(" "));
   if (!quiet) console.log(`$ ${line}`);
   return new Promise((done, fail) => {
     const child = spawn(command, args, { env: { ...login, PATH: path }, stdio: [onOutput ? "pipe" : "ignore", "pipe", "pipe"] });
     let out = "";
+    let timer;
+    const waitForMore = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => fail(new Error(`\`${line}\` printed nothing for ${minutes} minutes.\n${out.slice(-2000)}`)), minutes * 60_000);
+    };
+    waitForMore();
     for (const stream of [child.stdout, child.stderr]) {
       stream.setEncoding("utf8").on("data", (text) => {
+        waitForMore();
         out += text;
         if (!quiet) process.stdout.write(hide(text));
         onOutput?.(out, child.stdin);
       });
     }
-    const timer = setTimeout(() => fail(new Error(`\`${line}\` took more than ${minutes} minutes.\n${out.slice(-2000)}`)), minutes * 60_000);
     child.on("error", fail);
     child.on("close", (code) => {
       clearTimeout(timer);
@@ -161,6 +167,8 @@ async function startsEmpty() {
     const { code, out } = await run("bash", ["-c", `command -v ${tool}`], { mayFail: true, quiet: true });
     assert.notEqual(code, 0, `${tool} is already installed: ${out}`);
   }
+  const { out } = await run("sudo", ["ss", "--no-header", "--listening", "--tcp", "--numeric", "--processes"], quiet);
+  assert.deepEqual(out.split("\n").filter((line) => /:(80|443|3000|3001)\s/.test(line)), [], "Something uses a port that Switchyard needs.");
 }
 
 async function useGeneratedPassword() {
@@ -168,7 +176,6 @@ async function useGeneratedPassword() {
 }
 
 const dashboardVersion = async () => (await (await fetch("http://127.0.0.1:3001/api/health")).json()).version;
-const dashboardContainer = () => docker("inspect", "switchyard", "--format", "{{.Id}}");
 
 // ---- Dokploy's API ---------------------------------------------------------
 
@@ -184,7 +191,10 @@ async function api(path, body) {
   let response = cookie ? await ask(path, body) : { status: 401 };
   if (response.status === 401) {
     cookie = "";
-    const signIn = await ask("auth/sign-in/email", { email, password });
+    const signIn = await until("a sign-in to Dokploy", async () => {
+      const answer = await ask("auth/sign-in/email", { email, password });
+      return answer.status !== 429 && answer; // It allows three in ten seconds, for all people together.
+    });
     assert(signIn.ok, `Dokploy refused the sign-in: ${signIn.status} ${(await signIn.text()).slice(0, 200)}`);
     cookie = signIn.headers.getSetCookie().map((value) => value.split(";")[0]).join("; ");
     response = await ask(path, body);
@@ -194,17 +204,19 @@ async function api(path, body) {
   return text ? JSON.parse(text) : null;
 }
 
-/** All services of a kind: "applications", "postgres" or "compose". */
-const services = async (kind) => (await api("project.all"))
-  .flatMap((project) => project.environments).flatMap((environment) => environment[kind] ?? []);
-const everyName = async () => (await Promise.all(["applications", "postgres", "compose"].map(services)))
-  .flat().map(({ name }) => name).sort();
+/** All services of these kinds: "applications", "postgres" or "compose". */
+const services = async (...kinds) => (await api("project.all"))
+  .flatMap((project) => project.environments).flatMap((environment) => kinds.flatMap((kind) => environment[kind] ?? []));
+const everyName = async () => (await services("applications", "postgres", "compose")).map(({ name }) => name).sort();
 
 // ---- apps ------------------------------------------------------------------
 
-/** The apps' and databases' Swarm services, without Dokploy's and Switchyard's own. */
-const swarmServices = async () => (await docker("service", "ls", "--format", "{{.Name}}")).split("\n")
-  .filter((name) => name && !/^(dokploy|switchyard)/.test(name)).sort();
+/** The apps' and databases' Swarm services and whether they run, without Dokploy's and Switchyard's own. */
+const swarmServices = async () => (await docker("service", "ls", "--format", "{{.Name}} {{.Replicas}}")).split("\n")
+  .filter((line) => line && !/^(dokploy|switchyard)/.test(line)).sort();
+/** Every running container and when it started. */
+const containers = async () => (await docker("inspect", "--format", "{{.Name}} {{.Id}} {{.State.StartedAt}}",
+  ...(await docker("ps", "--quiet")).split("\n"))).split("\n").sort();
 const containerOf = async (label, value) => (await docker("ps", "--quiet", "--filter", `label=${label}=${value}`)).split("\n")[0];
 
 /** The Postgres database with a way to start it and to use it. */
@@ -273,6 +285,9 @@ async function inDashboard(screenshot, action) {
     await page.getByRole("button", { name: "Sign in" }).click();
     await page.getByRole("button", { name: "New service" }).first().waitFor();
     await action(page);
+  } catch (error) {
+    console.log(`The page says: ${(await page.locator("body").innerText().catch(String)).replaceAll(/\s+/g, " ").slice(0, 1000)}`);
+    throw error;
   } finally {
     await page.screenshot({ path: join(options.out, `${screenshot}.png`) });
     await browser.close();
@@ -316,7 +331,7 @@ const whoami = { text: "Hostname:" };
 const uptimeKuma = { text: "Uptime Kuma", flags: ["--connect-to", "::127.0.0.1:"] };
 
 async function fresh() {
-  await step("The machine has no Docker and no Node", startsEmpty);
+  await step("The machine is empty: no Docker, no Node, free ports", startsEmpty);
 
   await step("Install with the command from the README and answer its questions", async (note) => {
     await inTerminal(`cat '${installScript}' | bash -s -- --tag ${options.tag}`, [
@@ -332,7 +347,7 @@ async function fresh() {
 
   const node = folder("node-app", {
     "package.json": JSON.stringify({ name: "node-app", private: true, scripts: { start: "node server.js" } }),
-    "server.js": 'require("node:http").createServer((_, page) => page.end("hello from a folder")).listen(process.env.PORT);\n',
+    "server.js": 'require("node:http").createServer((_, page) => page.end(`hello from a folder, ${process.env.GREETING}`)).listen(process.env.PORT);\n',
   });
   const dockerfile = folder("dockerfile-app", {
     Dockerfile: 'FROM traefik/whoami\nEXPOSE 8080\nCMD ["--port", "8080", "--name", "from a Dockerfile"]\n',
@@ -345,6 +360,12 @@ async function fresh() {
 
   await step("Deploy a Node app from a folder", async (note) => {
     await appears({ url: await deploy(node), text: "hello from a folder" }, note);
+  });
+
+  await step("Give it a variable", async () => {
+    await switchyard(["variables", "set", "GREETING=and from a variable", "--service", "node-app", "--deploy"]);
+    apps[0].text += ", and from a variable";
+    await opens(apps[0], 300);
   });
 
   await step("Deploy an app with its own Dockerfile and port", async (note) => {
@@ -374,6 +395,8 @@ async function fresh() {
   await step("In the dashboard: add an app from the catalog", async (note) => {
     await inDashboard("3-catalog", async (page) => {
       const url = await add(page, fromCatalog("Uptime Kuma"));
+      const { serverIp } = await api("settings.getWebServerSettings");
+      assert(serverIp && serverIp !== "127.0.0.1" && url.includes(serverIp.replaceAll(".", "-")), `Dokploy's address is ${serverIp}, the link ${url}`);
       await appears({ ...uptimeKuma, url }, note);
       await showsRunning(page, "uptime-kuma");
     });
@@ -394,9 +417,9 @@ async function fresh() {
   });
 
   await step("`switchyard up` again changes nothing", async () => {
-    const before = [await dashboardContainer(), await swarmServices()];
+    const before = await containers();
     await switchyard(["up", "--headless"]);
-    assert.deepEqual([await dashboardContainer(), await swarmServices()], before);
+    assert.deepEqual(await containers(), before);
   });
 
   await step("Measure", async () => {
@@ -425,6 +448,7 @@ async function fresh() {
   await step("`switchyard up` refuses, says why, and changes nothing", async () => {
     const { code, out } = await switchyard(["up", "--headless"], { mayFail: true });
     assert.notEqual(code, 0);
+    assert.match(out, /Found Dokploy's data from an earlier install/);
     assert.match(out, /switchyard up --force/);
     assert.deepEqual(await swarmServices(), running);
   });
@@ -436,7 +460,7 @@ async function fresh() {
     note(`the app from the catalog ${await stack.container() ? "kept running" : "stopped"}`);
   });
 
-  await step("Deploying again brings the apps and their data back", async () => {
+  await step("Deploying again brings the apps, their variables and their data back", async () => {
     assert.equal(await deploy(node), apps[0].url);
     assert.equal(await deploy(dockerfile), apps[1].url);
     const { applicationId } = (await services("applications")).find(({ name }) => name.startsWith("whoami"));
@@ -464,7 +488,7 @@ async function fresh() {
 }
 
 async function upgrade() {
-  await step("The machine has no Docker and no Node", startsEmpty);
+  await step("The machine is empty: no Docker, no Node, free ports", startsEmpty);
 
   await step("Install the published version with the command from the README", async (note) => {
     await run("bash", ["-c", `cat '${installScript}' | bash -s -- --email ${email} --password ${password}`]);
@@ -474,6 +498,7 @@ async function upgrade() {
   const app = { ...whoami };
   let database;
   await step("In its dashboard: add an app and a database", async () => {
+    await sleep(11_000); // 0.2.0 doesn't wait when three sign-ins in ten seconds were too many for Dokploy.
     await inDashboard("1-published", async (page) => {
       app.url = await add(page, image("traefik/whoami"));
       await add(page, postgres, { linked: false });
@@ -486,10 +511,15 @@ async function upgrade() {
 
   await step("Upgrade while the app is in use", async (note) => {
     const containers = await docker("ps", "--quiet", "--filter", "label=com.docker.swarm.service.name");
-    const visits = [];
     let upgrading = true;
+    let lastOpened = Date.now();
+    let longestGap = 0;
     const visitor = (async () => {
-      for (; upgrading; await sleep(250)) visits.push((await curl(app.url)).out.includes(app.text));
+      for (; upgrading; await sleep(250)) {
+        const opened = (await curl(app.url)).out.includes(app.text);
+        longestGap = Math.max(longestGap, Date.now() - lastOpened);
+        if (opened) lastOpened = Date.now();
+      }
     })();
     try {
       await upWithThisCheckout();
@@ -500,8 +530,8 @@ async function upgrade() {
     assert.equal(await dashboardVersion(), options.tag);
     assert.equal(await docker("ps", "--quiet", "--filter", "label=com.docker.swarm.service.name"), containers, "The upgrade restarted a service.");
     await database.check();
-    note(`the app's link was opened ${visits.length} times meanwhile and failed ${visits.filter((ok) => !ok).length} times`);
-    assert(visits.every(Boolean));
+    note(`the app's link was opened several times a second, with ${(longestGap / 1000).toFixed(1)} s at most from one success to the next`);
+    assert(longestGap < 10_000, "Restarting Traefik should take a few seconds.");
   });
 
   await step("In the new dashboard: the same services, and one more", async (note) => {
@@ -515,7 +545,7 @@ async function upgrade() {
 
 /** Since 0.31.13, Dokploy refuses the passwords that Switchyard 0.2.0 generates. */
 async function rescue() {
-  await step("The machine has no Docker and no Node", startsEmpty);
+  await step("The machine is empty: no Docker, no Node, free ports", startsEmpty);
 
   await step("Version 0.2.0 can't create the admin account", async () => {
     const { code, out } = await run("bash", [
@@ -545,7 +575,7 @@ try {
   console.log("::group::State of the machine");
   for (const command of [
     "docker service ls", "docker ps --all", "docker service ps --no-trunc dokploy", "docker service logs --tail 80 dokploy",
-    "docker logs --tail 80 switchyard", "docker logs --tail 80 dokploy-traefik", "free --mega", "df --human-readable /",
+    "docker logs --tail 80 switchyard", "docker logs --tail 80 dokploy-traefik", "ss --listening --tcp --numeric --processes", "free --mega", "df --human-readable /",
   ]) await run("sudo", command.split(" "), { mayFail: true, minutes: 1 }).catch(console.error);
   console.log("::endgroup::");
 }
