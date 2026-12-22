@@ -112,7 +112,11 @@ export async function configCommand(
         );
       }
       if (k === "dokployPort") {
-        p.log.info("Changing the Dokploy port also needs the service re-published — run `switchyard up` to converge.");
+        // The dashboard gets the new port from the same command, together with Dokploy.
+        p.log.info("To move Dokploy to this port, run " + (updated.platform === "linux"
+          ? `\`switchyard up --dokploy-port ${updated.dokployPort}\`. Without the option, \`up\` keeps the old port.`
+          : "`switchyard down`, then `switchyard up`. Without `down`, `up` keeps the old port."));
+        return;
       }
       if (k === "httpLogs") {
         p.log.info(coerced

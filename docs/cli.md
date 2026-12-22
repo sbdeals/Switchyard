@@ -377,7 +377,7 @@ everybody together. The CLI waits that out and tries once more.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `dokployPort` | `3000` | Host port Dokploy publishes (adopted from existing installs) |
+| `dokployPort` | `3000` | Host port Dokploy publishes (adopted from existing installs). To move an existing Dokploy, run `up` with `--dokploy-port <n>`. On Windows and macOS, run `down` after `config set`, then `up` |
 | `dokployUrl` | `""` | Client API URL. Empty uses `http://localhost:<dokployPort>`. Remote endpoints require HTTPS. Loopback also accepts HTTP. |
 | `dashboardPort` | `3001` | Host port the dashboard publishes |
 | `expose` | `false` | `false` = bind 127.0.0.1 |
