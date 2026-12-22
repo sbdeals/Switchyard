@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 import type { SwitchyardConfig } from "./config.js";
 import { docker, type RunOptions, type RunResult } from "./docker.js";
 import { UserError } from "./errors.js";
@@ -81,6 +83,15 @@ async function changeTraefikConfig(action: "configure" | "remove", runDocker: Ru
   return result;
 }
 
+/** Traefik's settings on Linux. On Windows and macOS, they're in Docker's virtual machine. */
+function traefikSettings(): string {
+  try {
+    return readFileSync(`${ROOT}/traefik.yml`, "utf8");
+  } catch {
+    return "";
+  }
+}
+
 async function runningProxies(runDocker: Runner): Promise<string[]> {
   const running = [];
   for (const name of ["dokploy-traefik", "switchyard-traefik"]) {
@@ -135,13 +146,15 @@ export async function ensureHttpLogs(
   log: (message: string) => void,
   runDocker: Runner = docker,
   waitMs?: number,
+  readSettings = traefikSettings,
 ): Promise<HttpLogsResult> {
   const { httpLogsSource } = cfg;
   cfg.httpLogsSource = "";
   cfg.httpLogsFileId = "";
   if (!cfg.httpLogs) {
     // Its container is there for as long as Traefik records, except after `switchyard down`.
-    if (httpLogsSource === DEDICATED || (await runDocker(["inspect", HTTP_LOGS_CONTAINER])).code === 0) {
+    // `make up` switches it on without a note in our config.
+    if (httpLogsSource === DEDICATED || readSettings().includes(DEDICATED) || (await runDocker(["inspect", HTTP_LOGS_CONTAINER])).code === 0) {
       await stopRecording(log, runDocker, waitMs).catch((error) => {
         cfg.httpLogsSource = httpLogsSource; // Traefik may still record, so the next `up` has to try again.
         throw error;
@@ -170,9 +183,11 @@ export async function ensureHttpLogs(
       throw new UserError("HTTP logs are off for now, because the container that limits their size didn't start. Switchyard tries again next time.");
     }
   }
-  let message = `HTTP logs on (${result.sourcePath}; bounded retention enabled).`;
+  const proxies = await runningProxies(runDocker);
+  let message = proxies.length
+    ? `HTTP logs on (${result.sourcePath}; bounded retention enabled).`
+    : "HTTP logs are switched on, but nothing is recorded, because Traefik isn't running.";
   if (result.changed || result.restartRequired) {
-    const proxies = await runningProxies(runDocker);
     if (await restartProxies(proxies, log, runDocker, waitMs)) {
       await stopRecording(log, runDocker, waitMs, proxies);
       cfg.httpLogs = false; // Or the next `up` would take the sites down again.
