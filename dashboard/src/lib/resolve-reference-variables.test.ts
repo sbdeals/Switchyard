@@ -193,6 +193,27 @@ describe("resolveReferenceVariables", () => {
       .toBe("postgres-zd9k");
   });
 
+  it("finds a service that was renamed, or whose name another one got, by the app name of the last save", () => {
+    const appNames = () => new Map([["postgres", "postgres-zd9k"]]);
+    const renamed = target({ name: "Main database" });
+    const newcomer = target({ id: "second", appName: "postgres-other", variables: { PGHOST: "postgres-other" } });
+    const host = (services: ReferenceTarget[], names = appNames()) =>
+      variableValues(resolveReferenceVariables("HOST=${{Postgres.PGHOST}}", context({ services, appNames: names }))).HOST;
+
+    expect(host([renamed])).toBe("postgres-zd9k");
+    expect(host([target(), newcomer])).toBe("postgres-zd9k");
+    // The name as it is now comes first.
+    expect(host([renamed, newcomer])).toBe("postgres-other");
+    for (const names of [appNames(), new Map<string, string>()]) {
+      expect(diagnostic("HOST=${{Postgres.PGHOST}}", context({ services: [newcomer].map((service) => ({ ...service, name: "Other" })), appNames: names })))
+        .toContain('Unknown service "Postgres"');
+    }
+
+    const names = new Map<string, string>();
+    host([target()], names);
+    expect([...names]).toEqual([["postgres", "postgres-zd9k"]]);
+  });
+
   it("rejects an alias shared by one service's display name and another's appName", () => {
     const scope = context({ services: [
       target(),

@@ -21,6 +21,10 @@ function markerLines(value: string): RegExpMatchArray[] {
   return [...value.matchAll(MARKER_LINE)];
 }
 
+function decode(marker: string) {
+  return JSON.parse(Buffer.from(marker.slice(MARKER_PREFIX.length), "base64url").toString("utf8"));
+}
+
 /**
  * Recover the user's original source from the materialized Dokploy environment.
  * The command line, the MCP server or Dokploy's own page may have changed the
@@ -35,8 +39,7 @@ export function readReferenceEnvironment(stored: string): string {
   for (const marker of markerLines(stored).reverse()) {
     if (!marker[1].startsWith(MARKER_PREFIX)) continue;
     try {
-      const { source, sha256, values } = JSON.parse(
-        Buffer.from(marker[1].slice(MARKER_PREFIX.length), "base64url").toString("utf8"));
+      const { source, sha256, values } = decode(marker[1]);
       if (typeof source !== "string") continue;
       const start = marker.index!;
       if (digest(stored.slice(0, start)) === sha256 && !stored.slice(start + marker[0].length).trim()) return source;
@@ -59,12 +62,22 @@ function restoreLinks(text: string, original: Record<string, string>, checksums:
   return text;
 }
 
+/** The app name behind each linked name at the last save. Renaming a service keeps its app name. */
+export function linkedAppNames(stored: string): Map<string, string> {
+  try {
+    const names: [string, unknown][] = Object.entries(decode(markerLines(stored).at(-1)![1]).appNames);
+    return new Map(names.filter((name): name is [string, string] => typeof name[1] === "string"));
+  } catch {
+    return new Map();
+  }
+}
+
 /**
  * Persist runtime values for Dokploy's asynchronous worker while retaining the
  * raw editor source in a dotenv comment. Base64url is encoding, not encryption:
  * this entire env block must retain the existing secret access restrictions.
  */
-export function storeReferenceEnvironment(source: string, resolved: string): string {
+export function storeReferenceEnvironment(source: string, resolved: string, appNames = new Map<string, string>()): string {
   if (markerLines(source).length > 0 || markerLines(resolved).length > 0) {
     throw new ReferenceVariableError("The switchyard:reference-source comment is reserved. Remove it from the variable source before saving.");
   }
@@ -72,7 +85,8 @@ export function storeReferenceEnvironment(source: string, resolved: string): str
   const original = variableValues(source);
   const values = Object.fromEntries(Object.entries(variableValues(resolved))
     .filter(([key, value]) => value !== original[key]).map(([key, value]) => [key, digest(value)]));
-  const metadata = Buffer.from(JSON.stringify({ source, sha256: digest(resolved), values }), "utf8")
-    .toString("base64url");
+  const metadata = Buffer.from(JSON.stringify({
+    source, sha256: digest(resolved), values, appNames: Object.fromEntries(appNames),
+  }), "utf8").toString("base64url");
   return `${resolved}\n${MARKER_PREFIX}${metadata}\n`;
 }

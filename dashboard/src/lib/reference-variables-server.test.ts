@@ -155,6 +155,21 @@ describe("prepareReferenceDeployment", () => {
     expect(readReferenceEnvironment(state.app.env as string)).toBe(raw);
   });
 
+  it("keeps refreshing links to a service that was renamed, until it is deleted", async () => {
+    const state = fixture();
+    await prepareReferenceDeployment(state.request, "application", "app-1");
+    Object.assign(state.database, { name: "Main database", databasePassword: "rotated-password" });
+
+    await prepareReferenceDeployment(state.request, "application", "app-1");
+    expect(variableValues(state.app.env as string).PGPASSWORD).toBe("rotated-password");
+    expect(readReferenceEnvironment(state.app.env as string)).toBe(raw);
+    const saved = await prepareReferenceEnvironment(state.request, "application", "app-1", `${raw}ADDED=1\n`);
+    expect(variableValues(saved)).toMatchObject({ URL: expect.stringContaining("rotated-password@postgres-zd9k"), ADDED: "1" });
+
+    state.tree[0].environments[0].postgres = [];
+    await expect(prepareReferenceDeployment(state.request, "application", "app-1")).rejects.toThrow('Unknown service "Postgres"');
+  });
+
   it("does not rewrite an unchanged materialized snapshot", async () => {
     const state = fixture();
     await prepareReferenceDeployment(state.request, "application", "app-1");

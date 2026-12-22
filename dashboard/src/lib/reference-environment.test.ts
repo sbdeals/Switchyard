@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { readReferenceEnvironment, storeReferenceEnvironment } from "./reference-environment";
+import { linkedAppNames, readReferenceEnvironment, storeReferenceEnvironment } from "./reference-environment";
 import { variableValues } from "./shared-variables";
 
 const prefix = "# switchyard:reference-source:v1:";
@@ -33,10 +33,10 @@ describe("reference environment persistence", () => {
     expect(readReferenceEnvironment(stored)).toBe(source);
   });
 
-  it("stores only the user's source and checksums in the manifest, without resolved secrets", () => {
+  it("stores only the user's source, checksums and app names in the manifest, without resolved secrets", () => {
     const source = "URL=${{Postgres.DATABASE_URL}}\nPASSWORD=${{Postgres.PGPASSWORD}}\nMODE=plain";
     const resolved = "URL=postgresql://db:resolved-only-password@internal/app\nPASSWORD=resolved-only-password\nMODE=plain";
-    const stored = storeReferenceEnvironment(source, resolved);
+    const stored = storeReferenceEnvironment(source, resolved, new Map([["postgres", "postgres-zd9k"]]));
     const payload = stored.slice(stored.indexOf(prefix) + prefix.length).trim();
     const decoded = Buffer.from(payload, "base64url").toString("utf8");
     const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -45,6 +45,7 @@ describe("reference environment persistence", () => {
       source,
       sha256: sha256(resolved),
       values: { URL: sha256("postgresql://db:resolved-only-password@internal/app"), PASSWORD: sha256("resolved-only-password") },
+      appNames: { postgres: "postgres-zd9k" },
     });
     expect(decoded).not.toContain("resolved-only-password");
     expect(readReferenceEnvironment(stored)).not.toContain("resolved-only-password");
@@ -65,6 +66,16 @@ describe("reference environment persistence", () => {
     "",
   ])("takes the variables as they are when the comment cannot be used: %j", (payload) => {
     expect(readReferenceEnvironment(`URL=runtime\n${prefix}${payload}\n`)).toBe("URL=runtime");
+  });
+
+  it("remembers the app names behind the links, and ignores a comment it cannot use", () => {
+    const names = new Map([["postgres", "postgres-zd9k"]]);
+    const stored = storeReferenceEnvironment("URL=${{Postgres.DATABASE_URL}}", "URL=postgresql://internal/app", names);
+    expect(linkedAppNames(`${stored}ADDED=1`)).toEqual(names);
+    expect(linkedAppNames(`URL=a\n${prefix}${encodedMetadata({ source: "", appNames: { a: "b", c: 1 } })}`)).toEqual(new Map([["a", "b"]]));
+    for (const text of ["", "URL=a", stored.slice(0, -20), `${prefix}${encodedMetadata({ source: "" })}`, `${prefix}%%%`]) {
+      expect(linkedAppNames(text)).toEqual(new Map());
+    }
   });
 
   it("reserves manifest comments instead of accepting ambiguous user source", () => {

@@ -16,6 +16,8 @@ export interface ReferenceContext {
   environment: string;
   /** Names Dokploy injects into this service at deployment, never their values. */
   nativeSelfKeys?: readonly string[];
+  /** The app name behind each linked name at the last save. This run adds its own. */
+  appNames?: Map<string, string>;
 }
 
 const tokens = /\$\{\{([^{}\r\n]*)\}\}/g;
@@ -96,13 +98,18 @@ export function resolveReferenceVariables(source: string, context: ReferenceCont
       if (separator < 1) return lookup(own, expression, "service");
       const name = expression.slice(0, separator).trim();
       const key = expression.slice(separator + 1).trim();
-      const candidates = context.services.filter((service) =>
-        [service.name, service.appName].some((alias) => alias.toLowerCase() === name.toLowerCase()));
+      const named = (alias: string) => context.services.filter((service) =>
+        [service.name, service.appName].some((own) => own.toLowerCase() === alias.toLowerCase()));
+      let candidates = named(name);
+      // Renamed since the last save, or another service got the same name.
+      const appName = context.appNames?.get(name.toLowerCase());
+      if (candidates.length !== 1 && appName) candidates = named(appName);
       if (candidates.length !== 1) {
         const reason = candidates.length ? "Ambiguous" : "Unknown";
         throw new ReferenceVariableError(`${reason} service "${name}" for reference "${name}.${key}" in this project/environment. Available services: ${availableServices(context.services)}. Use a unique service appName in Variables and check service access.`);
       }
       const service = candidates[0];
+      context.appNames?.set(name.toLowerCase(), service.appName);
       crossService = true;
       return lookup(service.variables, key, service.appName, service.database);
     });
