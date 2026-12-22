@@ -1,0 +1,160 @@
+name: try
+
+# A short-lived experiment: can the app install itself on GitHub's Windows and Intel Mac machines?
+# Whatever works moves into server-test.yml, and this file goes.
+
+on:
+  push:
+    branches: [claude/gallant-faraday-1589a7]
+    paths: [.github/workflows/try.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: try
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: |
+          mkdir "$RUNNER_TEMP/build"
+          docker build --build-arg SWITCHYARD_VERSION=server-test --tag ghcr.io/sbdeals/switchyard:server-test dashboard
+          docker save --output "$RUNNER_TEMP/build/dashboard.tar" ghcr.io/sbdeals/switchyard:server-test
+          cd cli
+          npm ci
+          npm pack --pack-destination "$RUNNER_TEMP/build"
+          mv "$RUNNER_TEMP"/build/*.tgz "$RUNNER_TEMP/build/cli.tgz"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: build
+          path: ${{ runner.temp }}/build
+          compression-level: 1
+          retention-days: 1
+
+  computer:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [windows-latest, macos-15-intel]
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: build
+          path: ${{ runner.temp }}/build
+
+      # Docker Desktop also runs Docker in WSL's virtual machine.
+      - name: Start Docker in WSL
+        if: runner.os == 'Windows'
+        run: |
+          wsl --version | tr -d '\0'
+          wsl --install --distribution Ubuntu-24.04 --no-launch | tr -d '\0'
+          wsl --list --verbose | tr -d '\0'
+          wsl --distribution Ubuntu-24.04 --user root -- bash -s <<'END'
+          set -eux
+          uname -r
+          cat /etc/wsl.conf
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -qq --yes docker.io > /dev/null
+          systemctl disable --now docker.socket docker || true
+          END
+          wsl --distribution Ubuntu-24.04 --user root -- bash -s > "$RUNNER_TEMP/dockerd.log" 2>&1 <<'END' &
+          # Without IPv6, Docker listens on 0.0.0.0, and WSL passes that on to Windows' localhost.
+          for what in all default lo; do sysctl --write net.ipv6.conf.$what.disable_ipv6=1; done
+          exec dockerd --host unix:///var/run/docker.sock --host tcp://127.0.0.1:2375 --tlsverify=false
+          END
+          echo "DOCKER_HOST=tcp://127.0.0.1:2375" >> "$GITHUB_ENV"
+          export DOCKER_HOST=tcp://127.0.0.1:2375
+          for i in $(seq 60); do docker version && break; sleep 2; done
+          docker info
+
+      - name: Start Docker in Colima
+        if: runner.os == 'macOS'
+        run: |
+          sw_vers
+          sysctl hw.ncpu hw.memsize kern.hv_support || true
+          time brew install colima docker
+          colima version
+          time colima start --cpu 4 --memory 8 --disk 40 || { cat ~/.colima/_lima/colima/*.log | tail -60; colima start --cpu 4 --memory 8 --disk 40 --vm-type qemu; }
+          docker version
+          docker info
+
+      - name: Load the dashboard
+        run: docker load --input "$RUNNER_TEMP/build/dashboard.tar"
+
+      - name: The command from the README, in PowerShell
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: npx --yes --package "$env:RUNNER_TEMP/build/cli.tgz" switchyard up --headless --tag server-test
+
+      - name: The command from the README, in Terminal
+        if: runner.os == 'macOS'
+        run: npx --yes --package "$RUNNER_TEMP/build/cli.tgz" switchyard up --headless --tag server-test
+
+      - name: Look at it from outside
+        if: always()
+        run: |
+          set +e -x
+          docker service ls
+          docker ps --all
+          for host in localhost 127.0.0.1 '[::1]'; do for port in 3000 3001; do curl --silent --show-error --output /dev/null --write-out "$host:$port %{http_code}\n" --max-time 5 "http://$host:$port"; done; done
+          curl --silent "http://localhost:3001/api/health?deep=1"
+          netstat -an | grep -E '[.:](3000|3001|2375) ' | head -20
+
+      - name: The app opens the same install and signs in
+        if: always()
+        working-directory: desktop
+        run: |
+          npm ci
+          npm run smoke
+
+      - name: Deploy an app from a folder
+        if: always()
+        run: |
+          set -x
+          mkdir -p "$RUNNER_TEMP/node-app" && cd "$RUNNER_TEMP/node-app"
+          echo '{ "name": "node-app", "private": true, "scripts": { "start": "node server.js" } }' > package.json
+          echo 'require("node:http").createServer((_, page) => page.end("hello from a folder")).listen(process.env.PORT);' > server.js
+          npx --yes --package "$RUNNER_TEMP/build/cli.tgz" switchyard deploy
+          docker service ls
+
+      - name: Start over in the app, with a password that Dokploy refuses, and a program on port 3000
+        if: always()
+        working-directory: desktop
+        env:
+          SWITCHYARD_CONFIG: ${{ runner.temp }}/switchyard.json
+        run: |
+          npx --yes --package "$RUNNER_TEMP/build/cli.tgz" switchyard down --purge --yes
+          echo '{"imageTag": "server-test", "adminEmail": "old@example.com", "adminPassword": "Old1password"}' > "$SWITCHYARD_CONFIG"
+          node --eval 'require("http").createServer((request, answer) => answer.end("Not Dokploy")).listen(3000)' &
+          npm run smoke
+          cat "$SWITCHYARD_CONFIG" | grep -v assword
+
+      - name: State of the machine
+        if: always()
+        run: |
+          set +e -x
+          docker service ps --no-trunc dokploy
+          docker service logs --tail 40 dokploy
+          docker logs --tail 40 switchyard
+          tail -60 "$RUNNER_TEMP/dockerd.log"
+          wsl --distribution Ubuntu-24.04 --user root -- bash -c 'lsmod | grep ip_vs; ss -ltn; free -m' || true
