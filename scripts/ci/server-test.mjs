@@ -2,11 +2,12 @@
 // Installs this checkout on a new, empty Ubuntu server and uses it the way a
 // person would. GitHub runs it on new machines: .github/workflows/server-test.yml
 //
-//   node scripts/ci/server-test.mjs fresh|upgrade --cli FILE.tgz --image FILE.tar --tag TAG [--out DIR]
+//   node scripts/ci/server-test.mjs fresh|upgrade|rescue --cli FILE.tgz --image FILE.tar --tag TAG [--out DIR]
 //
 //   fresh     install as the README says, deploy apps and open their links,
 //             restart Docker, stop, start again, start over
 //   upgrade   install the published version, deploy apps, upgrade to this checkout
+//   rescue    finish an install that version 0.2.0 left without an admin account
 //
 //   --cli     this checkout's CLI, from `npm pack` in cli/
 //   --image   this checkout's dashboard, from `docker save`
@@ -36,9 +37,9 @@ const { positionals: [scenario], values: options } = parseArgs({
     out: { type: "string", default: "." },
   },
 });
-const scenarios = { fresh, upgrade };
+const scenarios = { fresh, upgrade, rescue };
 if (!scenarios[scenario] || !options.cli || !options.image || !options.tag) {
-  console.error("Usage: server-test.mjs fresh|upgrade --cli FILE.tgz --image FILE.tar --tag TAG [--out DIR]");
+  console.error("Usage: server-test.mjs fresh|upgrade|rescue --cli FILE.tgz --image FILE.tar --tag TAG [--out DIR]");
   process.exit(2);
 }
 
@@ -47,8 +48,8 @@ const scratch = mkdtempSync(join(tmpdir(), "server-test-"));
 mkdirSync(options.out, { recursive: true });
 
 const email = "owner@example.com";
-const password = randomBytes(12).toString("hex");
-const hide = (text) => text.replaceAll(password, "***");
+let password = `${randomBytes(12).toString("hex")}-Aa1`;
+const hide = (text) => text.replaceAll(password, "***").replace(/(admin .* )\S+(?= \((?:also )?stored)/g, "$1***");
 
 // ---- running commands ------------------------------------------------------
 
@@ -151,12 +152,19 @@ shift 2 # --yes switchyard-cli@latest
 exec npx --yes --package '${resolve(options.cli)}' switchyard "$@"
 `, { mode: 0o755 });
 const withThisCheckout = `${scratch}:${loginPath}`;
+const upWithThisCheckout = () => run("sudo", [
+  "env", `PATH=${withThisCheckout}`, "npx", "--yes", "switchyard-cli@latest", "up", "--headless", "--tag", options.tag,
+]);
 
 async function startsEmpty() {
   for (const tool of ["docker", "node"]) {
     const { code, out } = await run("bash", ["-c", `command -v ${tool}`], { mayFail: true, quiet: true });
     assert.notEqual(code, 0, `${tool} is already installed: ${out}`);
   }
+}
+
+async function useGeneratedPassword() {
+  password = JSON.parse((await run("sudo", ["cat", "/etc/switchyard/config.json"], quiet)).out).adminPassword;
 }
 
 const dashboardVersion = async () => (await (await fetch("http://127.0.0.1:3001/api/health")).json()).version;
@@ -312,8 +320,11 @@ async function fresh() {
 
   await step("Install with the command from the README and answer its questions", async (note) => {
     await inTerminal(`cat '${installScript}' | bash -s -- --tag ${options.tag}`, [
-      ["Admin email", email], ["Admin password", password], ["Claude Code CLI not found", "n"],
+      ["Admin email", email],
+      ["Admin password", "too-weak1"], ["Use at least 8 characters", "\x7f".repeat(9)], // Delete it: Switchyard generates one.
+      ["Claude Code CLI not found", "n"],
     ], withThisCheckout);
+    await useGeneratedPassword();
     assert.equal(await dashboardVersion(), options.tag);
     note(`Docker ${await docker("version", "--format", "{{.Server.Version}}")}, Dokploy ${await api("settings.getDokployVersion")}`);
     await run("sudo", ["npm", "install", "--global", resolve(options.cli)]);
@@ -440,7 +451,8 @@ async function fresh() {
     await switchyard(["down", "--purge", "--yes"]);
     assert.deepEqual(await volumes(/^(dokploy|switchyard)/), []);
     await database.check();
-    await switchyard(["up", "--headless", "--email", email, "--password", password, "--dokploy-port", "3300"]);
+    await switchyard(["up", "--headless", "--email", email, "--dokploy-port", "3300"]);
+    await useGeneratedPassword();
     dokploy = "http://localhost:3300";
     cookie = "";
     assert.deepEqual(await everyName(), [], "Dokploy still lists old services.");
@@ -480,7 +492,7 @@ async function upgrade() {
       for (; upgrading; await sleep(250)) visits.push((await curl(app.url)).out.includes(app.text));
     })();
     try {
-      await run("sudo", ["env", `PATH=${withThisCheckout}`, "npx", "--yes", "switchyard-cli@latest", "up", "--headless", "--tag", options.tag]);
+      await upWithThisCheckout();
     } finally {
       upgrading = false;
       await visitor;
@@ -498,6 +510,26 @@ async function upgrade() {
       const url = await add(page, repo("https://github.com/traefik/whoami"));
       note(`the new app's link opened after ${await opens({ ...whoami, url }, 300)} s`);
     });
+  });
+}
+
+/** Since 0.31.13, Dokploy refuses the passwords that Switchyard 0.2.0 generates. */
+async function rescue() {
+  await step("The machine has no Docker and no Node", startsEmpty);
+
+  await step("Version 0.2.0 can't create the admin account", async () => {
+    const { code, out } = await run("bash", [
+      "-c", `sed 's/switchyard-cli@latest/switchyard-cli@0.2.0/' '${installScript}' | bash -s -- --email ${email}`,
+    ], { mayFail: true });
+    assert.notEqual(code, 0);
+    assert.match(out, /registration was rejected/);
+  });
+
+  await step("`switchyard up` with this checkout creates it", async () => {
+    await upWithThisCheckout();
+    await useGeneratedPassword();
+    assert.equal(await dashboardVersion(), options.tag);
+    await inDashboard("rescued", async () => {});
   });
 }
 

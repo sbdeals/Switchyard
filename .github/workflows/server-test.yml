@@ -3,7 +3,8 @@ name: server-test
 # Installs this checkout on new Ubuntu machines the way the README says, and
 # uses it there: see scripts/ci/server-test.mjs. GitHub's machines can't be
 # reached from the internet and can't restart, so this doesn't cover a public
-# address, its certificate, or a reboot.
+# address, its certificate, or a reboot. The desktop app gets a machine too, but
+# not Windows or macOS with Docker Desktop.
 
 on:
   pull_request:
@@ -12,6 +13,7 @@ on:
       - "scripts/**"
       - "cli/**"
       - "dashboard/**"
+      - "desktop/**"
       - ".github/workflows/server-test.yml"
   workflow_dispatch:
 
@@ -33,6 +35,7 @@ jobs:
           - { scenario: fresh, machine: ubuntu-24.04-arm }
           - { scenario: fresh, machine: ubuntu-26.04 }
           - { scenario: upgrade, machine: ubuntu-24.04 }
+          - { scenario: rescue, machine: ubuntu-24.04 }
     runs-on: ${{ matrix.machine }}
     timeout-minutes: 45
     steps:
@@ -80,3 +83,27 @@ jobs:
           path: ${{ runner.temp }}/screenshots
           if-no-files-found: ignore
           retention-days: 7
+
+  desktop-app:
+    name: desktop app on ubuntu-24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Build this checkout's dashboard
+        run: docker build --build-arg SWITCHYARD_VERSION=server-test --tag ghcr.io/sbdeals/switchyard:server-test dashboard
+
+      - name: The app installs everything and signs in, then opens again
+        working-directory: desktop
+        env:
+          SWITCHYARD_CONFIG: ${{ runner.temp }}/switchyard.json
+        run: |
+          echo '{"platform": "docker-desktop", "imageTag": "server-test"}' > "$SWITCHYARD_CONFIG"
+          sudo sysctl --write kernel.apparmor_restrict_unprivileged_userns=0 # Electron's sandbox needs this.
+          npm ci
+          xvfb-run --auto-servernum npm run smoke
+          xvfb-run --auto-servernum npm run smoke
