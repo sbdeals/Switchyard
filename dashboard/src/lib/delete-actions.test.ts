@@ -40,6 +40,11 @@ vi.mock("@/lib/project-settings-server", () => ({
   getProjectSettings: vi.fn(),
   updateProjectSettings: vi.fn(),
   updateProjectEnvironment: vi.fn(),
+  deleteProjectEnvironment: async (id: string, reviewed: string[]) => {
+    const projects: { environments: { environmentId: string }[] }[] = await api.listProjects();
+    if (!projects.some((project) => project.environments.some(({ environmentId }) => environmentId === id))) throw new Error("Environment not found in this workspace.");
+    await api.removeEnvironment(id, reviewed);
+  },
   deleteProjectSettings: async (id: string) => {
     const projects: { projectId: string }[] = await api.listProjects();
     if (!projects.some((project) => project.projectId === id)) throw new Error("Project not found or access denied.");
@@ -76,9 +81,9 @@ const deleteCases = [
     args: ["project-owned"],
   },
   {
-    name: "environment", id: "environment-owned", remove: removeEnvironmentAction,
+    name: "environment", id: "environment-owned", remove: (id: string) => removeEnvironmentAction(id, ["app-owned"]),
     mutation: api.removeEnvironment, lookup: api.listProjects,
-    args: ["environment-owned"],
+    args: ["environment-owned", ["app-owned"]],
   },
   {
     name: "application", id: "app-owned", remove: (id: string) => appLifecycleAction(id, "remove"),

@@ -52,7 +52,7 @@ Dokploy organizes services under **project → environment** (for example `My Pr
 - Add an environment to a project with its inline **new environment** input and **Add env**.
 - **Duplicate** copies an environment. A project with two or more environments also has **Compare environments**.
 - **Project settings** renames the project and its environments, and deletes the project with everything in it.
-- The trash icon deletes an environment with all its services. Type its name to confirm.
+- The trash icon deletes an environment with all its services. Type its name to confirm. Volumes stay on the server. The environment that a project started with has no trash icon, because it stays as long as the project.
 - The sliders icon holds the project's [shared variables](#managed-database-references).
 
 You don't have to set this up before deploying: if no project exists, the first quick deploy creates "My Project" with a default environment automatically. When more than one environment exists, the New service menu grows a selector at the top so you can pick where the service lands.

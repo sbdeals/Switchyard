@@ -145,6 +145,7 @@ export async function ping(): Promise<void> {
 interface RawEnvironment {
   environmentId: string;
   name: string;
+  isDefault?: boolean;
   postgres?: { postgresId: string }[];
   mysql?: { mysqlId: string }[];
   mariadb?: { mariadbId: string }[];
@@ -189,12 +190,18 @@ function collectIds(
   return out;
 }
 
+/** Dokploy returns environments in no fixed order. Like the dashboard, start with the project's default one. */
+function sortEnvironments(environments: RawEnvironment[]): RawEnvironment[] {
+  const rank = ({ isDefault, name }: RawEnvironment) => ((isDefault ?? name === "production") ? 0 : 1);
+  return [...environments].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, undefined, { numeric: true }));
+}
+
 export async function listProjects(): Promise<ProjectNode[]> {
   const tree = await rawTree();
   return tree.map((p) => ({
     projectId: p.projectId,
     name: p.name,
-    environments: p.environments.map((e) => ({
+    environments: sortEnvironments(p.environments).map((e) => ({
       environmentId: e.environmentId,
       name: e.name,
     })),

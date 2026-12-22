@@ -180,20 +180,23 @@ export function ProjectsPanel({
                         >
                           Duplicate
                         </button>
-                        <IconBtn
-                          title="Delete environment"
-                          danger
-                          onClick={() => {
-                            setDeleting({
-                              name: e.name,
-                              resource: "environment",
-                              impact: deleteImpact(services.filter((s) => s.projectId === p.projectId && s.environmentId === e.environmentId)),
-                              confirm: () => removeEnvironmentAction(e.environmentId),
-                            });
-                          }}
-                        >
-                          <Trash2 className="size-3" />
-                        </IconBtn>
+                        {!e.isDefault && (
+                          <IconBtn
+                            title="Delete environment"
+                            danger
+                            onClick={() => {
+                              const contents = services.filter((s) => s.projectId === p.projectId && s.environmentId === e.environmentId);
+                              setDeleting({
+                                name: e.name,
+                                resource: "environment",
+                                impact: deleteImpact(contents),
+                                confirm: () => removeEnvironmentAction(e.environmentId, contents.map((s) => s.id)),
+                              });
+                            }}
+                          >
+                            <Trash2 className="size-3" />
+                          </IconBtn>
+                        )}
                       </div>
                     ))}
                     <div className="flex items-center gap-1.5 pt-1">

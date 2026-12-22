@@ -19,7 +19,7 @@ export function DeleteConfirmDialog({
   name: string;
   resource: string;
   impact: string[];
-  onConfirm: () => Promise<{ ok: boolean }>;
+  onConfirm: () => Promise<{ ok: boolean; error?: string }>;
   onClose: () => void;
   onDeleted: () => void;
   volumeNotice?: boolean;
@@ -27,7 +27,7 @@ export function DeleteConfirmDialog({
   const id = useId();
   const [typedName, setTypedName] = useState("");
   const [pending, setPending] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const submitting = useRef(false);
   const close = () => {
     if (!submitting.current) onClose();
@@ -39,15 +39,16 @@ export function DeleteConfirmDialog({
     if (submitting.current || !nameMatches(typedName, name)) return;
     submitting.current = true;
     setPending(true);
-    setError(false);
+    setError(null);
+    const failed = `Could not delete this ${resource}. Please try again.`;
     try {
       const result = await onConfirm();
       if (!result.ok) {
-        setError(true);
+        setError(result.error ?? failed);
         return;
       }
     } catch {
-      setError(true);
+      setError(failed);
       return;
     } finally {
       submitting.current = false;
@@ -96,9 +97,7 @@ export function DeleteConfirmDialog({
             className="w-full rounded-lg border border-[var(--color-border-control)] bg-[var(--color-surface)] px-3 py-2 text-sm outline-none focus:border-[var(--color-brand)] focus-visible:ring-2 focus-visible:ring-[var(--color-brand)]/50"
           />
           {error && (
-            <p role="alert" className="text-xs text-[var(--color-danger)]">
-              Could not delete this {resource}. Please try again.
-            </p>
+            <p role="alert" className="break-words text-xs text-[var(--color-danger)]">{error}</p>
           )}
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={close} disabled={pending} className="rounded-lg border border-[var(--color-border-strong)] px-3 py-2 text-xs font-medium hover:bg-[var(--color-surface)] disabled:opacity-50">

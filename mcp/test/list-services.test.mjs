@@ -28,6 +28,19 @@ const production = {
 };
 const staging = { ...production, environmentId: "env-staging", environmentName: "Staging" };
 
+test("list_projects starts with the default environment, whatever Dokploy's order is", async (t) => {
+  const environments = [
+    { environmentId: "env-3", name: "staging", isDefault: false },
+    { environmentId: "env-1", name: "production", isDefault: true },
+    { environmentId: "env-2", name: "preview", isDefault: false },
+  ];
+  t.mock.method(globalThis, "fetch", async (input) => String(input).includes("project.all")
+    ? Response.json([{ projectId: "p", name: "Shop", environments }])
+    : new Response(null, { headers: { "set-cookie": "session=test-session" } }));
+  const result = await TOOLS.find((tool) => tool.name === "list_projects").handler({});
+  assert.match(result.content[0].text, /production[^]*preview[^]*staging/);
+});
+
 test("list_services returns only metadata for applications, compose, and every database engine", async (t) => {
   mockDokploy(t);
   const result = await TOOLS.find((tool) => tool.name === "list_services").handler({});

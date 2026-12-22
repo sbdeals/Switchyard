@@ -36,6 +36,8 @@ import { readBuilderSelection } from "./builder-selection-store";
 import { rewriteDataBindsToVolumes } from "./template-volumes";
 import { isGitSource, parseDeployTriggers, type DeployTriggerKind } from "./deploy-triggers";
 import { hasPublicLetsEncryptEmail } from "./domain-https";
+import { sortEnvironments } from "./project-settings";
+import type { ComposeVolumesResult } from "./compose-volumes";
 import { variableValues, type SharedScope, type SharedVariables, type SharedVariableKeys } from "./shared-variables";
 import { readReferenceEnvironment, ReferenceVariableError } from "./reference-environment";
 import { keepOutsideChanges } from "./variable-merge";
@@ -357,6 +359,8 @@ export type Service = Database | Application | ComposeService;
 export interface EnvironmentNode {
   environmentId: string;
   name: string;
+  /** Dokploy creates it with the project and doesn't delete it on its own. */
+  isDefault?: boolean;
 }
 export interface ProjectNode {
   projectId: string;
@@ -709,6 +713,7 @@ export async function ping(): Promise<void> {
 interface RawEnvironment {
   environmentId: string;
   name: string;
+  isDefault?: boolean;
   postgres: { postgresId: string }[];
   mysql: { mysqlId: string }[];
   mariadb: { mariadbId: string }[];
@@ -760,9 +765,10 @@ function projectsFromTree(tree: RawProject[]): ProjectNode[] {
   return tree.map((p) => ({
     projectId: p.projectId,
     name: p.name,
-    environments: p.environments.map((e) => ({
+    environments: sortEnvironments(p.environments).map((e) => ({
       environmentId: e.environmentId,
       name: e.name,
+      isDefault: e.isDefault,
     })),
   }));
 }
@@ -936,10 +942,6 @@ export async function createEnvironment(projectId: string, name: string): Promis
 
 export async function renameEnvironment(environmentId: string, name: string): Promise<void> {
   await request("environment.update", { method: "POST", body: { environmentId, name } });
-}
-
-export async function removeEnvironment(environmentId: string): Promise<void> {
-  await request("environment.remove", { method: "POST", body: { environmentId } });
 }
 
 // --- databases --------------------------------------------------------------

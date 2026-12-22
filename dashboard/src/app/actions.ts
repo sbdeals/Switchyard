@@ -9,7 +9,6 @@ import {
   databaseAction,
   createProject,
   createEnvironment,
-  removeEnvironment,
   listProjects,
   loadWorkspace,
   updateServiceNotes,
@@ -124,6 +123,7 @@ import {
   getProjectSettings,
   updateProjectSettings,
   updateProjectEnvironment,
+  deleteProjectEnvironment,
   deleteProjectSettings,
 } from "@/lib/project-settings-server";
 import type { ProjectSettings } from "@/lib/project-settings";
@@ -447,15 +447,9 @@ export async function createEnvironmentAction(
 export async function renameEnvironmentAction(id: string, name: string): Promise<ActionResult> {
   return wrapSensitive(() => updateProjectEnvironment(id, name), "Could not rename environment.");
 }
-export async function removeEnvironmentAction(id: string): Promise<ActionResult> {
-  return wrap(async () => {
-    if (!(await listProjects()).some((project) =>
-      project.environments.some((environment) => environment.environmentId === id)
-    )) {
-      throw new Error("Environment not found in this workspace.");
-    }
-    await removeEnvironment(id);
-  });
+/** Deletes its services too. `reviewed` holds the ids of those that the page showed. */
+export async function removeEnvironmentAction(id: string, reviewed: string[]): Promise<ActionResult> {
+  return wrap(() => deleteProjectEnvironment(id, reviewed));
 }
 
 // --- applications -----------------------------------------------------------

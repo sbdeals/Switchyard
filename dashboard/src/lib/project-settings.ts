@@ -22,6 +22,12 @@ export interface ProjectSettings {
   environments: SettingsEnvironment[];
 }
 
+/** Dokploy returns them in no fixed order: an edited one moves to the end. */
+export function sortEnvironments<T extends { name: string; isDefault?: boolean }>(environments: readonly T[]): T[] {
+  const rank = ({ isDefault, name }: T) => (isDefault ?? name === "production") ? 0 : 1;
+  return [...environments].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, undefined, { numeric: true }));
+}
+
 export function validateProjectDetails(name: unknown, description: unknown): string | null {
   if (typeof name !== "string" || !name.trim()) return "Enter a project name.";
   if (typeof description !== "string") return "Description must be text.";

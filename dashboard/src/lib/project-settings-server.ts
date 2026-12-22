@@ -6,9 +6,11 @@ import {
   projectInventoryKey,
   projectResources,
   requireOwnedProject,
+  sortEnvironments,
   validateEnvironmentName,
   validateProjectDeletion,
   validateProjectDetails,
+  type ProjectResource,
   type ProjectSettings,
 } from "./project-settings";
 
@@ -55,7 +57,7 @@ export async function getProjectSettings(projectId: string): Promise<ProjectSett
     description: project.description ?? "",
     // Members' inventories may hide services that project.remove would delete.
     canDelete: member.role === "owner" || member.role === "admin",
-    environments: project.environments.map((environment) => ({
+    environments: sortEnvironments(project.environments).map((environment) => ({
       environmentId: environment.environmentId,
       name: environment.name,
       isDefault: environment.isDefault,
@@ -107,6 +109,42 @@ export async function updateProjectEnvironment(environmentId: string, name: stri
   await request("environment.update", { method: "POST", body: { environmentId, name: name.trim() } });
 }
 
+/**
+ * Use Dokploy's own cleanup for each service. project.remove would only delete
+ * the database records in v0.30.10, and environment.remove refuses services.
+ */
+async function removeServices(services: ProjectResource[]): Promise<void> {
+  for (const service of services) {
+    const [, kind, idKey, procedure] = resourceTypes.find(([, kind]) => kind === service.kind)!;
+    await request(`${kind}.${procedure}`, {
+      method: "POST",
+      body: { [idKey]: service.id, ...(kind === "compose" ? { deleteVolumes: false } : {}) },
+    });
+  }
+}
+
+/** `reviewed` holds the ids of the services that the user agreed to delete. */
+export async function deleteProjectEnvironment(environmentId: string, reviewed: string[]): Promise<void> {
+  const hasEnvironment = (project: Pick<ProjectSummary, "environments">) =>
+    project.environments.some((candidate) => candidate.environmentId === environmentId);
+  const owner = (await request<ProjectSummary[]>("project.all")).find(hasEnvironment);
+  const project = owner && await getProjectSettings(owner.projectId);
+  const environment = project?.environments.find((candidate) => candidate.environmentId === environmentId);
+  if (!environment) throw new Error("Environment not found in this workspace.");
+  if (environment.isDefault) {
+    throw new Error("A project keeps its default environment. Delete the services in it, or the whole project.");
+  }
+  if (environment.services.length && !project!.canDelete) {
+    throw new Error("Only organization owners and admins can delete an environment with services because members may not see every service.");
+  }
+  const unseen = environment.services.find((service) => !reviewed.includes(service.id));
+  if (unseen) {
+    throw new Error(`Nothing was deleted: the environment also contains "${unseen.name}", which wasn't on this page. Reload it, or delete that service in Dokploy first.`);
+  }
+  await removeServices(environment.services);
+  await request("environment.remove", { method: "POST", body: { environmentId } });
+}
+
 export async function deleteProjectSettings(
   projectId: string,
   typedName: string,
@@ -121,15 +159,7 @@ export async function deleteProjectSettings(
     throw new Error("Project services changed. Review the list and confirm deletion again.");
   }
 
-  // project.remove only cascades database records in v0.30.10. Remove services
-  // with Dokploy's own cleanup endpoints first, as its project UI requires.
-  for (const service of projectResources(project)) {
-    const [, kind, idKey, procedure] = resourceTypes.find(([, kind]) => kind === service.kind)!;
-    await request(`${kind}.${procedure}`, {
-      method: "POST",
-      body: { [idKey]: service.id, ...(kind === "compose" ? { deleteVolumes: false } : {}) },
-    });
-  }
+  await removeServices(projectResources(project));
   // If another user added a service while cleanup ran, preserve the project.
   const remaining = await getProjectSettings(projectId);
   const confirmationError = validateProjectDeletion(remaining, typedName, selectedProjectId, acknowledged);
