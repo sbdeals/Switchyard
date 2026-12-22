@@ -319,7 +319,7 @@ test("doctor checks the actual published dashboard port without needing the root
     const requests = [];
     const fetch = mock.method(globalThis, "fetch", async (url) => {
       requests.push(String(url));
-      return new Response("OK");
+      return Response.json({ result: { data: { json: { status: "ok" } } } });
     });
     const logs = [];
     const output = mock.method(console, "log", (line) => logs.push(line));
@@ -335,7 +335,7 @@ test("doctor checks the actual published dashboard port without needing the root
     });
     try {
       await doctorCommand();
-      assert.deepEqual(requests, ["http://localhost:3800", "http://[::1]:3801/api/health"]);
+      assert.deepEqual(requests, ["http://localhost:3800/api/trpc/settings.health", "http://[::1]:3801/api/health"]);
       assert.ok(logs.some((line) => line.includes("healthy on http://[::1]:3801")));
       assert.doesNotMatch(logs.join("\n"), /created on first/);
       assert.ok(docker.calls.filter(([, args]) => args.includes("inspect"))

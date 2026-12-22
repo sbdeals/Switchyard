@@ -1,9 +1,31 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { signUp, uploadApplication, UserError } from "../dist/lib.js";
+import { httpReady, signUp, uploadApplication, UserError } from "../dist/lib.js";
 
 const base = "http://localhost:3000";
+
+test("httpReady tells Dokploy from another program on its port", async (t) => {
+  const health = (status) => Response.json({ result: { data: { json: { status } } } });
+  const cases = [
+    ["Dokploy", () => health("ok"), true],
+    ["an older Dokploy", () => health("not_cloud"), true],
+    ["Dokploy without its database", () => Response.json({ error: { json: { message: "fetch failed" } } }, { status: 500 }), false],
+    ["a web app that answers everything", () => new Response("<!doctype html>"), false],
+    ["a web app that wants a sign-in", () => new Response(null, { status: 302, headers: { location: "/login" } }), false],
+    ["another API", () => Response.json({ status: "ok" }), false],
+    ["an empty answer in JSON", () => new Response("null"), false],
+    ["nothing", () => { throw new TypeError("fetch failed"); }, false],
+  ];
+  const fetch = t.mock.method(globalThis, "fetch", async () => {});
+  for (const [who, answer, ready] of cases) {
+    fetch.mock.mockImplementation(async (url) => {
+      assert.equal(url, `${base}/api/trpc/settings.health`);
+      return answer();
+    });
+    assert.equal(await httpReady(base), ready, who);
+  }
+});
 
 test("uploadApplication sends one authenticated multipart ZIP request that triggers the deploy", async (t) => {
   const archive = Uint8Array.from([80, 75, 3, 4]);

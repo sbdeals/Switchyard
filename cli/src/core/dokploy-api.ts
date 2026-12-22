@@ -192,10 +192,13 @@ export async function connectDokployClient(options: DokployClientOptions): Promi
   };
 }
 
+/** Whether Dokploy answers here, and not another program that uses the port. */
 export async function httpReady(base: string): Promise<boolean> {
   try {
-    const res = await fetch(base, { redirect: "manual", signal: AbortSignal.timeout(5000) });
-    return res.status >= 200 && res.status < 400;
+    const res = await fetch(`${base}/api/trpc/settings.health`, { redirect: "manual", signal: AbortSignal.timeout(5000) });
+    const body = await res.json() as { result?: { data?: { json?: { status?: unknown } } } } | null;
+    // "ok", or "not_cloud" in older versions.
+    return res.ok && typeof body?.result?.data?.json?.status === "string";
   } catch {
     return false;
   }
