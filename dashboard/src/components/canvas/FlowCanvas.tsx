@@ -292,9 +292,6 @@ export function FlowCanvas({
       }}
       className="relative h-[calc(100dvh-20rem)] min-h-80 w-full overflow-hidden rounded-2xl border border-[var(--color-border)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand)] sm:h-[calc(100dvh-16rem)] lg:h-[calc(100vh-13rem)] max-lg:[&_button]:min-h-10 max-lg:[&_button]:min-w-10"
     >
-      <p className="pointer-events-none absolute left-3 top-3 z-10 rounded-lg bg-[var(--color-surface)] px-2 py-1 text-xs text-[var(--color-fg-muted)]">
-        Shift-drag or Shift/Ctrl/⌘-click to select services
-      </p>
       <ReactFlow<Node, Edge>
         onInit={(flow) => { flowRef.current = flow; }}
         onPaneClick={() => canvasRef.current?.focus()}
@@ -377,8 +374,12 @@ export function FlowCanvas({
       >
         <CanvasResizeFit />
         <Background variant={BackgroundVariant.Dots} gap={22} size={1.5} color="var(--color-canvas-dots)" bgColor="var(--color-bg)" />
-        {edges.length > 0 && (
-          <Panel position="top-left">
+        {/* On a phone, the zoom buttons are in this corner. */}
+        <Panel position="top-left" className="pointer-events-none flex flex-col items-start gap-2 max-sm:!left-12">
+          <p className="rounded-lg bg-[var(--color-surface)] px-2 py-1 text-xs text-[var(--color-fg-muted)] max-sm:hidden">
+            Shift-drag or Shift/Ctrl/⌘-click to select services
+          </p>
+          {edges.length > 0 && (
             <div aria-label="Connection legend" className="flex gap-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-[11px] text-[var(--color-fg-muted)]">
               <span className="inline-flex items-center gap-1.5">
                 <span aria-hidden="true" className="w-5 border-t-2 border-[var(--color-fg)]" />
@@ -389,8 +390,8 @@ export function FlowCanvas({
                 Inferred
               </span>
             </div>
-          </Panel>
-        )}
+          )}
+        </Panel>
         <div role="group" aria-label="Canvas controls">
           <Controls aria-label="" className="!border-[var(--color-border-strong)] !bg-[var(--color-surface)] max-sm:!bottom-auto max-sm:!top-0 max-lg:[&_button]:!h-10 max-lg:[&_button]:!w-10" />
         </div>
