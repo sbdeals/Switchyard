@@ -200,6 +200,7 @@ switchyard deploy . --service web --project demos --detach
 | `--domain` | Request a generated public URL, including for an existing private application |
 | `--no-domain` | Skip automatic public URL creation for a new application |
 | `--include-env` | Allow `.env` and `.env.*` files through the env-file guard; ignore rules still apply |
+| `--builder <builder>` | Build with `nixpacks`, `dockerfile`, `railpack`, `static`, `heroku_buildpacks`, or `paketo_buildpacks` (default: an existing application keeps its builder; a new one uses the root `Dockerfile` if there is one, otherwise Nixpacks) |
 
 With no target flags, deploy uses `.switchyard/link.json` in the current
 directory, even when uploading a different `[path]`. `--service` overrides
@@ -217,11 +218,12 @@ defaults to the upload directory name when no link or `--service` is supplied.
 
 The directory needs a root `Dockerfile`, or a project Dokploy can build with
 Nixpacks: Node (`package.json`), Python (`requirements.txt`, `pyproject.toml`,
-or `Pipfile`), or Go (`go.mod`). Other projects need a `Dockerfile`.
+or `Pipfile`), or Go (`go.mod`). Other projects need a `Dockerfile`, or
+`--builder` with every deploy.
 
 The CLI uploads a ZIP using Dokploy's drop deployment source. Reusing an
-application replaces its source and build type; its variables and domains
-remain configured. Packing honors
+application replaces its source; its builder, variables, and domains remain
+configured. Use `--builder` to build it another way. Packing honors
 `.gitignore` files, including nested ones, and the root `.dockerignore`
 (or `Dockerfile.dockerignore`, which takes precedence when present).
 Negation (`!`) rules apply within each ignore system; Docker rules never
