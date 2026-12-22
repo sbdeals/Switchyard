@@ -126,7 +126,9 @@ To delete Dokploy's data and start fresh: scripts/dokploy-down.sh --purge"
     docker run --rm --network none --entrypoint sh \
       -v dokploy-postgres-database:/from:ro -v dokploy-postgres:/to "dokploy/dokploy:${DOKPLOY_VERSION:-latest}" \
       -c '[ -z "$(ls -A /to/)" ] || exit 1
-        touch /to/.copying && cp -a /from/. /to/ && sync && rm /to/.copying || { rm -rf /to/* /to/.copying; exit 1; }' \
+        touch /to/.copying && cp -a /from/. /to/ && sync && rm /to/.copying && exit
+        find /to/ -mindepth 1 ! -path /to/.copying -delete && rm /to/.copying
+        exit 1' \
       || die "Couldn't copy it, so nothing was changed."
   elif has_volume dokploy-postgres-database; then
     warn "There's also the database of an older Dokploy, in the volume dokploy-postgres-database. It isn't used. Missing projects may be in there."

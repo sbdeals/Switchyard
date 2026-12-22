@@ -79,7 +79,7 @@ esac`,
 
 const keyOf = (secret) => createHmac("sha256", secret).update("dokploy:db-encryption:v1").digest("hex"); // As Dokploy makes it.
 const linux = { skip: process.platform !== "linux" }; // As the script.
-const fullDisk = `copy "$1" 'cp() { touch "$3/PG_VERSION"; false; };'`;
+const fullDisk = `copy "$1" 'cp() { touch "$3/PG_VERSION" "$3/.hidden"; false; };'`;
 
 for (const name of ["dokploy_auth_secret", "dokploy-auth-secret"]) {
   test(`up --force gives the installer the old secret from ${name}`, linux, (t) => {
