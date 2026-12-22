@@ -174,7 +174,7 @@ describe("saved deployment changes", () => {
     expect(state.app.env).toBe("PORT=3000\nFIRST=changed");
   });
 
-  it("tracks build settings, command, published ports and domains as saved changes", async () => {
+  it("tracks build settings, command and published ports as saved changes, but not a domain, which works at once", async () => {
     const state = installApi();
     const { saveAppBuildTypeAction, updateApplicationAction, createPortAction, createDomainAction } = await import("../app/actions");
     const { readPendingChanges } = await import("./pending-changes-server");
@@ -186,7 +186,7 @@ describe("saved deployment changes", () => {
     expect(await createDomainAction("app-1", {
       host: "example.test", port: 3000, https: false, certificateType: "none",
     })).toEqual({ ok: true });
-    expect(await readPendingChanges("application", "app-1", state.app)).toMatchObject({ count: 4 });
+    expect(await readPendingChanges("application", "app-1", state.app)).toMatchObject({ count: 3 });
     expect(state.queuedEnvironments).toEqual([]);
   });
 

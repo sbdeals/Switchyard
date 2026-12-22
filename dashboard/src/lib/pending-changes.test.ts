@@ -40,25 +40,43 @@ describe("pending configuration changes", () => {
     expect(count(observePendingChanges(second, detail("URL=literal-secret"), 300))).toBe(1);
   });
 
-  it("counts build settings, env build arguments, domains, ports, mounts and routing rules", () => {
-    const initial = detail("A=one", { buildType: "nixpacks", buildArgs: "VERSION=20", domains: [], ports: [], mounts: [] });
+  it("counts build settings, env build arguments, ports and mounts", () => {
+    const initial = detail("A=one", { buildType: "nixpacks", buildArgs: "VERSION=20", ports: [], mounts: [] });
     const state = observePendingChanges(null, initial, 100);
     const updated = observePendingChanges(state, {
       ...initial, buildType: "dockerfile", buildArgs: "VERSION=22", buildSecrets: "TOKEN=build-secret",
-      domains: [{ domainId: "private-domain-id", host: "example.test", port: 3000 }],
       ports: [{ portId: "port-1", targetPort: 3000, publishedPort: 8080 }],
       mounts: [{ mountId: "mount-1", type: "volume", mountPath: "/data", volumeName: "files" }],
+    }, 200);
+    expect(count(updated)).toBe(5);
+  });
+
+  it("counts domains of a stack, but nothing that Dokploy applies to an application at once", () => {
+    const domains = [{ domainId: "private-domain-id", host: "example.test", port: 3000 }];
+    const stack = observePendingChanges(null, detail("A=one", { composeId: "stack", domains: [] }), 100);
+    expect(count(observePendingChanges(stack, detail("A=one", { composeId: "stack", domains }), 200))).toBe(1);
+
+    const application = observePendingChanges(null, detail("A=one", { applicationId: "app", domains: [] }), 100);
+    expect(count(observePendingChanges(application, detail("A=one", {
+      applicationId: "app", domains,
       redirects: [{ redirectId: "redirect-1", regex: "/old", replacement: "/new", permanent: true }],
       security: [{ securityId: "security-1", username: "person", password: "password" }],
-    }, 200);
-    expect(count(updated)).toBe(8);
+    }), 200))).toBe(0);
+  });
+
+  it("does not depend on whether the reader may see the registry password", () => {
+    const image = { sourceType: "docker", dockerImage: "registry.test/app:1", username: "person" };
+    const first = observePendingChanges(null, detail("A=one", { ...image, password: "registry-password" }), 100);
+    const second = observePendingChanges(first, detail("A=one", { ...image, password: null }), 200);
+    expect(count(second)).toBe(0);
+    expect(second.snapshots).toHaveLength(1);
   });
 
   it("ignores service metadata, automatic deploy triggers, cache preferences and array ordering", () => {
     const rows = [{ domainId: "one", host: "one.test" }, { domainId: "two", host: "two.test" }];
-    const first = observePendingChanges(null, detail("A=one", { domains: rows }), 100);
+    const first = observePendingChanges(null, detail("A=one", { composeId: "stack", domains: rows }), 100);
     const second = observePendingChanges(first, detail("A=one", {
-      domains: [...rows].reverse(), name: "renamed", description: "notes", applicationStatus: "done",
+      composeId: "stack", domains: [...rows].reverse(), name: "renamed", description: "notes", applicationStatus: "done",
       autoDeploy: true, triggerType: "tag", watchPaths: ["src"], cleanCache: true,
     }), 200);
     expect(count(second)).toBe(0);

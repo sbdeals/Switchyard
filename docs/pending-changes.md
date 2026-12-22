@@ -12,9 +12,12 @@ deployed. Use **Redeploy** in a database's Overview tab to apply saved changes;
 this restarts the database.
 
 The count includes changed, added, and deleted variable keys, build/source and
-runtime settings, Compose configuration, and networking/mount entries. Repeated
-saves do not inflate it; reverting a setting removes its difference. Comments,
-formatting, service names, notes, and automatic-deploy preferences do not count.
+runtime settings, Compose configuration, published ports, mounts, and the domains
+of a stack. Repeated saves do not inflate it; reverting a setting removes its
+difference. Comments, formatting, service names, notes, and automatic-deploy
+preferences do not count. Neither do an application's domains, redirects, and
+logins, which work right away, nor the password of an image registry, which
+Dokploy shows only to people who may edit the application.
 
 Only a successful deployment with a valid start timestamp advances the baseline.
 The baseline comes from configuration observed before both queuing and starting
@@ -54,8 +57,9 @@ and the count can be missing or out of date until writing works again.
 5. Repeat with a deliberately failing build; confirm the changes remain pending
    and retry works. During a longer deployment, save another variable and confirm
    that edit remains pending after the first deployment succeeds.
-6. Repeat a save-only edit for build settings, a published port/domain, and a
-   Compose service. Confirm the same prompt and explicit deployment flow. Check
+6. Repeat a save-only edit for build settings, a published port, and the domain
+   of a Compose service. Confirm the same prompt and explicit deployment flow. Add
+   a domain to an application; confirm it works right away and does not count. Check
    a restricted account still cannot read or change another account's service.
 
 These host checks are manual; development tests use mocked Dokploy responses and

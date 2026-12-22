@@ -6,7 +6,7 @@ export interface PendingChanges { count: number; revision: string }
 export type ConfigurationHashes = Record<string, string>;
 export interface ConfigurationSnapshot { capturedAt: number; fields: ConfigurationHashes }
 export interface PendingChangesState {
-  version: 1;
+  version: 2;
   /** Opaque client token: never expose configuration fingerprints to browsers. */
   revision: string;
   baseline: ConfigurationHashes;
@@ -26,22 +26,23 @@ function canonical(value: unknown): string {
 
 // Display names, descriptions, status, deployment history, and webhook URLs do
 // not change the running workload. Keep this allowlist independent of API data.
+// The registry password is left out: Dokploy hides it from people who may not
+// edit the service, so it would seem to change with the person who looks.
 const configurationFields = [
   "sourceType", "buildType", "dockerImage", "dockerfile", "dockerContextPath", "dockerBuildStage",
   "railpackVersion", "herokuVersion", "publishDirectory", "isStaticSpa", "createEnvFile",
   "customGitUrl", "customGitBranch", "customGitBuildPath", "owner", "repository", "branch", "buildPath",
   "githubId", "gitlabId", "bitbucketId", "giteaId", "enableSubmodules",
-  "registryUrl", "username", "password", "command", "cpuLimit", "memoryLimit",
+  "registryUrl", "username", "command", "cpuLimit", "memoryLimit",
   "cpuReservation", "memoryReservation", "replicas", "healthCheckSwarm", "restartPolicySwarm",
   "composeType", "composeFile", "databaseName", "databaseUser", "databasePassword", "databaseRootPassword",
   "externalPort",
 ] as const;
+// Dokploy applies redirects and logins at once, so they are left out as well.
 const collectionFields: Record<string, { id: string; fields: string[] }> = {
   domains: { id: "domainId", fields: ["host", "port", "https", "path", "certificateType", "serviceName", "internalPath", "stripPath"] },
   ports: { id: "portId", fields: ["publishedPort", "targetPort", "protocol", "publishMode"] },
   mounts: { id: "mountId", fields: ["type", "mountPath", "volumeName", "hostPath", "filePath", "content", "serviceName"] },
-  redirects: { id: "redirectId", fields: ["regex", "replacement", "permanent"] },
-  security: { id: "securityId", fields: ["username", "password"] },
 };
 
 /** Avoid recording changes to labels, trigger rules, and other immediate settings. */
@@ -64,6 +65,9 @@ export function configurationHashes(detail: Record<string, unknown>): Configurat
     for (const [key, value] of Object.entries(variableValues(source))) add(`${field}:${key}`, value);
   }
   for (const [collection, schema] of Object.entries(collectionFields)) {
+    // The domains of a stack are container labels, which only a deployment
+    // changes. An application's domains work at once.
+    if (collection === "domains" && !detail.composeId) continue;
     const rows = detail[collection];
     if (!Array.isArray(rows)) continue;
     for (const row of rows) {
@@ -118,7 +122,7 @@ export function observePendingChanges(
   const fields = configurationHashes(detail);
   const deployments = successfulDeployments(detail, now);
   if (!previous) return {
-    version: 1, revision: randomUUID(), baseline: fields, snapshots: [{ capturedAt: now, fields }],
+    version: 2, revision: randomUUID(), baseline: fields, snapshots: [{ capturedAt: now, fields }],
     successfulStartedAt: deployments.at(-1)?.startedAt ?? 0,
   };
   let baseline = previous.baseline;
@@ -137,7 +141,7 @@ export function observePendingChanges(
     snapshots = snapshots.slice(candidate);
   }
   const changed = canonical(previous.baseline) !== canonical(baseline) || canonical(last.fields) !== canonical(fields);
-  return { version: 1, revision: changed ? randomUUID() : previous.revision, baseline, snapshots, successfulStartedAt };
+  return { version: 2, revision: changed ? randomUUID() : previous.revision, baseline, snapshots, successfulStartedAt };
 }
 
 export function validPendingChangesState(value: unknown): value is PendingChangesState {
@@ -145,7 +149,7 @@ export function validPendingChangesState(value: unknown): value is PendingChange
   const state = value as PendingChangesState;
   const hashes = (fields: unknown) => !!fields && typeof fields === "object" && !Array.isArray(fields)
     && Object.entries(fields).every(([key, hash]) => /^[a-f0-9]{64}$/.test(key) && typeof hash === "string" && /^[a-f0-9]{64}$/.test(hash));
-  return state.version === 1 && typeof state.revision === "string" && /^[a-f0-9-]{36}$/.test(state.revision) && hashes(state.baseline)
+  return state.version === 2 && typeof state.revision === "string" && /^[a-f0-9-]{36}$/.test(state.revision) && hashes(state.baseline)
     && Number.isFinite(state.successfulStartedAt) && state.successfulStartedAt >= 0
     && Array.isArray(state.snapshots) && state.snapshots.length > 0
     && state.snapshots.every((snapshot, index) => snapshot && Number.isFinite(snapshot.capturedAt) && snapshot.capturedAt >= 0

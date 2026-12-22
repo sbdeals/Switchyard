@@ -1,6 +1,6 @@
 "use client";
 
-/** Application networking and HTTP settings, applied on the next deploy. */
+/** Application networking and HTTP settings. Only ports wait for the next deploy. */
 
 import { useState, useTransition } from "react";
 import { Globe, ArrowRight, Plug, Lock, Plus, Loader2 } from "lucide-react";
@@ -26,7 +26,7 @@ export function NetworkingTab({ app, services, onSelectService }: PortConflictPr
   return (
     <div className="space-y-8">
       <p className="text-[11px] text-[var(--color-fg-subtle)]">
-        Networking changes apply on the service&apos;s next deploy.
+        Domains work right away. Published ports apply on the next deploy.
       </p>
 
       <section className="space-y-3">
@@ -44,7 +44,7 @@ export function AppHttpSettings({ app }: { app: Application }) {
     <div className="space-y-5 border-b border-[var(--color-border)] pb-5">
       <div>
         <h3 className="text-sm font-semibold">HTTP settings</h3>
-        <p className="mt-1 text-xs text-[var(--color-fg-subtle)]">Applies on next deploy.</p>
+        <p className="mt-1 text-xs text-[var(--color-fg-subtle)]">Applies right away.</p>
       </div>
       <RedirectsSection app={app} />
       <SecuritySection app={app} />

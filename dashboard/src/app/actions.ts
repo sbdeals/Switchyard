@@ -775,7 +775,7 @@ export async function generateComposeDomainAction(
   });
 }
 
-// HTTP settings (applies on next deploy) — Dokploy v0.30.10 shapes.
+// HTTP settings (apply at once) — Dokploy v0.30.10 shapes.
 
 export async function createRedirectAction(
   applicationId: string,

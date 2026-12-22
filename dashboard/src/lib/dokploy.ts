@@ -516,7 +516,7 @@ export async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
       if (typeof id !== "string" || !id.trim()) throw new Error("Invalid service.");
       return trackServiceMutation(type, id, () => requestDokploy<T>(path, init));
     }
-    if (/^(domain|port|redirects|security)\.create$/.test(path)) {
+    if (/^(domain|port)\.create$/.test(path)) {
       const type = typeof body.composeId === "string" ? "compose" : "application";
       const id = body[`${type}Id`];
       if (typeof id === "string" && id.trim()) {
@@ -2014,7 +2014,7 @@ export async function createComposeDomain(
   });
 }
 
-// Redirects / ports / security: routing config that applies on next deploy.
+// Redirects and security apply at once, ports with the next deploy.
 // Redirect/security payloads verified against Dokploy v0.30.10.
 // All three arrays ride along on `application.one`.
 
