@@ -144,6 +144,14 @@ test("an install that 0.2.0 moved keeps the port that works", async (t) => {
   }
 });
 
+// Docker sorts the ports by number. So a port below 3000 never opened, whatever the config says.
+test("an install that 0.2.0 couldn't move keeps the port that works", async (t) => {
+  const { up, state, port } = setup(t, { ports: [host(2999), host(3000)], busy: [3000], account: { adminEmail: "admin@example.test", adminPassword: "Fixture-1", dokployPort: 2999 } });
+  await assert.rejects(up(), /already has an admin/);
+  assert.equal(state.updates, 0);
+  assert.equal(port(), 3000);
+});
+
 test("a new install says which ports Dokploy's installer needs, and what helps", async (t) => {
   const cases = [
     [{ busy: [3000] }, {}, "but port 3000 is already in use. Stop the program that uses it, then run this again.\nTo start that program again after the install, add `--dokploy-port 3002` to the command."],
