@@ -112,6 +112,17 @@ describe("environment duplicate orchestration", () => {
     expect(mutations()).toEqual([]);
   });
 
+  it("writes the current name into references to a service that was renamed", async () => {
+    referencedDatabase();
+    details.db.name = "Main database";
+    details.web.env = storeReferenceEnvironment(
+      "MODE=prod\nURL=${{Postgres.DATABASE_URL}}\nHOST=${{Removed.PGHOST}}", "MODE=prod\nURL=filled-in\nHOST=removed-1",
+      new Map([["postgres", "postgres-old"], ["removed", "removed-1"]]),
+    );
+    const { plan } = await prepareEnvironmentDuplicate(options);
+    expect(plan.services[0].env).toBe("MODE=prod\nURL=${{Main database.DATABASE_URL}}\nHOST=${{Removed.PGHOST}}");
+  });
+
   it("creates database targets before saving an application's copied references", async () => {
     referencedDatabase();
     const { events } = await execute({ ...options, deploy: true });

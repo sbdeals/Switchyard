@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadServiceEnvAction, saveApplicationEnvAction } from "../app/actions";
+import { duplicateServiceAction, loadServiceEnvAction, saveApplicationEnvAction } from "../app/actions";
 import { deployOptionsAction } from "../app/deploy-actions";
 import { applicationAction, request } from "./dokploy";
 import { readReferenceEnvironment, storeReferenceEnvironment } from "./reference-environment";
@@ -45,7 +45,7 @@ function installApi(env = source) {
       environmentId: "env-1", name: "production",
       applications: [{ applicationId: "app-1" }], postgres: [{ postgresId: "db-1" }],
       mysql: [], mariadb: [], mongo: [], redis: [], compose: [],
-    }],
+    }, { environmentId: "env-2", name: "staging", applications: [] as { applicationId: string }[] }],
   }];
   const failures = new Map<string, { status: number; body: string }>();
   const calls: ApiCall[] = [];
@@ -60,7 +60,7 @@ function installApi(env = source) {
     if (path === "project.all") return Response.json(tree);
     if (path === "application.one?applicationId=app-1") return Response.json(app);
     if (path === "postgres.one?postgresId=db-1") return Response.json(database);
-    if (path === "environment.one?environmentId=env-1") return Response.json({ env: "" });
+    if (path.startsWith("environment.one?environmentId=env-")) return Response.json({ env: "" });
     if (path === "application.saveEnvironment") {
       app.env = body?.env as string;
       return Response.json(true);
@@ -71,7 +71,7 @@ function installApi(env = source) {
     }
     throw new Error(`Unexpected mocked API request: ${path}`);
   });
-  return { app, database, failures, calls, queuedEnvironments, mutations: () => calls.filter((call) => call.method === "POST") };
+  return { app, database, tree, failures, calls, queuedEnvironments, mutations: () => calls.filter((call) => call.method === "POST") };
 }
 
 beforeEach(() => {
@@ -182,6 +182,39 @@ describe("reference variable actions and request interception", () => {
 
     const deployed = { ...expected, DATABASE_URL: `postgresql://appuser:${deployedPassword}@postgres-zd9k:5432/appdb` };
     expect(state.queuedEnvironments.map((queued) => ({ ...variableValues(queued) }))).toEqual([deployed, { ...deployed, SAVED: "1" }]);
+  });
+
+  it.each([
+    ["after its database was renamed", "owner", "env-1", true],
+    ["by a member without access to its database", "member", "env-1", true],
+    ["by a member into an environment without its database", "member", "env-2", false],
+  ])("duplicates an app %s", async (_when, role, environmentId, works) => {
+    const state = installApi("");
+    Object.assign(state.app, { sourceType: "docker", dockerImage: "nginx:alpine" });
+    expect(await saveApplicationEnvAction("app-1", source)).toMatchObject({ ok: true });
+    state.database.name = "Main database";
+    if (role === "member") state.tree[0].environments[0].postgres = [];
+    let copy = "";
+    const api = mocks.fetch.getMockImplementation()!;
+    mocks.fetch.mockImplementation(async (input: string, init?: RequestInit) => {
+      const path = input.split("/api/")[1];
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+      if (path === "user.get") return Response.json({ role });
+      if (path.startsWith("mounts.listByServiceId")) return Response.json([]);
+      if (path === "application.one?applicationId=app-2") return Response.json({ name: "copy", appName: "copy-1", env: copy });
+      if (path === "application.create") {
+        state.tree[0].environments.find((env) => env.environmentId === body.environmentId)!.applications.push({ applicationId: "app-2" });
+        return Response.json({ applicationId: "app-2" });
+      }
+      if (body.applicationId !== "app-2") return api(input, init);
+      if (path === "application.saveEnvironment") copy = body.env;
+      return Response.json(true);
+    });
+
+    expect(await duplicateServiceAction({ kind: "application", id: "app-1" }, "copy", environmentId))
+      .toEqual(works ? { ok: true, id: "app-2" } : { ok: false, error: expect.stringContaining('Variable "DATABASE_URL": Unknown service "Postgres"') });
+    expect(variableValues(copy)).toEqual(works ? variableValues(state.app.env) : {});
+    expect(readReferenceEnvironment(copy)).toBe(works ? source : "");
   });
 
   it.each(["postgres.one?postgresId=db-1", "application.saveEnvironment"])("redacts echoed backend credentials during save at %s", async (path) => {

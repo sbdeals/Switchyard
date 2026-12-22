@@ -211,6 +211,7 @@ export async function duplicateServiceAction(
       unstable_rethrow(error);
       // Copies include secrets fetched only on the server. Backend errors may
       // echo any of them, so expose only our own validation/cleanup messages.
+      if (error instanceof ReferenceVariableError) throw error;
       throw new Error("Could not duplicate the service. Please try again.");
     }
   }, ref, name, environmentId, randomUUID()));

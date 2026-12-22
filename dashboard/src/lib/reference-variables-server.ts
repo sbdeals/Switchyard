@@ -112,7 +112,9 @@ export async function prepareReferenceEnvironment(
       };
     })) : [];
     const services = targets.filter((target): target is ReferenceTarget => target !== null);
-    const appNames = linkedAppNames(current);
+    // A new copy remembers nothing itself yet, but its text has what the original remembers.
+    const last = current || stored;
+    const appNames = linkedAppNames(last);
     const fillIn = (filledIn = new Map<string, string>()) => storeReferenceEnvironment(source, resolveReferenceVariables(source, {
       services, project: project.env ?? "", environment: shared.env ?? "", nativeSelfKeys: nativeSelfKeys[type], appNames, filledIn,
     }), appNames, filledIn);
@@ -125,7 +127,7 @@ export async function prepareReferenceEnvironment(
         return null;
       });
       if (!person?.role || person.role === "owner" || person.role === "admin") throw error;
-      return fillIn(filledInLinks(current));
+      return fillIn(filledInLinks(last));
     }
   } catch (error) {
     unstable_rethrow(error);

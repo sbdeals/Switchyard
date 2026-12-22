@@ -384,6 +384,22 @@ describe("prepareReferenceEnvironment", () => {
     expect(readReferenceEnvironment(prepared)).toBe(source);
   });
 
+  it.each(["after the linked service was renamed", "by a member who may not see the linked service"])("fills in the links of a copied app %s", async (when) => {
+    const state = fixture();
+    await prepareReferenceDeployment(state.request, "application", "app-1");
+    const original = state.app.env as string;
+    state.tree[0].environments[0].applications.push({ applicationId: "app-2" });
+    state.responses.set("application.one?applicationId=app-2", { name: "Copy", appName: "copy-5678", env: null });
+    state.responses.set("user.get", { role: "member" });
+    if (when.includes("renamed")) state.database.name = "Main database";
+    else state.tree[0].environments[0].postgres = [];
+
+    const copy = await prepareReferenceEnvironment(state.request, "application", "app-2", original);
+
+    expect(variableValues(copy)).toEqual(variableValues(original));
+    expect(readReferenceEnvironment(copy)).toBe(raw);
+  });
+
   it("validates and preserves native project/environment references without reading unrelated service secrets", async () => {
     const state = fixture();
     const source = "PROJECT=${{project.PROJECT_NAME}}\nMODE=${{environment.APP_MODE}}";

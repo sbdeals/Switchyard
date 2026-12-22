@@ -2,7 +2,7 @@ import "server-only";
 
 import { createHash } from "node:crypto";
 import { request } from "./dokploy";
-import { readReferenceEnvironment } from "./reference-environment";
+import { linkedAppNames, readReferenceEnvironment } from "./reference-environment";
 import { setVariable, variableValues } from "./shared-variables";
 import {
   DuplicateValidationError,
@@ -76,15 +76,19 @@ export function duplicateError(error: unknown): string {
 function duplicateVariableSource(stored: string, services: RawDuplicateService[]): string {
   const source = readReferenceEnvironment(stored);
   const local = variableValues(source);
+  const appNames = linkedAppNames(stored);
+  const named = (alias: string) => services.filter(({ detail }) => [detail.name, detail.appName]
+    .some((name) => typeof name === "string" && name.toLowerCase() === alias));
   let rewritten = source;
   for (const [key, value] of Object.entries(local)) {
     const next = value.replace(/\$\{\{([^{}\r\n]*)\}\}/g, (token, expression: string) => {
       if (/^(project|environment|vault)\./.test(expression) || Object.hasOwn(local, expression)) return token;
       const separator = expression.lastIndexOf(".");
       if (separator < 1) return token;
-      const alias = expression.slice(0, separator).trim().toLowerCase();
-      const targets = services.filter(({ detail }) => [detail.name, detail.appName]
-        .some((name) => typeof name === "string" && name.toLowerCase() === alias));
+      let alias = expression.slice(0, separator).trim().toLowerCase();
+      // Renamed since the last save: the app name leads to the name it has now.
+      if (!named(alias).length) alias = appNames.get(alias)?.toLowerCase() ?? alias;
+      const targets = named(alias);
       if (targets.length !== 1 || typeof targets[0].detail.name !== "string") return token;
       const name = targets[0].detail.name;
       if (typeof targets[0].detail.appName !== "string" || targets[0].detail.appName.toLowerCase() !== alias) return token;
