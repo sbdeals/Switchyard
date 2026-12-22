@@ -56,6 +56,7 @@ stopped at "registration was rejected".
 - `switchyard up --force` keeps stored variables readable and two-factor codes
   working.
 - Passwords and tokens are hidden in more places in the logs of a deployment.
+- A copy of a service or an environment keeps its mounted files.
 - The map is laid out from left to right.
 
 Accounts with two-factor sign-in still can't be used to sign in to Switchyard.

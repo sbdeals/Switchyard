@@ -130,7 +130,7 @@ export function DuplicateServiceDialog({
         ) : (
           <form onSubmit={(event) => { event.preventDefault(); duplicate(); }} className="space-y-4">
             <p className="text-xs text-[var(--color-fg-muted)]">
-              Copy {service.name}&apos;s configuration with new empty volumes. Domains and deployment history are not copied.
+              Copy {service.name}&apos;s configuration and mounted files, with new empty volumes. Domains and deployment history are not copied.
             </p>
             <label className="block text-xs text-[var(--color-fg-muted)]">
               <span className="mb-1.5 block">New name</span>
