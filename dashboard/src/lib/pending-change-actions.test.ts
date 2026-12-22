@@ -81,6 +81,12 @@ function installApi(env = "PORT=3000\nFIRST=original\nSECOND=original") {
       app.domains.push({ ...body, domainId: `domain-${app.domains.length + 1}` });
       return Response.json(true);
     }
+    if (["postgres.saveEnvironment", "postgres.update"].includes(procedure)) {
+      Object.assign(database, body);
+      return Response.json(true);
+    }
+    // Dokploy restarts a database, but writes no deployment record for it.
+    if (["postgres.deploy", "postgres.reload"].includes(procedure)) return Response.json(true);
     if (procedure === "application.deploy" || procedure === "application.redeploy") {
       queuedEnvironments.push(app.env);
       return Response.json(true);
@@ -167,6 +173,24 @@ describe("saved deployment changes", () => {
     })).toEqual({ ok: true });
     expect(await readPendingChanges("application", "app-1", state.app)).toMatchObject({ count: 4 });
     expect(state.queuedEnvironments).toEqual([]);
+  });
+
+  it("shows no count for databases, whose finished deployments Dokploy does not report", async () => {
+    installApi();
+    const { lifecycleAction, saveEnvironmentAction, updateDatabaseAction } = await import("../app/actions");
+    const { loadWorkspace } = await import("./dokploy");
+    const pending = async () => (await loadWorkspace({ includeRuntime: false })).services.find(({ id }) => id === "db-1")?.pendingChanges?.count ?? 0;
+
+    expect(await pending()).toBe(0);
+    vi.setSystemTime(new Date("2026-01-02T00:00:01Z"));
+    expect(await saveEnvironmentAction("postgres", "db-1", "TZ=UTC")).toEqual({ ok: true });
+    expect(await pending()).toBe(0);
+    vi.setSystemTime(new Date("2026-01-02T00:00:02Z"));
+    expect(await lifecycleAction("postgres", "db-1", "deploy")).toEqual({ ok: true });
+    vi.setSystemTime(new Date("2026-01-02T00:00:03Z"));
+    expect(await pending()).toBe(0);
+    expect(await updateDatabaseAction("postgres", "db-1", "postgres-test", { dockerImage: "postgres:18" })).toEqual({ ok: true });
+    expect(await pending()).toBe(0);
   });
 
   it("retains changes through queued and failed deployments, and clears only the configuration included in a successful deployment", async () => {

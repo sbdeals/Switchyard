@@ -546,6 +546,8 @@ function deployErrorMessage(error: unknown, secrets: string[]): string {
 }
 
 function trackServiceMutation<T>(type: MountServiceType, id: string, mutate: () => Promise<T>): Promise<T> {
+  // Dokploy records no deployments for databases, so a count could never clear.
+  if (type !== "application" && type !== "compose") return mutate();
   return withPendingChangeTracking(type, id, () => requestDokploy<Record<string, unknown>>(
     `${type}.one?${type}Id=${encodeURIComponent(id)}`,
   ), mutate);
@@ -985,11 +987,9 @@ async function listDatabases(tree: RawProject[], serviceIds?: ReadonlySet<string
   );
   const detailed = await Promise.all(
     summaries.map(async (s) => {
-      const observedAt = Date.now();
       const d = await getDetail(s.engine, s.id);
       return {
         ...s,
-        pendingChanges: await workspacePendingChanges(s.engine, s.id, { ...d }, observedAt),
         kind: "database",
         name: d.name ?? s.id,
         description: d.description ?? null,

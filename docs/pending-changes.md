@@ -7,6 +7,10 @@ action, including reference resolution immediately before deployment. **Later**
 collapses the controls; the count remains visible and **Show** restores them.
 Reloading restores the full prompt.
 
+Databases show no count, because Dokploy does not record when a database was
+deployed. Use **Redeploy** in a database's Overview tab to apply saved changes;
+this restarts the database.
+
 The count includes changed, added, and deleted variable keys, build/source and
 runtime settings, Compose configuration, and networking/mount entries. Repeated
 saves do not inflate it; reverting a setting removes its difference. Comments,
@@ -15,8 +19,7 @@ formatting, service names, notes, and automatic-deploy preferences do not count.
 Only a successful deployment with a valid start timestamp advances the baseline.
 The baseline comes from configuration observed before both queuing and starting
 that deployment. Failed deployments and edits saved during deployment remain
-pending. Missing timing data, including database reloads that publish no successful
-deployment timestamps, conservatively leaves the prompt visible. Tracking
+pending. Missing timing data conservatively leaves the prompt visible. Tracking
 starts at the first observation or save; earlier untracked edits cannot be inferred.
 
 Metadata contains hashes of field identifiers and values, timestamps, and an
