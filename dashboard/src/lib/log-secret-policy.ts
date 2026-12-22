@@ -18,7 +18,7 @@ export function isSecretLogKey(key: string): boolean {
     .replace(/([A-Z])([A-Z][a-z])/g, "$1_$2").split(/[^a-z\d]+/i);
   // PWD alone is the current folder, not a password.
   return components.some((component) => SECRET_WORD.test(component))
-    || (SECRET_LAST_WORD.test(components[components.length - 1]) && !/^PWD$/i.test(key));
+    || (SECRET_LAST_WORD.test(components.at(-1) ?? "") && !/^PWD$/i.test(key));
 }
 
 export function isLogSecretValue(value: unknown): value is string {
@@ -79,6 +79,33 @@ export function entryLogSecrets(entries: Iterable<readonly [string, unknown]>): 
     if (!isUrl && isSecretLogKey(key)) addLogSecretValue(values, value);
   }
   return [...values];
+}
+
+/** What Dokploy stores for a service and passes on to its build and its containers. */
+export interface StoredVariables {
+  env?: string | null;
+  buildArgs?: string | null;
+  buildSecrets?: string | null;
+  environment?: { env?: string | null; project?: { env?: string | null } | null } | null;
+}
+
+/** The secrets among them. Dokploy fills in shared variables only when it deploys. */
+export function storedLogSecrets(
+  stored: StoredVariables,
+  parse: (text: string) => Iterable<readonly [string, string]>,
+): string[] {
+  const read = (text: string | null | undefined) => new Map(text ? parse(text) : []);
+  const project = read(stored.environment?.project?.env);
+  const environment = read(stored.environment?.env);
+  const filledIn = (text: string | null | undefined) => [...read(text)].map(([key, value]): [string, string] => [
+    key,
+    value.replace(/\$\{\{(project|environment)\.(.*?)\}\}/g, (link: string, scope: string, name: string) =>
+      (scope === "project" ? project : environment).get(name) ?? link),
+  ]);
+  return entryLogSecrets([
+    ...project, ...environment, ...filledIn(stored.env), ...filledIn(stored.buildArgs),
+    ...filledIn(stored.buildSecrets).map(([, value]): [string, string] => ["SECRET", value]),
+  ]);
 }
 
 /** Docker's resolved Env preserves literal values, including embedded '='. */

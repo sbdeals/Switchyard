@@ -867,6 +867,32 @@ test("streamed output and terminal errors mask application and build credentials
   assert.doesNotMatch(output.join("\n"), /sentinel/);
 });
 
+test("the build log is masked by the dashboard's rule", async (t) => {
+  const path = await fixture(t);
+  const secrets = {
+    DB_PASS: "db-sentinel", GITHUB_PAT: "pat-sentinel", ENCRYPTION_KEY: "key-sentinel", PASSPHRASE: "long phrase-sentinel here",
+    SMTP: "${{environment.MAIL_PASSWORD}}", STRIPE: "${{project.STRIPE_KEY}}",
+  };
+  const harmless = { PASSWORD_MIN_LENGTH: "8", TOKEN_LOGIN: "true", SECRET_STORE: "node" };
+  const current = {
+    ...app, env: Object.entries({ ...secrets, ...harmless }).map((pair) => pair.join("=")).join("\n"),
+    environment: { env: "MAIL_PASSWORD=mail-sentinel", project: { env: "STRIPE_KEY=stripe-sentinel" } },
+  };
+  const line = "added 118 packages in 18s, node 22.1.0, strict: true";
+  const client = clientFor([...startSteps([], "dockerfile", current, `${current.env}\n${providedPort(3000)}`),
+    { path: deployments, value: [{ deploymentId: "new", status: "done" }] },
+    { path: "deployment.readLogs?deploymentId=new&tail=10000", value: [
+      ...Object.entries({ ...secrets, SMTP: "mail-sentinel", STRIPE: "stripe-sentinel" }).map((pair) => pair.join("=")), line, "",
+    ].join("\n") },
+    { path: detail, value: current },
+  ]);
+  const output = [];
+  await deployDirectory(path, { service: "web" }, client, { ...quiet, log: (text) => output.push(text) });
+  for (const key of Object.keys(secrets)) assert.ok(output.includes(`${key}=***`), key);
+  assert.ok(output.includes(line));
+  assert.doesNotMatch(output.join("\n"), /sentinel/);
+});
+
 test("a not-yet-created build log is retried and terminal log is printed before failure", async (t) => {
   const path = await fixture(t);
   const client = clientFor([

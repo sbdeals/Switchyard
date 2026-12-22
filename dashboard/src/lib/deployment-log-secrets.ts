@@ -1,7 +1,7 @@
 import { DEFAULT_SCHEMA, load } from "js-yaml";
 import type { Service } from "./dokploy";
 import { parseEnvironment } from "./validation";
-import { entryLogSecrets, isSecretLogKey, urlLogSecrets } from "./log-secret-policy";
+import { entryLogSecrets, isSecretLogKey, storedLogSecrets, urlLogSecrets, type StoredVariables } from "./log-secret-policy";
 import { linkedAppNames } from "./reference-environment";
 
 function record(value: unknown): Record<string, unknown> {
@@ -57,29 +57,27 @@ function collectMalformedComposeValues(file: string, add: (value: unknown) => vo
 
 /** Dokploy's stored variables, with the references to other services filled in. Kept
  * beside the service, not in it: a service is also sent to the browser. */
-const filledInVariables = new WeakMap<Service, string>();
+const filledInVariables = new WeakMap<Service, StoredVariables>();
 
-export function rememberFilledInVariables<T extends Service>(service: T, env: string | null | undefined): T {
-  if (env) filledInVariables.set(service, env);
+export function rememberFilledInVariables<T extends Service>(service: T, stored: StoredVariables): T {
+  filledInVariables.set(service, stored);
   return service;
 }
 
 /** The app name behind each name that the service's variables link to. */
 export function rememberedAppNames(service: Service): Map<string, string> {
-  return linkedAppNames(filledInVariables.get(service) ?? "");
+  return linkedAppNames(filledInVariables.get(service)?.env ?? "");
 }
 
 /** Server-resolved service values only; never send this list to a client. */
 export function serviceLogSecrets(service: Service): string[] {
-  const values = new Set<string>();
+  const values = new Set(storedLogSecrets(filledInVariables.get(service) ?? service, (text) => parseEnvironment(text).variables));
   const add = (value: unknown) => {
     for (const secret of entryLogSecrets([["SECRET", value]])) values.add(secret);
   };
   const credentials = (value: string | null | undefined) => {
     for (const secret of urlLogSecrets(value)) values.add(secret);
   };
-  const env = filledInVariables.get(service) ?? service.env ?? "";
-  for (const value of entryLogSecrets(parseEnvironment(env).variables)) values.add(value);
   credentials(service.dockerImage);
   if (service.kind === "application") {
     for (const url of [service.gitUrl, service.repository, service.registryUrl, service.webhookUrl]) credentials(url);

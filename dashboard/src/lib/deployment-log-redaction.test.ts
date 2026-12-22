@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseAnsi } from "./ansi";
 import type { Service } from "./dokploy";
 import { redactDeploymentLog } from "./deployment-log-redaction";
-import { serviceLogSecrets } from "./deployment-log-secrets";
+import { rememberFilledInVariables, serviceLogSecrets } from "./deployment-log-secrets";
 
 describe("deployment log redaction", () => {
   it("keeps inert colors but strips terminal titles, hyperlinks, cursor controls and NUL", () => {
@@ -31,6 +31,18 @@ describe("deployment log redaction", () => {
     expect(serviceLogSecrets(service)).toEqual(expect.arrayContaining([
       "fixture-token", "first-line\nsecond-line", "first-line", "second-line", "git-user", "git-password", "webhook-secret",
     ]));
+  });
+
+  it("collects shared variables, build arguments and build secrets", () => {
+    const service = rememberFilledInVariables({ kind: "application", env: "PORT=3000" } as Service, {
+      env: "MAIL_PASSWORD=${{environment.SMTP}}\nSTRIPE=${{project.STRIPE_KEY}}\nDB=postgres://app:${{project.WORD}}@db/app\nREGION=${{project.REGION}}\nMISSING_KEY=${{project.MISSING}}",
+      buildArgs: "NPM_TOKEN=argument-secret\nCOLOR=turquoise",
+      buildSecrets: "ANY_NAME=build-secret",
+      environment: { env: "SMTP=shared-mail-secret", project: { env: "STRIPE_KEY=shared-stripe-secret\nWORD=shared-db-secret\nREGION=frankfurt" } },
+    });
+    expect(serviceLogSecrets(service).sort()).toEqual([
+      "${{project.MISSING}}", "argument-secret", "build-secret", "shared-db-secret", "shared-mail-secret", "shared-stripe-secret",
+    ]);
   });
 
   it("redacts JSON structure before known secret values can disguise its field names", () => {

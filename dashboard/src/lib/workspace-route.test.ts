@@ -74,7 +74,7 @@ describe("workspace polling endpoint", () => {
     const stored = storeReferenceEnvironment("URL=${{Old name.PGPASSWORD}}", "URL=FILLED_IN_SENTINEL", new Map([["old name", "postgres-1"]]));
     const scope = { projectId: "project", environmentId: "environment" };
     loadWorkspace.mockResolvedValue({ projects, services: [
-      rememberFilledInVariables({ ...services[0], ...scope, name: "web", appName: "web-1", env: readReferenceEnvironment(stored) } as Service, stored),
+      rememberFilledInVariables({ ...services[0], ...scope, name: "web", appName: "web-1", env: readReferenceEnvironment(stored) } as Service, { env: stored }),
       { ...services[2], ...scope, name: "New name", appName: "postgres-1", env: null },
     ] });
     const data = await (await GET()).json();

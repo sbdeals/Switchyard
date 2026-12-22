@@ -1024,7 +1024,7 @@ async function listDatabases(tree: RawProject[], serviceIds?: ReadonlySet<string
         replicas: d.replicas ?? null,
         mounts: mapMountTypes(d.mounts),
         deployments: d.deployments ? mapDeployments(d.deployments, {}) : undefined,
-      } satisfies Database, d.env);
+      } satisfies Database, d);
     })
   );
   return detailed.sort((a, b) => a.name.localeCompare(b.name));
@@ -1328,7 +1328,7 @@ async function listApplications(tree: RawProject[], serviceIds?: ReadonlySet<str
         webhookUrl: d.refreshToken
           ? `${HOST_ORIGIN}/api/deploy/${d.refreshToken}`
           : null,
-      } satisfies Application, d.env);
+      } satisfies Application, d);
     })
   );
 }
@@ -2634,7 +2634,7 @@ async function listCompose(tree: RawProject[], serviceIds?: ReadonlySet<string>)
         domains: mapDomains(d.domains),
         deployments: mapDeployments(d.deployments, d),
         mounts: mapMountTypes(d.mounts),
-      } satisfies ComposeService, d.env);
+      } satisfies ComposeService, d);
     })
   );
 }

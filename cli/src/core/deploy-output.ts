@@ -3,6 +3,7 @@ import { stripVTControlCharacters } from "node:util";
 
 import { replaceAutoDomainIp } from "../../../dashboard/src/lib/auto-domains.js";
 import { createTextRedactor } from "../../../dashboard/src/lib/error-redaction.js";
+import { storedLogSecrets, type StoredVariables } from "../../../dashboard/src/lib/log-secret-policy.js";
 import { dotenvAssignments } from "./dotenv.js";
 import { DokployAuthError } from "./dokploy-api.js";
 
@@ -100,22 +101,10 @@ function plainLog(text: string): string {
     .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, "");
 }
 
-export function deployLogRedactor(app: { env?: string | null; buildArgs?: string | null; buildSecrets?: string | null }) {
-  const secrets = new Set<string>();
-  for (const [block, allSensitive] of [[app.env, false], [app.buildArgs, false], [app.buildSecrets, true]] as const) {
-    if (!block) continue;
-    for (const { key, value } of parseVariables(block)) {
-      const sensitiveKey = /token|secret|password|passwd|private[_-]?key|api[_-]?key|access[_-]?key|credential/i.test(key);
-      if (!allSensitive && !sensitiveKey) {
-        if (!URL.canParse(value)) continue;
-        const url = new URL(value);
-        if (!url.username && !url.password) continue;
-      }
-      // Snapshots are emitted one line at a time, including multiline secrets.
-      for (const part of plainLog(value).split("\n")) if (part) secrets.add(part);
-    }
-  }
-  const redact = createTextRedactor([...secrets], "[redacted]");
+export function deployLogRedactor(app: StoredVariables) {
+  // The dashboard's rule. Values are cleaned like the lines, or they wouldn't be found there.
+  const secrets = storedLogSecrets(app, (block) => parseVariables(block).map(({ key, value }) => [key, plainLog(value)] as const));
+  const redact = createTextRedactor(secrets, "[redacted]");
   return (line: string) => line.length > 16_384 ? "[Long build output line omitted]" : redact(plainLog(line));
 }
 
