@@ -34,7 +34,7 @@ program
   .option("--dokploy-port <port>", "host port for Dokploy (default 3000; adopted from an existing install)", parsePort)
   .option("--dashboard-port <port>", "host port for the Switchyard dashboard (default 3001)", parsePort)
   .option("--host-ip <ip>", "pin the host IPv4 for automatic app URLs (otherwise detected each run)")
-  .option("--expose", "publish the dashboard on all interfaces (NO auth — requires confirmation)")
+  .option("--expose", "publish the dashboard on all interfaces (login, but plain HTTP; requires confirmation)")
   .option("--skip-traefik", "don't run the Traefik proxy (domains won't route)")
   .option("--http-logs", "enable bounded HTTP request logs (default on; restores a saved opt-out)")
   .option("--no-http-logs", "disable the dashboard HTTP log reader and mount")

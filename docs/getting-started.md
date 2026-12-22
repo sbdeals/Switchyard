@@ -53,8 +53,8 @@ The CLI then does everything this guide's manual paths describe:
    the account against Dokploy's API — no browser `/register` round-trip, no
    credentials to copy anywhere.
 4. Runs Switchyard as a managed Docker container (restart policy, health
-   checked end to end), bound to **127.0.0.1:3001** — the dashboard has no
-   auth, so it is not exposed by default.
+   checked end to end), bound to **127.0.0.1:3001**. The dashboard asks
+   for your Dokploy login but speaks plain HTTP, so it is not exposed by default.
 5. Offers to install Claude Code, and prints where everything lives.
 
 Re-running `up` is idempotent and doubles as the upgrade path
