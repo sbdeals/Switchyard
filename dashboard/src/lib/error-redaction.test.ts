@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createErrorRedactor, redactErrorMessage } from "./error-redaction";
+import { createErrorRedactor, createTextRedactor, redactErrorMessage } from "./error-redaction";
 
 const fallback = "Could not save settings.";
 
@@ -135,6 +135,13 @@ describe("redactErrorMessage", () => {
     expect(redactErrorMessage("Invalid SECRET_LONG, SECRET and SECRET_LONG", fallback, ["SECRET", "SECRET_LONG"]))
       .toBe("Invalid ***, *** and ***");
   });
+
+  it.each(["battery correct garden", 'say "cheese" now', "SUe>3Csn<77SAV", "a&b=c#d?e", "back\\slash/and@more"])(
+    "replaces all of a value that the patterns would cut: %s", (value) => {
+      const redact = createTextRedactor([value], "fallback");
+      expect(redact(`STRIPE_SECRET_KEY=${value}`)).toBe("STRIPE_SECRET_KEY=***");
+      expect(redact(`GET /callback?token=${value} 200`)).toBe("GET /callback?token=*** 200");
+    });
 
   it("scrubs JSON-escaped and URL-encoded passwords", () => {
     const password = 'SENTINEL\\with"quotes\nand spaces';

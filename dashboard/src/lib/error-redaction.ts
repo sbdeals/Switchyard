@@ -34,9 +34,13 @@ export function createTextRedactor(secrets: readonly (string | null | undefined)
     const variants = new Set([...values].flatMap((value) => [
       value, JSON.stringify(value).slice(1, -1), encodeURIComponent(value),
     ]).flatMap((value) => [value, stripErrorCredentials(value)]).sort((a, b) => b.length - a.length));
+    // The patterns take a space, a quote and the like for the end of a value, and would leave the rest.
+    const first = [...variants].filter((value) => /[\s"'<>&#?\\/@]/.test(value) && !value.includes("://"));
     return (text: string) => {
+      let message = text;
+      for (const value of first) message = message.replaceAll(value, "***");
       // Remove structure before replacing values such as "https" or "deploy".
-      let message = stripErrorCredentials(text);
+      message = stripErrorCredentials(message);
       for (const value of variants) message = message.replaceAll(value, "***");
       return message;
     };
