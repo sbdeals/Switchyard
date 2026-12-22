@@ -81,7 +81,7 @@ import {
   sortDeployments,
 } from "@/lib/deploy-stats";
 import { AppDeployControls } from "@/components/service/AppDeployControls";
-import { validateCron, validatePort } from "@/lib/validation";
+import { validateCron, validatePort, validateReplicas } from "@/lib/validation";
 import { ResourceSettings } from "@/components/service/ResourceSettings";
 import { ImageTagPicker } from "@/components/service/ImageTagPicker";
 import { DomainStatus } from "@/components/service/DomainStatus";
@@ -1157,12 +1157,13 @@ function ReplicasForm({ app }: { app: Application }) {
   const [replicas, setReplicas] = useState(current);
   const { redeploy, setRedeploy, saving, saved, error, save } = useDeploySave(app);
   const dirty = replicas !== "" && replicas !== current;
+  const invalid = dirty ? validateReplicas(Number(replicas)) : null;
   useDirtyGuard("Deploy", dirty);
 
   return (
     <DeploySection
       title="Replicas"
-      hint="Number of container instances Swarm keeps running. 0 stops all tasks without deleting the service."
+      hint="Number of container instances Swarm keeps running."
     >
       <div className="w-32">
         <Field label="Instances">
@@ -1180,8 +1181,8 @@ function ReplicasForm({ app }: { app: Application }) {
         <SaveRow
           saving={saving}
           saved={saved}
-          error={error}
-          disabled={!dirty || (redeploy && isServiceTransitioning(app.status, app.runtime, app))}
+          error={invalid ?? error}
+          disabled={!dirty || invalid !== null || (redeploy && isServiceTransitioning(app.status, app.runtime, app))}
           onSave={() => save({ replicas: Number(replicas) })}
         />
       </div>

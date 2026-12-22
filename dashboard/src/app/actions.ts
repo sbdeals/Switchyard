@@ -132,7 +132,7 @@ import { readServiceVolumes } from "@/lib/volume-usage.server";
 import type { VolumeUsage } from "@/lib/volume-usage";
 import { duplicateService } from "@/lib/service-duplicate-operation";
 import type { DuplicateServiceRef } from "@/lib/service-duplicate";
-import { parseEnvironment, validateCron, validatePort } from "@/lib/validation";
+import { parseEnvironment, validateCron, validatePort, validateReplicas } from "@/lib/validation";
 import { keepOutsideChanges } from "@/lib/variable-merge";
 import { updateResourceSettings } from "@/lib/resource-settings";
 import type { ResourceInputs } from "@/lib/resource-limits";
@@ -628,6 +628,8 @@ export async function updateApplicationAction(
   patch: ApplicationPatch,
   redeploy = false
 ): Promise<ActionResult> {
+  const invalid = patch.replicas == null ? null : validateReplicas(patch.replicas);
+  if (invalid) return { ok: false, error: invalid };
   // Free-text errors can echo fragments of an inline secret, so these edits
   // retain the generic fallback. Scalar settings keep their validation errors.
   const hasFreeText = Boolean(patch.command || patch.healthCheckSwarm?.Test?.length || patch.description);

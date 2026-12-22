@@ -280,7 +280,7 @@ describe("secret-bearing settings saves", () => {
   });
 
   it.each([
-    { type: "application" as const, run: () => updateApplicationAction("owned-id", { replicas: -1 }), endpoint: "application.update" },
+    { type: "application" as const, run: () => updateApplicationAction("owned-id", { cpuLimit: "invalid" }), endpoint: "application.update" },
     { type: "postgres" as const, run: () => updateDatabaseAction("postgres", "owned-id", "db-app", { cpuLimit: "invalid" }), endpoint: "postgres.update" },
   ])("preserves $type scalar validation errors", async ({ type, run, endpoint }) => {
     mocks.fetch
@@ -288,6 +288,12 @@ describe("secret-bearing settings saves", () => {
       .mockResolvedValueOnce(new Response("Value must be positive", { status: 400 }));
     expect(await run()).toEqual({ ok: false, error: `Dokploy ${endpoint} failed (400): Value must be positive` });
     expect(mocks.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([0, -1, 1.5, "2"])("refuses %j replicas, because Dokploy would wait ten minutes for none", async (replicas) => {
+    expect(await updateApplicationAction("owned-id", { replicas: replicas as number }, true))
+      .toEqual({ ok: false, error: "Use at least 1. To stop the app, press Stop." });
+    expect(mocks.fetch).not.toHaveBeenCalled();
   });
 
   it("preserves local Docker image validation", async () => {

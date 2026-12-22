@@ -76,6 +76,11 @@ export function validatePort(value: unknown, field = "Port"): string | null {
     : `${field}: enter a whole number from 1 to 65535.`;
 }
 
+/** Dokploy would wait ten minutes for an update to 0, and every other deployment with it. */
+export function validateReplicas(value: unknown): string | null {
+  return Number.isSafeInteger(value) && Number(value) >= 1 ? null : "Use at least 1. To stop the app, press Stop.";
+}
+
 function isAbsolutePath(value: unknown): value is string {
   return typeof value === "string" && value.startsWith("/") && !value.includes("\0");
 }
