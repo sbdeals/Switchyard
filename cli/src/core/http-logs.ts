@@ -170,6 +170,7 @@ export async function ensureHttpLogs(
       throw new UserError("HTTP logs are off for now, because the container that limits their size didn't start. Switchyard tries again next time.");
     }
   }
+  let message = `HTTP logs on (${result.sourcePath}; bounded retention enabled).`;
   if (result.changed || result.restartRequired) {
     const proxies = await runningProxies(runDocker);
     if (await restartProxies(proxies, log, runDocker, waitMs)) {
@@ -179,12 +180,14 @@ export async function ensureHttpLogs(
     }
     const acknowledged = await runHelper("acknowledge", runDocker);
     if (acknowledged.code !== 0) throw new UserError("Could not acknowledge HTTP log configuration; retry switchyard up.");
+    // scripts/http-logs.sh says the same.
+    const visits = "records each visit to your sites, with the time, the full address and the visitor's IP address.";
+    message = proxies.length
+      ? `HTTP logs are on: from now on, Traefik ${visits} It keeps about 20 MB in ${ROOT}/dynamic/switchyard-access. To stop it: \`switchyard up --no-http-logs\`.`
+      : `HTTP logs are ready. Nothing is recorded yet, because Traefik isn't running. Once it runs, it ${visits} If you don't want that: \`switchyard up --no-http-logs\`.`;
   }
   cfg.httpLogsSource = result.sourcePath!;
   cfg.httpLogsFileId = result.fileId || "";
-  log(!own ? "HTTP logs are on. They come from the log of Dokploy's Requests page, which stays as it is."
-    : result.changed || result.restartRequired
-      ? `HTTP logs are on: from now on, Traefik records each visit to your sites, with the time, the full address and the visitor's IP address. It keeps about 20 MB in ${ROOT}/dynamic/switchyard-access. To stop it: \`switchyard up --no-http-logs\`.`
-      : `HTTP logs on (${result.sourcePath}; bounded retention enabled).`);
+  log(own ? message : "HTTP logs are on. They come from the log of Dokploy's Requests page, which stays as it is.");
   return result;
 }

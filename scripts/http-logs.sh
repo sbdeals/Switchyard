@@ -92,7 +92,12 @@ if [[ "$result" == *'"changed":true'* || "$result" == *'"restartRequired":true'*
   helper acknowledge >/dev/null
   if [[ "$result" == *'"sourcePath":"/etc/dokploy/traefik/dynamic/switchyard-access/access.log"'* ]]; then
     # The same words as in cli/src/core/http-logs.ts.
-    done_text="HTTP logs are on: from now on, Traefik records each visit to your sites, with the time, the full address and the visitor's IP address. It keeps about 20 MB in $root/dynamic/switchyard-access. To stop it: \`switchyard up --no-http-logs\`."
+    visits="records each visit to your sites, with the time, the full address and the visitor's IP address."
+    if [ -n "$proxies" ]; then
+      done_text="HTTP logs are on: from now on, Traefik $visits It keeps about 20 MB in $root/dynamic/switchyard-access. To stop it: \`switchyard up --no-http-logs\`."
+    else
+      done_text="HTTP logs are ready. Nothing is recorded yet, because Traefik isn't running. Once it runs, it $visits If you don't want that: \`switchyard up --no-http-logs\`."
+    fi
   fi
 fi
 echo "$done_text"

@@ -38,7 +38,7 @@ else if (args.includes('acknowledge')) console.log('{}');
 else if (args[0] === 'inspect' && args[1] === 'switchyard-http-logs') {
   if (process.env.HTTP_TEST_EXISTING) console.log(process.env.HTTP_TEST_EXISTING);
   else process.exitCode = 1;
-} else if (args[0] === 'inspect') console.log('true');
+} else if (args[0] === 'inspect') console.log(process.env.HTTP_TEST_TRAEFIK ?? 'true');
 else if (args[0] === 'container') {
   const calls = readFileSync(process.env.HTTP_TEST_RECORD, 'utf8'); // This one is in it already.
   const recording = calls.lastIndexOf('"configure"') > calls.lastIndexOf('"remove"');
@@ -179,15 +179,17 @@ test("`make up` leaves HTTP logs off after `switchyard up --no-http-logs`", { sk
 });
 
 test("the script says the same as `switchyard up` when it switches HTTP logs on", { skip: process.platform === "win32" }, async () => {
-  await fixture(async (env) => {
-    env.HTTP_TEST_RESULT = JSON.stringify({ enabled: true, changed: true, sourcePath: dedicated });
-    const said = [];
-    await ensureHttpLogs(defaultConfig("linux"), (message) => said.push(message), async (args) => {
-      const stdout = args.includes("configure") ? env.HTTP_TEST_RESULT : args[0] === "container" ? "running start" : "true";
-      return { code: 0, stdout, stderr: "" };
-    }, 0);
-    assert.match(said.at(-1), /each visit to your sites, .* the visitor's IP address\..*To stop it: `switchyard up --no-http-logs`/);
-    const { output } = await run([], env);
-    assert.equal(output, `${said.at(-1)}\n`);
-  });
+  for (const [running, expected] of [["true", /each visit to your sites, .* the visitor's IP address\..*To stop it: `switchyard up --no-http-logs`/], ["false", /Nothing is recorded yet/]]) {
+    await fixture(async (env) => {
+      Object.assign(env, { HTTP_TEST_RESULT: JSON.stringify({ enabled: true, changed: true, sourcePath: dedicated }), HTTP_TEST_TRAEFIK: running });
+      const said = [];
+      await ensureHttpLogs(defaultConfig("linux"), (message) => said.push(message), async (args) => {
+        const stdout = args.includes("configure") ? env.HTTP_TEST_RESULT : args[0] === "container" ? "running start" : running;
+        return { code: 0, stdout, stderr: "" };
+      }, 0);
+      assert.match(said.at(-1), expected);
+      const { output } = await run([], env);
+      assert.equal(output, `${said.at(-1)}\n`);
+    });
+  }
 });

@@ -97,16 +97,21 @@ test("log settings that somebody changed stay, with the container that limits th
 });
 
 test("`up` says what it records when it switches HTTP logs on, and only then", async () => {
-  for (const [change, says] of [
-    [{ changed: true, sourcePath: DEDICATED }, true],
-    [{ changed: false, sourcePath: DEDICATED, restartRequired: true }, true], // An earlier `up` was cut off before it could say so.
-    [{ changed: false, sourcePath: DEDICATED }, false],
-    [{ changed: true, sourcePath: LEGACY, fileId: "1:2" }, false],
+  const proxies = { "dokploy-traefik": true };
+  const visits = "records each visit to your sites, with the time, the full address and the visitor's IP address.";
+  const on = `HTTP logs are on: from now on, Traefik ${visits} It keeps about 20 MB in /etc/dokploy/traefik/dynamic/switchyard-access. To stop it: \`switchyard up --no-http-logs\`.`;
+  const ready = `HTTP logs are ready. Nothing is recorded yet, because Traefik isn't running. Once it runs, it ${visits} If you don't want that: \`switchyard up --no-http-logs\`.`;
+  for (const [what, change, traefik, expected] of [
+    ["they were off", { changed: true }, { proxies }, on],
+    ["an earlier `up` was cut off before it could say so", { changed: false, restartRequired: true }, { proxies }, on],
+    ["Windows and macOS, without a Traefik", { changed: true }, {}, ready],
+    ["Traefik is stopped", { changed: true }, { proxies: { "dokploy-traefik": false } }, ready],
+    ["they were on", { changed: false }, { proxies }, `HTTP logs on (${DEDICATED}; bounded retention enabled).`],
+    ["Dokploy's own log", { changed: true, sourcePath: LEGACY, fileId: "1:2" }, { proxies }, "HTTP logs are on. They come from the log of Dokploy's Requests page, which stays as it is."],
   ]) {
-    const fake = scenario({ enabled: true, ...change }, { existing: true });
+    const fake = scenario({ enabled: true, sourcePath: DEDICATED, ...change }, { existing: true, ...traefik });
     await ensure(defaultConfig(), fake);
-    const text = "HTTP logs are on: from now on, Traefik records each visit to your sites, with the time, the full address and the visitor's IP address. It keeps about 20 MB in /etc/dokploy/traefik/dynamic/switchyard-access. To stop it: `switchyard up --no-http-logs`.";
-    assert.equal(fake.messages.at(-1) === text, says, fake.messages.at(-1));
+    assert.equal(fake.messages.at(-1), expected, what);
   }
 });
 

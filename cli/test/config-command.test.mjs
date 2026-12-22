@@ -114,11 +114,12 @@ test("config set assumeHttps persists the boolean and warns only when enabled", 
   });
 });
 
-test("`config set httpLogs false` says that the recording goes on until the next `up`", () => {
+test("`config set httpLogs false` says that a recording goes on until the next `up`", () => {
   withCli((file, dir, run) => {
     const result = run(["config", "set", "httpLogs", "false", "--no-restart"]);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(JSON.parse(readFileSync(file, "utf8")).httpLogs, false);
-    assert.match(result.stdout, /Run `switchyard up` too: until then, Traefik goes on recording visits to your sites\./);
+    // There may be none: without a Traefik, nothing is recorded.
+    assert.match(result.stdout, /Run `switchyard up` too\. If Traefik records visits to your sites, it goes on until then\./);
   });
 });

@@ -117,7 +117,7 @@ export async function configCommand(
       if (k === "httpLogs") {
         p.log.info(coerced
           ? "Run `switchyard up` to configure Traefik logging, retention, and its read-only dashboard mount."
-          : "Run `switchyard up` too: until then, Traefik goes on recording visits to your sites.");
+          : "Run `switchyard up` too. If Traefik records visits to your sites, it goes on until then.");
       }
       if (k === "localIngress" && coerced === true) {
         p.log.info("Start the demo proxy with `switchyard local-ingress up` (or it converges on the next `switchyard up`).");

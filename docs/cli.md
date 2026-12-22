@@ -68,6 +68,8 @@ curl -fsSL .../install.sh | bash -s -- --headless --email you@example.com
    off, Traefik restarts once, and your sites can't be reached for a moment.
    If Traefik doesn't stay up with these settings, `up` puts the old ones back,
    leaves the logs off and says so.
+   Without a running Traefik, as on Windows and macOS, nothing is recorded yet,
+   and `up` says that too.
    `--no-http-logs` stops the recording. See [network-logs.md](network-logs.md).
 6. **Runs the dashboard as a managed container** —
    `ghcr.io/sbdeals/switchyard`, attached to `dokploy-network` (it reaches
