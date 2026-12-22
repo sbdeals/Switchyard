@@ -106,26 +106,31 @@ function removeLock(directory: string, owner?: string): void {
   }
 }
 
-function recoverAbandonedLock(lock: string): void {
+/** Remove a lock whose owner is gone. Returns false if there's no lock at all. */
+function recoverAbandonedLock(lock: string): boolean {
   try {
     if (!lstatSync(lock).isDirectory()) throw new UserError(`Invalid Dokploy session lock: ${lock}`);
     const [owner] = readdirSync(lock);
     if (!owner) {
       // An owner can exit between removing its marker and the empty directory.
       removeLock(lock);
-      return;
+      return true;
     }
     const match = /^(\d+)-[\da-f-]{36}$/.exec(owner);
-    if (!match) return;
+    if (!match) return true;
     try {
       process.kill(Number(match[1]), 0);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ESRCH") removeLock(lock, owner);
     }
+    return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return false;
   }
 }
+
+const isRefusal = (error: unknown): boolean => ["EPERM", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "");
 
 /** Serialize cache misses and 401 refreshes across CLI processes. On read-only
  * mounts the command can still authenticate and use its session in memory. */
@@ -148,6 +153,7 @@ export async function withSessionLock<T>(
       mkdirSync(join(candidate, owner), { mode: 0o700 });
       markerCreated = true;
       const deadline = performance.now() + 20_000;
+      let refusals = 0;
       while (!writable) {
         try {
           // Atomic publication of a NONEMPTY directory; cannot replace a live lock.
@@ -156,11 +162,16 @@ export async function withSessionLock<T>(
           writable = true;
         } catch (error) {
           const code = (error as NodeJS.ErrnoException).code;
-          if (code !== "EEXIST" && code !== "ENOTEMPTY" && code !== "EPERM" && code !== "EACCES") throw error;
-          // On Windows a collision can report EPERM. Treat other permission
-          // errors as a read-only cache, without waiting for a nonexistent lock.
-          if ((code === "EPERM" || code === "EACCES") && !lstatSync(lock, { throwIfNoEntry: false })) throw error;
-          recoverAbandonedLock(lock);
+          if (code !== "EEXIST" && code !== "ENOTEMPTY" && !isRefusal(error)) throw error;
+          // On Windows a collision reports EPERM, too, and so does a lock that another
+          // command removes at this moment. Only a cache that goes on refusing for a
+          // second without a lock is read-only.
+          try {
+            if (!recoverAbandonedLock(lock) && isRefusal(error)) throw error;
+            refusals = 0;
+          } catch (refusal) {
+            if (!isRefusal(refusal) || ++refusals > 20) throw refusal;
+          }
           if (performance.now() >= deadline) throw new UserError(`Timed out waiting for the Dokploy session file ${path}. Retry the command.`);
           await sleep(50);
         }

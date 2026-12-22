@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { once } from "node:events";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { promisify } from "node:util";
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -359,6 +361,41 @@ test("concurrent CLI processes share one sign-in, including after an abandoned l
   await runClients();
   assert.equal(await readFile(`${options.configPath}.count`, "utf8"), "login\nlogin\n");
   assert.deepEqual((await readdir(directory)).sort(), ["config.json.count", "config.json.session.json"]);
+});
+
+/** Windows says EPERM when a folder is moved onto another one, or is being removed. */
+test("a lock that disappears at the same moment, as seen on Windows, doesn't end the sharing", async (t) => {
+  for (const [what, call, refusals, shared] of [
+    ["another command has just let go of it", "renameSync", 1, true],
+    ["another command is just removing it", "lstatSync", 1, true],
+    ["another command is just removing its marker", "rmdirSync", 1, true],
+    ["it's never possible to take one", "renameSync", Infinity, false],
+  ]) {
+    await t.test(what, async (t) => {
+      const options = await fixture(t);
+      const lock = join(dirname(options.configPath), ".config.json.session.json.lock");
+      const marker = "2147483646-d7b3bf65-1c26-4bc2-8a9c-0883b313d52e"; // No process has this number.
+      if (call !== "renameSync") fs.mkdirSync(join(lock, marker), { recursive: true });
+      const original = fs[call];
+      let count = 0;
+      t.mock.method(fs, call, (path, ...rest) => {
+        const about = call === "renameSync" ? rest[0] : path;
+        if (String(about).startsWith(lock) && count < refusals) {
+          count++;
+          fs.rmSync(lock, { recursive: true, force: true });
+          throw Object.assign(new Error("operation not permitted"), { code: "EPERM" });
+        }
+        return original(path, ...rest);
+      });
+      syncBuiltinESMExports();
+      t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+      t.mock.method(globalThis, "fetch", async () => signedIn());
+      await connectDokployClient(options);
+      assert.ok(count >= 1);
+      assert.equal(fs.existsSync(sessionPath(options.configPath)), shared);
+      assert.deepEqual((await readdir(dirname(options.configPath))).filter((name) => name.startsWith(".")), []);
+    });
+  }
 });
 
 test("concurrent 401s on a client reuse the refresh completed by another request", async (t) => {
