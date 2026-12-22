@@ -124,7 +124,9 @@ export function latestDeploymentStatus(status: string, context?: ServiceStatusCo
   return newestDeployment(context?.deployments ?? [])?.status ?? status;
 }
 
-export function resolveLastDeployLabel(status: string, context?: ServiceStatusContext): string {
+export function resolveLastDeployLabel(status: string, context?: ServiceStatusContext & { runtime?: ServiceRuntime }): string | null {
+  // Dokploy keeps no deployments of databases, and Stop sets their status to idle.
+  if (status === "idle" && !context?.deployments && context?.runtime?.desired !== undefined) return null;
   const latest = latestDeploymentStatus(status, context);
   return LAST_DEPLOY_LABEL[latest] ?? latest;
 }

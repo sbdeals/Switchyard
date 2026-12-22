@@ -408,6 +408,23 @@ describe("invalid drawer links", () => {
     expect(mocks.refresh).not.toHaveBeenCalled();
   });
 
+  it("says nothing about the open service after its deletion, although the old address is rendered once more", () => {
+    const hook = mount("/?service=app&tab=settings");
+    hook.render().close();
+    mocks.useSearchParams.mockReturnValueOnce(new URLSearchParams("service=app&tab=settings"));
+    expect(hook.render(services.slice(1))).toMatchObject({ service: null, notFound: false });
+    expect(hook.history.replaceState).not.toHaveBeenCalled();
+  });
+
+  it("says that the open service is gone when somebody else deleted it", () => {
+    const hook = mount("/?service=app&tab=settings");
+    hook.render();
+    expect(hook.render(services.slice(1))).toMatchObject({ service: null, notFound: true });
+    expect(hook.location.href).toBe("http://localhost:3067/");
+    vi.advanceTimersByTime(4000);
+    expect(hook.render(services.slice(1)).notFound).toBe(false);
+  });
+
   it("does not overwrite a newer URL when an older invalid-link effect runs", () => {
     const hook = mount("/?service=removed");
     hook.render(services, false);

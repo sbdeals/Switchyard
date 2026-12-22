@@ -82,6 +82,25 @@ describe("hydrated canvas positions", () => {
     expect(result[0].measured).toEqual({ width: 240, height: 80 });
   });
 
+  it("moves the cards down that a card would cover once it shows undeployed changes, and no others", () => {
+    const measured = { width: 240, height: 80 };
+    const shown = [node("app"), node("below", 0, 104), node("last", 0, 208), node("beside", 300, 104), node("dragged", 100, 150)]
+      .map((card) => ({ ...card, measured, dragging: card.id === "dragged" }));
+    const inPlace = Object.fromEntries(shown.map((card) => [card.id, card.position]));
+    const now = shown.map(({ id, position }) => ({ id, position, data: {}, initialHeight: id === "app" ? 192 : undefined }));
+    const result = mergeNodePositions(now, inPlace, shown);
+    expect(result.map((card) => [card.id, card.position.x, card.position.y])).toEqual([
+      ["app", 0, 0], ["below", 0, 216], ["last", 0, 320], ["beside", 300, 104], ["dragged", 100, 150],
+    ]);
+    // Afterwards everything stays where it is, also when the changes are deployed.
+    const later = (height?: number) => mergeNodePositions(
+      now.map((card) => ({ ...card, initialHeight: card.id === "app" ? height : undefined })),
+      Object.fromEntries(result.map((card) => [card.id, card.position])), result,
+    ).map((card) => card.position);
+    expect(later(192)).toEqual(result.map((card) => card.position));
+    expect(later()).toEqual(result.map((card) => card.position));
+  });
+
   it("keeps existing automatic positions when a new service sorts before them", () => {
     const result = mergeNodePositions([node("new"), node("existing", 0, 104)], {}, [node("existing")]);
     expect(result.map((n) => n.position)).toEqual([{ x: 0, y: 104 }, { x: 0, y: 0 }]);

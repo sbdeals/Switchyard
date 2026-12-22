@@ -137,6 +137,20 @@ export function mergeNodePositions<T extends Node>(
     occupied.push(rect);
   }
 
+  // A card gets taller once it shows undeployed changes. Move the cards down that it would cover.
+  const pushing: Rect[] = [];
+  const topDown = defaults.map((node) => {
+    const prior = previous.get(node.id);
+    return { node, prior, rect: nodeRect({ ...prior, ...node, position: positions.get(node.id)! }) };
+  }).sort((a, b) => a.rect.y - b.rect.y);
+  for (const { node, prior, rect } of topDown) {
+    const { y } = rect;
+    const covers = () => prior?.dragging ? undefined : pushing.find((above) => overlaps(above, rect));
+    for (let above = covers(); above; above = covers()) rect.y = above.y + above.height + NODE_GAP;
+    if (rect.y !== y) positions.set(node.id, { x: rect.x, y: rect.y });
+    if (rect.y !== y || (prior && (node.initialHeight ?? 0) > (prior.initialHeight ?? 0))) pushing.push(rect);
+  }
+
   // Keep measurements, selection and dragging state during data refreshes.
   return defaults.map((node) => ({
     ...previous.get(node.id),

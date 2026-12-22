@@ -80,6 +80,13 @@ describe("shared service status", () => {
     }
   });
 
+  it("does not call a stopped database never deployed", () => {
+    expect(resolveLastDeployLabel("idle", { runtime: stopped })).toBeNull();
+    expect(resolveLastDeployLabel("idle", { runtime: empty })).toBe("Never deployed");
+    expect(resolveLastDeployLabel("done", { runtime: running })).toBe("Succeeded");
+    expect(resolveLastDeployLabel("idle", { runtime: stopped, deployments: [] })).toBe("Never deployed");
+  });
+
   it("does not call desired replicas with no healthy tasks intentionally stopped", () => {
     const runtime: ServiceRuntime = { health: "not-running", running: 0, total: 2, desired: 2 };
     expect(resolveServiceState("done", runtime)).toBe("not-running");

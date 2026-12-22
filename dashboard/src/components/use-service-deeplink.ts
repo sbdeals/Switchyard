@@ -19,15 +19,8 @@ export function useServiceDeeplink(services: Service[]) {
   const currentUrl = useRef<string | null>(null);
   const currentState = useRef<unknown>(null);
   const latestServices = useRef(services);
-  const missing = invalidService ? query : null;
-  const [lastMissing, setLastMissing] = useState(missing);
-  const [notice, setNotice] = useState(missing);
-
-  // Keep the message visible briefly after the invalid URL has been repaired.
-  if (missing !== lastMissing) {
-    setLastMissing(missing);
-    if (missing !== null) setNotice(missing);
-  }
+  // Stays visible briefly after navigateUrl below has repaired the invalid URL.
+  const [notice, setNotice] = useState(invalidService ? query : null);
 
   useLayoutEffect(() => {
     latestServices.current = services;
@@ -105,6 +98,7 @@ export function useServiceDeeplink(services: Service[]) {
   useEffect(() => {
     if (!invalidService && !invalidTab) return;
     const url = new URL(window.location.href);
+    // The old address is rendered once more after closing, also without a service that was just deleted.
     if (url.searchParams.toString() !== query) return;
     navigateUrl(url, true);
   }, [query, invalidService, invalidTab, navigateUrl]);

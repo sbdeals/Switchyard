@@ -495,6 +495,7 @@ function Header({
   const accent = serviceAccent(service);
   const logos = useTemplateLogos();
   const latest = newestDeployment(service.deployments ?? []);
+  const lastDeploy = resolveLastDeployLabel(service.status, service);
   return (
     <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--color-border)] p-4 pt-[max(1rem,env(safe-area-inset-top))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))]">
       <div className="flex min-w-0 flex-1 items-start gap-3">
@@ -515,9 +516,7 @@ function Header({
           <div className="break-words text-xs text-[var(--color-fg-muted)]">
             {serviceLabel(service)} · {service.projectName} / {service.environmentName}
           </div>
-          <div className="text-[11px] text-[var(--color-fg-subtle)]">
-            {`Last deploy: ${resolveLastDeployLabel(service.status, service)}`}
-          </div>
+          {lastDeploy && <div className="text-[11px] text-[var(--color-fg-subtle)]">{`Last deploy: ${lastDeploy}`}</div>}
           <DeploymentCommitInfo commit={latest?.commit ?? null} />
           <ServiceNotes key={service.id} id={service.id} description={service.description} />
         </div>
