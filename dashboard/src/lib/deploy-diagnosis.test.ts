@@ -179,6 +179,20 @@ describe("diagnoseDeployment", () => {
     expect(result.excerpt).toBe("docs\nError: manifest unknown\ndocs");
   });
 
+  it("shortens very long lines, such as a whole minified file, and still finds the error at their end", () => {
+    const code = `const a=1;${"b(undefined);".repeat(40_000)}`;
+    const result = diagnoseDeployment(`/app/index.js:1\n${code}npm error code ERESOLVE\nfailed`);
+    expect(result.ruleId).toBe("dependency-conflict");
+    expect(result.excerpt).toMatch(/^\/app\/index\.js:1\nconst a=1;[\s\S]*npm error code ERESOLVE\nfailed$/);
+    expect(result.excerpt.length).toBeLessThan(5_000);
+  });
+
+  it("needs no noticeable time for a very long line", () => {
+    const started = performance.now();
+    diagnoseDeployment("railpack cannot ".repeat(2_000));
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
   it("handles an empty log without inventing a cause", () => {
     expect(diagnoseDeployment("").ruleId).toBeNull();
     expect(diagnoseDeployment("").excerpt).toBe("");

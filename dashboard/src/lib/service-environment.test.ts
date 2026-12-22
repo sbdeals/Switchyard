@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadServiceEnvAction } from "../app/actions";
+import { GET as readDiagnosis } from "../app/api/deployments/diagnosis/route";
 import { GET as readBuildLog } from "../app/api/services/deployment-logs/route";
 import { ENGINES, loadWorkspace, type MountServiceType } from "./dokploy";
 import { storeReferenceEnvironment } from "./reference-environment";
@@ -169,5 +170,25 @@ describe("values filled in for references to other services", () => {
     const { services } = await loadWorkspace({ includeRuntime: false });
     expect(services[0].env).toBe(source);
     expect(JSON.stringify([services, services.map(redactServiceForClient)])).not.toContain("sentinel");
+  });
+
+  it.each(["application", "compose"] as const)("are hidden on the card that explains a failed deployment (%s)", async (type) => {
+    const env = storeReferenceEnvironment("DB_PASSWORD=${{Postgres.POSTGRES_PASSWORD}}", "DB_PASSWORD=filled-in-sentinel");
+    let projects = projectsWith(type, "owned-id");
+    mocks.fetch.mockImplementation(async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path === "/api/deployment.allCentralized") return Response.json([{ deploymentId: "build", status: "error", [`${type}Id`]: "owned-id" }]);
+      if (path === "/api/project.all") return Response.json(projects);
+      if (path === `/api/${type}.one`) return Response.json({ env });
+      if (path === "/api/deployment.readLogs") return Response.json("Connecting with filled-in-sentinel\nnpm error code ERESOLVE");
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    const read = () => readDiagnosis(new Request("http://localhost/api/deployments/diagnosis?deploymentId=build"));
+
+    expect((await (await read()).json()).diagnosis).toMatchObject({
+      ruleId: "dependency-conflict", excerpt: "Connecting with ***\nnpm error code ERESOLVE",
+    });
+    projects = projectsWith(type, "another-id");
+    expect((await read()).status).toBe(404);
   });
 });

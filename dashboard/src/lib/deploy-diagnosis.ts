@@ -172,11 +172,14 @@ const RULES: DiagnosisRule[] = [
   },
 ];
 
+/** A line can be a whole minified file. The error is at its start or its end. */
+const shorten = (line: string) => line.length > 4_000 ? `${line.slice(0, 2_000)} … ${line.slice(-2_000)}` : line;
+
 export function diagnoseDeployment(log: string): DeploymentDiagnosis {
   // Keep excerpts as plain text: React escapes them when rendering. Strip
   // terminal formatting so ANSI sequences cannot split a recognizable error.
   const clean = log.replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))/g, "").replace(/\r\n?/g, "\n").trimEnd();
-  const lines = clean ? clean.split("\n") : [];
+  const lines = clean ? clean.split("\n").map(shorten) : [];
 
   for (const rule of RULES) {
     const index = lines.findIndex((line) => rule.patterns.some((pattern) => pattern.test(line)));
