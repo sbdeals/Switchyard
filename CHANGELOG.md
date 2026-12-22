@@ -57,6 +57,9 @@ stopped at "registration was rejected".
   working.
 - Passwords and tokens are hidden in more places in the logs of a deployment.
 - A copy of a service or an environment keeps its mounted files.
+- Variables with quotes or backslashes reach the app as you type them. A value
+  saved with 0.2.0 may show extra backslashes now. The app already gets those, so
+  correct the value once.
 - The map is laid out from left to right.
 
 Accounts with two-factor sign-in still can't be used to sign in to Switchyard.

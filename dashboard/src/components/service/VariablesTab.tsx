@@ -85,6 +85,17 @@ export function VariablesTab({ service }: { service: Service }) {
     dispatch({ type: "edit", text });
   }
 
+  /** Writing a value fails if it can't be stored as it was typed. */
+  function change(write: () => string): boolean {
+    try {
+      edit(write());
+      return true;
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "This value can't be stored.");
+      return false;
+    }
+  }
+
   function save() {
     if (editor.review === null || invalid || !dirty) return;
     const value = editor.review;
@@ -249,7 +260,7 @@ export function VariablesTab({ service }: { service: Service }) {
                 rows={1}
                 disabled={pending}
                 spellCheck={false}
-                onChange={(e) => edit(editVariableRow(editor.text, key, e.target.value, service.kind === "application"))}
+                onChange={(e) => change(() => editVariableRow(editor.text, key, e.target.value, service.kind === "application"))}
                 className={`${inputCls} min-w-0 flex-1 font-mono`}
               />
               <RemoveBtn label={`Remove ${key}`} pending={pending} onClick={() => edit(editVariableRow(editor.text, key, null, service.kind === "application"))} />
@@ -261,7 +272,7 @@ export function VariablesTab({ service }: { service: Service }) {
               setError("That key already exists. Edit its value above.");
               return;
             }
-            edit(appendDotenvKey(editor.text, newKey, newValue));
+            if (!change(() => appendDotenvKey(editor.text, newKey, newValue))) return;
             setNewKey("");
             setNewValue("");
           }}>
