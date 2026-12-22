@@ -275,6 +275,9 @@ describe("prepareReferenceEnvironment", () => {
 
   it.each([
     ["application", "app-1", "DOKPLOY_DEPLOY_URL"],
+    ["compose", "stack-1", "APP_NAME"],
+    ["compose", "stack-1", "COMPOSE_PROJECT_NAME"],
+    ["compose", "stack-1", "COMPOSE_PREFIX"],
     ["postgres", "db-1", "POSTGRES_PASSWORD"],
     ["mysql", "db-native", "MYSQL_ROOT_PASSWORD"],
     ["mariadb", "db-native", "MARIADB_PASSWORD"],

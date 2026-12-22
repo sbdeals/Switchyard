@@ -28,11 +28,12 @@ interface Environment {
 }
 interface Project { projectId: string; env?: string | null; environments: Environment[] }
 const types = ["application", "compose", "postgres", "mysql", "mariadb", "mongo", "redis"] as const;
-// Dokploy supplies these at deployment (some only for previews/engine options).
+// Dokploy supplies these at deployment (some only for previews, engine options
+// or stacks with random names). It cannot fill in DOCKER_CONFIG itself.
 // Preserve their native evaluation without fetching or copying their values.
 const nativeSelfKeys: Record<MountServiceType, readonly string[]> = {
   application: ["DOKPLOY_DEPLOY_URL"],
-  compose: [],
+  compose: ["APP_NAME", "COMPOSE_PROJECT_NAME", "COMPOSE_PREFIX"],
   postgres: ["POSTGRES_DB", "POSTGRES_USER", "POSTGRES_PASSWORD"],
   mysql: ["MYSQL_DATABASE", "MYSQL_USER", "MYSQL_PASSWORD", "MYSQL_ROOT_PASSWORD"],
   mariadb: ["MARIADB_DATABASE", "MARIADB_USER", "MARIADB_PASSWORD", "MARIADB_ROOT_PASSWORD"],
