@@ -169,7 +169,8 @@ async function startsEmpty() {
     assert.notEqual(code, 0, `${tool} is already installed: ${out}`);
   }
   const { out } = await run("sudo", ["ss", "--no-header", "--listening", "--tcp", "--numeric", "--processes"], quiet);
-  assert.deepEqual(out.split("\n").filter((line) => /:(80|443|3000|3001)\s/.test(line)), [], "Something uses a port that Switchyard needs.");
+  assert.deepEqual(out.split("\n").filter((line) => /:(80|443|3000|3001)\s/.test(line)), [],
+    "Something uses a port that Switchyard needs. If it's part of GitHub's machine, run this job again to get another one.");
 }
 
 async function useGeneratedPassword() {
@@ -332,6 +333,7 @@ const showsRunning = async (page, ...names) => {
 // ---- the tests -------------------------------------------------------------
 
 const whoami = { text: "Hostname:" };
+const imageWithPort = image("nginxinc/nginx-unprivileged:alpine"); // It listens on 8080, which only the image itself says.
 
 async function fresh() {
   await step("The machine is empty: no Docker, no Node, free ports", startsEmpty);
@@ -388,8 +390,15 @@ async function fresh() {
     await database.write();
   });
 
+  await step("In the dashboard: add a Docker image with its own port", async (note) => {
+    await inDashboard("2-image", async (page) => {
+      await appears({ url: await add(page, imageWithPort), text: "Welcome to nginx!" }, note);
+      await showsRunning(page, "nginx");
+    });
+  });
+
   await step("In the dashboard: paste a GitHub address", async (note) => {
-    await inDashboard("2-github", async (page) => {
+    await inDashboard("3-github", async (page) => {
       const url = await add(page, repo("https://github.com/traefik/whoami"));
       await appears({ ...whoami, url }, note);
       await leadsHere(url);
@@ -398,7 +407,7 @@ async function fresh() {
   });
 
   await step("In the dashboard: add an app from the catalog", async (note) => {
-    await inDashboard("3-catalog", async (page) => {
+    await inDashboard("4-catalog", async (page) => {
       const url = await add(page, fromCatalog("Uptime Kuma"));
       leadsTo(url, (await api("settings.getWebServerSettings")).serverIp); // Dokploy finds out the address itself.
       await appears({ text: "Uptime Kuma", url }, note);
@@ -467,8 +476,9 @@ async function fresh() {
   await step("Deploying again brings the apps, their variables and their data back", async () => {
     assert.equal(await deploy(node), apps[0].url);
     assert.equal(await deploy(dockerfile), apps[1].url);
-    const { applicationId } = (await services("applications")).find(({ name }) => name.startsWith("whoami"));
-    await api("application.deploy", { applicationId });
+    for (const { name, applicationId } of await services("applications")) {
+      if (/^(whoami|nginx)/.test(name)) await api("application.deploy", { applicationId });
+    }
     await stack.start();
     await database.start();
     await everythingWorks();
@@ -499,16 +509,19 @@ async function upgrade() {
     note(`Switchyard ${await dashboardVersion()}, Dokploy ${await api("settings.getDokployVersion")}`);
   });
 
-  const app = { ...whoami };
+  const app = { text: "It works!" };
+  const wrongPort = { text: "Bad Gateway" };
   let database;
-  await step("In its dashboard: add an app and a database", async () => {
+  await step("In its dashboard: add apps and a database", async () => {
     await sleep(11_000); // 0.2.0 doesn't wait when three sign-ins in ten seconds were too many for Dokploy.
     await inDashboard("1-published", async (page) => {
-      app.url = await add(page, image("traefik/whoami"));
+      app.url = await add(page, image("httpd:alpine"));
+      wrongPort.url = await add(page, imageWithPort); // 0.2.0 only knows a few images' ports.
       await add(page, postgres, { linked: false });
-      await showsRunning(page, "whoami", "postgres");
+      await showsRunning(page, "httpd", "nginx", "postgres");
     });
     await opens(app);
+    await opens(wrongPort);
     database = await theDatabase();
     await database.write();
   });
@@ -538,9 +551,13 @@ async function upgrade() {
     assert(longestGap < 10_000, "Restarting Traefik should take a few seconds.");
   });
 
-  await step("In the new dashboard: the same services, and one more", async (note) => {
+  await step("In the new dashboard: repair the link to the wrong port, and add an app", async (note) => {
     await inDashboard("2-upgraded", async (page) => {
-      await showsRunning(page, "whoami", "postgres");
+      await showsRunning(page, "httpd", "nginx", "postgres");
+      await page.locator('.react-flow__node[aria-label^="nginx"]').click();
+      await page.getByRole("button", { name: "Use port 8080" }).click();
+      await opens({ url: wrongPort.url, text: "Welcome to nginx!" });
+      await page.getByRole("button", { name: "Close service details" }).click();
       const url = await add(page, repo("https://github.com/traefik/whoami"));
       note(`the new app's link opened after ${await opens({ ...whoami, url }, 300)} s`);
     });

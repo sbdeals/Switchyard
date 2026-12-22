@@ -18,13 +18,18 @@ on:
   schedule:
     - cron: "23 5 * * *" # New installs get the newest Dokploy, which can break them without a change here.
   workflow_dispatch:
+    inputs:
+      second_try:
+        description: Open an issue if this run fails
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
   group: server-test-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   server-test:
@@ -135,18 +140,26 @@ jobs:
           docker logs --tail 40 switchyard
 
   tell:
-    name: open an issue when the daily run fails
+    name: when the daily run fails, try again, then open an issue
     needs: [server-test, desktop-app]
-    if: failure() && github.event_name == 'schedule'
+    if: failure() && (github.event_name == 'schedule' || inputs.second_try)
     runs-on: ubuntu-24.04
     permissions:
+      actions: write
       issues: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       TITLE: The daily install test fails
     steps:
-      - run: |
+      # Some of GitHub's machines use port 443 themselves, and downloads can fail.
+      - name: Try again on other machines
+        if: github.event_name == 'schedule'
+        run: gh workflow run server-test.yml --field second_try=true
+
+      - name: Open an issue
+        if: inputs.second_try
+        run: |
           open=$(gh issue list --search "in:title \"$TITLE\"" --json number --jq length)
           [ "$open" -gt 0 ] || gh issue create --title "$TITLE" --assignee "$GITHUB_REPOSITORY_OWNER" \
             --body "New installs may be broken. What failed: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
