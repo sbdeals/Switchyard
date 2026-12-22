@@ -105,8 +105,8 @@ dashboard after it deletes the file when it starts.
 | `switchyard link` | Remember an existing project, environment, and application for this directory |
 | `switchyard variables [list\|set\|unset]` | List or edit application variables (values are masked by default) |
 | `switchyard status` | Services, container health, URLs, config path |
-| `switchyard down` | Stop the control plane and remove the Switchyard container; deployed workloads keep running and volumes survive, including `switchyard-data` |
-| `switchyard down --purge` | Also delete control-plane data, stored admin credentials, and saved agent settings/backups in `switchyard-data`; deployed workloads and their volumes remain orphaned |
+| `switchyard down` | Stop the control plane and remove the Switchyard container; deployed workloads keep running and volumes survive, including `switchyard-data`. On Linux, read [starting again](#starting-again-after-down-on-linux) first |
+| `switchyard down --purge` | Also delete control-plane data, stored admin credentials, and the dashboard's own files and backups in `switchyard-data`; deployed workloads and their volumes remain orphaned |
 | `switchyard config list \| get <k> \| set <k> <v>` | Read/change persisted settings; `set` recreates the container |
 | `switchyard local-ingress up \| down` | Opt-in demo Traefik on alternate ports so domains route locally over **HTTP** (see below) |
 | `switchyard doctor` | Read-only prerequisite + health check |
@@ -117,6 +117,23 @@ dashboard after it deletes the file when it starts.
 `down --purge` verifies that `switchyard-data` was removed and reports a failure
 if Docker cannot remove it (for example, another container still uses it).
 Plain `down` preserves the volume for the next `up`.
+
+### Starting again after `down` on Linux
+
+On Windows and macOS, `switchyard up` starts everything again after a plain
+`down`. On Linux it can't do that yet, so `down` says so and asks first. Without
+a terminal it needs `--yes`.
+
+After a `down` on Linux, `switchyard up` stops when it finds Dokploy's old data.
+You then have two ways on:
+
+- `switchyard up --force` installs Dokploy again on top of that data. Your
+  account, projects and settings come back. Every app and database you've
+  deployed stops, and stays off until you deploy it again. Their stored data is
+  kept.
+- `switchyard down --purge` deletes Dokploy's data for a fresh start. The next
+  `up` also removes apps and databases that are still running. Their volumes are
+  kept.
 
 ### `up` flags
 

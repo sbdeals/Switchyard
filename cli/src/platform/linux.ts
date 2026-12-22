@@ -108,7 +108,9 @@ export const linuxPlatform: PlatformModule = {
     if (code !== 0) {
       throw new UserError(
         "The Dokploy launcher failed (see output above).\n" +
-          "If it refused over a leftover dokploy-postgres volume: `switchyard down --purge` for a fresh slate, or re-run with --force to keep the old data.",
+          "If it refused over a leftover dokploy-postgres volume, `switchyard up --force` installs Dokploy again and keeps your projects and settings. " +
+          "Every app and database you've deployed stops until you deploy it again; their stored data is kept. " +
+          "`switchyard down --purge` deletes Dokploy's data for a fresh start.",
       );
     }
 
@@ -168,7 +170,8 @@ export const linuxPlatform: PlatformModule = {
   async downDokploy(opts, log) {
     const script = join(bundledScriptsDir(), "dokploy-down.sh");
     log(`Stopping the Dokploy stack via ${script} ...`);
-    const code = await runScript(script, [], opts.purge ? ["--purge"] : []);
+    // `switchyard down` has already explained what this means and asked.
+    const code = await runScript(script, ["SWITCHYARD_CONFIRMED=1"], opts.purge ? ["--purge"] : []);
     if (code !== 0) throw new UserError("dokploy-down.sh failed (see output above).");
     await removeSwitchyardDataVolume(opts.purge, log);
   },

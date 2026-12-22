@@ -36,15 +36,16 @@ ADVERTISE_ADDR="$(detect_advertise_addr)"
 [ -n "$ADVERTISE_ADDR" ] || die "Could not detect an advertise address; set ADVERTISE_ADDR."
 log "Using Swarm advertise address: $ADVERTISE_ADDR"
 
-# Re-install trap: the installer runs `docker swarm leave --force`, which wipes
-# the Swarm *secrets* (including the generated postgres password) while Docker
-# *volumes* survive. A leftover dokploy-postgres volume then holds a password
-# that no longer matches, and Dokploy crash-loops on DB auth. Refuse to walk
-# into that unless the caller explicitly opts in.
+# Re-install trap: the installer runs `docker swarm leave --force`, which removes
+# the service of every app and database Dokploy has deployed, along with the
+# Swarm secrets. Docker *volumes* survive, and the installer gives a leftover
+# dokploy-postgres volume the new password, so projects and settings come back.
+# The apps don't. Refuse to walk into that unless the caller explicitly opts in.
 if [ "${FORCE:-0}" != "1" ] && docker volume inspect dokploy-postgres >/dev/null 2>&1; then
-  die "Found a dokploy-postgres volume from a previous install. Its password will not
-match the fresh install's secrets. Either wipe the old data first
-(scripts/dokploy-down.sh --purge) or re-run with FORCE=1 to install anyway."
+  die "Found Dokploy's data from an earlier install (the dokploy-postgres volume).
+FORCE=1 installs Dokploy again and keeps that data: your projects and settings come back,
+but every app and database you've deployed stops until you deploy it again. Their stored
+data is kept. To delete Dokploy's data and start fresh: scripts/dokploy-down.sh --purge"
 fi
 
 # Cleanup trap: if a previous install created the Traefik container before the

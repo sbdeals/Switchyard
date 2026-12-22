@@ -10,6 +10,16 @@ import { CONTAINER_NAME } from "../core/switchyard-container.js";
 import { platformFor } from "../platform/index.js";
 import { CLI_VERSION } from "../version.js";
 
+// Once Dokploy's services are gone, `up` on Linux won't install over the data
+// they leave behind unless it's forced. And installing leaves the Swarm, which
+// removes the services of every deployed app. Say so before stopping anything.
+const LINUX_STOP_NOTICE =
+  "On Linux, `switchyard up` can't start Dokploy again after this. Only `switchyard up --force` can. " +
+  "It keeps your projects and settings, but every app and database you've deployed stops " +
+  "until you deploy it again. Their stored data is kept.";
+const LINUX_RESET_NOTICE =
+  "On Linux, the next `switchyard up` also removes apps and databases that are still running. Their volumes are kept.";
+
 export interface DownFlags {
   purge?: boolean;
   yes?: boolean;
@@ -19,18 +29,24 @@ export async function downCommand(flags: DownFlags): Promise<void> {
   p.intro(pc.bold(`switchyard v${CLI_VERSION} — down${flags.purge ? " --purge" : ""}`));
   if (flags.purge) assertHostConfigWritable(hostConfigPath());
   const { config: cfg, path } = loadHostConfig();
+  const linux = cfg.platform === "linux";
   p.log.warn(flags.purge ? CONTROL_PLANE_RESET_NOTICE : CONTROL_PLANE_STOP_NOTICE);
+  if (linux) p.log.warn(flags.purge ? LINUX_RESET_NOTICE : LINUX_STOP_NOTICE);
 
   if (!flags.yes && process.stdin.isTTY) {
     const message = flags.purge
       ? "Delete control-plane data, including dashboard settings and backups in switchyard-data? Deployed workloads and their volumes will be left orphaned."
-      : "Stop the control plane and remove the Switchyard container? Deployed workloads keep running; data volumes survive.";
-    if (!(await askConfirm({ message, initialValue: !flags.purge }))) {
+      : linux
+        ? "Stop the control plane anyway?"
+        : "Stop the control plane and remove the Switchyard container? Deployed workloads keep running; data volumes survive.";
+    if (!(await askConfirm({ message, initialValue: !flags.purge && !linux }))) {
       p.cancel("Nothing changed.");
       return;
     }
   } else if (flags.purge && !flags.yes) {
     throw new UserError("--purge without a TTY requires --yes to confirm deleting control-plane data.");
+  } else if (linux && !flags.yes) {
+    throw new UserError("On Linux, `switchyard down` without a TTY requires --yes, because `switchyard up` can't undo it.");
   }
 
   const probe = await probeDocker();
@@ -38,7 +54,7 @@ export async function downCommand(flags: DownFlags): Promise<void> {
     throw new UserError(probe.hint ?? "Docker isn't reachable — nothing to stop (start Docker and re-run if the stack exists).");
   }
 
-  if (cfg.platform === "linux") {
+  if (linux) {
     p.log.step("Removing the Switchyard container ...");
     await docker(["rm", "-f", CONTAINER_NAME]); // tolerate absence
     await docker(["rm", "-f", LOCAL_INGRESS_CONTAINER]); // opt-in local ingress, if it was running
@@ -78,5 +94,7 @@ export async function downCommand(flags: DownFlags): Promise<void> {
 
   p.outro(flags.purge
     ? "Control plane removed. Workloads and their volumes remain; their Dokploy metadata is gone."
-    : "Control plane stopped. Workloads keep running; `switchyard up` restores management.");
+    : linux
+      ? "Control plane stopped. Workloads keep running. `switchyard up --force` brings Dokploy back; deploy your apps again after it."
+      : "Control plane stopped. Workloads keep running; `switchyard up` restores management.");
 }

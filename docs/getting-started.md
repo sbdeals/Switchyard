@@ -142,7 +142,7 @@ re-run when the stack is already up. It:
    [Docker Hub rate limits](troubleshooting.md#docker-hub-pull-rate-limit).
 2. Refuses to install over a stale `dokploy-postgres` volume from a previous
    install — see
-   [troubleshooting](troubleshooting.md#dokploy-crash-loops-on-database-auth-after-a-re-install).
+   [troubleshooting](troubleshooting.md#up-refuses-dokploys-data-from-an-earlier-install).
 3. Removes a bogus `/etc/dokploy/traefik/traefik.yml` *directory* if a failed
    install left one behind.
 4. Runs the official Dokploy installer with `--endpoint-mode dnsrr` forced,
@@ -185,6 +185,10 @@ and password: Switchyard signs in with them.
 make down            # stop the services and Traefik; data volumes survive
 make down PURGE=1    # also remove the network, secrets, and data volumes
 ```
+
+After a plain `make down`, `make up` refuses to start Dokploy again. Only
+`sudo FORCE=1 bash scripts/dokploy-up.sh` brings it back, and every app and
+database you've deployed stops until you deploy it again.
 
 `PURGE=1` removes `dokploy-network`, both secrets, and the `dokploy`,
 `dokploy-postgres`, and `dokploy-redis` volumes — a genuinely fresh slate, and

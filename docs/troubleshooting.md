@@ -9,7 +9,7 @@ and on the dashboard in [architecture.md](architecture.md).
 
 1. [Swarm rejects the Dokploy task: bind source path does not exist](#swarm-rejects-the-dokploy-task-bind-source-path-does-not-exist) *(Docker Desktop)*
 2. [Ports 80, 443, 3000 or 3001 are already in use](#ports-80-443-3000-or-3001-are-already-in-use)
-3. [Dokploy crash-loops on database auth after a re-install](#dokploy-crash-loops-on-database-auth-after-a-re-install) *(Linux)*
+3. [`up` refuses: Dokploy's data from an earlier install](#up-refuses-dokploys-data-from-an-earlier-install) *(Linux)*
 4. [Traefik crash-loops: traefik.yml is a directory](#traefik-crash-loops-traefikyml-is-a-directory) *(Linux)*
 5. [Service names resolve but connections hang (no IPVS)](#service-names-resolve-but-connections-hang-no-ipvs) *(some Linux hosts)*
 6. [Docker Hub pull rate limit](#docker-hub-pull-rate-limit)
@@ -94,39 +94,34 @@ Then either stop the squatter, or move this stack around it:
 - **Point Switchyard at the new Dokploy port:** update `DOKPLOY_URL` in
   `dashboard/.env.local` and restart the dev server.
 
-## Dokploy crash-loops on database auth after a re-install
+## `up` refuses: Dokploy's data from an earlier install
 
-**Symptom.** After a tear-down/re-install cycle, `make up` refuses with:
+**Symptom.** After a tear-down/re-install cycle, `make up` or `switchyard up`
+on Linux refuses with:
 
 ```text
-Found a dokploy-postgres volume from a previous install. Its password will not
-match the fresh install's secrets. Either wipe the old data first
-(scripts/dokploy-down.sh --purge) or re-run with FORCE=1 to install anyway.
+Found Dokploy's data from an earlier install (the dokploy-postgres volume).
 ```
-
-Or — if the install went ahead anyway — the `dokploy` service restart-loops
-and `docker service logs dokploy` is full of Postgres authentication
-failures.
 
 **Cause.** The upstream installer runs `docker swarm leave --force`, which
-destroys the Swarm *secrets* (including the generated Postgres password),
-while Docker *volumes* survive. A leftover `dokploy-postgres` volume still
-holds the old password; the fresh install generates a new secret that no
-longer matches, so Dokploy can't sign into its own database.
-`scripts/dokploy-up.sh` detects the stale volume and refuses before you walk
-into this.
+removes the Swarm service of every app and database Dokploy has deployed, while
+Docker *volumes* survive. `scripts/dokploy-up.sh` refuses to do that to you
+without asking.
 
-**Fix.** Wipe the old data (this destroys all Dokploy state), then install:
+**Fix.** To keep your account, projects and settings, install over the old data.
+Every app and database you've deployed stops until you deploy it again. Their
+stored data is kept:
 
 ```bash
-sudo bash scripts/dokploy-down.sh --purge    # or: make down PURGE=1
-make up
+switchyard up --force                    # with the CLI
+sudo FORCE=1 bash scripts/dokploy-up.sh  # with the scripts
 ```
 
-Only if you deliberately want to keep the old volume:
+To start fresh, delete Dokploy's data first (this destroys all Dokploy state):
 
 ```bash
-sudo FORCE=1 bash scripts/dokploy-up.sh
+switchyard down --purge                      # with the CLI, then: switchyard up
+sudo bash scripts/dokploy-down.sh --purge    # or: make down PURGE=1, then: make up
 ```
 
 ## Traefik crash-loops: traefik.yml is a directory

@@ -3,6 +3,7 @@
 #   Usage: sudo scripts/dokploy-down.sh [--purge]
 #   --purge also removes control-plane secrets/data and dokploy-network unless
 #   deployed workloads still need that shared network.
+#   Env:   SWITCHYARD_CONFIRMED=1  don't warn or ask (the CLI does that itself)
 
 set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -14,6 +15,19 @@ dockerd_running || die "Docker daemon is not running."
 
 PURGE=0
 [ "${1:-}" = "--purge" ] && PURGE=1
+
+if [ "$PURGE" = "0" ] && [ "${SWITCHYARD_CONFIRMED:-0}" != "1" ] && service_exists dokploy; then
+  warn "scripts/dokploy-up.sh can't start Dokploy again after this unless you run it with FORCE=1.
+That keeps your projects and settings, but every app and database you've deployed stops until
+you deploy it again. Their stored data is kept."
+  if [ -t 0 ]; then
+    read -r -p "Stop the stack anyway? [y/N] " answer
+    case "$answer" in
+      [yY]|[yY][eE][sS]) ;;
+      *) log "Nothing changed."; exit 0 ;;
+    esac
+  fi
+fi
 
 log "Removing Dokploy services and Traefik..."
 docker service rm dokploy dokploy-postgres dokploy-redis 2>/dev/null || true

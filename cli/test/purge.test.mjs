@@ -76,7 +76,7 @@ function fixture(t, platform, failures = {}, extraState = {}, extraConfig = {}) 
     }
   }
   return {
-    run: () => run(process.execPath, [localCli, "down", "--purge", "--yes"]),
+    run: (flags = ["--purge", "--yes"]) => run(process.execPath, [localCli, "down", ...flags]),
     runScript: (purge = true) => run("bash", [join(scripts, "dokploy-down.sh"), ...(purge ? ["--purge"] : [])]),
     config: () => JSON.parse(readFileSync(configPath, "utf8")),
     sessionExists: () => existsSync(sessionPath),
@@ -227,10 +227,40 @@ test("shell purge waits for service/container drain before removing resources", 
   assert.ok(Object.values(resources).every((names) => names.length === 0));
 });
 
+// `up` on Linux can't undo a plain `down` yet, so `down` has to say so first.
+test("linux: down explains that only a forced up can undo it, and needs --yes without a terminal", unix, (t) => {
+  const f = fixture(t, "linux");
+  const refused = f.run([]);
+  assert.equal(refused.status, 1, output(refused));
+  assert.match(output(refused), /switchyard up --force/);
+  assert.match(output(refused), /requires --yes/);
+  assert.deepEqual(f.state().calls, []);
+
+  const result = f.run(["--yes"]);
+  assert.equal(result.status, 0, output(result));
+  assert.match(output(result), /every app and database you've deployed stops/);
+  assert.doesNotMatch(output(result), /restores management|FORCE=1/);
+  assert.equal(f.state().resources.volume.length, 4);
+});
+
+test("linux: purge says what the next up does to apps that are still running", unix, (t) => {
+  const result = fixture(t, "linux").run();
+  assert.equal(result.status, 0, output(result));
+  assert.match(output(result), /next `switchyard up` also removes apps and databases/);
+});
+
+test("docker-desktop: up can undo a plain down, so nothing changes there", unix, (t) => {
+  const result = fixture(t, "docker-desktop").run([]);
+  assert.equal(result.status, 0, output(result));
+  assert.match(output(result), /`switchyard up` restores management/);
+  assert.doesNotMatch(output(result), /--force/);
+});
+
 test("shell stop without purge leaves all resources alone", unix, (t) => {
   const f = fixture(t, "linux");
   const result = f.runScript(false);
   assert.equal(result.status, 0, output(result));
+  assert.match(output(result), /FORCE=1/);
   assert.deepEqual(f.state().attempts, {});
   assert.equal(f.state().resources.volume.length, 4);
 });
