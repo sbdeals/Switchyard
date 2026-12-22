@@ -53,6 +53,15 @@ function collectMalformedComposeValues(file: string, add: (value: unknown) => vo
   }
 }
 
+/** Dokploy's stored variables, with the references to other services filled in. Kept
+ * beside the service, not in it: a service is also sent to the browser. */
+const filledInVariables = new WeakMap<Service, string>();
+
+export function rememberFilledInVariables<T extends Service>(service: T, env: string | null | undefined): T {
+  if (env) filledInVariables.set(service, env);
+  return service;
+}
+
 /** Server-resolved service values only; never send this list to a client. */
 export function serviceLogSecrets(service: Service): string[] {
   const values = new Set<string>();
@@ -62,7 +71,8 @@ export function serviceLogSecrets(service: Service): string[] {
   const credentials = (value: string | null | undefined) => {
     for (const secret of urlLogSecrets(value)) values.add(secret);
   };
-  for (const value of entryLogSecrets(parseEnvironment(service.env ?? "").variables)) values.add(value);
+  const env = filledInVariables.get(service) ?? service.env ?? "";
+  for (const value of entryLogSecrets(parseEnvironment(env).variables)) values.add(value);
   credentials(service.dockerImage);
   if (service.kind === "application") {
     for (const url of [service.gitUrl, service.repository, service.registryUrl, service.webhookUrl]) credentials(url);

@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadServiceEnvAction } from "../app/actions";
+import { GET as readBuildLog } from "../app/api/services/deployment-logs/route";
 import { ENGINES, loadWorkspace, type MountServiceType } from "./dokploy";
+import { storeReferenceEnvironment } from "./reference-environment";
+import { redactServiceForClient } from "./service-redaction";
 
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
@@ -145,5 +148,26 @@ describe("workspace project page data", () => {
     expect(JSON.stringify(projects)).not.toContain("sentinel");
     expect(services).toEqual([]);
     expect(mocks.fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("values filled in for references to other services", () => {
+  it.each(["application", "compose"] as const)("are hidden in the build log and stay on the server (%s)", async (type) => {
+    const source = "DB_PASSWORD=${{Postgres.POSTGRES_PASSWORD}}";
+    const env = storeReferenceEnvironment(source, "DB_PASSWORD=filled-in-sentinel");
+    mocks.fetch.mockImplementation(async (url: string) => {
+      const path = new URL(url).pathname;
+      if (path === "/api/project.all") return Response.json(projectsWith(type, "owned-id"));
+      if (path === `/api/${type}.one`) return Response.json({ env, deployments: [{ deploymentId: "build", status: "done" }] });
+      if (path === "/api/deployment.readLogs") return Response.json("Connecting with filled-in-sentinel\nBuild finished");
+      throw new Error(`Unexpected request: ${path}`);
+    });
+
+    const response = await readBuildLog(new Request("http://localhost/api/services/deployment-logs?serviceId=owned-id&deploymentId=build"));
+    expect(await response.json()).toEqual({ logs: "Connecting with ***\nBuild finished", status: "done" });
+
+    const { services } = await loadWorkspace({ includeRuntime: false });
+    expect(services[0].env).toBe(source);
+    expect(JSON.stringify([services, services.map(redactServiceForClient)])).not.toContain("sentinel");
   });
 });

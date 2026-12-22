@@ -38,6 +38,7 @@ import { isGitSource, parseDeployTriggers, type DeployTriggerKind } from "./depl
 import { hasPublicLetsEncryptEmail } from "./domain-https";
 import { variableValues, type SharedScope, type SharedVariables, type SharedVariableKeys } from "./shared-variables";
 import { readReferenceEnvironment, ReferenceVariableError } from "./reference-environment";
+import { rememberFilledInVariables } from "./deployment-log-secrets";
 import { prepareReferenceDeployment, prepareReferenceEnvironment } from "./reference-variables-server";
 import { readPendingChanges, withPendingChangeTracking } from "./pending-changes-server";
 import { hasDeploySetting, type PendingChanges } from "./pending-changes";
@@ -992,7 +993,7 @@ async function listDatabases(tree: RawProject[], serviceIds?: ReadonlySet<string
   const detailed = await Promise.all(
     summaries.map(async (s) => {
       const d = await getDetail(s.engine, s.id);
-      return {
+      return rememberFilledInVariables({
         ...s,
         kind: "database",
         name: d.name ?? s.id,
@@ -1016,7 +1017,7 @@ async function listDatabases(tree: RawProject[], serviceIds?: ReadonlySet<string
         replicas: d.replicas ?? null,
         mounts: mapMountTypes(d.mounts),
         deployments: d.deployments ? mapDeployments(d.deployments, {}) : undefined,
-      } satisfies Database;
+      } satisfies Database, d.env);
     })
   );
   return detailed.sort((a, b) => a.name.localeCompare(b.name));
@@ -1248,7 +1249,7 @@ async function listApplications(tree: RawProject[], serviceIds?: ReadonlySet<str
         env: d.env, image: d.sourceType === "docker" ? d.dockerImage : null,
       });
       const selection = await readBuilderSelection(id);
-      return {
+      return rememberFilledInVariables({
         ...scope,
         pendingChanges: await workspacePendingChanges("application", id, { ...d }, observedAt),
         kind: "application",
@@ -1311,7 +1312,7 @@ async function listApplications(tree: RawProject[], serviceIds?: ReadonlySet<str
         webhookUrl: d.refreshToken
           ? `${HOST_ORIGIN}/api/deploy/${d.refreshToken}`
           : null,
-      } satisfies Application;
+      } satisfies Application, d.env);
     })
   );
 }
@@ -2574,7 +2575,7 @@ async function listCompose(tree: RawProject[], serviceIds?: ReadonlySet<string>)
       const d = await request<RawComposeDetail>(
         `compose.one?composeId=${encodeURIComponent(id)}`
       );
-      return {
+      return rememberFilledInVariables({
         ...scope,
         pendingChanges: await workspacePendingChanges("compose", id, { ...d }, observedAt),
         kind: "compose",
@@ -2599,7 +2600,7 @@ async function listCompose(tree: RawProject[], serviceIds?: ReadonlySet<string>)
         domains: mapDomains(d.domains),
         deployments: mapDeployments(d.deployments, d),
         mounts: mapMountTypes(d.mounts),
-      } satisfies ComposeService;
+      } satisfies ComposeService, d.env);
     })
   );
 }
