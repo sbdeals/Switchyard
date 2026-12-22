@@ -28,7 +28,7 @@ export function removeManagedAppPortMarker(env: string): string {
 }
 
 /** Prepare PORT before Dokploy's upload endpoint queues its first deployment. */
-export function uploadPortEnvironment(input: Pick<Application, "env" | "domains">): string {
+export function uploadPortEnvironment(input: Pick<Application, "env" | "domains">, dockerfilePort?: number): string {
   const env = input.env ?? "";
   const ports = dotenvAssignments(env, false).filter(({ key }) => key === "PORT");
   const managed = managedAssignment(env, ports);
@@ -44,7 +44,8 @@ export function uploadPortEnvironment(input: Pick<Application, "env" | "domains"
     domains.sort((a, b) => a.uniqueConfigKey! - b.uniqueConfigKey!);
   }
   const routed = domains.find(({ host }) => /\.traefik\.me$|\.sslip\.io$/i.test(host.trim())) ?? domains[0];
-  const port = routed?.port ?? managed?.port ?? 3000;
+  // Without a URL yet, a managed value is only a default. EXPOSE is better evidence.
+  const port = routed?.port ?? dockerfilePort ?? managed?.port ?? 3000;
   if (managed) {
     if (managed.port === port) return env;
     const { assignment } = managed;

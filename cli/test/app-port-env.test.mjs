@@ -20,6 +20,14 @@ test("upload follows a valid generated route, then a custom route, then the curr
   assert.equal(uploadPortEnvironment({ env: managed(8000) }), managed(8000));
 });
 
+test("a Dockerfile's port beats the default, but not an existing URL or the user's PORT", () => {
+  assert.equal(uploadPortEnvironment({}, 8123), managed(8123));
+  // A managed 3000 without a URL was only ever a guess.
+  assert.equal(uploadPortEnvironment({ env: managed(3000) }, 8123), managed(8123));
+  assert.equal(uploadPortEnvironment({ env: managed(3000), domains: [{ host: "web.example.test", port: 3000 }] }, 8123), managed(3000));
+  assert.equal(uploadPortEnvironment({ env: "PORT=5006" }, 8123), "PORT=5006");
+});
+
 for (const env of ["PORT=5006", "export PORT='5006'", 'PORT="5006"', "PORT=`5006`", "PORT: 5006", "PORT=", "PORT=not-valid", 'PORT="unclosed', "PORT=${{project.PORT}}", "PORT=5006\nPORT=8080"]) {
   test(`upload never replaces user PORT: ${env}`, () => {
     assert.equal(uploadPortEnvironment({ env, domains: [{ host: "web.example.test", port: 3000 }] }), env);

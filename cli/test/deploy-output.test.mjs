@@ -86,6 +86,43 @@ test("uses the dashboard sslip.io fallback with a validated configured host IP",
   assert.deepEqual(domain, { host: "my-web.203.0.113.10.sslip.io", https: true });
 });
 
+async function attached(generated, { env = "PORT=3000", hostIp, dockerfilePort } = {}) {
+  let created;
+  const client = { async request(path, init) {
+    if (path === "domain.generateDomain") return generated;
+    assert.equal(path, "domain.create");
+    created = init.body;
+  } };
+  const domain = await ensureDeployDomain(client, { applicationId: "app", name: "web" }, env, hostIp, dockerfilePort);
+  assert.equal(domain?.host, created?.host);
+  return created;
+}
+
+for (const generated of ["web-abc123-127-0-0-1.sslip.io", "web-abc123-127-0-0-1.traefik.me", "web-abc123-0-0-0-0.sslip.io"]) {
+  test(`never publishes ${generated}, which is the visitor's own computer`, async () => {
+    assert.equal((await attached(generated, { hostIp: "203.0.113.10" })).host, "web.203.0.113.10.sslip.io");
+    assert.equal(await attached(generated), undefined);
+  });
+}
+
+test("a generated URL follows the address switchyard up found, like the dashboard", async () => {
+  const created = await attached("web-abc123-198-51-100-7.sslip.io", { hostIp: "203.0.113.10" });
+  assert.equal(created.host, "web-abc123-203-0-113-10.sslip.io");
+  assert.equal((await attached("web-abc123-198-51-100-7.sslip.io")).host, "web-abc123-198-51-100-7.sslip.io");
+});
+
+test("generated URLs ask for a real certificate where one can be issued, like the dashboard", async () => {
+  assert.equal((await attached("web-abc123-203-0-113-10.sslip.io")).certificateType, "letsencrypt");
+  assert.equal((await attached("web-abc123-203-0-113-10.traefik.me")).certificateType, "none");
+});
+
+test("without a PORT variable the URL uses the Dockerfile's port", async () => {
+  const generated = "web-abc123-203-0-113-10.sslip.io";
+  assert.equal((await attached(generated, { env: "", dockerfilePort: 8123 })).port, 8123);
+  assert.equal((await attached(generated, { env: "PORT=5006", dockerfilePort: 8123 })).port, 5006);
+  assert.equal((await attached(generated, { env: "" })).port, 3000);
+});
+
 test("domain creation with an uncertain outcome is never retried", async () => {
   let creates = 0;
   const client = { async request(path) {

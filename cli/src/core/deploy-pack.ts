@@ -3,9 +3,11 @@ import { lstat, open, readdir, realpath, stat } from "node:fs/promises";
 import { basename, dirname, join, posix, resolve } from "node:path";
 import { deflateRawSync } from "node:zlib";
 
+import { parseDockerfileExposedPort } from "../../../dashboard/src/lib/dockerfile-port.js";
 import { UserError } from "./errors.js";
 
 export const DEFAULT_DEPLOY_MAX_BYTES = 100 * 1024 * 1024;
+const MAX_DOCKERFILE_BYTES = 1024 * 1024;
 
 interface IgnoreRule {
   base: string;
@@ -19,6 +21,8 @@ export interface PackedDirectory {
   files: string[];
   totalBytes: number;
   hasDockerfile: boolean;
+  /** First TCP port the root Dockerfile exposes, if it names one. */
+  dockerfilePort?: number;
   skippedSymlinks: string[];
   excludedEnvFiles: string[];
 }
@@ -187,6 +191,7 @@ export async function packDirectory(path: string, { maxBytes = DEFAULT_DEPLOY_MA
   let localSize = 0;
   let centralSize = 0;
   let entryCount = 0;
+  let dockerfilePort: number | undefined;
 
   function addEntry(name: string, data: Buffer, mode: number, directory = false): void {
     const filename = Buffer.from(name, "utf8");
@@ -249,6 +254,7 @@ export async function packDirectory(path: string, { maxBytes = DEFAULT_DEPLOY_MA
         totalBytes += data.length;
         addEntry(name, data, (await lstat(fullPath)).mode);
         files.push(name);
+        if (name === "Dockerfile" && data.length <= MAX_DOCKERFILE_BYTES) dockerfilePort = parseDockerfileExposedPort(data.toString("utf8"));
       } else if (!excluded) throw new UserError(`Cannot pack non-regular file: ${name}`);
     }
   }
@@ -265,6 +271,7 @@ export async function packDirectory(path: string, { maxBytes = DEFAULT_DEPLOY_MA
     files,
     totalBytes,
     hasDockerfile: files.includes("Dockerfile"),
+    dockerfilePort,
     skippedSymlinks,
     excludedEnvFiles,
   };

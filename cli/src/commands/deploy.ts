@@ -138,6 +138,11 @@ export async function deployDirectory(
   const buildType = flags.builder ?? (existing?.buildType || (packed.hasDockerfile ? "dockerfile" : "nixpacks"));
   const origin = flags.builder ? "chosen" : preserved ? "preserved" : packed.hasDockerfile ? "auto-detected" : "auto";
   log(`Builder: ${buildType} (${origin}).`);
+  // Only the packed root Dockerfile's final stage was read, so ignore its port
+  // when this app builds from another file or stops at another stage.
+  const rootDockerfile = buildType === "dockerfile" && (existing?.buildType !== "dockerfile" ||
+    ((existing.dockerfile || "Dockerfile").replace(/^(?:\.?\/)+/, "") === "Dockerfile" && !existing.dockerBuildStage));
+  const dockerfilePort = rootDockerfile ? packed.dockerfilePort : undefined;
   const deploymentPath = `deployment.all?applicationId=${encodeURIComponent(applicationId)}`;
   const previous = await client.request<Deployment[]>(deploymentPath);
   const active = previous.find((d) => d.status === "running" || d.status === "queued");
@@ -152,7 +157,7 @@ export async function deployDirectory(
   try {
     current = await client.request<Application>(detailPath);
     const before = applicationEnv(current);
-    env = uploadPortEnvironment({ env: before, domains: current.domains });
+    env = uploadPortEnvironment({ env: before, domains: current.domains }, dockerfilePort);
     if (env !== before) {
       try {
         await client.request("application.saveEnvironment", {
@@ -259,7 +264,7 @@ export async function deployDirectory(
     domains = detail.domains ?? [];
     const createDomain = flags.domain ?? (applications.length === 0 && options.autoDomain !== false);
     if (createDomain && !domains.length) {
-      const generated = await ensureDeployDomain(client, detail, env, options.hostIp);
+      const generated = await ensureDeployDomain(client, detail, env, options.hostIp, dockerfilePort);
       if (generated) domains = [generated];
     }
   } catch (error) {

@@ -1,6 +1,7 @@
 import { isIP } from "node:net";
 import { stripVTControlCharacters } from "node:util";
 
+import { replaceAutoDomainIp } from "../../../dashboard/src/lib/auto-domains.js";
 import { createTextRedactor } from "../../../dashboard/src/lib/error-redaction.js";
 import { dotenvAssignments } from "./dotenv.js";
 import { DokployAuthError } from "./dokploy-api.js";
@@ -40,10 +41,10 @@ function parseVariables(block: string) {
 }
 
 /** Match the dashboard's env PORT precedence without changing user variables. */
-function deploymentPort(env: string): number {
+function deploymentPort(env: string, fallback = 3000): number {
   const value = parseVariables(env).filter(({ key }) => key === "PORT").at(-1)?.value.trim() ?? "";
   const port = Number(value);
-  return /^\d+$/.test(value) && Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 3000;
+  return /^\d+$/.test(value) && Number.isInteger(port) && port >= 1 && port <= 65535 ? port : fallback;
 }
 
 function usableGeneratedHost(value: unknown): string | undefined {
@@ -52,7 +53,8 @@ function usableGeneratedHost(value: unknown): string | undefined {
   if (host.length > 253 || !/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/.test(host) ||
       !host.includes(".") || host.includes("..") ||
       host.split(".").some((label) => label.length > 63 || label.startsWith("-") || label.endsWith("-")) ||
-      /(?:^|\.)(127(?:\.\d+){3}|0\.0\.0\.0|localhost)(?:\.|$)/i.test(host)) return undefined;
+      /(?:^|\.)(127(?:\.\d+){3}|0\.0\.0\.0|localhost)(?:\.|$)/i.test(host) ||
+      /-(?:127(?:-\d+){3}|0-0-0-0)\./.test(host)) return undefined;
   return host;
 }
 
@@ -62,6 +64,7 @@ export async function ensureDeployDomain(
   application: { applicationId: string; name: string; appName?: string; domains?: DeployDomain[] },
   env: string,
   hostIp?: string,
+  dockerfilePort?: number,
 ): Promise<DeployDomain | undefined> {
   if (application.domains?.length) return undefined;
   const appName = application.appName || application.name;
@@ -70,21 +73,24 @@ export async function ensureDeployDomain(
     const value = await client.request<unknown>("domain.generateDomain", { method: "POST", body: { appName } });
     const candidate = typeof value === "string" ? value : value && typeof value === "object"
       ? (value as { domain?: unknown; host?: unknown }).domain ?? (value as { host?: unknown }).host : undefined;
-    host = usableGeneratedHost(candidate);
+    // Dokploy can still remember an old address, or know only this machine's own.
+    // Like the dashboard, prefer the one `switchyard up` found.
+    host = usableGeneratedHost(hostIp && typeof candidate === "string"
+      ? replaceAutoDomainIp(candidate.trim(), hostIp, appName) : candidate);
   } catch (error) {
     if (error instanceof DokployAuthError && error.reason !== "unreachable") throw error;
     // Older Dokploy versions can lack the generator; use the configured host IP.
   }
-  let certificateType: "none" | "letsencrypt" = "none";
   if (!host && hostIp && isIP(hostIp) === 4 && !/^(?:127\.|0\.0\.0\.0$)/.test(hostIp)) {
     const slug = appName.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 63).replace(/-+$/g, "") || "app";
     host = `${slug}.${hostIp}.sslip.io`;
-    certificateType = "letsencrypt";
   }
   if (!host) return undefined;
+  // Same rule as the dashboard: no certificate can be issued for traefik.me names.
+  const certificateType = /\.traefik\.me$/i.test(host) ? "none" : "letsencrypt";
   await client.request("domain.create", {
     method: "POST",
-    body: { applicationId: application.applicationId, host, port: deploymentPort(env), https: true, certificateType },
+    body: { applicationId: application.applicationId, host, port: deploymentPort(env, dockerfilePort), https: true, certificateType },
   });
   return { host, https: true };
 }

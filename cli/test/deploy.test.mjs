@@ -144,6 +144,38 @@ test("create project and application, default service basename, detach never pol
   assert.ok(output.includes("URL: https://web.203.0.113.10.traefik.me"));
 });
 
+test("a new app's PORT and URL use the port its Dockerfile exposes", async (t) => {
+  const path = await fixture(t);
+  await writeFile(join(path, "Dockerfile"), "FROM node:22 AS build\nEXPOSE 9229\nFROM nginx:alpine\nEXPOSE 8123/tcp\n");
+  const steps = startSteps([], "dockerfile", app, providedPort(8123)).slice(2);
+  const [generate, create] = domainSteps();
+  const client = clientFor([
+    { path: "project.all", value: [{ ...project, environments: [{ ...environment, applications: [] }] }] },
+    { path: "application.create", method: "POST", value: app },
+    ...steps,
+    { path: detail, value: { ...app, env: providedPort(8123) } },
+    generate, { ...create, body: { ...create.body, port: 8123 } },
+  ]);
+  await deployDirectory(path, { service: "web", detach: true }, client, quiet);
+  client.done();
+});
+
+test("a Dockerfile's port is ignored when another builder or Dockerfile path is in use", async (t) => {
+  const path = await fixture(t);
+  await writeFile(join(path, "Dockerfile"), "FROM nginx:alpine\nEXPOSE 8123\n");
+  for (const saved of [
+    { buildType: "nixpacks" },
+    { buildType: "dockerfile", dockerfile: "docker/Dockerfile" },
+    { buildType: "dockerfile", dockerfile: "Dockerfile", dockerBuildStage: "build" },
+  ]) {
+    const steps = startSteps().filter((step) => step.path !== "application.update");
+    steps[1].value = { ...app, ...saved };
+    const client = clientFor([...steps, { path: detail, value: app }]);
+    await deployDirectory(path, { service: "web", detach: true }, client, quiet);
+    client.done();
+  }
+});
+
 test("explicit missing project creates only that project", async (t) => {
   const path = await fixture(t);
   const client = clientFor([

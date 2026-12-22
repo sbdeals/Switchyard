@@ -47,14 +47,14 @@ export function parseAutoDomainHost(host: string, appName?: string): ParsedAutoD
   const dotted = /^([a-z0-9](?:[a-z0-9-]*[a-z0-9])?)\.((?:\d{1,3}\.){3}\d{1,3})$/i.exec(stem);
   const match = dashed ?? dotted;
   if (!match) return null;
-  if (!dashed && !/-[a-f0-9]{4,32}$/i.test(match[1]) &&
-      (suffix[1].toLowerCase() !== "sslip.io" || !appName || match[1].toLowerCase() !== appName.toLowerCase())) return null;
+  if (!dashed && !/-[a-f0-9]{4,32}$/i.test(match[1]!) &&
+      (suffix[1]!.toLowerCase() !== "sslip.io" || !appName || match[1]!.toLowerCase() !== appName.toLowerCase())) return null;
   const separator = dashed ? "-" : ".";
-  const ip = match[2].split(separator).join(".");
+  const ip = match[2]!.split(separator).join(".");
   if (!isHostIpv4(ip)) return null;
   // Individual DNS labels must remain valid, including the whole dashed host.
   if (host.split(".").some((label) => label.length > 63)) return null;
-  return { ip, ipStart: match[1].length + 1, ipEnd: stem.length, separator };
+  return { ip, ipStart: match[1]!.length + 1, ipEnd: stem.length, separator };
 }
 
 /** Replace only the embedded IP; all other hostname bytes remain unchanged. */
