@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
-import { defaultConfig, ensureHttpLogs, renderHttpLogsRotation, UserError } from "../dist/lib.js";
+import { defaultConfig, ensureHttpLogs, renderHttpLogsRotation, run, UserError } from "../dist/lib.js";
 
 const DEDICATED = "/etc/dokploy/traefik/dynamic/switchyard-access/access.log";
 const LEGACY = "/etc/dokploy/traefik/dynamic/access.log";
@@ -90,6 +93,38 @@ for (const platform of ["linux", "docker-desktop"]) {
     });
   }
 }
+
+/** Like WSL's `localhost`: when one side stops sending, the connection is over for both. */
+const RELAY = `
+  const node = require("node:child_process").spawn(process.execPath, process.argv.slice(1), { stdio: ["pipe", "pipe", "inherit"] });
+  process.stdin.on("data", (data) => node.stdin.write(data)).on("end", () => process.exit(0));
+  node.stdout.pipe(process.stdout);
+  node.on("close", (code) => process.exit(code));`;
+
+test("the helper answers on a connection that can't stay open in one direction only", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "switchyard-http-relay-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, "traefik.yml"), "providers:\n  docker: {}\n");
+  const fake = scenario();
+  const docker = (args, opts) => {
+    if (!args.includes("configure") && !args.includes("acknowledge")) return fake.run(args, opts);
+    const command = args.slice(args.indexOf("node") + 1);
+    assert.equal(command.at(-2), "--root");
+    return run(process.execPath, ["-e", RELAY, "--", ...command.slice(0, -1), root], opts);
+  };
+  const cfg = defaultConfig("docker-desktop");
+  const result = await ensureHttpLogs(cfg, fake.log, docker);
+  assert.equal(result.enabled, true);
+  assert.equal(result.changed, true);
+  assert.match(await readFile(join(root, "traefik.yml"), "utf8"), /accessLog/);
+});
+
+test("Docker failing before it has read the helper gives its reason, not a crash", async () => {
+  assert.equal((await run(process.execPath, ["-e", "process.exit(3)"], { input: "x".repeat(10_000_000) })).code, 3);
+  const docker = async () => ({ code: 125, stdout: "", stderr: "Unable to find image 'node:22-alpine' locally\ndocker: Error response from daemon: toomanyrequests: You have reached your pull rate limit.\n\nRun 'docker run --help' for more information\n" });
+  await assert.rejects(ensureHttpLogs(defaultConfig(), () => {}, docker), (error) =>
+    error instanceof UserError && error.message.startsWith("Docker could not start the HTTP log helper: Error response from daemon: toomanyrequests: You have reached your pull rate limit."));
+});
 
 test("unchanged helper and running rotation leave containers untouched", async () => {
   const cfg = defaultConfig();

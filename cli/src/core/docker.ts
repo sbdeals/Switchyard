@@ -12,6 +12,11 @@ export interface RunResult {
 
 export interface RunOptions {
   input?: string;
+  /**
+   * Don't close the input while the command runs. Some connections to Docker, such
+   * as WSL's `localhost`, lose the answer as soon as one side stops sending.
+   */
+  keepInputOpen?: boolean;
   env?: NodeJS.ProcessEnv;
   /**
    * Needed on Windows for .cmd shims (npm, claude): Node refuses to spawn
@@ -40,8 +45,10 @@ export function run(cmd: string, args: string[], opts: RunOptions = {}): Promise
     child.stderr?.on("data", (d) => (stderr += d));
     child.on("error", (err) => resolve({ code: 127, stdout, stderr: String(err) }));
     child.on("close", (code) => resolve({ code: code ?? 1, stdout, stderr }));
+    // A command can fail before it has read everything. Its exit code says so.
+    child.stdin?.on("error", () => {});
     if (opts.input !== undefined) child.stdin?.write(opts.input);
-    child.stdin?.end();
+    if (!opts.keepInputOpen) child.stdin?.end();
   });
 }
 

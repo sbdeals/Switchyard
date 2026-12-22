@@ -37,6 +37,7 @@ export {
   probeDocker,
   engineFallbackHint,
   parseJsonLines,
+  run,
   type EngineCandidate,
 } from "./core/docker.js";
 export {

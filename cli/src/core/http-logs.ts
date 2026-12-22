@@ -25,6 +25,21 @@ export interface HttpLogsResult {
 
 type Runner = (args: string[], opts?: RunOptions) => Promise<RunResult>;
 
+/** Runs the helper in the daemon's VM. It's too long for an argument on Windows, so it comes
+ * through the input, and it starts once it's complete: nobody has to close the input for that. */
+function runHelper(action: "configure" | "acknowledge", runDocker: Runner): Promise<RunResult> {
+  const start = [
+    `const parts = []; let missing = ${Buffer.byteLength(__HTTP_LOGS_SCRIPT__)};`,
+    "for await (const part of process.stdin) { parts.push(part); if ((missing -= part.length) <= 0) break; }",
+    'await import("data:text/javascript;base64," + Buffer.concat(parts).toString("base64"));',
+  ].join("\n");
+  return runDocker([
+    "run", "--rm", "-i", ...ISOLATION,
+    "-v", `${ROOT}:${ROOT}`,
+    IMAGE, "node", "--input-type=module", "-e", start, action, "--root", ROOT,
+  ], { input: __HTTP_LOGS_SCRIPT__, keepInputOpen: true });
+}
+
 /** Pure, deterministic companion spec. No socket, network, or dynamic directory. */
 export function renderHttpLogsRotation(sourcePath: string, fileId = "") {
   if (sourcePath !== DEDICATED && sourcePath !== LEGACY) throw new UserError("Unsupported HTTP access log path.");
@@ -58,11 +73,12 @@ export async function ensureHttpLogs(
     log("HTTP logs off (--no-http-logs); existing Traefik logging and retention are preserved.");
     return { enabled: false, changed: false };
   }
-  const configured = await runDocker([
-    "run", "--rm", "-i", ...ISOLATION,
-    "-v", `${ROOT}:${ROOT}`,
-    IMAGE, "node", "--input-type=module", "-", "configure", "--root", ROOT,
-  ], { input: __HTTP_LOGS_SCRIPT__ });
+  const configured = await runHelper("configure", runDocker);
+  if (configured.code === 125) {
+    // Docker's own code: the helper never ran, for example because its image can't be downloaded.
+    const reason = /^docker: (.+)/m.exec(configured.stderr)?.[1] ?? "no reason given.";
+    throw new UserError(`Docker could not start the HTTP log helper: ${reason}\nRe-run \`switchyard up\` later, or with --no-http-logs.`);
+  }
   if (configured.code !== 0) {
     // Do not echo parser or Docker output: static YAML may contain secrets.
     throw new UserError("HTTP log configuration failed; existing settings were preserved. Check the Traefik config and Docker permissions, or retry with --no-http-logs.");
@@ -104,11 +120,7 @@ export async function ensureHttpLogs(
         }
       }
     }
-    const acknowledged = await runDocker([
-      "run", "--rm", "-i", ...ISOLATION,
-      "-v", `${ROOT}:${ROOT}`,
-      IMAGE, "node", "--input-type=module", "-", "acknowledge", "--root", ROOT,
-    ], { input: __HTTP_LOGS_SCRIPT__ });
+    const acknowledged = await runHelper("acknowledge", runDocker);
     if (acknowledged.code !== 0) throw new UserError("Could not acknowledge HTTP log configuration; retry switchyard up.");
   }
   cfg.httpLogsSource = result.sourcePath!;
