@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { redactDeploymentRuntimeLines } from "./deployment-runtime-redaction";
 import { createErrorRedactor } from "./error-redaction";
+import { parseDockerLogLines } from "./log-export";
 
 vi.mock("./error-redaction", { spy: true });
 
@@ -39,6 +40,13 @@ describe("runtime log redaction", () => {
     ]), ["known-secret-value"]);
     expect(JSON.stringify(redacted)).not.toMatch(/known-secret|unknown-token|unknown-password/);
     expect(redacted[2].severity).toBe("error");
+  });
+
+  it("reuses known-value redaction for a line that Docker delivered in pieces", () => {
+    const time = "2026-10-26T12:34:56.123456789Z";
+    const lines = parseDockerLogLines(Buffer.from(`${time} ${"x".repeat(16 * 1024 - 5)}known${time} -secret end\n`));
+    expect(redactDeploymentRuntimeLines(lines, ["known-secret"]).map((line) => line.text))
+      .toEqual([`${"x".repeat(16 * 1024 - 5)}*** end`]);
   });
 
   it("prepares the known values once for all lines", () => {

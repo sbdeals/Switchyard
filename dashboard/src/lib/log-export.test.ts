@@ -115,6 +115,31 @@ describe("Docker log records", () => {
     ]);
   });
 
+  it("puts a line together again that Docker delivered in pieces of 16 KB", () => {
+    const time = "2026-10-26T12:34:56.123456789Z";
+    const pieces = [`${time} ${"x".repeat(16 * 1024)}`, `${time} ${"y".repeat(16 * 1024)}`, `${time} seen at ${timestamp} by app\n`];
+    const text = `${"x".repeat(16 * 1024)}${"y".repeat(16 * 1024)}seen at ${timestamp} by app`;
+    const next = `${timestamp} next\n`;
+    expect(parseDockerLogLines(Buffer.concat([
+      frame(1, pieces[0]), frame(2, `${timestamp} warning\n`), frame(1, pieces[1]), frame(1, pieces[2]), frame(1, next),
+    ]))).toEqual([
+      { ts: Date.parse(time), text, stream: "stdout" },
+      { ts, text: "warning", stream: "stderr" },
+      { ts, text: "next", stream: "stdout" },
+    ]);
+    // With a terminal there are no frames.
+    expect(parseDockerLogLines(Buffer.from(pieces.join("") + next)))
+      .toEqual([{ ts: Date.parse(time), text, stream: "unknown" }, { ts, text: "next", stream: "unknown" }]);
+  });
+
+  it("reads a very long line in many pieces without delay", () => {
+    const bytes = Buffer.concat(Array.from({ length: 1024 }, () => frame(1, `${timestamp} ${"x".repeat(16 * 1024)}`)));
+    const started = performance.now();
+    expect(parseDockerLogLines(bytes).map((line) => line.text.length)).toEqual([16 * 1024 * 1024]);
+    // About a tenth of a second on a quiet machine; the limit is for slow ones.
+    expect(performance.now() - started).toBeLessThan(3_000);
+  });
+
   it("marks raw TTY logs unknown and keeps unterminated lines and invalid timestamps", () => {
     const bytes = Buffer.from(`${timestamp} tty\nno timestamp here`);
     expect(parseDockerLogLines(bytes, ts)).toEqual([
