@@ -13,7 +13,7 @@ import { EventEmitter } from "node:events";
 import type { SwitchyardConfig } from "../../../cli/src/core/config.js";
 import { assertLocalDokployEndpoint, loadHostConfig, saveConfig } from "../../../cli/src/core/config.js";
 import { dockerAvailability, dockerOk } from "../../../cli/src/core/docker.js";
-import { signInProbe, signUp, waitHttpReady } from "../../../cli/src/core/dokploy-api.js";
+import { replaceWeakPassword, signInProbe, signUp, waitHttpReady } from "../../../cli/src/core/dokploy-api.js";
 import { clearSession } from "../../../cli/src/core/dokploy-session.js";
 import { repairComposeStacks } from "../../../cli/src/core/repair.js";
 import { UserError } from "../../../cli/src/core/errors.js";
@@ -258,7 +258,7 @@ export class Orchestrator extends EventEmitter {
       this.setStep("dokploy", "done");
 
       this.setStep("admin", "active");
-      await this.ensureAdmin(cfg, base);
+      await this.ensureAdmin(cfg, base, loaded.path);
       saveConfig(cfg, loaded.path);
       this.setStep("admin", "done", cfg.adminEmail);
 
@@ -450,7 +450,7 @@ export class Orchestrator extends EventEmitter {
   // ---- admin account ---------------------------------------------------------
 
   /** up.ts#ensureAdmin with the terminal prompts swapped for the credentials view. */
-  private async ensureAdmin(cfg: SwitchyardConfig, base: string): Promise<void> {
+  private async ensureAdmin(cfg: SwitchyardConfig, base: string, configFilePath: string): Promise<void> {
     let lastRejection = "";
     const attempt = async (email: string, password: string): Promise<boolean> => {
       const probe = await signInProbe(base, email, password);
@@ -480,6 +480,10 @@ export class Orchestrator extends EventEmitter {
     };
 
     if (await attempt(cfg.adminEmail, cfg.adminPassword)) return;
+    if (await replaceWeakPassword(cfg, configFilePath, attempt)) {
+      log("Dokploy didn't accept the old admin password. The new one is stored in the config file.");
+      return;
+    }
 
     let message =
       `This Dokploy already has an admin, and the stored credentials for ${cfg.adminEmail} were rejected. ` +

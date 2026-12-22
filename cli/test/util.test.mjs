@@ -6,7 +6,7 @@ import { generatePassword, isValidEmail, parseJsonLines, parsePort, sha256 } fro
 test("generatePassword: long, URL-safe, non-repeating", () => {
   const pw = generatePassword();
   assert.ok(pw.length >= 20);
-  assert.match(pw, /^[A-Za-z2-9]+$/);
+  assert.match(pw, /^[A-Za-z2-9_]+$/);
   assert.notEqual(generatePassword(), generatePassword());
 });
 

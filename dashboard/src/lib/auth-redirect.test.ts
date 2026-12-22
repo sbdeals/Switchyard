@@ -94,7 +94,7 @@ describe("login return path", () => {
       const form = new FormData();
       form.set("name", "Test User");
       form.set("email", "test@example.test");
-      form.set("password", "test-password");
+      form.set("password", "Test-password-1");
       form.set("next", nextPath);
       const expected = nextPath === deepLink ? deepLink : "/";
 
@@ -113,7 +113,7 @@ describe("login return path", () => {
   it("defaults to the workspace when the form has no return path", async () => {
     const form = new FormData();
     form.set("email", "test@example.test");
-    form.set("password", "test-password");
+    form.set("password", "Test-password-1");
     await expect(loginAction({}, form)).rejects.toThrow("Redirect: /");
     expect(mocks.redirect).toHaveBeenLastCalledWith("/");
   });

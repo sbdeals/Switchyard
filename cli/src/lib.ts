@@ -60,7 +60,7 @@ export {
 } from "./core/repair.js";
 export { ensureSwitchyard, renderContainer } from "./core/switchyard-container.js";
 export { removeSwitchyardDataVolume } from "./core/switchyard-data.js";
-export { generatePassword, isValidEmail, parsePort, randomSecret, sha256 } from "./core/util.js";
+export { generatePassword, isStrongPassword, isValidEmail, parsePort, randomSecret, sha256 } from "./core/util.js";
 export { dockerDesktopPlatform } from "./platform/docker-desktop.js";
 export { linuxPlatform, runScript } from "./platform/linux.js";
 export { CLI_VERSION } from "./version.js";
@@ -68,5 +68,5 @@ export { inspectHttpLogsEnabled, statusCommand } from "./commands/status.js";
 export { doctorCommand } from "./commands/doctor.js";
 export { openCommand } from "./commands/open.js";
 export { configCommand } from "./commands/config.js";
-export { upCommand } from "./commands/up.js";
+export { ensureAdmin, upCommand } from "./commands/up.js";
 export { ensureHttpLogs, renderHttpLogsRotation } from "./core/http-logs.js";

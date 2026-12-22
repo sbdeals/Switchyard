@@ -123,18 +123,29 @@ describe.each(["loginAction", "signupAction"] as const)("%s session cookie", (na
     const form = new FormData();
     form.set("name", "Test User");
     form.set("email", "user@example.test");
-    form.set("password", "synthetic-user-password");
+    // An account from before can have a password that Dokploy would refuse for a new one.
+    const password = name === "signupAction" ? "Synthetic-user-1" : "synthetic-user-password";
+    form.set("password", password);
     expect(await redirectedTo(() => actions[name]({}, form))).toBe("/");
     expect(ctx.set).toHaveBeenCalledExactlyOnceWith(session.SESSION_COOKIE, expect.any(String), {
       httpOnly: true, sameSite: "lax", path: "/", maxAge: session.SESSION_MAX_AGE, secure,
     });
     const token = ctx.set.mock.calls[0][1];
     expect(session.openSession(token)).toEqual({ dokployCookie, email: "user@example.test", iat: expect.any(Number) });
-    expect(token).not.toContain("synthetic-user-password");
+    expect(token).not.toContain(password);
     expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(
       name === "signupAction" ? ["/api/auth/sign-up/email", "/api/auth/sign-in/email"] : ["/api/auth/sign-in/email"],
     );
   });
+});
+
+it.each(["Short-1", "no-capital-1", "NO-SMALL-1", "No-number", "Nospecial1"])("signupAction says what %s lacks before asking Dokploy", async (password) => {
+  const form = new FormData();
+  form.set("name", "Test User");
+  form.set("email", "user@example.test");
+  form.set("password", password);
+  expect((await actions.signupAction({}, form)).error).toMatch(/^Use at least 8 characters, including a capital letter/);
+  expect(fetchMock).not.toHaveBeenCalled();
 });
 
 describe("logoutAction", () => {
