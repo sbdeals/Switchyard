@@ -106,7 +106,7 @@ async function signInSession(base: string, email: string, password: string, pati
     if (expires !== undefined) expiries.push(expires);
   }
   if (cookies.some((cookie) => /^[^=]*two_factor=/.test(cookie))) {
-    throw new DokployAuthError(`${email} uses two-factor sign-in in Dokploy, which Switchyard doesn't support yet. Turn it off in Dokploy under Profile, or use another admin account: \`npx switchyard-cli up --email <email> --password <password>\`.`, "session");
+    throw new DokployAuthError(`${email} uses two-factor sign-in in Dokploy, which Switchyard doesn't support yet. Turn it off in Dokploy under Profile, or use another admin account.`, "session");
   }
   if (cookies.length === 0) {
     throw new DokployAuthError("Dokploy sign-in did not return a usable session cookie. Check the Dokploy authentication configuration.", "session");

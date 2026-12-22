@@ -1,7 +1,7 @@
 import type { SwitchyardConfig } from "../core/config.js";
 import { assertHostConfigWritable, assertLocalDokployEndpoint, DATABASE_VOLUMES, hostConfigPath, loadHostConfig, saveConfig } from "../core/config.js";
 import { dockerOk, probeDocker, run, runInherit } from "../core/docker.js";
-import { hasNoAdmin, replaceWeakPassword, signInProbe, signUp, waitHttpReady } from "../core/dokploy-api.js";
+import { DokployAuthError, hasNoAdmin, replaceWeakPassword, signInProbe, signUp, waitHttpReady } from "../core/dokploy-api.js";
 import { UserError } from "../core/errors.js";
 import { refreshHostIp, setHostIp } from "../core/host-ip.js";
 import { ensureHttpLogs } from "../core/http-logs.js";
@@ -163,7 +163,7 @@ export async function upCommand(flags: UpFlags): Promise<void> {
   }
   let given = !!flags.password;
   if (!cfg.adminEmail || !cfg.adminPassword) {
-    if (interactive && !dokployExists) {
+    if (interactive && daemonUp && !dokployExists) {
       const fresh = !oldData.includes(true);
       info(fresh
         ? "Choose the admin account for your new Dokploy install (Switchyard signs in with it)."
@@ -192,7 +192,7 @@ export async function upCommand(flags: UpFlags): Promise<void> {
         info(`Generated admin credentials: ${cfg.adminEmail} / ${cfg.adminPassword} (stored in the config file)`);
       }
     }
-    // interactive + existing install: prompt after Dokploy is reachable.
+    // interactive + existing install, or Docker is off: prompt after Dokploy is reachable.
   }
 
   // Metrics store: generate a durable CSPRNG password once (persisted like the
@@ -402,7 +402,10 @@ export async function ensureAdmin(
   let lastRejection = "";
 
   const attempt = async (email: string, password: string): Promise<boolean> => {
-    const probe = await signInProbe(base, email, password, configFilePath);
+    const probe = await signInProbe(base, email, password, configFilePath).catch((error: unknown) => {
+      if (!(error instanceof DokployAuthError) || error.reason !== "session") throw error;
+      throw new UserError(`${error.message} \`up\` takes one with --email and --password.`);
+    });
     if (probe === "unreachable") {
       throw new UserError(`Dokploy at ${base} stopped answering during sign-in — check \`docker service logs dokploy\`.`);
     }
@@ -447,7 +450,9 @@ export async function ensureAdmin(
   } else if (!interactive) {
     throw new UserError("No admin credentials available. Re-run with --email and --password.");
   } else {
-    info("This Dokploy install already exists — enter its admin credentials (Switchyard signs in with them).");
+    info(await hasNoAdmin(base)
+      ? "This Dokploy has no account yet. Choose its admin account (Switchyard signs in with it)."
+      : "This Dokploy install already exists — enter its admin credentials (Switchyard signs in with them).");
   }
 
   for (let i = 0; i < 3; i++) {

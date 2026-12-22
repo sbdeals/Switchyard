@@ -25,10 +25,10 @@ function update(ports, args) {
 /**
  * `up` with a fake Docker, up to the sign-in. `ports` are the ones in the settings
  * of an existing Dokploy, `busy` the ones in use, `launcher` its exit code,
- * `accepts` the admin's password, `volume` one that's already there, and
- * `account` the stored one.
+ * `accepts` the admin's password, `volume` one that's already there,
+ * `account` the stored one, and `newAccount` says that Dokploy has none yet.
  */
-function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboard = false, accepts, volume, account = { adminEmail: "admin@example.test", adminPassword: "Fixture-1" } }) {
+function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboard = false, accepts, volume, account = { adminEmail: "admin@example.test", adminPassword: "Fixture-1" }, dockerOff = false, newAccount = false }) {
   const dir = mkdtempSync(join(tmpdir(), "switchyard-ports-"));
   const original = process.env.SWITCHYARD_CONFIG;
   process.env.SWITCHYARD_CONFIG = join(dir, "config.json");
@@ -46,6 +46,7 @@ function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboar
   const state = { ports, updates: 0, requests: [] };
   const run = (command, args) => {
     if (command !== "docker") return { code: launcher };
+    if (dockerOff) return { code: 1 };
     if (args[0] === "service" && args[1] === "inspect") {
       if (!state.ports) return { code: 1 };
       return { stdout: args.at(-1).includes("Ports") ? JSON.stringify(state.ports) : "id" };
@@ -72,11 +73,12 @@ function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboar
   t.mock.method(globalThis, "fetch", async (url, init) => {
     state.requests.push(url);
     if (url.endsWith("/settings.health")) return Response.json({ result: { data: { json: { status: "ok" } } } });
-    if (url.endsWith("/settings.isAdminPresent")) return Response.json({ result: { data: { json: true } } });
+    if (url.endsWith("/settings.isAdminPresent")) return Response.json({ result: { data: { json: !newAccount } } });
     if (!url.includes("/api/")) return new Response("<!doctype html>");
     if (accepts && url.endsWith("/sign-in/email") && JSON.parse(init.body).password === accepts) {
       return new Response("{}", { headers: { "set-cookie": "session=one; Max-Age=3600; Path=/" } });
     }
+    if (newAccount && url.endsWith("/sign-up/email")) return Response.json({});
     return Response.json({ message: "Admin is already created" }, { status: url.endsWith("/sign-in/email") ? 401 : 400 });
   });
   t.after(() => {
@@ -246,6 +248,32 @@ test("in a terminal, `up` asks for what it doesn't know, and says which account 
       const { up, stored } = setup(t, { launcher: 1, volume, account: {} });
       const shown = terminal(t, answers);
       await assert.rejects(up({ headless: false, ...flags }), /launcher failed/);
+      assert.deepEqual([stored().adminEmail, stored().adminPassword], ["me@example.test", "My-own-1"]);
+      assert.match(shown(), said);
+      assert.doesNotMatch(shown(), notSaid);
+    });
+  }
+});
+
+test("with Docker off, `up` can't see an earlier install, so it doesn't ask for an account yet", { timeout: 20_000 }, async (t) => {
+  const { getuid } = process;
+  process.getuid = () => 0;
+  t.after(() => { process.getuid = getuid; });
+  const { up } = setup(t, { dockerOff: true, launcher: 1, account: {} });
+  const shown = terminal(t, [["Admin email", "me@example.test"], ["Admin password", ""]]);
+  await assert.rejects(up({ headless: false }), /launcher failed/);
+  assert.doesNotMatch(shown(), /admin account|Admin email/);
+});
+
+test("in a terminal, `up` says whether a running Dokploy has an account", { timeout: 20_000 }, async (t) => {
+  for (const [options, said, notSaid] of [
+    [{ newAccount: true }, /has no account yet.*Choose/, /already exists/],
+    [{ accepts: "My-own-1" }, /already exists/, /no account yet/],
+  ]) {
+    await t.test(JSON.stringify(options), async (t) => {
+      const { up, stored } = setup(t, { ports: [host(3000)], account: {}, ...options });
+      const shown = terminal(t, [["Dokploy admin email", "me@example.test"], ["Dokploy admin password", "My-own-1"]]);
+      await assert.rejects(up({ headless: false }));
       assert.deepEqual([stored().adminEmail, stored().adminPassword], ["me@example.test", "My-own-1"]);
       assert.match(shown(), said);
       assert.doesNotMatch(shown(), notSaid);

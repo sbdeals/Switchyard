@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { ensureAdmin, generatePassword, isStrongPassword, isValidEmail } from "../dist/lib.js";
+import { connectDokployClient, ensureAdmin, generatePassword, isStrongPassword, isValidEmail } from "../dist/lib.js";
 
 // Dokploy's own rule for the password of a new account, since 0.31.13.
 const dokploysRule = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/;
@@ -49,6 +49,7 @@ async function setup(t, adminPassword, given = false) {
   const output = t.mock.method(process.stdout, "write", () => true);
   return {
     cfg,
+    path,
     output: () => output.mock.calls.map((call) => String(call.arguments[0])).join(""),
     stored: async () => JSON.parse(await readFile(path, "utf8")),
     signIn: (from = cfg) => ensureAdmin(from, "http://localhost:3000", false, path, given),
@@ -138,9 +139,12 @@ test("an email address that Dokploy refuses is named, and a good password stays"
 
 test("two-factor sign-in isn't taken for a wrong password", async (t) => {
   dokploy(t, { email, password: "Good-one-1", twoFactor: true });
-  const { signIn, stored } = await setup(t, "Good-one-1");
-  await assert.rejects(signIn(), /admin@example\.test uses two-factor sign-in in Dokploy.* Turn it off in Dokploy under Profile, or use another admin account: `npx switchyard-cli up --email/);
+  const { signIn, stored, path } = await setup(t, "Good-one-1");
+  const message = /admin@example\.test uses two-factor sign-in in Dokploy.* Turn it off in Dokploy under Profile, or use another admin account\.(.*)/;
+  await assert.rejects(signIn(), (error) => /`up` takes one with --email and --password/.test(message.exec(error.message)[1]));
   await assert.rejects(stored(), { code: "ENOENT" });
+  // `switchyard deploy` and the others may be for a Dokploy on another computer, which `up` can't change.
+  await assert.rejects(connectDokployClient({ base: "http://localhost:3000", email, password: "Good-one-1", configFilePath: path }), (error) => message.exec(error.message)[1] === "");
 });
 
 test("a password from --password is never replaced, and the message says what Dokploy wants", async (t) => {
