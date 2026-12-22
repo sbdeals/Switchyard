@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { unstable_doesMiddlewareMatch as runsFor } from "next/experimental/testing/server";
 import { NextRequest } from "next/server";
 import type { ReactElement, ReactNode } from "react";
 
-import { proxy } from "../proxy";
+import { config, proxy } from "../proxy";
 import { SESSION_EXPIRED_MESSAGE, signInHref } from "./action-call";
 import { GET as expireSession } from "../app/api/session/expired/route";
 import LoginPage from "../app/login/page";
@@ -83,6 +84,70 @@ describe("login request gate", () => {
       const response = proxy(request);
       expect(response.headers.get("x-middleware-next")).toBe("1");
       expect(response.headers.get("location")).toBeNull();
+    }
+  });
+});
+
+describe("requests that change something", () => {
+  const send = (path: string, headers: Record<string, string>, method = "POST") =>
+    proxy(new NextRequest(`http://192.168.1.5:3001${path}`, { method, headers: { host: "192.168.1.5:3001", ...headers } }));
+  const signedIn = { cookie: "switchyard_session=test-session" };
+  const elsewhere: [string, Record<string, string>][] = [
+    ["another website", { "sec-fetch-site": "cross-site", origin: "https://other.test" }],
+    ["another port of this server", { "sec-fetch-site": "same-site", origin: "http://192.168.1.5:3000" }],
+    ["another website over plain HTTP", { origin: "http://other.test" }],
+    ["another port over plain HTTP", { origin: "http://192.168.1.5:3000" }],
+    ["a page without an address", { origin: "null" }],
+    ["something that is not an address", { origin: "not-a-url" }],
+  ];
+
+  it.each<[string, Record<string, string>]>([
+    ["its own page", { "sec-fetch-site": "same-origin", origin: "http://192.168.1.5:3001" }],
+    ["the browser itself", { "sec-fetch-site": "none" }],
+    ["its own page over plain HTTP", { origin: "http://192.168.1.5:3001" }],
+    ["its own page behind an HTTPS proxy that keeps the host", { origin: "https://dash.test", host: "dash.test" }],
+    ["its own page behind an HTTPS proxy that forwards the host", { origin: "https://dash.test", "x-forwarded-host": "dash.test, inner.test" }],
+    ["its own page behind an HTTPS proxy that drops the host", { "sec-fetch-site": "same-origin", origin: "https://dash.test" }],
+    ["a command-line tool", {}],
+  ])("accepts them from %s", (_from, headers) => {
+    for (const [path, more] of [
+      ["/api/services/exec", signedIn],
+      ["/", { ...signedIn, "next-action": "test-action" }],
+      ["/login", { "next-action": "test-action" }],
+    ] as const) {
+      expect(send(path, { ...headers, ...more }).headers.get("x-middleware-next"), path).toBe("1");
+    }
+  });
+
+  it.each(elsewhere)("refuses them from %s, signed in or not", async (_from, headers) => {
+    for (const path of ["/api/services/exec", "/api/environments/duplicate", "/api/health", "/", "/login"]) {
+      for (const session of [{}, signedIn]) {
+        for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
+          const response = send(path, { ...headers, ...session, "next-action": "test-action" }, method);
+          expect(response.status, `${method} ${path}`).toBe(403);
+          expect(response.headers.get("x-middleware-next")).toBeNull();
+          const text = path.startsWith("/api/") ? (await response.json()).error : await response.text();
+          expect(text).toMatch(/^Nothing was changed/);
+          // Next's action client shows the text only for this exact content type.
+          if (!path.startsWith("/api/")) expect(response.headers.get("content-type")).toBe("text/plain");
+        }
+      }
+    }
+  });
+
+  it.each(elsewhere)("still opens pages for a link from %s", (_from, headers) => {
+    for (const method of ["GET", "HEAD", "OPTIONS"]) {
+      expect(send(deepLink, { ...headers, ...signedIn }, method).headers.get("x-middleware-next")).toBe("1");
+    }
+  });
+
+  it("looks at every path except static files", () => {
+    const covered = (path: string) => runsFor({ config, url: path });
+    for (const path of ["/", "/login", "/api/services/exec", "/nowhere", "/favicon.ico.html", "/_next/images", "/_next/statics"]) {
+      expect(covered(path), path).toBe(true);
+    }
+    for (const path of ["/favicon.ico", "/_next/image", "/_next/image?url=%2Flogo.png", "/_next/static/chunks/main.js"]) {
+      expect(covered(path), path).toBe(false);
     }
   });
 });

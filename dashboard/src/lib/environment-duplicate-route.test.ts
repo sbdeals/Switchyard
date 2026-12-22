@@ -17,10 +17,10 @@ vi.mock("@/lib/environment-duplicate-server", () => ({
 
 import { POST } from "../app/api/environments/duplicate/route";
 
-function request(origin: string | undefined = "http://dashboard.test", fingerprint = "a".repeat(64)) {
+function request(fingerprint = "a".repeat(64)) {
   return new Request("http://dashboard.test/api/environments/duplicate", {
     method: "POST",
-    headers: { host: "dashboard.test", ...(origin === undefined ? {} : { origin }), "content-type": "application/json" },
+    headers: { "content-type": "application/json" },
     body: JSON.stringify({ options: { projectId: "project", sourceEnvironmentId: "source", name: "staging" }, fingerprint }),
   });
 }
@@ -31,18 +31,8 @@ beforeEach(() => {
 });
 
 describe("duplicate environment stream", () => {
-  it("rejects foreign and malformed origins before executing", async () => {
-    for (const origin of ["https://other.test", "not-a-url"]) {
-      expect((await POST(request(origin))).status).toBe(403);
-    }
-    const missingOrigin = request();
-    missingOrigin.headers.delete("origin");
-    expect((await POST(missingOrigin)).status).toBe(403);
-    expect(mocks.execute).not.toHaveBeenCalled();
-  });
-
   it("requires a valid preflight fingerprint", async () => {
-    expect((await POST(request("http://dashboard.test", "invalid"))).status).toBe(400);
+    expect((await POST(request("invalid"))).status).toBe(400);
     expect(mocks.execute).not.toHaveBeenCalled();
   });
 

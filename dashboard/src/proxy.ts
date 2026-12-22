@@ -7,8 +7,8 @@
  * before every matched route, including Server Actions (which POST to the route
  * that uses them) and API/SSE routes.
  *
- * This is a COARSE gate: it only checks that a Switchyard session cookie is
- * present. The cookie is validated (decrypted + authenticated) on the actual
+ * For sign-in this is a COARSE gate: it only checks that a Switchyard session
+ * cookie is present. The cookie is validated (decrypted + authenticated) on the actual
  * data path in src/lib/session.ts / src/lib/dokploy.ts, which redirects to
  * /login if it is forged or expired. Per the Next docs, auth is verified again
  * inside server code rather than trusting the proxy alone.
@@ -35,6 +35,26 @@ function isPublic(pathname: string): boolean {
   return pathname === "/login" || pathname === "/api/health" || pathname === "/api/session/expired";
 }
 
+const OTHER_PAGE_MESSAGE =
+  "Nothing was changed, because this request didn't come from a page of this dashboard. Open the dashboard and try again there. Behind a reverse proxy, the proxy must pass on the Host header.";
+
+/**
+ * Requests that change something are only accepted from the dashboard's own
+ * pages. Browsers name the sender in Sec-Fetch-Site, or only in Origin if the
+ * dashboard has a plain HTTP address. Command-line tools send neither.
+ */
+function isOwnRequest({ method, headers }: NextRequest): boolean {
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS") return true;
+  const site = headers.get("sec-fetch-site");
+  if (site !== null) return site === "same-origin" || site === "none";
+  const origin = headers.get("origin");
+  if (origin === null) return true;
+  if (!URL.canParse(origin)) return false; // Browsers also send the word "null".
+  const { host } = new URL(origin);
+  // A reverse proxy passes on the address that people open in one of these.
+  return host === headers.get("host") || host === headers.get("x-forwarded-host")?.split(",")[0].trim();
+}
+
 export function authDecision(
   pathname: string,
   method: string,
@@ -51,6 +71,12 @@ export function authDecision(
 
 export function proxy(request: NextRequest): NextResponse {
   const { pathname } = request.nextUrl;
+  if (!isOwnRequest(request)) {
+    return pathname.startsWith("/api/")
+      ? NextResponse.json({ error: OTHER_PAGE_MESSAGE, code: "forbidden" }, { status: 403 })
+      // As below, Next's action client only shows the text of a text/plain answer.
+      : new NextResponse(OTHER_PAGE_MESSAGE, { status: 403, headers: { "Content-Type": "text/plain" } });
+  }
   const decision = authDecision(
     pathname,
     request.method,
@@ -85,5 +111,5 @@ export function proxy(request: NextRequest): NextResponse {
 export const config = {
   // Run on everything except Next internals and static assets. API and Server
   // Action requests are intentionally covered so the gate applies to them too.
-  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+  matcher: ["/((?!_next/static/|_next/image$|favicon\\.ico$).*)"],
 };

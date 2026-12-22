@@ -7,14 +7,6 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
-  // Unlike Server Actions, Route Handlers need their own same-origin guard.
-  const origin = request.headers.get("origin");
-  const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
-  let sameOrigin = false;
-  try { sameOrigin = !!origin && new URL(origin).host === host; } catch { /* Invalid origin. */ }
-  if (!sameOrigin) {
-    return Response.json({ error: "The request must come from this dashboard.", code: "forbidden" }, { status: 403 });
-  }
   let options;
   let fingerprint: string;
   try {
