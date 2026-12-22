@@ -122,7 +122,7 @@ export async function upCommand(flags: UpFlags): Promise<void> {
       if (pub && pub.PublishedPort !== cfg.dokployPort) {
         if (flags.dokployPort !== undefined && cfg.platform === "linux") {
           if (!(await portFree(cfg.dokployPort))) {
-            cfg.dokployPort = await resolveBusyPort("Dokploy", cfg.dokployPort, "--dokploy-port", interactive);
+            cfg.dokployPort = await resolveBusyPort("Dokploy", cfg.dokployPort, "--dokploy-port", interactive, cfg.dashboardPort);
           }
           info(`Moving Dokploy from port ${pub.PublishedPort} to ${cfg.dokployPort}. It restarts once.`);
         } else {
@@ -140,13 +140,13 @@ export async function upCommand(flags: UpFlags): Promise<void> {
     } else {
       if (cfg.platform === "linux") await assertInstallerPortsFree(cfg);
       if (!(await portFree(cfg.dokployPort))) {
-        cfg.dokployPort = await resolveBusyPort("Dokploy", cfg.dokployPort, "--dokploy-port", interactive);
+        cfg.dokployPort = await resolveBusyPort("Dokploy", cfg.dokployPort, "--dokploy-port", interactive, cfg.dashboardPort);
       }
     }
 
     const switchyardExists = await dockerOk(["container", "inspect", CONTAINER_NAME]);
-    if (!switchyardExists && !(await portFree(cfg.dashboardPort))) {
-      cfg.dashboardPort = await resolveBusyPort("the dashboard", cfg.dashboardPort, "--dashboard-port", interactive);
+    if (cfg.dashboardPort === cfg.dokployPort || (!switchyardExists && !(await portFree(cfg.dashboardPort)))) {
+      cfg.dashboardPort = await resolveBusyPort("the dashboard", cfg.dashboardPort, "--dashboard-port", interactive, cfg.dokployPort);
     }
   }
 
@@ -337,7 +337,7 @@ async function assertInstallerPortsFree(cfg: SwitchyardConfig): Promise<void> {
   for (const port of [80, 443, 3000]) if (!(await portFree(port))) busy.push(port);
   if (busy.length === 0) return;
   const flags: string[] = [];
-  if (busy.includes(3000) && cfg.dokployPort === 3000) flags.push(`--dokploy-port ${(await nextFreePort(3001)) ?? "<free-port>"}`);
+  if (busy.includes(3000) && cfg.dokployPort === 3000) flags.push(`--dokploy-port ${(await nextFreePort(3001, cfg.dashboardPort)) ?? "<free-port>"}`);
   if ((busy.includes(80) || busy.includes(443)) && !cfg.skipTraefik) flags.push("--skip-traefik");
   const [which, stop, them] = busy.length === 1
     ? [`port ${busy[0]} is`, "the program that uses it", "that program"]
@@ -356,8 +356,9 @@ async function resolveBusyPort(
   port: number,
   flag: string,
   interactive: boolean,
+  except: number,
 ): Promise<number> {
-  const next = await nextFreePort(port + 1);
+  const next = await nextFreePort(port + 1, except);
   if (interactive && next !== null) {
     const use = await askConfirm({
       message: `Port ${port} for ${what} is already in use. Use ${next} instead?`,

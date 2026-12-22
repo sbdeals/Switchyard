@@ -23,14 +23,14 @@ function update(ports, args) {
 }
 
 /**
- * `up` on Linux with a fake Docker, up to the sign-in. `ports` are the ones in the
- * settings of an existing Dokploy, `busy` the ones in use, `launcher` its exit code.
+ * `up` with a fake Docker, up to the sign-in. `ports` are the ones in the settings
+ * of an existing Dokploy, `busy` the ones in use, `launcher` its exit code.
  */
-function setup(t, { ports, busy = [], launcher = 0 }) {
+function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboard = false }) {
   const dir = mkdtempSync(join(tmpdir(), "switchyard-ports-"));
   const original = process.env.SWITCHYARD_CONFIG;
   process.env.SWITCHYARD_CONFIG = join(dir, "config.json");
-  saveConfig({ ...defaultConfig(), platform: "linux", store: false, adminEmail: "admin@example.test", adminPassword: "Fixture-1" });
+  saveConfig({ ...defaultConfig(), platform, skipTraefik: false, store: false, adminEmail: "admin@example.test", adminPassword: "Fixture-1" });
 
   t.mock.method(net, "createServer", () => Object.assign(new EventEmitter(), {
     unref() {},
@@ -52,6 +52,7 @@ function setup(t, { ports, busy = [], launcher = 0 }) {
       state.ports = update(state.ports, args);
       state.updates++;
     }
+    if (args[0] === "container" && args.includes("switchyard")) return { code: dashboard ? 0 : 1 };
     return args.includes("inspect") ? { code: 1 } : { stdout: "active" };
   };
   t.mock.method(childProcess, "spawn", (command, args) => {
@@ -131,11 +132,11 @@ test("an install that 0.2.0 moved keeps the port that works", async (t) => {
 
 test("a new install says which ports Dokploy's installer needs, and what helps", async (t) => {
   const cases = [
-    [{ busy: [3000] }, {}, "but port 3000 is already in use. Stop the program that uses it, then run this again.\nTo start that program again after the install, add `--dokploy-port 3001` to the command."],
+    [{ busy: [3000] }, {}, "but port 3000 is already in use. Stop the program that uses it, then run this again.\nTo start that program again after the install, add `--dokploy-port 3002` to the command."],
     [{ busy: [3000, 3300] }, { dokployPort: 3400 }, "but port 3000 is already in use. Stop the program that uses it, then run this again.\nYou can start that program again after the install."],
     [{ busy: [80, 443] }, {}, "but ports 80 and 443 are already in use. Stop the programs that use them, then run this again.\nTo start those programs again after the install, add `--skip-traefik` to the command. Without Traefik, your apps' links don't work."],
     [{ busy: [80] }, { skipTraefik: true }, "You can start that program again after the install."],
-    [{ busy: [80, 443, 3000, 3001] }, {}, "but ports 80, 443, and 3000 are already in use. Stop the programs that use them, then run this again.\nTo start those programs again after the install, add `--dokploy-port 3002 --skip-traefik` to the command."],
+    [{ busy: [80, 443, 3000, 3002] }, {}, "but ports 80, 443, and 3000 are already in use. Stop the programs that use them, then run this again.\nTo start those programs again after the install, add `--dokploy-port 3003 --skip-traefik` to the command."],
   ];
   for (const [options, flags, text] of cases) {
     await t.test(`${JSON.stringify(options)} ${JSON.stringify(flags)}`, async (t) => {
@@ -152,6 +153,21 @@ test("a new install says which ports Dokploy's installer needs, and what helps",
 test("a new install goes on when the ports are free", async (t) => {
   const { up } = setup(t, { launcher: 1 });
   await assert.rejects(up({ dokployPort: 3300 }), /The Dokploy launcher failed/);
+});
+
+test("Dokploy and the dashboard never get the same port", async (t) => {
+  const cases = [
+    ["when another program uses Dokploy's", { platform: "docker-desktop", busy: [3000] }, {}, /Port 3000 for Dokploy is already in use\. Try --dokploy-port 3002\./],
+    ["when Dokploy is given the dashboard's", { platform: "docker-desktop" }, { dokployPort: 3001 }, /Port 3001 for the dashboard is already in use\. Try --dashboard-port 3002\./],
+    ["when 0.2.0 gave both the same", { ports: [host(3001)], busy: [3001], dashboard: true }, {}, /Port 3001 for the dashboard is already in use\. Try --dashboard-port 3002\./],
+  ];
+  for (const [when, options, flags, message] of cases) {
+    await t.test(when, async (t) => {
+      const { up, state } = setup(t, options);
+      await assert.rejects(up(flags), message);
+      assert.equal(state.updates, 0);
+    });
+  }
 });
 
 test("a port that only root may open isn't in use", { skip: process.platform !== "linux" }, async (t) => {

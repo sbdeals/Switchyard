@@ -217,14 +217,14 @@ export class Orchestrator extends EventEmitter {
           cfg.dokployPort = pub.PublishedPort;
         }
       } else if (!(await portFree(cfg.dokployPort))) {
-        const next = await nextFreePort(cfg.dokployPort + 1);
+        const next = await nextFreePort(cfg.dokployPort + 1, cfg.dashboardPort);
         if (next === null) throw new UserError(`No free port near ${cfg.dokployPort} for Dokploy.`);
         log(`Port ${cfg.dokployPort} is busy — publishing Dokploy on :${next} instead.`);
         cfg.dokployPort = next;
       }
       const switchyardExists = await dockerOk(["container", "inspect", CONTAINER_NAME]);
-      if (!switchyardExists && !(await portFree(cfg.dashboardPort))) {
-        const next = await nextFreePort(cfg.dashboardPort + 1);
+      if (cfg.dashboardPort === cfg.dokployPort || (!switchyardExists && !(await portFree(cfg.dashboardPort)))) {
+        const next = await nextFreePort(cfg.dashboardPort + 1, cfg.dokployPort);
         if (next === null) throw new UserError(`No free port near ${cfg.dashboardPort} for the dashboard.`);
         log(`Port ${cfg.dashboardPort} is busy — publishing the dashboard on :${next} instead.`);
         cfg.dashboardPort = next;

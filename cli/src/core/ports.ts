@@ -17,10 +17,10 @@ export function portFree(port: number, host = "0.0.0.0"): Promise<boolean> {
   });
 }
 
-/** First free port at or above `start` (scans up to 100 candidates). */
-export async function nextFreePort(start: number, host = "0.0.0.0"): Promise<number | null> {
+/** First free port at or above `start` (scans up to 100 candidates), other than `except`. */
+export async function nextFreePort(start: number, except?: number): Promise<number | null> {
   for (let p = start; p < start + 100 && p <= 65535; p++) {
-    if (await portFree(p, host)) return p;
+    if (p !== except && (await portFree(p))) return p;
   }
   return null;
 }

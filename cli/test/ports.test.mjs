@@ -36,6 +36,7 @@ test("nextFreePort skips the busy port", async () => {
     const free = await nextFreePort(port);
     assert.notEqual(free, null);
     assert.ok(free > port);
+    assert.ok(await nextFreePort(port, free) > free);
   } finally {
     await new Promise((r) => srv.close(r));
   }
