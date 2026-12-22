@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as client from "./client-actions";
 import { SESSION_EXPIRED_MESSAGE } from "./action-call";
-import { isSessionExpired, setSessionExpired } from "./session-expiry";
+import { dismissSessionExpiry, isSessionExpired, setSessionExpired } from "./session-expiry";
 import { subscribeServiceLifecycle, type ServiceLifecycleEvent } from "./service-lifecycle";
 import { runServiceAction } from "./bulk-actions";
 import type { Application } from "./dokploy";
@@ -74,6 +74,15 @@ describe("client lifecycle action coverage", () => {
     await client.appLifecycleAction("service", "stop");
     expect(isSessionExpired()).toBe(false);
     expect(events.map((event) => event.phase)).toEqual(["start", "error", "start", "success"]);
+  });
+
+  it("brings a dismissed session notice back when the next action fails", async () => {
+    server.appLifecycleAction.mockRejectedValue(new Error(SESSION_EXPIRED_MESSAGE));
+    await client.appLifecycleAction("service", "stop");
+    dismissSessionExpiry();
+    expect(isSessionExpired()).toBe(false);
+    await client.appLifecycleAction("service", "stop");
+    expect(isSessionExpired()).toBe(true);
   });
 
   it("tracks both operations of a bulk restart", async () => {

@@ -3,7 +3,7 @@
 import { useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
 import { useSearchParams } from "next/navigation";
 import { subscribeServiceLifecycle } from "@/lib/service-lifecycle";
-import { setSessionExpired } from "@/lib/session-expiry";
+import { noticeSessionExpired, setSessionExpired } from "@/lib/session-expiry";
 import { startWorkspacePolling, type ServiceSnapshot, type WorkspaceData } from "@/lib/workspace-polling";
 
 /** One snapshot feeds every surface without remounting an unsaved drawer. */
@@ -43,7 +43,7 @@ export function useWorkspacePolling(initial: WorkspaceData, projectId: string | 
         const response = await fetch(`/api/workspace${serviceIds ? `?${query}` : ""}`, { cache: "no-store", signal });
         if (response.status === 401 || (response.redirected && new URL(response.url).pathname === "/login")) {
           // Keep unsaved forms mounted, matching the shared action boundary.
-          setSessionExpired(true);
+          noticeSessionExpired();
           throw new Error("Session expired");
         }
         if (!response.ok) throw new Error("Workspace refresh failed");

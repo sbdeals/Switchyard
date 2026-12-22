@@ -9,7 +9,7 @@ import { getAutoDomainStatusAction as serverGetAutoDomainStatusAction, repairAut
 import { logoutAction as serverLogoutAction } from "@/app/login/actions";
 import { callAction, SESSION_EXPIRED_MESSAGE, signInHref } from "@/lib/action-call";
 import { useDialogFocus } from "@/components/use-focus-trap";
-import { isSessionExpired, setSessionExpired, subscribeSessionExpiry } from "./session-expiry";
+import { dismissSessionExpiry, isSessionExpired, setSessionExpired, subscribeSessionExpiry } from "./session-expiry";
 import { runServiceLifecycle, type ServiceLifecycleAction } from "./service-lifecycle";
 
 export type { ActionResult, MountsResult, ScheduleExecution } from "@/app/actions";
@@ -37,7 +37,7 @@ function guardLifecycleAction<Args extends unknown[], Result extends { ok: boole
 
 export function SessionExpiredBanner() {
   const expired = useSyncExternalStore(subscribeSessionExpiry, isSessionExpired, () => false);
-  const dialogRef = useDialogFocus<HTMLDivElement>(() => setSessionExpired(false));
+  const dialogRef = useDialogFocus<HTMLDivElement>(dismissSessionExpiry);
   if (!expired) return null;
   const { pathname, search, hash } = window.location;
 
@@ -54,7 +54,7 @@ export function SessionExpiredBanner() {
         <a data-autofocus href={signInHref(pathname + search + hash)} target="_blank" rel="noopener noreferrer" className="font-medium text-[var(--color-brand)] underline">
           Sign in <span className="sr-only">(opens in a new tab)</span>
         </a>
-        <button type="button" onClick={() => setSessionExpired(false)} className="text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]">
+        <button type="button" onClick={dismissSessionExpiry} className="text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]">
           Dismiss
         </button>
       </div>

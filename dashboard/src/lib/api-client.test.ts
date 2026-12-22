@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { apiFetch, logConnectionError } from "./api-client";
 import { SESSION_EXPIRED_MESSAGE } from "./action-call";
-import { isSessionExpired, setSessionExpired, subscribeSessionExpiry } from "./session-expiry";
+import { dismissSessionExpiry, isSessionExpired, setSessionExpired, subscribeSessionExpiry } from "./session-expiry";
 import { downloadServiceLogs } from "./log-export-client";
 
 const fetchMock = vi.fn();
@@ -26,6 +26,26 @@ describe("API error contract", () => {
       expect(isSessionExpired()).toBe(status === 401);
       expect(changed).toHaveBeenCalledTimes(status === 401 ? 1 : 0);
     } finally { unsubscribe(); }
+  });
+
+  it("stays quiet after Dismiss until the next action, or until the session worked again", async () => {
+    fetchMock.mockImplementation(async () => new Response("Not signed in", { status: 401 }));
+    const refresh = () => apiFetch("/api/services/metrics", { cache: "no-store" }).catch(() => {});
+    await refresh();
+    expect(isSessionExpired()).toBe(true);
+    dismissSessionExpiry();
+    expect(isSessionExpired()).toBe(false);
+    await refresh();
+    await refresh();
+    expect(isSessionExpired()).toBe(false);
+
+    await apiFetch("/api/services/exec", { method: "POST" }).catch(() => {});
+    expect(isSessionExpired()).toBe(true);
+    dismissSessionExpiry();
+
+    setSessionExpired(false); // What a successful refresh or action reports.
+    await refresh();
+    expect(isSessionExpired()).toBe(true);
   });
 
   it("uses the existing session recovery message for a proxy's plain-text 401", async () => {
