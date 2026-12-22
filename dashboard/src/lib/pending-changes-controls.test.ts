@@ -6,7 +6,7 @@ import type { Service } from "./dokploy";
 
 const mocks = vi.hoisted(() => ({
   useState: vi.fn(), useRef: vi.fn(), useEffect: vi.fn(), useTransition: vi.fn(),
-  database: vi.fn(), application: vi.fn(), compose: vi.fn(),
+  application: vi.fn(), compose: vi.fn(),
 }));
 vi.mock("react", async (importOriginal) => ({
   ...await importOriginal<typeof import("react")>(),
@@ -16,14 +16,13 @@ vi.mock("react", async (importOriginal) => ({
   useTransition: mocks.useTransition,
 }));
 vi.mock("@/lib/client-actions", () => ({
-  lifecycleAction: mocks.database,
   appLifecycleAction: mocks.application,
   composeLifecycleAction: mocks.compose,
 }));
 
 function service(kind: Service["kind"] = "compose"): Service {
   return {
-    kind, id: "web", name: "Web", engine: "postgres", status: "done", deployments: [],
+    kind, id: "web", name: "Web", status: "done", deployments: [],
     pendingChanges: { count: 2, revision: "revision-1" },
   } as unknown as Service;
 }
@@ -84,7 +83,6 @@ function mount(initial = service()) {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.useFakeTimers();
-  mocks.database.mockResolvedValue({ ok: true });
   mocks.application.mockResolvedValue({ ok: true });
   mocks.compose.mockResolvedValue({ ok: true });
 });
@@ -106,14 +104,13 @@ describe("pending changes controls", () => {
     expect(mocks.compose).not.toHaveBeenCalled();
   });
 
-  it.each(["application", "compose", "database"] as const)("explicitly deploys %s through its guarded lifecycle action", async (kind) => {
+  it.each(["application", "compose"] as const)("explicitly deploys %s through its guarded lifecycle action", async (kind) => {
     const ui = mount(service(kind));
     const deploy = button(ui.render(), "Deploy changes");
     deploy.props.onClick();
     deploy.props.onClick();
     expect(button(ui.render(), "Requesting deploy…").props.disabled).toBe(true);
-    const action = mocks[kind];
-    expect(action).toHaveBeenCalledExactlyOnceWith(...(kind === "database" ? ["postgres", "web", "deploy"] : ["web", "deploy"]));
+    expect(mocks[kind]).toHaveBeenCalledExactlyOnceWith("web", "deploy");
     await ui.settle();
     expect(button(ui.render(), "Deployment queued…").props.disabled).toBe(true);
     expect(renderToStaticMarkup(ui.render())).toContain("2 changes not deployed");

@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, useTransition } from "react";
 import { Rocket } from "lucide-react";
 import type { Service } from "@/lib/dokploy";
-import { appLifecycleAction, composeLifecycleAction, lifecycleAction } from "@/lib/client-actions";
+import { appLifecycleAction, composeLifecycleAction } from "@/lib/client-actions";
 import { cn } from "@/lib/utils";
 
 const focusClass = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand)]";
@@ -49,11 +49,9 @@ export function PendingChangesBanner({ service, compact = false, className }: {
     setFailure(null);
     startTransition(async () => {
       try {
-        const result = service.kind === "database"
-          ? await lifecycleAction(service.engine, service.id, "deploy")
-          : service.kind === "compose"
-            ? await composeLifecycleAction(service.id, "deploy")
-            : await appLifecycleAction(service.id, "deploy");
+        const result = service.kind === "compose"
+          ? await composeLifecycleAction(service.id, "deploy")
+          : await appLifecycleAction(service.id, "deploy");
         if (result.ok) setRequested({ scope, snapshot });
         else setFailure({ scope, message: result.error });
       } catch {

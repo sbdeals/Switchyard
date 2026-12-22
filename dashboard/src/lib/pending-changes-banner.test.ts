@@ -4,9 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PendingChangesBanner } from "../components/service/PendingChangesBanner";
 import type { ComposeService } from "./dokploy";
 
-const actions = vi.hoisted(() => ({ database: vi.fn(), application: vi.fn(), compose: vi.fn() }));
+const actions = vi.hoisted(() => ({ application: vi.fn(), compose: vi.fn() }));
 vi.mock("@/lib/client-actions", () => ({
-  lifecycleAction: actions.database,
   appLifecycleAction: actions.application,
   composeLifecycleAction: actions.compose,
 }));
