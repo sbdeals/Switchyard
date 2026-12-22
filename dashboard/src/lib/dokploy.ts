@@ -91,6 +91,10 @@ const PASSWORD = process.env.DOKPLOY_PASSWORD ?? "";
 // return quickly, so a generous bound never trips normal use but stops an
 // unresponsive backend from hanging the caller forever. Override via env.
 const DOKPLOY_TIMEOUT_MS = Number(process.env.DOKPLOY_TIMEOUT_MS) || 30_000;
+// Except for these two: Dokploy downloads the image, waits up to 45 seconds for
+// the database to start, and only then says why it doesn't.
+const STARTS_DATABASE = /^(postgres|mysql|mariadb|mongo|redis)\.(deploy|saveExternalPort)$/;
+const DATABASE_TIMEOUT_MS = Math.max(DOKPLOY_TIMEOUT_MS, 90_000);
 
 // Host-facing base for URLs that leave the server: Dokploy's own deploy
 // webhook (`/api/deploy/<token>`) and links opened in the user's browser. The
@@ -598,6 +602,7 @@ async function requestDokploy<T>(path: string, init: ReqInit = {}): Promise<T> {
 
 /** Explicit credentials: API authorization never consults the collector context. */
 async function fetchDokploy<T>(cookie: string, path: string, init: ReqInit = {}): Promise<T> {
+  const timeoutMs = STARTS_DATABASE.test(path) ? DATABASE_TIMEOUT_MS : DOKPLOY_TIMEOUT_MS;
   let res: Response;
   try {
     // Walk the origin candidates like authFetch: after a dashboard restart the
@@ -619,8 +624,8 @@ async function fetchDokploy<T>(cookie: string, path: string, init: ReqInit = {})
         // Bound the call so an unresponsive Dokploy backend can't hang the caller
         // indefinitely.
         signal: init.signal
-          ? AbortSignal.any([init.signal, AbortSignal.timeout(DOKPLOY_TIMEOUT_MS)])
-          : AbortSignal.timeout(DOKPLOY_TIMEOUT_MS),
+          ? AbortSignal.any([init.signal, AbortSignal.timeout(timeoutMs)])
+          : AbortSignal.timeout(timeoutMs),
       });
       if (await isInvalidOrigin(attempt)) continue;
       workingOrigin = origin;
@@ -629,7 +634,9 @@ async function fetchDokploy<T>(cookie: string, path: string, init: ReqInit = {})
     res = attempt!;
   } catch (e) {
     if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError")) {
-      throw new Error(`Dokploy ${path} timed out after ${DOKPLOY_TIMEOUT_MS}ms.`, { cause: e });
+      throw new Error(/\.(deploy|redeploy|start|reload|saveExternalPort)$/.test(path)
+        ? "Dokploy has not answered yet. The service may still be starting. Check its status in a minute."
+        : `Dokploy ${path} timed out after ${timeoutMs}ms.`, { cause: e });
     }
     throw e;
   }

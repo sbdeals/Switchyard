@@ -103,11 +103,11 @@ describe("Dokploy request failures", () => {
   describe("of a deployment", () => {
     const reason = "Error on deploy postgresError: (HTTP code 400) unexpected - rpc error: code = InvalidArgument desc = "
       + "port '5432' is already in use by service 'other-x1' (w2s0jq0aq4y9gk0n0a4m9f4zr) as an ingress port";
-    const deploy = (type: string, action: string, answer: () => Promise<Response>) => {
-      mocks.fetch.mockImplementation(async (url: string) => url.includes(`${type}.one?`) ? Response.json({
+    const deploy = (type: string, action: string, answer: (signal: AbortSignal) => Promise<Response>) => {
+      mocks.fetch.mockImplementation(async (url: string, init: { signal: AbortSignal }) => url.includes(`${type}.one?`) ? Response.json({
         databaseUser: "appuser", databasePassword: "db-password-1", password: "registry-password-1",
         env: "API=token-value-1\nURL=postgresql://user:linked-password-1@other/app\nPORT=5432",
-      }) : answer());
+      }) : answer(init.signal));
       return request(`${type}.${action}`, { method: "POST", body: { [`${type}Id`]: "service-1" } })
         .then(() => null, (error: Error) => error.message);
     };
@@ -121,9 +121,32 @@ describe("Dokploy request failures", () => {
         .toBe("Could not deploy the service. Dokploy says: ***, ***, ***, ***, appuser");
     });
 
-    it("says when Dokploy did not answer in time", async () => {
-      expect(await deploy("postgres", "deploy", async () => { throw new DOMException("Request deadline reached", "TimeoutError"); }))
-        .toMatch(/^Dokploy postgres.deploy timed out after \d+ms\.$/);
+    it.each([["postgres", "deploy"], ["mysql", "saveExternalPort"]])("waits for the reason why a database does not start with %s.%s", async (type, action) => {
+      vi.useFakeTimers();
+      vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+        const controller = new AbortController();
+        setTimeout(() => controller.abort(new DOMException("Request deadline reached", "TimeoutError")), ms);
+        return controller.signal;
+      });
+      try {
+        // Dokploy downloads the image, then waits 45 seconds for the database.
+        const message = deploy(type, action, (signal) => new Promise((resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason));
+          setTimeout(() => resolve(Response.json({ message: "Service db did not converge within 45000ms" }, { status: 500 })), 75_000);
+        }));
+        await vi.advanceTimersByTimeAsync(100_000);
+        expect(await message).toContain("Service db did not converge within 45000ms");
+      } finally {
+        vi.restoreAllMocks();
+        vi.useRealTimers();
+      }
+    });
+
+    it.each([
+      ["postgres", "deploy"], ["redis", "saveExternalPort"], ["mongo", "reload"], ["application", "start"], ["compose", "redeploy"],
+    ])("says in plain words that Dokploy has not answered %s.%s in time", async (type, action) => {
+      expect(await deploy(type, action, async () => { throw new DOMException("Request deadline reached", "TimeoutError"); }))
+        .toBe("Dokploy has not answered yet. The service may still be starting. Check its status in a minute.");
     });
 
     it("shows a short answer in another format as it is", async () => {
