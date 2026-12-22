@@ -136,13 +136,16 @@ export async function ensureHttpLogs(
   runDocker: Runner = docker,
   waitMs?: number,
 ): Promise<HttpLogsResult> {
-  const wasOn = cfg.httpLogsSource === DEDICATED;
+  const { httpLogsSource } = cfg;
   cfg.httpLogsSource = "";
   cfg.httpLogsFileId = "";
   if (!cfg.httpLogs) {
     // Its container is there for as long as Traefik records, except after `switchyard down`.
-    if (wasOn || (await runDocker(["inspect", HTTP_LOGS_CONTAINER])).code === 0) {
-      await stopRecording(log, runDocker, waitMs);
+    if (httpLogsSource === DEDICATED || (await runDocker(["inspect", HTTP_LOGS_CONTAINER])).code === 0) {
+      await stopRecording(log, runDocker, waitMs).catch((error) => {
+        cfg.httpLogsSource = httpLogsSource; // Traefik may still record, so the next `up` has to try again.
+        throw error;
+      });
       log(`HTTP logs are off. What was recorded before is still in ${ROOT}/dynamic/switchyard-access on the server. Delete that folder if you don't need it.`);
     } else log("HTTP logs are off.");
     return { enabled: false, changed: false };

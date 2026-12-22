@@ -77,6 +77,17 @@ test("switching HTTP logs off stops the recording that Switchyard switched on", 
   }
 });
 
+test("when HTTP logs couldn't be switched off, the next `up` tries again", async () => {
+  const cfg = { ...defaultConfig(), httpLogs: false, httpLogsSource: DEDICATED };
+  const failing = scenario(undefined, { configureFailure: true });
+  await assert.rejects(ensure(cfg, failing), /^UserError: Traefik still records visits to your sites, .* Switchyard tries again next time\.$/);
+  // After `switchyard down`, no container shows that Traefik records.
+  const fake = scenario({ enabled: true, changed: true, sourcePath: DEDICATED }, { proxies: { "dokploy-traefik": true } });
+  await ensure(cfg, fake);
+  assert.deepEqual(steps(fake).slice(0, 4), ["remove", "inspect dokploy-traefik", "inspect switchyard-traefik", "restart dokploy-traefik"]);
+  assert.equal(cfg.httpLogsSource, "");
+});
+
 test("log settings that somebody changed stay, with the container that limits their size", async () => {
   const cfg = { ...defaultConfig(), httpLogs: false, httpLogsSource: DEDICATED };
   const fake = scenario({ enabled: false, changed: false, reason: "They aren't the ones that Switchyard wrote." }, { existing: true });
