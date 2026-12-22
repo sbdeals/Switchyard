@@ -159,8 +159,22 @@ test("the helper answers on a connection that can't stay open in one direction o
 test("Docker failing before it has read the helper gives its reason, not a crash", async () => {
   assert.equal((await run(process.execPath, ["-e", "process.exit(3)"], { input: "x".repeat(10_000_000) })).code, 3);
   const docker = async () => ({ code: 125, stdout: "", stderr: "Unable to find image 'node:22-alpine' locally\ndocker: Error response from daemon: toomanyrequests: You have reached your pull rate limit.\n\nRun 'docker run --help' for more information\n" });
-  await assert.rejects(ensureHttpLogs(defaultConfig(), () => {}, docker), (error) =>
-    error instanceof UserError && error.message.startsWith("Docker could not start the HTTP log helper: Error response from daemon: toomanyrequests: You have reached your pull rate limit."));
+  const reason = "Docker couldn't start a helper (node:22-alpine): Error response from daemon: toomanyrequests: You have reached your pull rate limit.\nSwitchyard tries again next time.";
+  for (const [before, message] of [
+    [{}, `HTTP logs are off for now, because ${reason}`],
+    [{ httpLogs: false, httpLogsSource: DEDICATED }, `Traefik still records visits to your sites, because ${reason}`],
+  ]) {
+    await assert.rejects(ensureHttpLogs({ ...defaultConfig(), ...before }, () => {}, docker), (error) => error instanceof UserError && error.message === message);
+  }
+});
+
+test("without the container that limits the log, Traefik doesn't record", async () => {
+  const cfg = defaultConfig();
+  const fake = scenario({ enabled: true, changed: true, restartRequired: true, sourcePath: DEDICATED }, { retentionFailure: true, proxies: { "dokploy-traefik": true } });
+  await assert.rejects(ensureHttpLogs(cfg, fake.log, fake.run), /^UserError: HTTP logs are off for now, because the container that limits their size didn't start\./);
+  assert.deepEqual(steps(fake).slice(3), ["remove", "inspect dokploy-traefik", "restart dokploy-traefik", "inspect switchyard-traefik", "acknowledge", "rm switchyard-http-logs"]);
+  assert.equal(cfg.httpLogs, true);
+  assert.equal(cfg.httpLogsSource, "");
 });
 
 test("unchanged helper and running rotation leave containers untouched", async () => {

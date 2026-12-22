@@ -27,8 +27,9 @@ function update(ports, args) {
  * of an existing Dokploy, `busy` the ones in use, `launcher` its exit code,
  * `accepts` the admin's password, `volume` one that's already there,
  * `account` the stored one, and `newAccount` says that Dokploy has none yet.
+ * `docker` answers a command in another way than below.
  */
-function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboard = false, accepts, volume, account = { adminEmail: "admin@example.test", adminPassword: "Fixture-1" }, dockerOff = false, newAccount = false }) {
+function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboard = false, accepts, volume, account = { adminEmail: "admin@example.test", adminPassword: "Fixture-1" }, dockerOff = false, newAccount = false, docker = () => undefined }) {
   const dir = mkdtempSync(join(tmpdir(), "switchyard-ports-"));
   const original = process.env.SWITCHYARD_CONFIG;
   process.env.SWITCHYARD_CONFIG = join(dir, "config.json");
@@ -47,6 +48,8 @@ function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboar
   const run = (command, args) => {
     if (command !== "docker") return { code: launcher };
     if (dockerOff) return { code: 1 };
+    const answer = docker(args);
+    if (answer) return answer;
     if (args[0] === "service" && args[1] === "inspect") {
       if (!state.ports) return { code: 1 };
       return { stdout: args.at(-1).includes("Ports") ? JSON.stringify(state.ports) : "id" };
@@ -62,9 +65,9 @@ function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboar
   t.mock.method(childProcess, "spawn", (command, args) => {
     const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough() });
     queueMicrotask(() => {
-      const { stdout = "", code = 0 } = run(command, args);
+      const { stdout = "", stderr = "", code = 0 } = run(command, args);
       child.stdout.end(stdout);
-      child.stderr.end();
+      child.stderr.end(stderr);
       child.emit("close", code);
     });
     return child;
@@ -75,6 +78,7 @@ function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboar
     if (url.endsWith("/settings.health")) return Response.json({ result: { data: { json: { status: "ok" } } } });
     if (url.endsWith("/settings.isAdminPresent")) return Response.json({ result: { data: { json: !newAccount } } });
     if (!url.includes("/api/")) return new Response("<!doctype html>");
+    if (url.includes("/api/health")) return Response.json({ status: "ok" });
     if (accepts && url.endsWith("/sign-in/email") && JSON.parse(init.body).password === accepts) {
       return new Response("{}", { headers: { "set-cookie": "session=one; Max-Age=3600; Path=/" } });
     }
@@ -294,6 +298,24 @@ test("in a terminal, `up` says whether a running Dokploy has an account", { time
       assert.doesNotMatch(shown(), notSaid);
     });
   }
+});
+
+/** Lets `up` get to its end. */
+const working = { ports: [host(3000)], busy: [3000], accepts: "Fixture-1" };
+const network = (args) => args[0] === "network" ? {} : undefined;
+
+test("`up` goes on without HTTP logs when Docker Hub refuses their helper", async (t) => {
+  const { up, stored, state } = setup(t, { ...working, docker: (args) => {
+    if (args.includes("configure")) return { code: 125, stderr: "docker: Error response from daemon: toomanyrequests: You have reached your pull rate limit.\n" };
+    if (args.includes("--name")) state.dashboard = args[args.indexOf("--name") + 1];
+    return network(args);
+  } });
+  const shown = terminal(t, []);
+  await up();
+  assert.match(shown(), /HTTP logs are off for now, because Docker couldn't start a helper \(node:22-alpine\): Error response from daemon: toomanyrequests/);
+  assert.match(shown(), /Ready/);
+  assert.equal(state.dashboard, "switchyard");
+  assert.deepEqual([stored().httpLogs, stored().httpLogsSource], [true, ""]);
 });
 
 test("only without --force, a failed launcher is a reason to suggest --force", async (t) => {

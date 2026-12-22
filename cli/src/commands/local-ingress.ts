@@ -43,7 +43,7 @@ export async function localIngressCommand(action: string): Promise<void> {
   await platform.localIngress(action, cfg, (m) => p.log.step(m));
 
   if (action === "up") {
-    await ensureHttpLogs(cfg, (m) => p.log.step(m));
+    await ensureHttpLogs(cfg, (m) => p.log.step(m)).catch((e) => p.log.warn(e instanceof Error ? e.message : String(e)));
     saveConfig(cfg, path);
     if (await dockerOk(["container", "inspect", CONTAINER_NAME])) {
       await ensureSwitchyard(cfg, CLI_VERSION, (m) => p.log.step(m));

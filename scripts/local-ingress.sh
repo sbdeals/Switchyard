@@ -76,7 +76,8 @@ Deploy an application in Dokploy first (that makes Dokploy generate the config),
 then re-run this command."
   fi
 
-  bash "$(dirname "${BASH_SOURCE[0]}")/http-logs.sh"
+  bash "$(dirname "${BASH_SOURCE[0]}")/http-logs.sh" \
+    || warn "HTTP logs are off for now (see above). Everything else goes on."
 
   # Prometheus metrics for the dashboard's HTTP panels: ensure the (Dokploy-
   # owned) traefik.yml exposes them, and publish Traefik's internal :8080.

@@ -262,7 +262,7 @@ export async function upCommand(flags: UpFlags): Promise<void> {
       ? `Could not detect a host IP — keeping the last detected address ${cfg.hostIp}. Re-run \`switchyard up\` once networking is ready.`
       : "Could not detect a host IP — app deploys won't get an automatic URL. Set one with `switchyard config set hostIp <ip>`.");
   }
-  await ensureHttpLogs(cfg, info);
+  await ensureHttpLogs(cfg, info).catch((e) => warn(e instanceof Error ? e.message : String(e)));
   saveConfig(cfg, loaded.path);
 
   // ---- Switchyard container ----------------------------------------------

@@ -22,7 +22,15 @@ helper() {
     -v "$root:$root" \
     "$image" node --input-type=module - "$@" --root "$root"
 }
-result="$(helper configure)" || { echo 'Could not configure HTTP logs; inspect Traefik config and Docker permissions.' >&2; exit 1; }
+restart_proxies() {
+  local proxy running
+  for proxy in dokploy-traefik switchyard-traefik; do
+    running="$(docker inspect "$proxy" --format '{{.State.Running}}' 2>/dev/null || true)"
+    if [ "$running" = "true" ]; then docker restart -t 3 "$proxy" >/dev/null; fi
+  done
+  helper acknowledge >/dev/null
+}
+result="$(helper configure)" || { echo "The helper for HTTP logs ($image) didn't run. Docker's message above says why." >&2; exit 1; }
 # The helper emits a single JSON object with fixed keys and validated paths.
 # Never evaluate its output as shell code or print static YAML / parser errors.
 if [[ "$result" != *'"enabled":true'* ]]; then
@@ -47,15 +55,18 @@ hash="$(printf '%s\n' "$image" "${isolation[@]}" "$mount" "${command[@]}" "$file
 existing="$(docker inspect "$name" --format '{{ index .Config.Labels "switchyard.config-hash" }}|{{ .State.Running }}' 2>/dev/null || true)"
 if [ "$existing" != "$hash|true" ]; then
   if [ -n "$existing" ]; then docker rm -f "$name" >/dev/null; fi
-  docker run -d --name "$name" --restart unless-stopped "${isolation[@]}" \
+  if ! docker run -d --name "$name" --restart unless-stopped "${isolation[@]}" \
     --mount "$mount" -l switchyard.managed=true -l "switchyard.config-hash=$hash" \
     "$image" "${command[@]}" >/dev/null
+  then
+    helper remove >/dev/null
+    restart_proxies
+    docker rm -f "$name" >/dev/null 2>&1 || true
+    echo "The container that limits the size of the HTTP logs didn't start, so Traefik doesn't record them." >&2
+    exit 1
+  fi
 fi
 if [[ "$result" == *'"changed":true'* || "$result" == *'"restartRequired":true'* ]]; then
-  for proxy in dokploy-traefik switchyard-traefik; do
-    running="$(docker inspect "$proxy" --format '{{.State.Running}}' 2>/dev/null || true)"
-    if [ "$running" = "true" ]; then docker restart -t 3 "$proxy" >/dev/null; fi
-  done
-  helper acknowledge >/dev/null
+  restart_proxies
 fi
 echo 'HTTP logs configured with bounded retention (10 MiB; checked every second).'

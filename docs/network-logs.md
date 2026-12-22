@@ -2,6 +2,8 @@
 
 `switchyard up` enables HTTP logs by default for local Dokploy installations. It merges the required Traefik static configuration, adds bounded retention, and gives the dashboard a narrowly scoped read-only log mount. Existing installations converge on the next `up`; an unchanged configuration leaves Traefik and the dashboard running. When `up` switches the logs on, it says what is recorded, where, and how to stop it.
 
+HTTP logs are an extra. If they can't be set up, for example because Docker Hub refuses the download of `node:22-alpine`, `up` says why, leaves them off and goes on with everything else. The next `up` tries again. Traefik only records requests while the retention helper runs: if the helper doesn't start, the `accessLog` block is taken out again.
+
 The deployment drawer itself only reads logs. Opening **Network (HTTP) Logs** never changes host configuration, connects over SSH, or reads a browser-selected path. No real host was contacted during implementation.
 
 ## Automatic setup
