@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: try
+  group: try-windows
   cancel-in-progress: true
 
 defaults:
@@ -48,7 +48,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        machine: [windows-latest, macos-15-intel]
+        machine: [windows-latest]
     runs-on: ${{ matrix.machine }}
     timeout-minutes: 45
     steps:
@@ -80,12 +80,12 @@ jobs:
           wsl --distribution Ubuntu-24.04 --user root -- bash -s > "$RUNNER_TEMP/dockerd.log" 2>&1 <<'END' &
           # Without IPv6, Docker listens on 0.0.0.0, and WSL passes that on to Windows' localhost.
           for what in all default lo; do sysctl --write net.ipv6.conf.$what.disable_ipv6=1; done
-          exec dockerd --host unix:///var/run/docker.sock --host tcp://127.0.0.1:2375 --tlsverify=false
+          exec dockerd --host unix:///var/run/docker.sock --host tcp://127.0.0.1:2375 --tls=false
           END
           echo "DOCKER_HOST=tcp://127.0.0.1:2375" >> "$GITHUB_ENV"
           export DOCKER_HOST=tcp://127.0.0.1:2375
-          for i in $(seq 60); do docker version && break; sleep 2; done
-          docker info
+          for i in $(seq 60); do docker info > /dev/null 2>&1 && break; sleep 2; done
+          docker info || { cat "$RUNNER_TEMP/dockerd.log"; exit 1; }
 
       - name: Start Docker in Colima
         if: runner.os == 'macOS'
