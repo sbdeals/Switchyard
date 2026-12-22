@@ -86,9 +86,14 @@ test("log settings that somebody changed stay, with the container that limits th
 });
 
 test("`up` says what it records when it switches HTTP logs on, and only then", async () => {
-  for (const [changed, sourcePath, says] of [[true, DEDICATED, true], [false, DEDICATED, false], [true, LEGACY, false]]) {
-    const fake = scenario({ enabled: true, changed, sourcePath, fileId: "1:2" }, { existing: true });
-    await ensureHttpLogs(defaultConfig(), fake.log, fake.run);
+  for (const [change, says] of [
+    [{ changed: true, sourcePath: DEDICATED }, true],
+    [{ changed: false, sourcePath: DEDICATED, restartRequired: true }, true], // An earlier `up` was cut off before it could say so.
+    [{ changed: false, sourcePath: DEDICATED }, false],
+    [{ changed: true, sourcePath: LEGACY, fileId: "1:2" }, false],
+  ]) {
+    const fake = scenario({ enabled: true, ...change }, { existing: true });
+    await ensure(defaultConfig(), fake);
     const text = "HTTP logs are on: from now on, Traefik records each visit to your sites, with the time, the full address and the visitor's IP address. It keeps about 20 MB in /etc/dokploy/traefik/dynamic/switchyard-access. To stop it: `switchyard up --no-http-logs`.";
     assert.equal(fake.messages.at(-1) === text, says, fake.messages.at(-1));
   }

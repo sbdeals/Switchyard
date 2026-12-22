@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { renderHttpLogsRotation } from "../dist/lib.js";
+import { defaultConfig, ensureHttpLogs, renderHttpLogsRotation, saveConfig } from "../dist/lib.js";
 
 const scripts = fileURLToPath(new URL("../../scripts", import.meta.url));
 const script = join(scripts, "http-logs.sh");
@@ -46,7 +46,7 @@ else if (args[0] === 'container') {
 }
 `, { mode: 0o700 });
     await writeFile(join(dir, "sleep"), "#!/bin/sh\n", { mode: 0o700 });
-    const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, HTTP_TEST_RECORD: record, SWITCHYARD_HTTP_LOGS: "1" };
+    const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, HTTP_TEST_RECORD: record, SWITCHYARD_HTTP_LOGS: "1", SWITCHYARD_CONFIG: join(dir, "config.json") };
     const calls = async () => {
       try { return (await readFile(record, "utf8")).trim().split("\n").map(JSON.parse); }
       catch (error) { if (error.code === "ENOENT") return []; throw error; }
@@ -160,3 +160,29 @@ for (const [name, args, last] of [["dokploy-up.sh", [], "ps"], ["local-ingress.s
     });
   });
 }
+
+test("`make up` leaves HTTP logs off after `switchyard up --no-http-logs`", { skip: process.platform !== "linux" }, async () => {
+  for (const httpLogs of [false, true]) {
+    await fixture(async (env, calls, dir) => {
+      saveConfig({ ...defaultConfig("linux"), httpLogs }, env.SWITCHYARD_CONFIG);
+      const result = await runCopy("dokploy-up.sh", [], { ...env, HTTP_TEST_RESULT: JSON.stringify({ enabled: true, changed: true, sourcePath: dedicated }) }, dir);
+      assert.equal(result.code, 0, result.output);
+      assert.equal((await calls()).some((args) => args.includes("configure") || args[0] === "restart"), httpLogs, result.output);
+      assert.equal(result.output.includes("HTTP logs are off in Switchyard's settings, so nothing was changed. To switch them on: `switchyard up --http-logs`."), !httpLogs, result.output);
+    });
+  }
+});
+
+test("the script says the same as `switchyard up` when it switches HTTP logs on", { skip: process.platform === "win32" }, async () => {
+  await fixture(async (env) => {
+    env.HTTP_TEST_RESULT = JSON.stringify({ enabled: true, changed: true, sourcePath: dedicated });
+    const said = [];
+    await ensureHttpLogs(defaultConfig("linux"), (message) => said.push(message), async (args) => {
+      const stdout = args.includes("configure") ? env.HTTP_TEST_RESULT : args[0] === "container" ? "running start" : "true";
+      return { code: 0, stdout, stderr: "" };
+    }, 0);
+    assert.match(said.at(-1), /each visit to your sites, .* the visitor's IP address\..*To stop it: `switchyard up --no-http-logs`/);
+    const { output } = await run([], env);
+    assert.equal(output, `${said.at(-1)}\n`);
+  });
+});

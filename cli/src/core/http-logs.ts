@@ -179,7 +179,7 @@ export async function ensureHttpLogs(
   cfg.httpLogsSource = result.sourcePath!;
   cfg.httpLogsFileId = result.fileId || "";
   log(!own ? "HTTP logs are on. They come from the log of Dokploy's Requests page, which stays as it is."
-    : result.changed
+    : result.changed || result.restartRequired
       ? `HTTP logs are on: from now on, Traefik records each visit to your sites, with the time, the full address and the visitor's IP address. It keeps about 20 MB in ${ROOT}/dynamic/switchyard-access. To stop it: \`switchyard up --no-http-logs\`.`
       : `HTTP logs on (${result.sourcePath}; bounded retention enabled).`);
   return result;

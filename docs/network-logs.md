@@ -47,7 +47,7 @@ These environment variables and the mount participate in the dashboard's configu
 
 On Docker Desktop, provisioning accesses the paths through the Docker daemon, not the macOS or Windows filesystem. HTTP request traffic needs Traefik: use the existing `switchyard local-ingress up` workflow for local routing. `switchyard up` can prepare logging before local ingress starts; there are no request rows until traffic reaches that proxy. Local ingress remains HTTP-only with its existing loopback ports and security settings.
 
-The standalone Linux `scripts/dokploy-up.sh` and `scripts/local-ingress.sh` also configure logging and retention. Pass `--no-http-logs` to `dokploy-up.sh`, or set `SWITCHYARD_HTTP_LOGS=0`, to skip that script's logging setup for the invocation. Use the CLI to stop a recording that already runs, persist the opt-out and converge the dashboard mount.
+The standalone Linux `scripts/dokploy-up.sh`, which `make up` runs, and `scripts/local-ingress.sh` also configure logging and retention, unless you have switched HTTP logs off with the CLI. Pass `--no-http-logs` to `dokploy-up.sh`, or set `SWITCHYARD_HTTP_LOGS=0`, to skip that script's logging setup for the invocation. Use the CLI to stop a recording that already runs, persist the opt-out and converge the dashboard mount.
 
 ### Opt out or re-enable
 

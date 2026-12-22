@@ -7,6 +7,11 @@ if [ "${1:-}" = "--no-http-logs" ] || [ "${SWITCHYARD_HTTP_LOGS:-1}" = "0" ]; th
   echo 'HTTP logs off; existing Traefik logging and retention are preserved.'
   exit 0
 fi
+# `switchyard up --no-http-logs` saves this.
+if grep -Eqs '"httpLogs" *: *false' "${SWITCHYARD_CONFIG:-/etc/switchyard/config.json}"; then
+  echo "HTTP logs are off in Switchyard's settings, so nothing was changed. To switch them on: \`switchyard up --http-logs\`."
+  exit 0
+fi
 root=/etc/dokploy/traefik
 image=node:22-alpine
 name=switchyard-http-logs
@@ -81,5 +86,9 @@ fi
 if [[ "$result" == *'"changed":true'* || "$result" == *'"restartRequired":true'* ]]; then
   restart_proxies || stop_recording "HTTP logs are off, because Traefik didn't keep running with them. Its old settings are back, and it runs again."
   helper acknowledge >/dev/null
+  if [[ "$result" == *'"sourcePath":"/etc/dokploy/traefik/dynamic/switchyard-access/access.log"'* ]]; then
+    # The same words as in cli/src/core/http-logs.ts.
+    done_text="HTTP logs are on: from now on, Traefik records each visit to your sites, with the time, the full address and the visitor's IP address. It keeps about 20 MB in $root/dynamic/switchyard-access. To stop it: \`switchyard up --no-http-logs\`."
+  fi
 fi
 echo "$done_text"
