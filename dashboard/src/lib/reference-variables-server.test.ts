@@ -170,6 +170,68 @@ describe("prepareReferenceDeployment", () => {
     await expect(prepareReferenceDeployment(state.request, "application", "app-1")).rejects.toThrow('Unknown service "Postgres"');
   });
 
+  describe.each(["left out of the project list", "refused"])("when a linked service is %s", (how) => {
+    function hide(state: ReturnType<typeof fixture>, role: string) {
+      if (how === "refused") state.failures.set(databasePath, Object.assign(new Error("private-backend-detail"), { status: 403 }));
+      else state.tree[0].environments[0].postgres = [];
+      state.responses.set("user.get", { role });
+      state.calls.length = 0;
+    }
+
+    it("deploys with the values of the last save for a member, who may not see it", async () => {
+      const state = fixture();
+      await prepareReferenceDeployment(state.request, "application", "app-1");
+      const saved = state.app.env;
+      hide(state, "member");
+
+      expect(await prepareReferenceDeployment(state.request, "application", "app-1")).toContain("fresh:@/# password");
+      expect(state.mutations()).toEqual([]);
+      expect(state.app.env).toBe(saved);
+    });
+
+    it("lets a member change other variables, but not add a link to it", async () => {
+      const state = fixture();
+      await prepareReferenceDeployment(state.request, "application", "app-1");
+      hide(state, "member");
+
+      const saved = await prepareReferenceEnvironment(state.request, "application", "app-1", `${raw}ADDED=1\n`);
+      expect(variableValues(saved)).toEqual({ ...variableValues(state.app.env as string), ADDED: "1" });
+      expect(readReferenceEnvironment(saved)).toBe(`${raw}ADDED=1\n`);
+      await expect(prepareReferenceEnvironment(state.request, "application", "app-1", `${raw}ADDED=\${{Postgres.PGUSER}}\n`))
+        .rejects.toThrow('Variable "ADDED": Unknown service "Postgres"');
+    });
+
+    it("keeps the message about the link when the person's role is not available", async () => {
+      const state = fixture();
+      await prepareReferenceDeployment(state.request, "application", "app-1");
+      hide(state, "member");
+      state.failures.set("user.get", new Error("private-backend-detail"));
+      await expect(prepareReferenceDeployment(state.request, "application", "app-1")).rejects.toThrow('Variable "URL": Unknown service "Postgres"');
+      state.failures.set("user.get", mocks.redirect);
+      await expect(prepareReferenceDeployment(state.request, "application", "app-1")).rejects.toBe(mocks.redirect);
+    });
+
+    it.each(["owner", "admin"])("tells the %s, who sees every service", async (role) => {
+      const state = fixture();
+      await prepareReferenceDeployment(state.request, "application", "app-1");
+      hide(state, role);
+      await expect(prepareReferenceDeployment(state.request, "application", "app-1")).rejects.toThrow('Variable "URL": Unknown service "Postgres"');
+    });
+
+    it("tells a member about a link that has no value yet", async () => {
+      const state = fixture();
+      hide(state, "member");
+      await expect(prepareReferenceDeployment(state.request, "application", "app-1")).rejects.toThrow('Variable "URL": Unknown service "Postgres"');
+      expect(state.mutations()).toEqual([]);
+    });
+  });
+
+  it("asks for the person's role only when a link cannot be filled in", async () => {
+    const state = fixture();
+    await prepareReferenceDeployment(state.request, "application", "app-1");
+    expect(state.calls.some(({ path }) => path === "user.get")).toBe(false);
+  });
+
   it("does not rewrite an unchanged materialized snapshot", async () => {
     const state = fixture();
     await prepareReferenceDeployment(state.request, "application", "app-1");

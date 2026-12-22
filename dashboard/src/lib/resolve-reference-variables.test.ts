@@ -214,6 +214,20 @@ describe("resolveReferenceVariables", () => {
     expect([...names]).toEqual([["postgres", "postgres-zd9k"]]);
   });
 
+  it("uses the value a link has now only when its service is not there", () => {
+    const filledIn = new Map([["Hidden.URL", "https://user:p$&ss@hidden"], ["Postgres.PGHOST", "outdated"]]);
+    const values = variableValues(resolveReferenceVariables(
+      "HOST=${{Postgres.PGHOST}}\nA=${{Hidden.URL}}\nB=<${{Hidden.URL}}>\nC=${{A}}\nD=${{environment.LINK}}",
+      context({ filledIn, environment: "LINK=${{Hidden.URL}}" })));
+    expect({ ...values }).toEqual({
+      HOST: "postgres-zd9k", A: "https://user:p$&ss@hidden", B: "<https://user:p$&ss@hidden>", C: "https://user:p$&ss@hidden", D: "https://user:p$&ss@hidden",
+    });
+    expect(diagnostic("A=${{Hidden.OTHER}}", context({ filledIn }))).toContain('Unknown service "Hidden"');
+    expect(diagnostic("A=${{Twin.URL}}", context({
+      services: [target({ name: "Twin" }), target({ id: "second", name: "Twin", appName: "twin-2" })], filledIn: new Map([["Twin.URL", "x"]]),
+    }))).toContain('Ambiguous service "Twin"');
+  });
+
   it("rejects an alias shared by one service's display name and another's appName", () => {
     const scope = context({ services: [
       target(),

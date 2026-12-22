@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { linkedAppNames, readReferenceEnvironment, storeReferenceEnvironment } from "./reference-environment";
+import { filledInLinks, linkedAppNames, readReferenceEnvironment, storeReferenceEnvironment } from "./reference-environment";
 import { variableValues } from "./shared-variables";
 
 const prefix = "# switchyard:reference-source:v1:";
@@ -174,5 +174,17 @@ describe("variables changed outside the dashboard", () => {
     // Changed is not removed: the link then uses the new value.
     expect({ ...variableValues(readReferenceEnvironment(text.replace("HOST=db\n", "HOST=mine\n"))) })
       .toEqual({ HOST: "mine", URL: "http://${{HOST}}/${{db.PGUSER}}", MODE: "a" });
+  });
+
+  it("tells what each link stands for now", () => {
+    const source = "URL='${{Postgres.DATABASE_URL}}'\nCACHE=redis://:${{Cache.PASSWORD}}@cache:6379/0\nBOTH=${{A.X}}-${{B.Y}}\nMODE=plain\nOWN=${{MODE}}\nEMPTY=${{Postgres.NOTHING}}";
+    const filled = "URL='postgresql://db:pass word@internal/app'\nCACHE=redis://:p@ss:6379@cache:6379/0\nBOTH=1-2\nMODE=plain\nOWN=${{MODE}}\nEMPTY=";
+    const stored = storeReferenceEnvironment(source, filled);
+    expect(filledInLinks(stored)).toEqual(new Map([
+      ["Postgres.DATABASE_URL", "postgresql://db:pass word@internal/app"], ["Cache.PASSWORD", "p@ss:6379"], ["Postgres.NOTHING", ""],
+    ]));
+    // A value that somebody changed is no longer what the link stands for.
+    expect(filledInLinks(stored.replace("pass word", "changed")).has("Postgres.DATABASE_URL")).toBe(false);
+    for (const text of ["", source, filled]) expect(filledInLinks(text)).toEqual(new Map());
   });
 });

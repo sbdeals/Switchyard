@@ -18,6 +18,8 @@ export interface ReferenceContext {
   nativeSelfKeys?: readonly string[];
   /** The app name behind each linked name at the last save. This run adds its own. */
   appNames?: Map<string, string>;
+  /** What links stand for now. For people who may not see every service. */
+  filledIn?: Map<string, string>;
 }
 
 const tokens = /\$\{\{([^{}\r\n]*)\}\}/g;
@@ -104,6 +106,11 @@ export function resolveReferenceVariables(source: string, context: ReferenceCont
       // Renamed since the last save, or another service got the same name.
       const appName = context.appNames?.get(name.toLowerCase());
       if (candidates.length !== 1 && appName) candidates = named(appName);
+      const filledIn = context.filledIn?.get(expression);
+      if (!candidates.length && filledIn !== undefined) {
+        crossService = true;
+        return filledIn;
+      }
       if (candidates.length !== 1) {
         const reason = candidates.length ? "Ambiguous" : "Unknown";
         throw new ReferenceVariableError(`${reason} service "${name}" for reference "${name}.${key}" in this project/environment. Available services: ${availableServices(context.services)}. Use a unique service appName in Variables and check service access.`);

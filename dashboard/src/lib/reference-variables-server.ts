@@ -3,7 +3,7 @@ import { unstable_rethrow } from "next/navigation";
 import type { Engine, MountServiceType } from "./dokploy";
 import { buildDatabaseReferenceVariables } from "./database-reference-variables";
 import { entryLogSecrets } from "./log-secret-policy";
-import { linkedAppNames, readReferenceEnvironment, storeReferenceEnvironment, ReferenceVariableError } from "./reference-environment";
+import { filledInLinks, linkedAppNames, readReferenceEnvironment, storeReferenceEnvironment, ReferenceVariableError } from "./reference-environment";
 import { resolveReferenceVariables, type ReferenceTarget } from "./resolve-reference-variables";
 import { variableValues } from "./shared-variables";
 
@@ -73,7 +73,7 @@ export async function prepareReferenceEnvironment(
     const shared = await request<{ env?: string | null }>(`environment.one?environmentId=${encodeURIComponent(environment.environmentId)}`);
     // Shared variables can themselves contain a managed database reference.
     const needsTargets = crossService || [project.env, shared.env].some((env) => env?.includes("${{"));
-    let appNames = new Map<string, string>();
+    let current = "";
     const targets = needsTargets ? await Promise.all(types.flatMap((kind) => members(environment, kind)).map(async (ref): Promise<ReferenceTarget | null> => {
       let detail: Detail;
       try {
@@ -86,7 +86,7 @@ export async function prepareReferenceEnvironment(
           && "status" in error && error.status === 403) return null;
         throw error;
       }
-      if (ref.type === type && ref.id === id) appNames = linkedAppNames(detail.env ?? "");
+      if (ref.type === type && ref.id === id) current = detail.env ?? "";
       const database = ref.type !== "application" && ref.type !== "compose";
       let cached: Record<string, string> | undefined;
       return { id: `${ref.type}:${ref.id}`, name: detail.name ?? "", appName: detail.appName ?? "", database,
@@ -112,10 +112,21 @@ export async function prepareReferenceEnvironment(
       };
     })) : [];
     const services = targets.filter((target): target is ReferenceTarget => target !== null);
-    const resolved = resolveReferenceVariables(source, {
-      services, project: project.env ?? "", environment: shared.env ?? "", nativeSelfKeys: nativeSelfKeys[type], appNames,
-    });
-    return storeReferenceEnvironment(source, resolved, appNames);
+    const appNames = linkedAppNames(current);
+    const fillIn = (filledIn?: Map<string, string>) => storeReferenceEnvironment(source, resolveReferenceVariables(source, {
+      services, project: project.env ?? "", environment: shared.env ?? "", nativeSelfKeys: nativeSelfKeys[type], appNames, filledIn,
+    }), appNames);
+    try {
+      return fillIn();
+    } catch (error) {
+      // Dokploy leaves out services that a member may not see. Links to them keep their values.
+      const person = await request<{ role?: string } | null>("user.get").catch((failure) => {
+        unstable_rethrow(failure);
+        return null;
+      });
+      if (!person?.role || person.role === "owner" || person.role === "admin") throw error;
+      return fillIn(filledInLinks(current));
+    }
   } catch (error) {
     unstable_rethrow(error);
     if (error instanceof ReferenceVariableError) throw error;

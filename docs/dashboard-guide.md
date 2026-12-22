@@ -197,7 +197,7 @@ Managed databases expose these variables without requiring you to add them to th
 
 URLs use the private app name and default database port; credentials and database names are URI-encoded. Mongo uses `authSource=admin` and defaults to the `admin` database when none is configured. Redis uses the `default` user and database `0`. Setting an external port does not change the internal URL or host/port variables. The consuming service must share the database's private network.
 
-Switchyard validates references on save and refreshes their values on the server before a **Switchyard deploy or redeploy**. A missing service or variable blocks the operation and reports the missing name and available choices, without showing passwords. The editor retains your changes after a failed save. Closing and reopening Variables still shows your `${{…}}` text.
+Switchyard validates references on save and refreshes their values on the server before a **Switchyard deploy or redeploy**. A missing service or variable blocks the operation and reports the missing name and available choices, without showing passwords. People who have access to the app but not to the referenced service can still save and deploy the app: a saved reference then keeps the value it has, until somebody with access saves or deploys. The editor retains your changes after a failed save. Closing and reopening Variables still shows your `${{…}}` text.
 
 Manage project and environment shared values in **Projects → the project's “Shared variables” button** (the sliders icon beside the project name). **Add shared reference** inserts `${{project.KEY}}` or `${{environment.KEY}}`. These shared references remain supported.
 

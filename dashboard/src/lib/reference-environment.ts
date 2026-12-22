@@ -72,6 +72,18 @@ export function linkedAppNames(stored: string): Map<string, string> {
   }
 }
 
+/** What each link stands for in the text as it is now. Works where a variable has a single link. */
+export function filledInLinks(stored: string): Map<string, string> {
+  const filled = variableValues(stored);
+  const links = new Map<string, string>();
+  for (const [key, value] of Object.entries(variableValues(readReferenceEnvironment(stored)))) {
+    const [before, name, after, ...more] = value.split(/\$\{\{(.*?)\}\}/);
+    if (!name || more.length || filled[key] === value) continue;
+    links.set(name, filled[key].slice(before.length, filled[key].length - after.length));
+  }
+  return links;
+}
+
 /**
  * Persist runtime values for Dokploy's asynchronous worker while retaining the
  * raw editor source in a dotenv comment. Base64url is encoding, not encryption:
