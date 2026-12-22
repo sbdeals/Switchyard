@@ -80,6 +80,7 @@ function domainSteps() {
   ];
 }
 
+const domains = [{ host: "web.203.0.113.10.traefik.me", port: 3000, https: true }];
 const quiet = { log: () => {}, pollIntervalMs: 0, timeoutMs: 1000 };
 
 test("deploy parses default path and all flags without changing up", async () => {
@@ -134,9 +135,10 @@ test("create project and application, default service basename, detach never pol
     { path: "project.create", method: "POST", body: { name: "Default" }, value: { project: { projectId: "p1" }, environment } },
     { path: "project.all", value: [{ ...project, environments: [{ ...environment, applications: [] }] }] },
     { path: "application.create", method: "POST", body: { name, appName: name, environmentId: "env1", sourceType: "drop" }, value: { ...app, name, buildType: "nixpacks" } },
-    ...startSteps().slice(2),
-    { path: detail, value: app },
+    ...startSteps().slice(2, -1),
     ...domainSteps(),
+    { path: "upload" },
+    { path: detail, value: { ...app, domains } },
   ]);
   const output = [];
   await deployDirectory(path, { detach: true }, client, { ...quiet, log: (s) => output.push(s) });
@@ -147,17 +149,63 @@ test("create project and application, default service basename, detach never pol
 test("a new app's PORT and URL use the port its Dockerfile exposes", async (t) => {
   const path = await fixture(t);
   await writeFile(join(path, "Dockerfile"), "FROM node:22 AS build\nEXPOSE 9229\nFROM nginx:alpine\nEXPOSE 8123/tcp\n");
-  const steps = startSteps([], "dockerfile", app, providedPort(8123)).slice(2);
+  const steps = startSteps([], "dockerfile", app, providedPort(8123)).slice(2, -1);
   const [generate, create] = domainSteps();
   const client = clientFor([
     { path: "project.all", value: [{ ...project, environments: [{ ...environment, applications: [] }] }] },
     { path: "application.create", method: "POST", value: app },
     ...steps,
-    { path: detail, value: { ...app, env: providedPort(8123) } },
     generate, { ...create, body: { ...create.body, port: 8123 } },
+    { path: "upload" },
+    { path: detail, value: { ...app, env: providedPort(8123), domains } },
   ]);
   await deployDirectory(path, { service: "web", detach: true }, client, quiet);
   client.done();
+});
+
+test("a new app whose first deployment fails has its URL once a deployment succeeds", async (t) => {
+  const path = await fixture(t);
+  const failed = { deploymentId: "first", status: "error" };
+  const first = clientFor([
+    { path: "project.all", value: [{ ...project, environments: [{ ...environment, applications: [] }] }] },
+    { path: "application.create", method: "POST", value: app },
+    ...startSteps().slice(2, -1),
+    ...domainSteps(),
+    { path: "upload" },
+    { path: deployments, value: [failed] },
+    { path: "deployment.readLogs?deploymentId=first&tail=10000", value: "" },
+  ]);
+  await assert.rejects(deployDirectory(path, { service: "web" }, first, quiet), /Deployment first failed/);
+  first.done();
+  const current = { ...app, env: providedPort(3000), domains };
+  const second = clientFor([
+    ...startSteps([failed], "dockerfile", current, null),
+    { path: deployments, value: [{ deploymentId: "second", status: "done" }, failed] },
+    { path: "deployment.readLogs?deploymentId=second&tail=10000", value: "" },
+    { path: detail, value: current },
+  ]);
+  const output = [];
+  await deployDirectory(path, { service: "web" }, second, { ...quiet, log: (line) => output.push(line) });
+  second.done();
+  assert.ok(output.includes("URL: https://web.203.0.113.10.traefik.me"));
+});
+
+test("a new app's URL is requested again after the upload if that failed before it", async (t) => {
+  const path = await fixture(t);
+  const [generate, create] = domainSteps();
+  const client = clientFor([
+    { path: "project.all", value: [{ ...project, environments: [{ ...environment, applications: [] }] }] },
+    { path: "application.create", method: "POST", value: app },
+    ...startSteps().slice(2, -1),
+    generate, { ...create, error: new Error("Unavailable") },
+    { path: "upload" },
+    { path: detail, value: app },
+    generate, create,
+  ]);
+  const output = [];
+  await deployDirectory(path, { service: "web", detach: true }, client, { ...quiet, log: (line) => output.push(line) });
+  client.done();
+  assert.ok(output.includes("URL: https://web.203.0.113.10.traefik.me"));
 });
 
 test("a Dockerfile's port is ignored when another builder or Dockerfile path is in use", async (t) => {
@@ -571,9 +619,10 @@ test("missing --service override creates only in the linked environment", async 
       { ...environment, environmentId: "dev", name: "dev", applications: [{ ...app, name: "worker" }] }, environment,
     ] }] },
     { path: "application.create", method: "POST", body: { name: "worker", appName: "worker", environmentId: "env1", sourceType: "drop" }, value: { ...app, name: "worker" } },
-    ...startSteps().slice(2),
-    { path: detail, value: app },
+    ...startSteps().slice(2, -1),
     ...domainSteps(),
+    { path: "upload" },
+    { path: detail, value: { ...app, domains } },
   ]);
   await deployDirectory(path, { service: "worker", detach: true }, client, { ...quiet, directory: path });
   client.done();

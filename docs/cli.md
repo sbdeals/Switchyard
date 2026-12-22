@@ -247,12 +247,14 @@ output and omits individual lines longer than 16,384 characters. Build scripts
 should keep sensitive data out of their logs.
 Existing domains are preserved. For a newly created application on a remote
 endpoint or a local installation with Traefik enabled, deploy requests a public
-URL after success (after upload acceptance with `--detach`). The URL and the
-injected `PORT` use your own `PORT` variable if you set one, then the first port
-the root `Dockerfile` exposes (80, 443 or from 1024 up, if it has one), then
-3000. An application that has already been deployed without a public URL keeps
+URL before the upload, so the application keeps it if its first deployment
+fails. The URL and the injected `PORT` use your own `PORT` variable if you set
+one, then the first port the root `Dockerfile` exposes (80, 443 or from 1024
+up, if it has one), then 3000.
+An application that has already been deployed without a public URL keeps
 its variables, because other applications may reach it on its current port.
-An existing private application requires `--domain` to opt in. A configured
+An existing private application requires `--domain` to opt in, and gets its URL
+after success (after upload acceptance with `--detach`). A configured
 `hostIp` is used in the generated address, as in dashboard quick deploy, unless
 it's private and Dokploy knows a public one. If automatic domain creation is
 unavailable, deployment continues with guidance to attach a domain in the

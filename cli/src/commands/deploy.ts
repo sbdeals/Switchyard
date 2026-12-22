@@ -197,6 +197,15 @@ export async function deployDirectory(
     // Both responses can contain environment values. Do not echo their bodies.
     throw new UserError("Could not prepare application variables and build settings. Check the dashboard before retrying the upload.");
   }
+  // Like the dashboard, give a new app its URL first. Later runs create none, so
+  // it would have no URL for good if its first deployment failed.
+  if (createDomain && applications.length === 0) {
+    try {
+      await ensureDeployDomain(client, current, env, options.hostIp, dockerfilePort);
+    } catch {
+      // Tried once more after the deployment, which reports the problem.
+    }
+  }
   // v0.30.10 dropDeployment switches the source to drop AND queues the deploy.
   await client.upload(applicationId, packed.archive);
   log("Upload accepted; deployment queued.");
