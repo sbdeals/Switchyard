@@ -99,14 +99,17 @@ export async function variables(
   }
 
   const present = new Set(entries.map((entry) => entry.key));
+  // Dokploy fills in shared variables and the app's own. Any other name would
+  // make the next deployment fail.
+  const known = (name: string) => present.has(name) || updates.has(name)
+    || /^(project|environment|vault)\..*\S$|^DOKPLOY_DEPLOY_URL$/.test(name);
   for (const [key, value] of updates) {
-    // Dokploy fills in shared variables and the app's own. Any other name would
-    // make the next deployment fail.
-    const link = [...value.matchAll(/\$\{\{(.*?)\}\}/g)].find(([, name]) =>
-      name!.includes(".") && !/^(project|environment|vault)\./.test(name!) && !present.has(name!));
-    if (link) {
-      throw new UserError(`${link[0]} is a link to another service. Only the dashboard can fill it in, so nothing was saved. Set ${key} in the app's Variables tab instead.`);
-    }
+    const link = [...value.matchAll(/\$\{\{(.*?)\}\}/g)].find(([, name]) => !known(name!));
+    if (!link) continue;
+    const name = link[1]!.trim();
+    throw new UserError(known(name) ? `Write ${link[0]} without spaces: \${{${name}}}. Nothing was saved.`
+      : name.includes(".") ? `${link[0]} is a link to another service. Only the dashboard can fill it in, so nothing was saved. Set ${key} in the app's Variables tab instead.`
+      : `The app has no variable for ${link[0]}, so nothing was saved. Check the name.`);
   }
   // Work backwards so replacing a multiline value cannot invalidate offsets.
   for (const entry of entries.reverse()) {

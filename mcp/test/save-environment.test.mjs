@@ -87,7 +87,7 @@ test("saving runtime env does not write if current build settings cannot be read
 });
 
 const links = "# switchyard:reference-source:v1:eyJzb3VyY2UiOiIifQ";
-for (const { name, current, env, expected, error } of [
+for (const { name, database, current, env, expected, error } of [
   { name: "keeps the line that remembers the app's links", current: `URL=a\n\n${links}\n`, env: "URL=a\nNEW=1\n", expected: `URL=a\nNEW=1\n\n${links}\n` },
   { name: "adds the line only once", current: `URL=a\n${links}\n`, env: `URL=b\n${links}`, expected: `URL=b\n${links}` },
   { name: "can remove everything", current: `URL=a\n${links}\n`, env: "", expected: "" },
@@ -96,9 +96,26 @@ for (const { name, current, env, expected, error } of [
     name: "accepts names that Dokploy fills in", current: "", expected: "A=${{project.KEY}} ${{B}}\nB=1\n# ${{Postgres.DATABASE_URL}}\nx.y=2\nC=${{x.y}}",
     env: "A=${{project.KEY}} ${{B}}\nB=1\n# ${{Postgres.DATABASE_URL}}\nx.y=2\nC=${{x.y}}",
   },
+  { name: "accepts the names that Dokploy adds to a database", database: true, current: "", env: "A=${{POSTGRES_PASSWORD}}", expected: "A=${{POSTGRES_PASSWORD}}" },
+  {
+    name: "refuses the same name in an app", current: "", env: "A=${{POSTGRES_PASSWORD}}",
+    error: "Error: The service has no variable for ${{POSTGRES_PASSWORD}}, so nothing was saved. Check the name.",
+  },
   {
     name: "refuses a link that only the dashboard can fill in", current: "URL=a", env: "A=1\nURL=${{Postgres.DATABASE_URL}}",
     error: "Error: ${{Postgres.DATABASE_URL}} is a link to another service. Only the dashboard can fill it in, so nothing was saved. Set it in the service's Variables tab, or use the value itself.",
+  },
+  {
+    name: "refuses a name that the service doesn't have", current: "MODE=1", env: "MY_MODE=1\n# MODE=1\nA=${{MY_MODE}} ${{MODE}}",
+    error: "Error: The service has no variable for ${{MODE}}, so nothing was saved. Check the name.",
+  },
+  {
+    name: "refuses a name with spaces around it", current: "", env: "  export MODE = 1\nA=${{ MODE }}",
+    error: "Error: Write ${{ MODE }} without spaces: ${{MODE}}. Nothing was saved.",
+  },
+  {
+    name: "refuses a shared name with a space after it", current: "", env: "A=${{project.KEY}}${{project.KEY }}",
+    error: "Error: Write ${{project.KEY }} without spaces: ${{project.KEY}}. Nothing was saved.",
   },
 ]) {
   test(`manage_env ${name}`, async (t) => {
@@ -111,10 +128,11 @@ for (const { name, current, env, expected, error } of [
       const { pathname } = new URL(url);
       if (pathname === "/api/auth/sign-in/email") return new Response("{}", { headers: { "set-cookie": "session=test" } });
       if (pathname === "/api/project.all") {
-        return Response.json([{ projectId: "p", name: "P", environments: [{ environmentId: "e", name: "E", applications: [{ applicationId: "app-1" }] }] }]);
+        return Response.json([{ projectId: "p", name: "P", environments: [{ environmentId: "e", name: "E", ...(database ? { postgres: [{ postgresId: "db-1" }] } : { applications: [{ applicationId: "app-1" }] }) }] }]);
       }
-      if (pathname === "/api/application.one") return Response.json({ name: "web", appName: "web-1", env: current });
-      assert.equal(pathname, "/api/application.saveEnvironment");
+      const type = database ? "postgres" : "application";
+      if (pathname === `/api/${type}.one`) return Response.json({ name: "web", appName: "web-1", env: current });
+      assert.equal(pathname, `/api/${type}.saveEnvironment`);
       saved.push(JSON.parse(init.body).env);
       return new Response("{}");
     });

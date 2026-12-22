@@ -247,12 +247,18 @@ export const TOOLS: ToolDef[] = [
         return text({ service: svc.name, kind: svc.kind, env: svc.env ?? "" });
       }
       if (env === undefined) throw new Error("env is required when mode is 'replace'.");
-      // Dokploy fills in shared variables and the service's own. Any other name
-      // would make the next deployment fail.
-      const link = [...env.replace(/^\s*#.*$/gm, "").matchAll(/\$\{\{(.*?)\}\}/g)].find(([, name]) =>
-        name!.includes(".") && !/^(project|environment|vault)\./.test(name!) && !env.includes(`${name}=`));
+      // Dokploy fills in shared variables and the service's own, for a database
+      // also its name, user and password. Any other name would make the next
+      // deployment fail.
+      const names = new Set([...env.matchAll(/^\s*(?:export\s+)?([\w.-]+)\s*[=:]/gm)].map(([, name]) => name!));
+      const known = (name: string) => names.has(name) || /^(project|environment|vault)\..*\S$|^DOKPLOY_DEPLOY_URL$/.test(name)
+        || (svc.kind === "database" && name.startsWith(`${svc.engine!.toUpperCase()}_`));
+      const link = [...env.replace(/^\s*#.*$/gm, "").matchAll(/\$\{\{(.*?)\}\}/g)].find(([, name]) => !known(name!));
       if (link) {
-        throw new Error(`${link[0]} is a link to another service. Only the dashboard can fill it in, so nothing was saved. Set it in the service's Variables tab, or use the value itself.`);
+        const name = link[1]!.trim();
+        throw new Error(known(name) ? `Write ${link[0]} without spaces: \${{${name}}}. Nothing was saved.`
+          : name.includes(".") ? `${link[0]} is a link to another service. Only the dashboard can fill it in, so nothing was saved. Set it in the service's Variables tab, or use the value itself.`
+          : `The service has no variable for ${link[0]}, so nothing was saved. Check the name.`);
       }
       // The dashboard remembers links such as ${{Postgres.DATABASE_URL}} in this line.
       const links = svc.env?.match(/^# switchyard:reference-source.*$/m)?.[0];

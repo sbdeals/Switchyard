@@ -157,7 +157,32 @@ for (const link of ["${{Postgres.DATABASE_URL}}", "${{ My DB.DATABASE_URL }}", "
   });
 }
 
-for (const value of ["${{A}}", "${{project.KEY}}", "${{environment.KEY}}", "${{vault.main.KEY}}", "${{dotted.key}}", "{{x.y}}", "$x.y"]) {
+for (const [value, message] of [
+  ["${{TYPO}}", "The app has no variable for ${{TYPO}}, so nothing was saved. Check the name."],
+  ["${{a}}/${{A}}", "The app has no variable for ${{a}}, so nothing was saved. Check the name."],
+  ["#${{}}", "The app has no variable for ${{}}, so nothing was saved. Check the name."],
+  ["${{A}}${{ A }}", "Write ${{ A }} without spaces: ${{A}}. Nothing was saved."],
+  ["${{NEW }}", "Write ${{NEW }} without spaces: ${{NEW}}. Nothing was saved."],
+  ["${{ project.KEY }}", "Write ${{ project.KEY }} without spaces: ${{project.KEY}}. Nothing was saved."],
+  ["${{environment.KEY }}", "Write ${{environment.KEY }} without spaces: ${{environment.KEY}}. Nothing was saved."],
+]) {
+  test(`set refuses ${value}, which Dokploy can't fill in`, async () => {
+    const client = clientFor("A=old\n");
+    await assert.rejects(variables("set", ["NEW=1", `B=${value}`], { ...selected, deploy: true }, client, quiet), (error) => {
+      assert.equal(error.message, message);
+      return true;
+    });
+    client.done();
+  });
+}
+
+test("set accepts the name of a variable from the same command", async () => {
+  const client = clientFor("A=old\n", [save("A=old\nB=${{NEW}}\nNEW=1\n")]);
+  await variables("set", ["B=${{NEW}}", "NEW=1"], selected, client, quiet);
+  client.done();
+});
+
+for (const value of ["${{A}}", "${{project.KEY}}", "${{environment.KEY}}", "${{vault.main.KEY}}", "${{DOKPLOY_DEPLOY_URL}}", "${{dotted.key}}", "{{x.y}}", "$x.y"]) {
   test(`set accepts ${value}, which needs no other service`, async () => {
     const env = "A=old\ndotted.key=1\n";
     const client = clientFor(env, [save(`${env}B=${value}\n`)]);

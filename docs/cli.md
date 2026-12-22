@@ -302,7 +302,9 @@ deployment of the application's configured source immediately instead.
 New keys must use letters, digits, and underscores, without a leading digit.
 Values that cannot be represented safely in dotenv are rejected before saving.
 So are links to another service, such as `${{Postgres.DATABASE_URL}}`: only the
-dashboard can fill them in, so set them in the app's Variables tab.
+dashboard can fill them in, so set them in the app's Variables tab. Write a link
+to one of the app's own variables exactly like its name, without spaces:
+`${{MODE}}`.
 
 ## Configuration
 
