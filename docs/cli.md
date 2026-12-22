@@ -130,12 +130,16 @@ After a `down` on Linux, `switchyard up` stops when it finds Dokploy's old data.
 You then have two ways on:
 
 - `switchyard up --force` installs Dokploy again on top of that data. Your
-  account, projects and settings come back. Every app and database you've
-  deployed stops, and stays off until you deploy it again. Their stored data is
-  kept.
+  account, projects and settings come back, and stored data is kept. Then deploy
+  every app and database again: databases and apps from an image, Git or a folder
+  have stopped. Compose stacks, such as catalog apps, keep running, but their
+  links don't work until then. Two-factor sign-in in Dokploy has to be set up
+  again. If it keeps you out, this switches it off for the owner's account:
+  `sudo docker exec $(sudo docker ps -qf name=dokploy.1.) node -r dotenv/config dist-server/reset-2fa.mjs`
 - `switchyard down --purge` deletes Dokploy's data for a fresh start. The next
-  `up` also removes apps and databases that are still running. Their volumes are
-  kept.
+  `up` also removes databases and apps from an image, Git or a folder that are
+  still running. Compose stacks keep running, but the new Dokploy doesn't know
+  them. All volumes of your apps are kept.
 
 ### `up` flags
 

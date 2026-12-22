@@ -78,7 +78,7 @@ installs — is in [cli.md](cli.md).
 | `dokploy`          | `dokploy/dokploy` | Swarm service   | **3000** (web UI + API)  |
 | `dokploy-postgres` | `postgres:16`     | Swarm service   | internal only            |
 | `dokploy-redis`    | `redis:7`         | Swarm service   | internal only            |
-| `dokploy-traefik`  | `traefik:v3.6.7`  | plain container | **80/443** (reverse proxy) |
+| `dokploy-traefik`  | `traefik:v3`      | plain container | **80/443** (reverse proxy) |
 | `switchyard-metrics` | `postgres:16`   | Swarm service   | internal only            |
 | Switchyard         | `ghcr.io/sbdeals/switchyard` (fast path) or Next.js dev server (manual) | container / node process | **3001** |
 
@@ -189,8 +189,8 @@ make down PURGE=1    # also remove the network, secrets, and data volumes
 ```
 
 After a plain `make down`, `make up` refuses to start Dokploy again. Only
-`sudo FORCE=1 bash scripts/dokploy-up.sh` brings it back, and every app and
-database you've deployed stops until you deploy it again.
+`sudo FORCE=1 bash scripts/dokploy-up.sh` brings it back, and you then have to
+deploy every app and database again.
 
 `PURGE=1` removes `dokploy-network`, both secrets, and the `dokploy`,
 `dokploy-postgres`, and `dokploy-redis` volumes — a genuinely fresh slate, and

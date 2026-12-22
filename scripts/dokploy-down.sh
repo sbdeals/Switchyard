@@ -18,8 +18,8 @@ PURGE=0
 
 if [ "$PURGE" = "0" ] && [ "${SWITCHYARD_CONFIRMED:-0}" != "1" ] && service_exists dokploy; then
   warn "scripts/dokploy-up.sh can't start Dokploy again after this unless you run it with FORCE=1.
-That keeps your projects and settings, but every app and database you've deployed stops until
-you deploy it again. Their stored data is kept."
+That keeps your projects, settings and stored data, but you then have to deploy every app and
+database again. Until you do, they're stopped or their links don't work."
   if [ -t 0 ]; then
     read -r -p "Stop the stack anyway? [y/N] " answer
     case "$answer" in

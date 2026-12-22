@@ -12,13 +12,16 @@ import { CLI_VERSION } from "../version.js";
 
 // Once Dokploy's services are gone, `up` on Linux won't install over the data
 // they leave behind unless it's forced. And installing leaves the Swarm, which
-// removes the services of every deployed app. Say so before stopping anything.
+// removes the services of deployed apps and databases. Compose stacks aren't
+// services: they keep running, but no link leads to them any more. Say so
+// before stopping anything.
 const LINUX_STOP_NOTICE =
   "On Linux, `switchyard up` can't start Dokploy again after this. Only `switchyard up --force` can. " +
-  "It keeps your projects and settings, but every app and database you've deployed stops " +
-  "until you deploy it again. Their stored data is kept.";
+  "It keeps your projects, settings and stored data, but you then have to deploy every app and database again. " +
+  "Until you do, they're stopped or their links don't work.";
 const LINUX_RESET_NOTICE =
-  "On Linux, the next `switchyard up` also removes apps and databases that are still running. Their volumes are kept.";
+  "On Linux, the next `switchyard up` also removes the apps and databases that are still running, " +
+  "except Compose stacks, such as catalog apps. All of their volumes are kept.";
 
 export interface DownFlags {
   purge?: boolean;

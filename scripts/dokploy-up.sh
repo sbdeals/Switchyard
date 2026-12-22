@@ -80,12 +80,13 @@ them, run 'docker swarm leave --force' first." ;;
 # the service of every app and database Dokploy has deployed, along with the
 # Swarm secrets. Docker *volumes* survive, and the installer gives a leftover
 # dokploy-postgres volume the new password, so projects and settings come back.
-# The apps don't. Refuse to walk into that unless the caller explicitly opts in.
+# The apps don't, and Compose stacks keep running without a working link. Refuse
+# to walk into that unless the caller explicitly opts in.
 if docker volume inspect dokploy-postgres >/dev/null 2>&1; then
   [ "${FORCE:-0}" = "1" ] || die "Found Dokploy's data from an earlier install (the dokploy-postgres volume).
-FORCE=1 installs Dokploy again and keeps that data: your projects and settings come back,
-but every app and database you've deployed stops until you deploy it again. Their stored
-data is kept. To delete Dokploy's data and start fresh: scripts/dokploy-down.sh --purge"
+FORCE=1 installs Dokploy again. It keeps your projects, settings and stored data, but you
+then have to deploy every app and database again.
+To delete Dokploy's data and start fresh: scripts/dokploy-down.sh --purge"
   keep_encryption_key
 fi
 

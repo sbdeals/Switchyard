@@ -108,8 +108,8 @@ export const linuxPlatform: PlatformModule = {
     if (code !== 0) {
       throw new UserError(
         "The Dokploy launcher failed (see output above).\n" +
-          "If it refused over a leftover dokploy-postgres volume, `switchyard up --force` installs Dokploy again and keeps your projects and settings. " +
-          "Every app and database you've deployed stops until you deploy it again; their stored data is kept. " +
+          "If it refused over a leftover dokploy-postgres volume, `switchyard up --force` installs Dokploy again. " +
+          "It keeps your projects, settings and stored data, but you then have to deploy every app and database again. " +
           "`switchyard down --purge` deletes Dokploy's data for a fresh start.",
       );
     }

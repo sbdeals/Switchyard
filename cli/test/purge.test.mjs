@@ -238,7 +238,7 @@ test("linux: down explains that only a forced up can undo it, and needs --yes wi
 
   const result = f.run(["--yes"]);
   assert.equal(result.status, 0, output(result));
-  assert.match(output(result), /every app and database you've deployed stops/);
+  assert.match(output(result), /you then have to deploy every app and database again/);
   assert.doesNotMatch(output(result), /restores management|FORCE=1/);
   assert.equal(f.state().resources.volume.length, 4);
 });
@@ -246,7 +246,8 @@ test("linux: down explains that only a forced up can undo it, and needs --yes wi
 test("linux: purge says what the next up does to apps that are still running", unix, (t) => {
   const result = fixture(t, "linux").run();
   assert.equal(result.status, 0, output(result));
-  assert.match(output(result), /next `switchyard up` also removes apps and databases/);
+  assert.match(output(result), /next `switchyard up` also removes the apps and databases/);
+  assert.match(output(result), /except Compose stacks/);
 });
 
 test("docker-desktop: up can undo a plain down, so nothing changes there", unix, (t) => {

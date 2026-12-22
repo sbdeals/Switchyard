@@ -115,9 +115,8 @@ removes the Swarm service of every app and database Dokploy has deployed, while
 Docker *volumes* survive. `scripts/dokploy-up.sh` refuses to do that to you
 without asking.
 
-**Fix.** To keep your account, projects and settings, install over the old data.
-Every app and database you've deployed stops until you deploy it again. Their
-stored data is kept:
+**Fix.** To keep your account, projects, settings and stored data, install over
+the old data. Then [deploy every app and database again](cli.md#starting-again-after-down-on-linux):
 
 ```bash
 switchyard up --force                    # with the CLI

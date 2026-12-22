@@ -467,11 +467,11 @@ async function fresh() {
     assert.deepEqual(await swarmServices(), running);
   });
 
-  await step("`switchyard up --force` brings back the projects, but not the apps", async (note) => {
+  await step("`switchyard up --force` brings back the projects, but not the apps", async () => {
     await switchyard(["up", "--headless", "--force"]);
     assert.deepEqual(await everyName(), names, "Services are missing in Dokploy.");
-    assert.deepEqual(await swarmServices(), [], "The warning says every app and database stops.");
-    note(`the app from the catalog ${await stack.container() ? "kept running" : "stopped"}`);
+    assert.deepEqual(await swarmServices(), [], "Apps are still running. The guide says only Compose stacks do.");
+    assert(await stack.container(), "The app from the catalog stopped. The guide says Compose stacks keep running.");
   });
 
   await step("Deploying again brings the apps, their variables and their data back", async () => {
@@ -501,6 +501,7 @@ async function fresh() {
     cookie = "";
     assert.deepEqual(await everyName(), [], "Dokploy still lists old services.");
     assert.deepEqual(await swarmServices(), [], "The warning says running apps are removed.");
+    assert(await stack.container(), "The app from the catalog stopped. The warning says Compose stacks keep running.");
     assert.equal((await volumes(new RegExp(`^${database.appName}`))).length, 1, "The database's volume is gone.");
     await assert.rejects(fetch("http://localhost:3000"), "Port 3000 is still open.");
     note("Dokploy answers on port 3300, and 3000 is closed");

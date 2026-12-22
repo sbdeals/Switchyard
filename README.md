@@ -141,7 +141,7 @@ curl -fsSL https://raw.githubusercontent.com/sbdeals/switchyard/main/install.sh 
 Already have Node 20+ and Docker? Skip the bootstrap:
 
 ```bash
-npx switchyard-cli up
+sudo npx switchyard-cli up
 ```
 
 ### Windows 11 (and macOS)
@@ -172,7 +172,7 @@ additionally offers to set up Claude Code:
 |---|---|
 | Switchyard dashboard | http://127.0.0.1:3001 (per-user Dokploy login) |
 | Dokploy | http://localhost:3000 (Linux default) |
-| Traefik ingress | ports 80/443 (image `traefik:v3.6.7`) |
+| Traefik ingress | ports 80/443, on Linux |
 
 Re-running `up` is safe: it converges, and upgrades when a newer version is
 out. Settings are changed *after* setup with
@@ -206,9 +206,8 @@ or redeploy later. See [linking](docs/cli.md#link-a-directory) and
 > The npm package is **`switchyard-cli`** (the bare npm name `switchyard` is an
 > unrelated squatted package; don't `npx switchyard`).
 
-> Pin Traefik at v3.5+ (we ship v3.6.7). Traefik v3.1.x's docker/swarm
-> providers speak Docker API 1.24, which Docker engines ≥ 29 reject, so routes
-> silently never load.
+> Pin Traefik at v3.5+. Traefik v3.1.x's docker/swarm providers speak Docker API
+> 1.24, which Docker engines ≥ 29 reject, so routes silently never load.
 
 **Manual / contributor path**: `make up` on Linux plus the dev-mode dashboard
 (`npm run dev`); see [docs/getting-started.md](docs/getting-started.md).
