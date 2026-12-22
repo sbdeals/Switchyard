@@ -40,7 +40,7 @@ import { variableValues, type SharedScope, type SharedVariables, type SharedVari
 import { readReferenceEnvironment, ReferenceVariableError } from "./reference-environment";
 import { rememberFilledInVariables } from "./deployment-log-secrets";
 import { prepareReferenceDeployment, prepareReferenceEnvironment } from "./reference-variables-server";
-import { readPendingChanges, withPendingChangeTracking } from "./pending-changes-server";
+import { readPendingChanges, withChangeTime, withPendingChangeTracking } from "./pending-changes-server";
 import { hasDeploySetting, type PendingChanges } from "./pending-changes";
 import { formatBackupError, validateS3Endpoint } from "./backup-errors";
 import { redactErrorMessage } from "./error-redaction";
@@ -523,6 +523,9 @@ export async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
       if (typeof id === "string" && id.trim()) {
         return trackServiceMutation(type, id, () => requestDokploy<T>(path, init));
       }
+    }
+    if (/^(domain|port|mounts)\.(create|update|delete|remove)$/.test(path)) {
+      return withChangeTime(() => requestDokploy<T>(path, init));
     }
   }
   if (!/^(destination|backup)\./.test(path)) return requestDokploy<T>(path, init);

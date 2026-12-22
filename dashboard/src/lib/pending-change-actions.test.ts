@@ -39,11 +39,16 @@ function installApi(env = "PORT=3000\nFIRST=original\nSECOND=original") {
     dockerfile: "Dockerfile", dockerContextPath: null, dockerBuildStage: null,
     railpackVersion: "0.15.4", herokuVersion: "24", createEnvFile: false,
     buildArgs: "", buildSecrets: "", domains: [] as Record<string, unknown>[],
-    ports: [] as Record<string, unknown>[],
+    ports: [] as Record<string, unknown>[], mounts: [] as Record<string, unknown>[],
     deployments: [{
       deploymentId: "original", status: "done", title: "Original deployment",
       createdAt: "2026-01-01T00:00:00Z", startedAt: "2026-01-01T00:00:01Z",
     }] as Deployment[],
+  };
+  const stack = {
+    composeId: "stack-1", name: "Stack", appName: "stack-test", env: "", composeStatus: "done", composeType: "docker-compose",
+    composeFile: "services: {}", domains: [{ domainId: "stack-domain", host: "old.test", port: 80, serviceName: "web" }] as Record<string, unknown>[],
+    deployments: [...app.deployments],
   };
   const database = {
     postgresId: "db-1", name: "Postgres", appName: "postgres-test", postgresStatus: "done",
@@ -55,7 +60,7 @@ function installApi(env = "PORT=3000\nFIRST=original\nSECOND=original") {
     environments: [{
       environmentId: "env-1", name: "production",
       applications: [{ applicationId: "app-1" }], postgres: [{ postgresId: "db-1" }],
-      mysql: [], mariadb: [], mongo: [], redis: [], compose: [],
+      mysql: [], mariadb: [], mongo: [], redis: [], compose: [] as { composeId: string }[],
     }],
   }];
   const calls: ApiCall[] = [];
@@ -67,6 +72,8 @@ function installApi(env = "PORT=3000\nFIRST=original\nSECOND=original") {
     calls.push({ path: procedure, method: init?.method ?? "GET", headers: new Headers(init?.headers) });
     if (procedure === "project.all") return Response.json(tree);
     if (procedure === "application.one?applicationId=app-1") return Response.json(app);
+    if (procedure === "compose.one?composeId=stack-1") return Response.json(stack);
+    if (procedure === "domain.one?domainId=stack-domain") return Response.json(stack.domains[0]);
     if (procedure === "postgres.one?postgresId=db-1") return Response.json(database);
     if (procedure === "environment.one?environmentId=env-1") return Response.json({ env: "" });
     if (["application.saveEnvironment", "application.saveBuildType", "application.update"].includes(procedure)) {
@@ -77,8 +84,32 @@ function installApi(env = "PORT=3000\nFIRST=original\nSECOND=original") {
       app.ports.push({ ...body, portId: `port-${app.ports.length + 1}` });
       return Response.json(true);
     }
+    if (procedure === "port.delete") {
+      app.ports = app.ports.filter((port) => port.portId !== body.portId);
+      return Response.json(true);
+    }
+    if (procedure === "mounts.create") {
+      app.mounts.push({ ...body, mountId: `mount-${app.mounts.length + 1}` });
+      return Response.json(true);
+    }
+    if (procedure === "mounts.update") {
+      Object.assign(app.mounts.find((mount) => mount.mountId === body.mountId)!, body);
+      return Response.json(true);
+    }
+    if (procedure === "mounts.remove") {
+      app.mounts = app.mounts.filter((mount) => mount.mountId !== body.mountId);
+      return Response.json(true);
+    }
     if (procedure === "domain.create") {
       app.domains.push({ ...body, domainId: `domain-${app.domains.length + 1}` });
+      return Response.json(true);
+    }
+    if (procedure === "domain.update") {
+      Object.assign(stack.domains[0], body);
+      return Response.json(true);
+    }
+    if (procedure === "domain.delete") {
+      stack.domains = [];
       return Response.json(true);
     }
     if (["postgres.saveEnvironment", "postgres.update"].includes(procedure)) {
@@ -93,7 +124,7 @@ function installApi(env = "PORT=3000\nFIRST=original\nSECOND=original") {
     }
     throw new Error(`Unexpected mocked API request: ${procedure}`);
   });
-  return { app, database, calls, queuedEnvironments, mutations: () => calls.filter((call) => call.method === "POST") };
+  return { app, stack, tree, database, calls, queuedEnvironments, mutations: () => calls.filter((call) => call.method === "POST") };
 }
 
 let directory: string;
@@ -286,6 +317,40 @@ describe("saved deployment changes", () => {
     vi.setSystemTime(new Date("2026-01-02T00:01:00Z"));
     state.app.deployments[0].status = status;
     expect(await pending()).toBe(count);
+  });
+
+  it.each<[string, (actions: typeof import("../app/actions")) => Promise<unknown>]>([
+    ["a removed port", ({ deletePortAction }) => deletePortAction("port-1")],
+    ["an added volume", ({ createMountAction }) => createMountAction({
+      serviceType: "application", serviceId: "app-1", type: "volume", mountPath: "/new", volumeName: "new",
+    })],
+    ["a changed volume", ({ updateMountAction }) => updateMountAction("application", "app-1", "mount-1", { mountPath: "/moved" })],
+    ["a removed volume", ({ removeMountAction }) => removeMountAction("application", "app-1", "mount-1")],
+    ["a changed stack domain", ({ updateDomainAction }) => updateDomainAction("stack-domain", {
+      host: "new.test", port: 80, https: false, certificateType: "none",
+    })],
+    ["a removed stack domain", ({ deleteDomainAction }) => deleteDomainAction("stack-domain")],
+  ])("still counts %s when a deployment had started that the dashboard had not seen yet", async (_, edit) => {
+    const state = installApi();
+    state.tree[0].environments[0].compose.push({ composeId: "stack-1" });
+    state.app.ports.push({ portId: "port-1", publishedPort: 8080, targetPort: 3000, protocol: "tcp", publishMode: "host" });
+    state.app.mounts.push({ mountId: "mount-1", type: "volume", mountPath: "/data", volumeName: "data" });
+    const { loadWorkspace } = await import("./dokploy");
+    const pending = async () => (await loadWorkspace({ includeRuntime: false })).services.map(({ pendingChanges }) => pendingChanges?.count ?? 0);
+    expect(await pending()).toEqual([0, 0, 0]);
+
+    const deployment: Deployment = {
+      deploymentId: "push", status: "running", title: "Commit",
+      createdAt: "2026-01-02T00:00:01Z", startedAt: "2026-01-02T00:00:01Z",
+    };
+    state.app.deployments.push(deployment);
+    state.stack.deployments.push(deployment);
+    vi.setSystemTime(new Date("2026-01-02T00:00:16Z"));
+    expect(await edit(await import("../app/actions"))).toEqual({ ok: true });
+    expect(Math.max(...await pending())).toBe(1);
+    deployment.status = "done";
+    vi.setSystemTime(new Date("2026-01-02T00:01:00Z"));
+    expect(Math.max(...await pending())).toBe(1);
   });
 
   it("requires an explicit deploy and resolves current reference values before queueing it without losing pending changes", async () => {

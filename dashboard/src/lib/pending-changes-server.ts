@@ -11,6 +11,7 @@ import {
 const runtime = globalThis as unknown as {
   __switchyardPendingChangeLocks?: Map<string, Promise<void>>;
   __switchyardPendingChangeReads?: Map<string, number>;
+  __switchyardOtherChangeAt?: number;
 };
 const locks = runtime.__switchyardPendingChangeLocks ??= new Map<string, Promise<void>>();
 /** When the settings were last read. Any other change happened after that. */
@@ -65,6 +66,16 @@ async function persist(file: string, state: PendingChangesState): Promise<void> 
   }
 }
 
+/**
+ * Remembers when a port, volume or domain was changed here. Dokploy's calls for
+ * them don't name the service, so the time counts for every service.
+ */
+export async function withChangeTime<T>(mutate: () => Promise<T>): Promise<T> {
+  runtime.__switchyardOtherChangeAt = Date.now();
+  try { return await mutate(); }
+  finally { runtime.__switchyardOtherChangeAt = Date.now(); }
+}
+
 async function observe(file: string, detail: Record<string, unknown>, observedAt?: number): Promise<PendingChanges> {
   const previous = await load(file);
   // Workspace detail can have been fetched before a mutation obtained this
@@ -73,7 +84,8 @@ async function observe(file: string, detail: Record<string, unknown>, observedAt
     return pendingChangesSummary(previous);
   }
   const now = Date.now();
-  const next = observePendingChanges(previous, detail, now, reads.get(file) ?? 0);
+  const lastRead = Math.max(reads.get(file) ?? 0, runtime.__switchyardOtherChangeAt ?? 0);
+  const next = observePendingChanges(previous, detail, now, lastRead);
   reads.set(file, observedAt ?? now);
   if (JSON.stringify(previous) !== JSON.stringify(next)) await persist(file, next);
   return pendingChangesSummary(next);

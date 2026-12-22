@@ -1,7 +1,7 @@
 import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readPendingChanges, withPendingChangeTracking } from "./pending-changes-server";
+import { readPendingChanges, withChangeTime, withPendingChangeTracking } from "./pending-changes-server";
 
 vi.mock("server-only", () => ({}));
 const mocks = vi.hoisted(() => ({ redirect: new Error("NEXT_REDIRECT") }));
@@ -19,6 +19,7 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
+  Reflect.deleteProperty(globalThis, "__switchyardOtherChangeAt");
   await rm(directory, { recursive: true, force: true });
 });
 
@@ -173,6 +174,26 @@ describe("durable pending changes", () => {
     vi.setSystemTime(900);
     deployment.status = "done";
     expect((await readPendingChanges("application", "app", detail, 890)).count).toBe(1);
+  });
+
+  it.each([
+    ["before it", 400, 720], ["while it was running", 705, 720], ["before it, read while it was running", 400, 706],
+  ])("keeps a removed port when a deployment had started %s", async (_, started, read) => {
+    const ports = [{ portId: "p", publishedPort: 8080, targetPort: 80 }];
+    await readPendingChanges("application", "app", { ports }, 90);
+    const deployment = { status: "running", createdAt: new Date(started).toISOString(), startedAt: new Date(started).toISOString() };
+    const look = async () => (await readPendingChanges("application", "app", { ports: [], deployments: [deployment] }, Date.now())).count;
+    vi.setSystemTime(700);
+    await withChangeTime(async () => {
+      vi.setSystemTime(706);
+      if (read === 706) expect(await look()).toBe(1);
+      vi.setSystemTime(710);
+    });
+    vi.setSystemTime(720);
+    expect(await look()).toBe(1);
+    vi.setSystemTime(900);
+    deployment.status = "done";
+    expect(await look()).toBe(1);
   });
 
   it("reports a stored change as saved when the settings cannot be read afterwards", async () => {
