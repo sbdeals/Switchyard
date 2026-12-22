@@ -6,10 +6,17 @@ const COMMON_VALUES = new Set([
   "public", "private", "postgres", "postgresql", "redis", "docker", "node", "server", "start",
 ]);
 
+/** Secret anywhere in a name, some of them also glued to another word: PGPASSWORD, apikey. */
+const SECRET_WORD = /^(?:KEYS?|PRIVATE|AUTH|AUTHORIZATION|AUTHENTICATION)$|(?:PASSWORDS?|PASSWD|PASSPHRASE|SECRETS?|TOKENS?|CREDENTIALS?|(?:API|ACCESS|ENCRYPTION|MASTER|PRIVATE|SECRET)KEYS?)\d*$/i;
+/** Secret only at the end of a name: DB_PASS and JWT, but not PASS_THROUGH and JWT_ISSUER. */
+const SECRET_LAST_WORD = /^(?:PASS|PAT|PWD|JWT|SALT)\d*$/i;
+
 export function isSecretLogKey(key: string): boolean {
   const components = key.replace(/([a-z\d])([A-Z])/g, "$1_$2")
     .replace(/([A-Z])([A-Z][a-z])/g, "$1_$2").split(/[^a-z\d]+/i);
-  return components.some((component) => /^(?:PASSWORDS?|SECRETS?|TOKENS?|KEYS?|PRIVATE|CREDENTIALS?|AUTH|AUTHORIZATION|AUTHENTICATION)$/i.test(component));
+  // PWD alone is the current folder, not a password.
+  return components.some((component) => SECRET_WORD.test(component))
+    || (SECRET_LAST_WORD.test(components[components.length - 1]) && !/^PWD$/i.test(key));
 }
 
 export function isLogSecretValue(value: unknown): value is string {
@@ -30,8 +37,6 @@ export function addLogSecretValue(values: Set<string>, value: unknown): void {
  * secret or importing its common username as an unconditional mask. */
 export function urlLogSecrets(value: string | null | undefined): string[] {
   if (!value) return [];
-  let url: URL;
-  try { url = new URL(value); } catch { return []; }
   const values = new Set<string>();
   const credential = (raw: string) => {
     let decoded = raw;
@@ -40,11 +45,22 @@ export function urlLogSecrets(value: string | null | undefined): string[] {
     addLogSecretValue(values, decoded);
     addLogSecretValue(values, raw);
   };
+  let url: URL;
+  try { url = new URL(value); } catch {
+    // Database addresses can have several hosts, no host, or a password with "#" or "/".
+    const password = /^[a-z][a-z\d+.-]*:\/\/[^\s:@/]*:([^\s/]+|\S+?)@/i.exec(value)?.[1];
+    if (password) credential(password);
+    return [...values];
+  }
   credential(url.username);
   credential(url.password);
   for (const [key, secret] of url.searchParams) if (isSecretLogKey(key)) credential(secret);
   const webhook = url.pathname.match(/\/api\/deploy\/([^/]+)/)?.[1];
   if (webhook) credential(webhook);
+  // Webhook addresses, such as Slack's and Discord's, contain a long random part.
+  if (/^\w+:\/\/[^/]*hook|\/(?:web)?hooks?\//i.test(value)) {
+    for (const part of url.pathname.split("/")) if (part.length >= 16 && /[A-Z\d]/.test(part)) credential(part);
+  }
   return [...values];
 }
 

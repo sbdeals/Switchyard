@@ -105,6 +105,8 @@ describe("redactErrorMessage", () => {
     ["SECRET=prefix,ENV_SENTINEL&OTHER_SENTINEL Invalid URL", "SECRET=*** Invalid URL"],
     ['APP_SECRET="ENV_SENTINEL with spaces"; Invalid URL', "APP_SECRET=***; Invalid URL"],
     ["SECRET_KEY='ENV_SENTINEL with spaces'; Invalid URL", "SECRET_KEY=***; Invalid URL"],
+    ["RUN PGPASSWORD=ENV_SENTINEL psql -h db", "RUN PGPASSWORD=*** psql -h db"],
+    ["SSH_PASSPHRASE=ENV_SENTINEL ssh-add key", "SSH_PASSPHRASE=*** ssh-add key"],
   ])("scrubs structured credentials without submitted values (%s)", (message, expected) => {
     expect(redactErrorMessage(new Error(message), fallback)).toBe(expected);
     expect(redactErrorMessage(message, fallback)).toBe(expected);

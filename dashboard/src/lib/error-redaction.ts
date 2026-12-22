@@ -10,7 +10,7 @@ function stripErrorCredentials(message: string): string {
     .replace(/([?&](?:[a-z\d_-]*[_-])?(?:token|secret|password|api[_-]?key|auth(?:orization)?)=)[^&#\s"'<>\\]*/gi, "$1***")
     // Keep query parameters out of env matching so URL fragments survive. The
     // lookahead finds the value once, before the parts of a long name are tried.
-    .replace(/((?:^|[^\w?&-])(?=\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'<>]))(?:[a-z\d_]*_)?(?:TOKEN|SECRET|PASSWORD|API_KEY|PRIVATE_KEY|ACCESS_KEY)(?:_[a-z\d_]*)?\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s"'<>]+)/gi, "$1***");
+    .replace(/((?:^|[^\w?&-])(?=\w+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'<>]))(?:[a-z\d_]*_)?(?:TOKEN|SECRET|(?:PG)?PASSWORD|PASSWD|PASSPHRASE|API_KEY|PRIVATE_KEY|ACCESS_KEY)(?:_[a-z\d_]*)?\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s"'<>]+)/gi, "$1***");
 }
 
 /** Prepare secret variants once when redacting many lines of output. */

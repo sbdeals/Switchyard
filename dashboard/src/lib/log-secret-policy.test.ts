@@ -23,6 +23,42 @@ describe("literal log secret policy", () => {
     expect(entryLogSecrets([["TOKEN", "opaque:credential"], ["API_KEY", "real-key-value"]])).toEqual(["opaque:credential", "real-key-value"]);
   });
 
+  it.each([
+    "PGPASSWORD", "DB_PASS", "DB_PASSWD", "MYSQL_PWD", "SMTP_PASS", "RABBITMQ_DEFAULT_PASS", "GITEA__mailer__PASSWD", "smtpPass", "PASSWORD2",
+    "SSH_PASSPHRASE", "JWT", "SERVICE_JWT", "GITHUB_PAT", "GH_PAT", "AUTHTOKEN", "CLIENTSECRET", "APIKEY", "apikey", "SECRETKEY", "ENCRYPTIONKEY",
+    "WORDPRESS_NONCE_SALT",
+  ])("hides the value of the common secret name %s", (name) => {
+    expect(environmentLogSecrets([`${name}=example-value`])).toEqual(["example-value"]);
+  });
+
+  it.each([
+    "PWD=/usr/src/app", "OLDPWD=/usr/src/app", "PATH=/usr/local/bin:/usr/bin", "PATTERN=release-*", "PASS_THROUGH=everything", "BYPASS_CACHE=sometimes",
+    "COMPASS_THEME=midnight", "PASSENGER_APP_ENV=production-eu", "PASSWORDLESS=magic-link", "JWT_ISSUER=example-issuer", "JWT_AUDIENCE=example-clients",
+    "USE_JWT=true", "SALT_ROUNDS=12", "SECRETARY=Ada Lovelace", "TOKENIZER=bpe-large", "HOTKEY=ctrl-shift-p", "PROXY_PASS=http://backend:3000",
+    "WEBHOOK_PATH=/hooks/incoming", "WEBHOOK_URL=https://localhost/api/webhooks/incoming-deployments",
+    "REPOSITORY=https://localhost/example/Webhook-Relay-Service-2024.git",
+  ])("keeps the ordinary setting %s", (assignment) => {
+    expect(environmentLogSecrets([assignment])).toEqual([]);
+  });
+
+  it.each([
+    ["mongodb://root:several-hosts@one:27017,two:27017,three:27017/app?replicaSet=rs0", "several-hosts"],
+    ["postgres://app:hash#inside@database:5432/app", "hash#inside"],
+    ["postgres://app:question?inside@database:5432/app", "question?inside"],
+    ["postgres://app:slash/inside+more=@database:5432/app", "slash/inside+more="],
+    ["postgres://app:no-host-name@/app?host=/var/run/postgresql", "no-host-name"],
+  ])("finds the password in a database address that is not a valid URL (%s)", (address, password) => {
+    expect(environmentLogSecrets([`DATABASE_URL=${address}`])).toEqual([password]);
+  });
+
+  it.each([
+    ["https://hooks.slack.com/services/T01234567/B01234567/not-a-real-webhook-0", "https://hooks.slack.com/services/T01234567/B01234567/***"],
+    ["https://discord.com/api/webhooks/123456789012345678/aBcDeFgHiJkLmNoPqRsTuVwXyZ-0123456789_", "https://discord.com/api/webhooks/123456789012345678/***"],
+    ["https://localhost/hooks/abcdefgh1jklmnopqrstuvwxyz", "https://localhost/hooks/***"],
+  ])("hides the random part of a webhook address (%s)", (address, expected) => {
+    expect(redactDeploymentLog(`POST ${address} 200`, environmentLogSecrets([`SLACK_WEBHOOK=${address}`]))).toBe(`POST ${expected} 200`);
+  });
+
   it("does not mask ordinary author or application values whose key contains a secret-like substring", () => {
     const env = ["AUTHOR=AdaLovelace", "authorName=GraceHopper", "KEYBOARD=mechanical-keyboard", "MONKEY=example-application"];
     const secrets = environmentLogSecrets(env);
