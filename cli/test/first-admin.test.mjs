@@ -62,11 +62,14 @@ test("generated passwords and the check follow Dokploy's rule", () => {
   }
 });
 
-test("a new Dokploy gets its admin with a generated password", async (t) => {
+test("a new Dokploy gets its admin with a generated password, and two minutes for it", async (t) => {
   const state = dokploy(t);
   const { cfg, signIn } = await setup(t, generatePassword());
+  const limit = t.mock.method(AbortSignal, "timeout");
   await signIn();
   assert.deepEqual(state.account, { email, password: cfg.adminPassword });
+  // Dokploy looks up its own address first. That takes 80 seconds where outside DNS is blocked.
+  assert.equal(limit.mock.calls.at(-1).arguments[0], 120_000);
 });
 
 test("an install that was left without an admin gets one, with a new password", async (t) => {
@@ -136,7 +139,7 @@ test("an email address that Dokploy refuses is named, and a good password stays"
 test("two-factor sign-in isn't taken for a wrong password", async (t) => {
   dokploy(t, { email, password: "Good-one-1", twoFactor: true });
   const { signIn, stored } = await setup(t, "Good-one-1");
-  await assert.rejects(signIn(), /admin@example\.test uses two-factor sign-in in Dokploy.* Turn it off in Dokploy under Profile/);
+  await assert.rejects(signIn(), /admin@example\.test uses two-factor sign-in in Dokploy.* Turn it off in Dokploy under Profile, or use another admin account: `npx switchyard-cli up --email/);
   await assert.rejects(stored(), { code: "ENOENT" });
 });
 

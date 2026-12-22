@@ -164,7 +164,10 @@ export async function upCommand(flags: UpFlags): Promise<void> {
   let given = !!flags.password;
   if (!cfg.adminEmail || !cfg.adminPassword) {
     if (interactive && !dokployExists) {
-      info("Choose the admin account for your new Dokploy install (Switchyard signs in with it).");
+      const fresh = !oldData.includes(true);
+      info(fresh
+        ? "Choose the admin account for your new Dokploy install (Switchyard signs in with it)."
+        : "Dokploy's data from an earlier install is still here. Enter the admin account that you had (Switchyard signs in with it).");
       cfg.adminEmail ||= await askText({
         message: "Admin email",
         placeholder: "you@example.com",
@@ -172,11 +175,11 @@ export async function upCommand(flags: UpFlags): Promise<void> {
       });
       if (!cfg.adminPassword) {
         const pw = await askPassword({
-          message: "Admin password (leave blank to generate one)",
+          message: fresh ? "Admin password (leave blank to generate one)" : "Admin password",
           validate: (v) =>
-            v.length === 0 || isStrongPassword(v) || (!newDokploy && v.length >= 8)
+            (fresh && v.length === 0) || isStrongPassword(v) || (!newDokploy && v.length >= 8)
               ? undefined
-              : `Use ${PASSWORD_RULE} (or leave it blank)`,
+              : `Use ${PASSWORD_RULE}${fresh ? " (or leave it blank)" : ""}`,
         });
         cfg.adminPassword = pw || generatePassword();
         if (pw) given = true;

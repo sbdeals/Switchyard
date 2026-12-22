@@ -25,13 +25,14 @@ function update(ports, args) {
 /**
  * `up` with a fake Docker, up to the sign-in. `ports` are the ones in the settings
  * of an existing Dokploy, `busy` the ones in use, `launcher` its exit code,
- * `accepts` the admin's password, and `volume` one that's already there.
+ * `accepts` the admin's password, `volume` one that's already there, and
+ * `account` the stored one.
  */
-function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboard = false, accepts, volume }) {
+function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboard = false, accepts, volume, account = { adminEmail: "admin@example.test", adminPassword: "Fixture-1" } }) {
   const dir = mkdtempSync(join(tmpdir(), "switchyard-ports-"));
   const original = process.env.SWITCHYARD_CONFIG;
   process.env.SWITCHYARD_CONFIG = join(dir, "config.json");
-  saveConfig({ ...defaultConfig(), platform, skipTraefik: false, store: false, adminEmail: "admin@example.test", adminPassword: "Fixture-1" });
+  saveConfig({ ...defaultConfig(), platform, skipTraefik: false, store: false, ...account });
 
   t.mock.method(net, "createServer", () => Object.assign(new EventEmitter(), {
     unref() {},
@@ -210,6 +211,44 @@ test("an account from before can have a password that Dokploy won't accept any m
       const { up, stored } = setup(t, { volume, accepts: "sunshine1" });
       await assert.rejects(up({ password: "sunshine1" }), (error) => !/password/.test(error.message));
       assert.equal(stored().adminPassword, "sunshine1");
+    });
+  }
+});
+
+/** A terminal that types each answer when its question appears. Returns everything it has shown. */
+function terminal(t, answers) {
+  const originals = ["stdin", "stdout"].map((name) => [name, Object.getOwnPropertyDescriptor(process, name)]);
+  t.after(() => {
+    for (const [name, original] of originals) Object.defineProperty(process, name, original);
+    syncBuiltinESMExports();
+  });
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode: () => stdin });
+  let shown = "";
+  const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 200, rows: 50 });
+  stdout.on("data", (text) => {
+    shown += text;
+    if (answers.length && shown.includes(answers[0][0])) {
+      const [, answer] = answers.shift();
+      setImmediate(() => stdin.write(`${answer}\r`));
+    }
+  });
+  for (const [name, value] of Object.entries({ stdin, stdout })) Object.defineProperty(process, name, { value, configurable: true });
+  syncBuiltinESMExports();
+  return () => shown;
+}
+
+test("in a terminal, `up` asks for what it doesn't know, and says which account it means", { timeout: 20_000 }, async (t) => {
+  for (const [what, volume, flags, answers, said, notSaid] of [
+    ["new install", undefined, { password: "My-own-1" }, [["Admin email", "me@example.test"]], /for your new Dokploy install/, /Admin password/],
+    ["earlier install", "dokploy-postgres", {}, [["Admin email", "me@example.test"], ["Admin password", "My-own-1"]], /Enter the admin account that you had/, /generate|new Dokploy/],
+  ]) {
+    await t.test(what, async (t) => {
+      const { up, stored } = setup(t, { launcher: 1, volume, account: {} });
+      const shown = terminal(t, answers);
+      await assert.rejects(up({ headless: false, ...flags }), /launcher failed/);
+      assert.deepEqual([stored().adminEmail, stored().adminPassword], ["me@example.test", "My-own-1"]);
+      assert.match(shown(), said);
+      assert.doesNotMatch(shown(), notSaid);
     });
   }
 });
