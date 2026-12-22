@@ -165,7 +165,8 @@ export async function ensureHttpLogs(
       throw new UserError(`HTTP logs are off for now, because Docker couldn't replace the container ${HTTP_LOGS_CONTAINER}. Switchyard tries again next time.`);
     }
     if (own && (await runDocker(plan.runArgs)).code !== 0) {
-      await stopRecording(log, runDocker, waitMs);
+      // Traefik only reads its settings when it starts, so it doesn't know new ones yet: no restart for them.
+      await stopRecording(log, runDocker, waitMs, result.changed ? [] : undefined);
       throw new UserError("HTTP logs are off for now, because the container that limits their size didn't start. Switchyard tries again next time.");
     }
   }

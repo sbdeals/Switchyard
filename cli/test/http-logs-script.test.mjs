@@ -97,16 +97,21 @@ test("standalone unchanged config keeps existing proxies and retention running",
 });
 
 test("without the container that limits the log, Traefik doesn't record", { skip: process.platform === "win32" }, async () => {
-  await fixture(async (env, calls) => {
-    Object.assign(env, { HTTP_TEST_RESULT: JSON.stringify({ enabled: true, changed: true, sourcePath: dedicated }), HTTP_TEST_FAILS: "--name" });
-    const result = await run([], env);
-    assert.equal(result.code, 1);
-    assert.match(result.output, /The container that limits the size of the HTTP logs didn't start, so Traefik doesn't record them\./);
-    const after = (await calls()).slice(3);
-    assert.ok(after[0].includes("remove"), after[0].join(" "));
-    assert.deepEqual(after.filter((args) => args[0] === "restart").map((args) => args.at(-1)), ["dokploy-traefik", "switchyard-traefik"]);
-    assert.deepEqual(after.at(-1), ["rm", "-f", "switchyard-http-logs"]);
-  });
+  for (const [what, changed, restarted] of [
+    ["Traefik hasn't read the new settings yet, so the sites stay up", true, []],
+    ["Traefik records already", false, ["dokploy-traefik", "switchyard-traefik"]],
+  ]) {
+    await fixture(async (env, calls) => {
+      Object.assign(env, { HTTP_TEST_RESULT: JSON.stringify({ enabled: true, changed, sourcePath: dedicated }), HTTP_TEST_FAILS: "--name" });
+      const result = await run([], env);
+      assert.equal(result.code, 1);
+      assert.match(result.output, /The container that limits the size of the HTTP logs didn't start, so Traefik doesn't record them\./);
+      const after = (await calls()).slice(3);
+      assert.ok(after[0].includes("remove"), after[0].join(" "));
+      assert.deepEqual(after.filter((args) => args[0] === "restart").map((args) => args.at(-1)), restarted, what);
+      assert.deepEqual(after.at(-1), ["rm", "-f", "switchyard-http-logs"]);
+    });
+  }
 });
 
 for (const [name, crashes, message, steps] of [

@@ -198,12 +198,17 @@ test("Docker failing before it has read the helper gives its reason, not a crash
 });
 
 test("without the container that limits the log, Traefik doesn't record", async () => {
-  const cfg = defaultConfig();
-  const fake = scenario({ enabled: true, changed: true, restartRequired: true, sourcePath: DEDICATED }, { retentionFailure: true, proxies: { "dokploy-traefik": true } });
-  await assert.rejects(ensure(cfg, fake), /^UserError: HTTP logs are off for now, because the container that limits their size didn't start\./);
-  assert.deepEqual(steps(fake).slice(3), ["remove", "inspect dokploy-traefik", "inspect switchyard-traefik", "restart dokploy-traefik", "look", "look", "acknowledge", "rm switchyard-http-logs"]);
-  assert.equal(cfg.httpLogs, true);
-  assert.equal(cfg.httpLogsSource, "");
+  for (const [what, changed, restart] of [
+    ["Traefik hasn't read the new settings yet, so the sites stay up", true, []],
+    ["Traefik records already", false, ["inspect dokploy-traefik", "inspect switchyard-traefik", "restart dokploy-traefik", "look", "look"]],
+  ]) {
+    const cfg = defaultConfig();
+    const fake = scenario({ enabled: true, changed, restartRequired: true, sourcePath: DEDICATED }, { retentionFailure: true, proxies: { "dokploy-traefik": true } });
+    await assert.rejects(ensure(cfg, fake), /^UserError: HTTP logs are off for now, because the container that limits their size didn't start\./);
+    assert.deepEqual(steps(fake).slice(3), ["remove", ...restart, "acknowledge", "rm switchyard-http-logs"], what);
+    assert.equal(cfg.httpLogs, true);
+    assert.equal(cfg.httpLogsSource, "");
+  }
 });
 
 test("unchanged helper and running rotation leave containers untouched", async () => {

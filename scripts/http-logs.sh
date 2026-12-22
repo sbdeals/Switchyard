@@ -51,9 +51,13 @@ restart_proxies() {
 }
 # Put Traefik's old settings back, and end with the reason.
 stop_recording() {
-  result="$(helper remove)"
-  [[ "$result" == *'"enabled":true'* ]] || { echo "Traefik still records visits to your sites: $result" >&2; exit 1; }
-  restart_proxies || { echo "Traefik, which serves your sites, didn't restart properly. 'docker logs $failed' says why." >&2; exit 1; }
+  local removed
+  removed="$(helper remove)"
+  [[ "$removed" == *'"enabled":true'* ]] || { echo "Traefik still records visits to your sites: $removed" >&2; exit 1; }
+  # Traefik only reads its settings when it starts, so it doesn't know new ones yet: no restart for them.
+  if [ -n "$proxies" ] || [[ "$result" != *'"changed":true'* ]]; then
+    restart_proxies || { echo "Traefik, which serves your sites, didn't restart properly. 'docker logs $failed' says why." >&2; exit 1; }
+  fi
   helper acknowledge >/dev/null
   docker rm -f "$name" >/dev/null 2>&1 || true
   echo "$1" >&2
