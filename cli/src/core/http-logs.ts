@@ -183,8 +183,8 @@ export async function ensureHttpLogs(
     // scripts/http-logs.sh says the same.
     const visits = "records each visit to your sites, with the time, the full address and the visitor's IP address.";
     message = proxies.length
-      ? `HTTP logs are on: from now on, Traefik ${visits} It keeps about 20 MB in ${ROOT}/dynamic/switchyard-access. To stop it: \`switchyard up --no-http-logs\`.`
-      : `HTTP logs are ready. Nothing is recorded yet, because Traefik isn't running. Once it runs, it ${visits} If you don't want that: \`switchyard up --no-http-logs\`.`;
+      ? `HTTP logs are on: from now on, Traefik ${visits} It keeps about 20 MB in ${ROOT}/dynamic/switchyard-access. To stop it: \`npx switchyard-cli@latest up --no-http-logs\`.`
+      : `HTTP logs are ready. Nothing is recorded yet, because Traefik isn't running. Once it runs, it ${visits} If you don't want that: \`npx switchyard-cli@latest up --no-http-logs\`.`;
   }
   cfg.httpLogsSource = result.sourcePath!;
   cfg.httpLogsFileId = result.fileId || "";

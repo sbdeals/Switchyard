@@ -19,7 +19,7 @@ import {
 import { EMAIL_HINT, generatePassword, isStrongPassword, isValidEmail, PASSWORD_RULE, randomSecret } from "../core/util.js";
 import { detectHostIp, isRoot } from "../platform/linux.js";
 import { platformFor } from "../platform/index.js";
-import { CLI_VERSION } from "../version.js";
+import { CLI_VERSION, VIA_NPX } from "../version.js";
 
 export interface UpFlags {
   dokployPort?: number;
@@ -323,6 +323,8 @@ export async function upCommand(flags: UpFlags): Promise<void> {
   const traefik = await docker(["container", "inspect", "dokploy-traefik", "--format", "{{.State.Status}} {{.RestartCount}}"]);
   const sitesDown = !cfg.skipTraefik && traefik.code === 0 && traefik.stdout.trim() !== "running 0" && !(await staysUp("dokploy-traefik"));
   const dashHost = cfg.expose ? "<this-machine's-ip>" : "127.0.0.1";
+  const sudo = process.env.SUDO_USER ? "sudo " : "";
+  const command = VIA_NPX ? "npx switchyard-cli@latest" : "switchyard";
   p.note(
     [
       `Dokploy     ${base}`,
@@ -330,9 +332,9 @@ export async function upCommand(flags: UpFlags): Promise<void> {
       `Admin       ${cfg.adminEmail}`,
       `Config      ${loaded.path}`,
       ``,
-      `Change a setting   switchyard config set dashboardPort 3101`,
-      `Upgrade            npx switchyard-cli@latest up`,
-      `Claude Code        switchyard claude`,
+      `Settings     ${sudo}${command} config set dashboardPort 3101`,
+      `Upgrade      ${sudo}npx switchyard-cli@latest up`,
+      `Claude Code  ${command} claude`,
     ].join("\n"),
     sitesDown ? "Dashboard" : "Ready",
   );

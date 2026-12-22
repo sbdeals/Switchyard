@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { generatePassword, isValidEmail, parseJsonLines, parsePort, sha256 } from "../dist/lib.js";
 
@@ -36,4 +41,18 @@ test("parseJsonLines handles docker NDJSON output", () => {
   const rows = parseJsonLines('{"Name":"a","Replicas":"1/1"}\r\n{"Name":"b","Replicas":"0/1"}\n\n');
   assert.equal(rows.length, 2);
   assert.equal(rows[1].Replicas, "0/1");
+});
+
+test("an error that names a command says how to run it without an installed CLI", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "cli-npx-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  for (const viaNpx of [true, false]) {
+    const { status, stderr } = spawnSync(process.execPath, [fileURLToPath(new URL("../dist/cli.js", import.meta.url)), "variables", "list"], {
+      cwd: directory, encoding: "utf8",
+      env: { ...process.env, npm_command: viaNpx ? "exec" : "test", SWITCHYARD_CONFIG: join(directory, "config.json") },
+    });
+    assert.equal(status, 1);
+    assert.match(stderr, /`switchyard config set`/);
+    assert.equal(stderr.includes("type `npx switchyard-cli@latest`"), viaNpx);
+  }
 });

@@ -16,7 +16,7 @@ import { createVariablesCommand } from "./commands/variables.js";
 import { UserError } from "./core/errors.js";
 import { pc } from "./core/prompts.js";
 import { parsePort } from "./core/util.js";
-import { CLI_VERSION } from "./version.js";
+import { CLI_VERSION, VIA_NPX } from "./version.js";
 
 const program = new Command();
 
@@ -97,6 +97,9 @@ program
 program.parseAsync().catch((err: unknown) => {
   if (err instanceof UserError) {
     console.error(`\n${pc.red("✗")} ${err.message}`);
+    if (VIA_NPX && err.message.includes("`switchyard ")) {
+      console.error(pc.dim("Where it says `switchyard`, type `npx switchyard-cli@latest`."));
+    }
     process.exit(1);
   }
   console.error(err);

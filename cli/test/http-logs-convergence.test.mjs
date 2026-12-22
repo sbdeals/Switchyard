@@ -99,8 +99,8 @@ test("log settings that somebody changed stay, with the container that limits th
 test("`up` says what it records when it switches HTTP logs on, and only then", async () => {
   const proxies = { "dokploy-traefik": true };
   const visits = "records each visit to your sites, with the time, the full address and the visitor's IP address.";
-  const on = `HTTP logs are on: from now on, Traefik ${visits} It keeps about 20 MB in /etc/dokploy/traefik/dynamic/switchyard-access. To stop it: \`switchyard up --no-http-logs\`.`;
-  const ready = `HTTP logs are ready. Nothing is recorded yet, because Traefik isn't running. Once it runs, it ${visits} If you don't want that: \`switchyard up --no-http-logs\`.`;
+  const on = `HTTP logs are on: from now on, Traefik ${visits} It keeps about 20 MB in /etc/dokploy/traefik/dynamic/switchyard-access. To stop it: \`npx switchyard-cli@latest up --no-http-logs\`.`;
+  const ready = `HTTP logs are ready. Nothing is recorded yet, because Traefik isn't running. Once it runs, it ${visits} If you don't want that: \`npx switchyard-cli@latest up --no-http-logs\`.`;
   for (const [what, change, traefik, expected] of [
     ["they were off", { changed: true }, { proxies }, on],
     ["an earlier `up` was cut off before it could say so", { changed: false, restartRequired: true }, { proxies }, on],

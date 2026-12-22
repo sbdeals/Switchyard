@@ -195,7 +195,7 @@ test("`make up` leaves HTTP logs off after `switchyard up --no-http-logs`", { sk
 });
 
 test("the script says the same as `switchyard up` when it switches HTTP logs on", { skip: process.platform === "win32" }, async () => {
-  for (const [running, expected] of [["true", /each visit to your sites, .* the visitor's IP address\..*To stop it: `switchyard up --no-http-logs`/], ["false", /Nothing is recorded yet/]]) {
+  for (const [running, expected] of [["true", /each visit to your sites, .* the visitor's IP address\..*To stop it: `npx switchyard-cli@latest up --no-http-logs`/], ["false", /Nothing is recorded yet/]]) {
     await fixture(async (env) => {
       Object.assign(env, { HTTP_TEST_RESULT: JSON.stringify({ enabled: true, changed: true, sourcePath: dedicated }), HTTP_TEST_TRAEFIK: running });
       const said = [];
