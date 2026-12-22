@@ -1,0 +1,43 @@
+name: try-lock
+
+# A short-lived experiment: how often do several commands at once sign in twice on Windows,
+# before and after the fix? This file goes after one run.
+
+on:
+  push:
+    branches: [claude/gallant-faraday-1589a7]
+    paths: [.github/workflows/try-lock.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  sign-in-lock:
+    name: sign-in lock on windows-latest
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+        working-directory: cli
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 20
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: |
+          cat > "$RUNNER_TEMP/many.sh" <<'END'
+          npm run build > /dev/null
+          failed=0
+          for i in $(seq 200); do
+            node --test --test-name-pattern "share one sign-in" test/dokploy-session.test.mjs > "$RUNNER_TEMP/out.txt" 2>&1 ||
+              { failed=$((failed + 1)); [ $failed -gt 3 ] || grep --max-count 1 --after-context 14 "error:" "$RUNNER_TEMP/out.txt"; }
+          done
+          echo "$1: $failed of 200 runs failed"
+          END
+          bash "$RUNNER_TEMP/many.sh" "with the fix"
+          git show 7c9e266eba671a108e40e2ebe1b69d1397723c4e:cli/src/core/dokploy-session.ts > src/core/dokploy-session.ts
+          bash "$RUNNER_TEMP/many.sh" "without the fix"

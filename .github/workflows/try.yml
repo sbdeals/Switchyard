@@ -52,6 +52,7 @@ jobs:
           export DOCKER_HOST=tcp://127.0.0.1:2375
           for i in $(seq 60); do docker info > /dev/null 2>&1 && break; sleep 2; done
           docker version || { cat "$RUNNER_TEMP/dockerd.log"; exit 1; }
+          for i in 1 2 3; do echo "docker run printed: '$(docker run --rm alpine echo hello)'"; done
 
       - name: Build this checkout's dashboard
         run: wsl --distribution Ubuntu-24.04 --user root -- docker build --build-arg SWITCHYARD_VERSION=server-test --tag ghcr.io/sbdeals/switchyard:server-test dashboard
