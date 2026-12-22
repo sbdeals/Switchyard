@@ -1,0 +1,530 @@
+#!/usr/bin/env node
+// Installs this checkout on a new, empty Ubuntu server and uses it the way a
+// person would. GitHub runs it on new machines: .github/workflows/server-test.yml
+//
+//   node scripts/ci/server-test.mjs fresh|upgrade --cli FILE.tgz --image FILE.tar --tag TAG [--out DIR]
+//
+//   fresh     install as the README says, deploy apps and open their links,
+//             restart Docker, stop, start again, start over
+//   upgrade   install the published version, deploy apps, upgrade to this checkout
+//
+//   --cli     this checkout's CLI, from `npm pack` in cli/
+//   --image   this checkout's dashboard, from `docker save`
+//   --tag     that image's tag, which must not be a published one
+//   --out     folder for the screenshots
+//
+// It takes over the machine, so it only starts where Docker and Node aren't
+// installed. Needs sudo without a password, and playwright-core with Chromium.
+
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { parseArgs, stripVTControlCharacters } from "node:util";
+import { chromium } from "playwright-core";
+
+const { positionals: [scenario], values: options } = parseArgs({
+  allowPositionals: true,
+  options: {
+    cli: { type: "string" },
+    image: { type: "string" },
+    tag: { type: "string" },
+    out: { type: "string", default: "." },
+  },
+});
+const scenarios = { fresh, upgrade };
+if (!scenarios[scenario] || !options.cli || !options.image || !options.tag) {
+  console.error("Usage: server-test.mjs fresh|upgrade --cli FILE.tgz --image FILE.tar --tag TAG [--out DIR]");
+  process.exit(2);
+}
+
+const installScript = fileURLToPath(new URL("../../install.sh", import.meta.url));
+const scratch = mkdtempSync(join(tmpdir(), "server-test-"));
+mkdirSync(options.out, { recursive: true });
+
+const email = "owner@example.com";
+const password = randomBytes(12).toString("hex");
+const hide = (text) => text.replaceAll(password, "***");
+
+// ---- running commands ------------------------------------------------------
+
+// Commands get what they'd have after signing in to a server, not this job's environment.
+const loginPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+const login = { HOME: process.env.HOME, USER: process.env.USER, LANG: "C.UTF-8", TERM: "xterm" };
+
+/** Runs a command, shows its output and returns it. Throws when it fails, unless `mayFail`. */
+function run(command, args = [], { path = loginPath, mayFail = false, quiet = false, minutes = 15, onOutput } = {}) {
+  const line = hide([command, ...args].join(" "));
+  if (!quiet) console.log(`$ ${line}`);
+  return new Promise((done, fail) => {
+    const child = spawn(command, args, { env: { ...login, PATH: path }, stdio: [onOutput ? "pipe" : "ignore", "pipe", "pipe"] });
+    let out = "";
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.setEncoding("utf8").on("data", (text) => {
+        out += text;
+        if (!quiet) process.stdout.write(hide(text));
+        onOutput?.(out, child.stdin);
+      });
+    }
+    const timer = setTimeout(() => fail(new Error(`\`${line}\` took more than ${minutes} minutes.\n${out.slice(-2000)}`)), minutes * 60_000);
+    child.on("error", fail);
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0 || mayFail) done({ code, out });
+      else fail(new Error(`\`${line}\` ended with code ${code}.\n${out.slice(-2000)}`));
+    });
+  });
+}
+
+/** Runs a shell command in a terminal and types each answer when its question appears. */
+async function inTerminal(command, answers, path) {
+  console.log(`$ ${command}`);
+  const waiting = [...answers];
+  let read = 0;
+  const { out } = await run("script", ["--quiet", "--return", "--command", `stty cols 100 rows 40; ${command}`, "/dev/null"], {
+    path, quiet: true,
+    onOutput(output, keyboard) {
+      if (!waiting.length || !stripVTControlCharacters(output.slice(read)).includes(waiting[0][0])) return;
+      const [, answer] = waiting.shift();
+      read = output.length;
+      setTimeout(() => keyboard.write(`${answer}\r`), 300);
+    },
+  });
+  // A terminal redraws its lines. Show each one once.
+  const lines = stripVTControlCharacters(out.replace(/\x1b\[\d*[A-K]/g, "\n")).split(/[\r\n]+/).map((line) => line.trimEnd());
+  console.log(hide(lines.filter((line, i) => line && !/^[◒◐◓◑]/.test(line) && line !== lines[i - 1]).join("\n")));
+  assert.deepEqual(waiting.map(([question]) => question), [], "Some questions never came.");
+  return out;
+}
+
+const quiet = { quiet: true };
+const docker = async (...args) => (await run("sudo", ["docker", ...args], quiet)).out.trim();
+const switchyard = (args, settings) => run("sudo", ["switchyard", ...args], settings);
+
+/** Tries every second until `check` returns something, and returns it. */
+async function until(what, check, seconds = 120) {
+  for (const end = Date.now() + seconds * 1000; ; await sleep(1000)) {
+    let problem = "";
+    try {
+      const found = await check();
+      if (found) return found;
+    } catch (error) {
+      problem = ` ${error.message}`;
+    }
+    if (Date.now() > end) throw new Error(`Waited ${seconds} s, but ${what} didn't happen.${problem}`);
+  }
+}
+
+const results = [];
+const measured = [];
+
+async function step(name, action) {
+  const result = { name, notes: [] };
+  results.push(result);
+  const started = Date.now();
+  console.log(`::group::${name}`);
+  try {
+    await action((note) => {
+      result.notes.push(note);
+      console.log(`→ ${note}`);
+    });
+    result.ok = true;
+  } finally {
+    result.seconds = Math.round((Date.now() - started) / 1000);
+    console.log(`::endgroup::\n${result.ok ? "✔" : "✘"} ${name} (${result.seconds} s)`);
+  }
+}
+
+// ---- installing ------------------------------------------------------------
+
+// install.sh asks npx for the newest published CLI. This stands in for npx, and
+// starts the CLI and the dashboard from this checkout instead.
+writeFileSync(join(scratch, "npx"), `#!/bin/bash
+set -euo pipefail
+PATH="\${PATH#*:}"
+docker load --quiet --input '${resolve(options.image)}'
+shift 2 # --yes switchyard-cli@latest
+exec npx --yes --package '${resolve(options.cli)}' switchyard "$@"
+`, { mode: 0o755 });
+const withThisCheckout = `${scratch}:${loginPath}`;
+
+async function startsEmpty() {
+  for (const tool of ["docker", "node"]) {
+    const { code, out } = await run("bash", ["-c", `command -v ${tool}`], { mayFail: true, quiet: true });
+    assert.notEqual(code, 0, `${tool} is already installed: ${out}`);
+  }
+}
+
+const dashboardVersion = async () => (await (await fetch("http://127.0.0.1:3001/api/health")).json()).version;
+const dashboardContainer = () => docker("inspect", "switchyard", "--format", "{{.Id}}");
+
+// ---- Dokploy's API ---------------------------------------------------------
+
+let dokploy = "http://localhost:3000";
+let cookie = "";
+
+async function api(path, body) {
+  const ask = (route, data) => fetch(`${dokploy}/api/${route}`, {
+    method: data ? "POST" : "GET",
+    headers: { "content-type": "application/json", origin: dokploy, cookie },
+    body: data && JSON.stringify(data),
+  });
+  let response = cookie ? await ask(path, body) : { status: 401 };
+  if (response.status === 401) {
+    cookie = "";
+    const signIn = await ask("auth/sign-in/email", { email, password });
+    assert(signIn.ok, `Dokploy refused the sign-in: ${signIn.status} ${(await signIn.text()).slice(0, 200)}`);
+    cookie = signIn.headers.getSetCookie().map((value) => value.split(";")[0]).join("; ");
+    response = await ask(path, body);
+  }
+  const text = await response.text();
+  assert(response.ok, `${path}: ${response.status} ${text.slice(0, 300)}`);
+  return text ? JSON.parse(text) : null;
+}
+
+/** All services of a kind: "applications", "postgres" or "compose". */
+const services = async (kind) => (await api("project.all"))
+  .flatMap((project) => project.environments).flatMap((environment) => environment[kind] ?? []);
+const everyName = async () => (await Promise.all(["applications", "postgres", "compose"].map(services)))
+  .flat().map(({ name }) => name).sort();
+
+// ---- apps ------------------------------------------------------------------
+
+/** The apps' and databases' Swarm services, without Dokploy's and Switchyard's own. */
+const swarmServices = async () => (await docker("service", "ls", "--format", "{{.Name}}")).split("\n")
+  .filter((name) => name && !/^(dokploy|switchyard)/.test(name)).sort();
+const containerOf = async (label, value) => (await docker("ps", "--quiet", "--filter", `label=${label}=${value}`)).split("\n")[0];
+
+/** The Postgres database with a way to start it and to use it. */
+async function theDatabase() {
+  const [{ postgresId }] = await services("postgres");
+  const { appName } = await api(`postgres.one?postgresId=${postgresId}`);
+  const container = () => containerOf("com.docker.swarm.service.name", appName);
+  const sql = (query) => until("an answer from the database", async () =>
+    docker("exec", await container(), "sh", "-c", 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -tAc "$0"', query));
+  return {
+    appName, container,
+    start: () => api("postgres.deploy", { postgresId }),
+    write: () => sql("create table note as select 'still here' as text"),
+    check: async () => assert.equal(await sql("select text from note"), "still here", "The database lost its row."),
+  };
+}
+
+/** The app from the catalog. Those are Compose stacks. */
+async function theStack() {
+  const [{ composeId }] = await services("compose");
+  const { appName } = await api(`compose.one?composeId=${composeId}`);
+  return {
+    container: () => containerOf("com.docker.compose.project", appName),
+    start: () => api("compose.deploy", { composeId }),
+  };
+}
+
+function folder(name, files) {
+  const path = join(scratch, name);
+  mkdirSync(path);
+  for (const [file, content] of Object.entries(files)) writeFileSync(join(path, file), content);
+  return path;
+}
+
+async function deploy(path) {
+  const { out } = await switchyard(["deploy", path, "--project", "demo"]);
+  const url = /^URL: (https?:\/\/\S+)$/m.exec(out)?.[1];
+  assert(url, "The deploy didn't print a link.");
+  return new URL(url).href;
+}
+
+// Nobody can issue a certificate for a machine without a public address.
+const curl = (url, ...flags) => run("curl", [
+  "--silent", "--show-error", "--location", "--insecure", "--max-time", "10", ...flags, url,
+], { mayFail: true, quiet: true });
+
+/** Opens a link until its page contains `text`, and returns how many seconds that took. */
+async function opens({ url, text, flags = [] }, seconds = 120) {
+  const started = Date.now();
+  let page = "";
+  await until(`"${text}" on ${url}`, async () => (page = (await curl(url, ...flags)).out).includes(text), seconds)
+    .catch((error) => { throw new Error(`${error.message} The last answer was: ${page.trim().slice(0, 300)}`); });
+  return Math.round((Date.now() - started) / 1000);
+}
+
+// ---- the dashboard, in a browser -------------------------------------------
+
+async function inDashboard(screenshot, action) {
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+  page.setDefaultTimeout(90_000);
+  try {
+    await page.goto("http://127.0.0.1:3001/");
+    await page.getByLabel("Email").fill(email);
+    await page.getByLabel("Password").fill(password);
+    await page.getByRole("button", { name: "Sign in" }).click();
+    await page.getByRole("button", { name: "New service" }).first().waitFor();
+    await action(page);
+  } finally {
+    await page.screenshot({ path: join(options.out, `${screenshot}.png`) });
+    await browser.close();
+  }
+}
+
+/** Uses the "New service" menu. Returns the link from the panel that opens then, if `linked`. */
+async function add(page, choose, { linked = true } = {}) {
+  await page.getByRole("button", { name: "New service" }).first().click();
+  await choose(page.getByRole("dialog", { name: "New service" }));
+  await page.getByRole("button", { name: "Close service details" }).waitFor();
+  const url = linked && await page.getByText("Public URL", { exact: true }).locator("..").getByRole("link").getAttribute("href");
+  await page.getByRole("button", { name: "Close service details" }).click();
+  return url;
+}
+
+const postgres = (menu) => menu.getByRole("button", { name: /^PostgreSQL/ }).click();
+const image = (name) => async (menu) => {
+  await menu.getByLabel("Docker image").fill(name);
+  await menu.getByLabel("Docker image").press("Enter");
+};
+const repo = (url) => async (menu) => {
+  await menu.getByLabel("Git repository URL").fill(url);
+  await menu.getByLabel("Git repository URL").press("Enter");
+};
+const fromCatalog = (name) => async (menu) => {
+  await menu.getByRole("button", { name: "App catalog" }).click();
+  await menu.getByLabel("Search app catalog").fill(name);
+  await menu.getByRole("button", { name: new RegExp(`^${name}`) }).first().click();
+};
+
+const showsRunning = async (page, ...names) => {
+  for (const name of names) await page.locator(`.react-flow__node[aria-label^="${name}"][aria-label*="Running"]`).first().waitFor();
+};
+
+// ---- the tests -------------------------------------------------------------
+
+const whoami = { text: "Hostname:" };
+// Dokploy puts the machine's public address in a catalog app's link, and
+// GitHub's machines can't be reached there. So open it on this machine.
+const uptimeKuma = { text: "Uptime Kuma", flags: ["--connect-to", "::127.0.0.1:"] };
+
+async function fresh() {
+  await step("The machine has no Docker and no Node", startsEmpty);
+
+  await step("Install with the command from the README and answer its questions", async (note) => {
+    await inTerminal(`cat '${installScript}' | bash -s -- --tag ${options.tag}`, [
+      ["Admin email", email], ["Admin password", password], ["Claude Code CLI not found", "n"],
+    ], withThisCheckout);
+    assert.equal(await dashboardVersion(), options.tag);
+    note(`Docker ${await docker("version", "--format", "{{.Server.Version}}")}, Dokploy ${await api("settings.getDokployVersion")}`);
+    await run("sudo", ["npm", "install", "--global", resolve(options.cli)]);
+  });
+
+  const node = folder("node-app", {
+    "package.json": JSON.stringify({ name: "node-app", private: true, scripts: { start: "node server.js" } }),
+    "server.js": 'require("node:http").createServer((_, page) => page.end("hello from a folder")).listen(process.env.PORT);\n',
+  });
+  const dockerfile = folder("dockerfile-app", {
+    Dockerfile: 'FROM traefik/whoami\nEXPOSE 8080\nCMD ["--port", "8080", "--name", "from a Dockerfile"]\n',
+  });
+  const apps = [];
+  const appears = async (app, note) => {
+    apps.push(app);
+    note(`its link opened after ${await opens(app, 300)} s`);
+  };
+
+  await step("Deploy a Node app from a folder", async (note) => {
+    await appears({ url: await deploy(node), text: "hello from a folder" }, note);
+  });
+
+  await step("Deploy an app with its own Dockerfile and port", async (note) => {
+    await appears({ url: await deploy(dockerfile), text: "Name: from a Dockerfile" }, note);
+  });
+
+  let database;
+  let stack;
+  await step("In the dashboard: add a database", async () => {
+    await inDashboard("1-database", async (page) => {
+      await showsRunning(page, "node-app", "dockerfile-app");
+      await add(page, postgres, { linked: false });
+      await showsRunning(page, "postgres");
+    });
+    database = await theDatabase();
+    await database.write();
+  });
+
+  await step("In the dashboard: paste a GitHub address", async (note) => {
+    await inDashboard("2-github", async (page) => {
+      const url = await add(page, repo("https://github.com/traefik/whoami"));
+      await appears({ ...whoami, url }, note);
+      await showsRunning(page, "whoami");
+    });
+  });
+
+  await step("In the dashboard: add an app from the catalog", async (note) => {
+    await inDashboard("3-catalog", async (page) => {
+      const url = await add(page, fromCatalog("Uptime Kuma"));
+      await appears({ ...uptimeKuma, url }, note);
+      await showsRunning(page, "uptime-kuma");
+    });
+    stack = await theStack();
+  });
+
+  const everythingWorks = async () => {
+    for (const app of apps) await opens(app);
+    await database.check();
+  };
+
+  await step("Restart Docker: everything comes back by itself", async (note) => {
+    const started = Date.now();
+    await run("sudo", ["systemctl", "restart", "docker"]);
+    await until("the dashboard coming back", dashboardVersion, 240);
+    await everythingWorks();
+    note(`after ${Math.round((Date.now() - started) / 1000)} s`);
+  });
+
+  await step("`switchyard up` again changes nothing", async () => {
+    const before = [await dashboardContainer(), await swarmServices()];
+    await switchyard(["up", "--headless"]);
+    assert.deepEqual([await dashboardContainer(), await swarmServices()], before);
+  });
+
+  await step("Measure", async () => {
+    measured.push(await docker("stats", "--no-stream", "--format", "table {{.Name}}\t{{.MemUsage}}"));
+    measured.push((await run("free", ["--mega"], quiet)).out, await docker("system", "df"));
+  });
+
+  await step("`switchyard down` asks first, and Enter means no", async () => {
+    const { code, out } = await switchyard(["down"], { mayFail: true });
+    assert.notEqual(code, 0);
+    assert.match(out, /requires --yes/);
+    assert.match(await inTerminal("sudo switchyard down", [["Stop the control plane anyway?", ""]]), /Nothing changed/);
+    await everythingWorks();
+  });
+
+  const names = await everyName();
+  const running = await swarmServices();
+  await step("`switchyard down` stops Dokploy and leaves the apps running", async (note) => {
+    await inTerminal("sudo switchyard down", [["Stop the control plane anyway?", "y"]]);
+    assert.deepEqual(await swarmServices(), running);
+    assert(await stack.container(), "The app from the catalog stopped.");
+    await database.check();
+    note((await curl(apps[0].url)).out.includes(apps[0].text) ? "links still open" : "links don't open meanwhile");
+  });
+
+  await step("`switchyard up` refuses, says why, and changes nothing", async () => {
+    const { code, out } = await switchyard(["up", "--headless"], { mayFail: true });
+    assert.notEqual(code, 0);
+    assert.match(out, /switchyard up --force/);
+    assert.deepEqual(await swarmServices(), running);
+  });
+
+  await step("`switchyard up --force` brings back the projects, but not the apps", async (note) => {
+    await switchyard(["up", "--headless", "--force"]);
+    assert.deepEqual(await everyName(), names, "Services are missing in Dokploy.");
+    assert.deepEqual(await swarmServices(), [], "The warning says every app and database stops.");
+    note(`the app from the catalog ${await stack.container() ? "kept running" : "stopped"}`);
+  });
+
+  await step("Deploying again brings the apps and their data back", async () => {
+    assert.equal(await deploy(node), apps[0].url);
+    assert.equal(await deploy(dockerfile), apps[1].url);
+    const { applicationId } = (await services("applications")).find(({ name }) => name.startsWith("whoami"));
+    await api("application.deploy", { applicationId });
+    await stack.start();
+    await database.start();
+    await everythingWorks();
+  });
+
+  await step("Start over with `switchyard down --purge`, on another port", async (note) => {
+    const volumes = async (wanted) => (await docker("volume", "ls", "--format", "{{.Name}}")).split("\n").filter((name) => wanted.test(name));
+    await switchyard(["down", "--purge", "--yes"]);
+    assert.deepEqual(await volumes(/^(dokploy|switchyard)/), []);
+    await database.check();
+    await switchyard(["up", "--headless", "--email", email, "--password", password, "--dokploy-port", "3300"]);
+    dokploy = "http://localhost:3300";
+    cookie = "";
+    assert.deepEqual(await everyName(), [], "Dokploy still lists old services.");
+    assert.deepEqual(await swarmServices(), [], "The warning says running apps are removed.");
+    assert.equal((await volumes(new RegExp(`^${database.appName}`))).length, 1, "The database's volume is gone.");
+    await assert.rejects(fetch("http://localhost:3000"), "Port 3000 is still open.");
+    note("Dokploy answers on port 3300, and 3000 is closed");
+  });
+}
+
+async function upgrade() {
+  await step("The machine has no Docker and no Node", startsEmpty);
+
+  await step("Install the published version with the command from the README", async (note) => {
+    await run("bash", ["-c", `cat '${installScript}' | bash -s -- --email ${email} --password ${password}`]);
+    note(`Switchyard ${await dashboardVersion()}, Dokploy ${await api("settings.getDokployVersion")}`);
+  });
+
+  const app = { ...whoami };
+  let database;
+  await step("In its dashboard: add an app and a database", async () => {
+    await inDashboard("1-published", async (page) => {
+      app.url = await add(page, image("traefik/whoami"));
+      await add(page, postgres, { linked: false });
+      await showsRunning(page, "whoami", "postgres");
+    });
+    await opens(app);
+    database = await theDatabase();
+    await database.write();
+  });
+
+  await step("Upgrade while the app is in use", async (note) => {
+    const containers = await docker("ps", "--quiet", "--filter", "label=com.docker.swarm.service.name");
+    const visits = [];
+    let upgrading = true;
+    const visitor = (async () => {
+      for (; upgrading; await sleep(250)) visits.push((await curl(app.url)).out.includes(app.text));
+    })();
+    try {
+      await run("sudo", ["env", `PATH=${withThisCheckout}`, "npx", "--yes", "switchyard-cli@latest", "up", "--headless", "--tag", options.tag]);
+    } finally {
+      upgrading = false;
+      await visitor;
+    }
+    assert.equal(await dashboardVersion(), options.tag);
+    assert.equal(await docker("ps", "--quiet", "--filter", "label=com.docker.swarm.service.name"), containers, "The upgrade restarted a service.");
+    await database.check();
+    note(`the app's link was opened ${visits.length} times meanwhile and failed ${visits.filter((ok) => !ok).length} times`);
+    assert(visits.every(Boolean));
+  });
+
+  await step("In the new dashboard: the same services, and one more", async (note) => {
+    await inDashboard("2-upgraded", async (page) => {
+      await showsRunning(page, "whoami", "postgres");
+      const url = await add(page, repo("https://github.com/traefik/whoami"));
+      note(`the new app's link opened after ${await opens({ ...whoami, url }, 300)} s`);
+    });
+  });
+}
+
+// ---- go --------------------------------------------------------------------
+
+const started = Date.now();
+let failure;
+try {
+  await scenarios[scenario]();
+} catch (error) {
+  failure = hide(String(error.message));
+  console.error(hide(error.stack));
+  console.log("::group::State of the machine");
+  for (const command of [
+    "docker service ls", "docker ps --all", "docker service ps --no-trunc dokploy", "docker service logs --tail 80 dokploy",
+    "docker logs --tail 80 switchyard", "docker logs --tail 80 dokploy-traefik", "free --mega", "df --human-readable /",
+  ]) await run("sudo", command.split(" "), { mayFail: true, minutes: 1 }).catch(console.error);
+  console.log("::endgroup::");
+}
+
+const code = (text) => ["", "```text", text.trim(), "```"];
+const summary = [
+  `### ${failure ? "✘ Failed" : "✔ Works"}: ${scenario}, ${Math.round((Date.now() - started) / 60_000)} minutes`,
+  "", "| | Step | Time | |", "|---|---|---|---|",
+  ...results.map((result) => `| ${result.ok ? "✔" : "✘"} | ${result.name} | ${result.seconds} s | ${result.notes.join("; ")} |`),
+  ...(failure ? code(failure) : []), ...measured.flatMap(code), "",
+].join("\n");
+console.log(summary);
+if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
+process.exit(failure ? 1 : 0);

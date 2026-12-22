@@ -1,0 +1,82 @@
+name: server-test
+
+# Installs this checkout on new Ubuntu machines the way the README says, and
+# uses it there: see scripts/ci/server-test.mjs. GitHub's machines can't be
+# reached from the internet and can't restart, so this doesn't cover a public
+# address, its certificate, or a reboot.
+
+on:
+  pull_request:
+    paths:
+      - "install.sh"
+      - "scripts/**"
+      - "cli/**"
+      - "dashboard/**"
+      - ".github/workflows/server-test.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  server-test:
+    name: ${{ matrix.scenario }} on ${{ matrix.machine }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { scenario: fresh, machine: ubuntu-24.04 }
+          - { scenario: fresh, machine: ubuntu-24.04-arm }
+          - { scenario: fresh, machine: ubuntu-26.04 }
+          - { scenario: upgrade, machine: ubuntu-24.04 }
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Build this checkout's dashboard
+        run: |
+          docker build --build-arg SWITCHYARD_VERSION=server-test --tag ghcr.io/sbdeals/switchyard:server-test dashboard
+          docker save --output "$RUNNER_TEMP/dashboard.tar" ghcr.io/sbdeals/switchyard:server-test
+
+      - name: Pack this checkout's CLI
+        working-directory: cli
+        run: |
+          npm ci
+          npm pack --pack-destination "$RUNNER_TEMP"
+
+      - name: Install a browser for the test
+        run: |
+          npm install --no-save --no-package-lock playwright-core@1.66.1
+          npx playwright-core install --with-deps --only-shell chromium
+
+      - name: Make this machine like a new server
+        run: |
+          sudo systemctl stop docker.socket docker containerd
+          sudo apt-get purge --yes 'docker*' 'containerd*'
+          sudo rm -rf /etc/docker /var/lib/docker /var/lib/containerd /usr/libexec/docker /usr/local/lib/docker
+          sudo rm -f /etc/apt/sources.list.d/docker* /etc/apt/keyrings/docker* /usr/local/bin/{node,npm,npx,corepack}
+
+      - name: Install Switchyard and use it
+        run: >
+          node scripts/ci/server-test.mjs ${{ matrix.scenario }}
+          --cli "$RUNNER_TEMP"/switchyard-cli-*.tgz
+          --image "$RUNNER_TEMP/dashboard.tar"
+          --tag server-test
+          --out "$RUNNER_TEMP/screenshots"
+
+      - name: Keep the screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ matrix.scenario }}-${{ matrix.machine }}
+          path: ${{ runner.temp }}/screenshots
+          if-no-files-found: ignore
+          retention-days: 7
