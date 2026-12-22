@@ -92,6 +92,20 @@ describe("automatic builder selection", () => {
     expect(detectDockerfile).toHaveBeenCalledWith({ url: "https://github.com/team/app.git", branch: "feature/api", buildPath: "services/api" });
   });
 
+  it.each([
+    ["a new app", undefined],
+    ["an app with the path from the repository root", { dockerfile: "services/api/Dockerfile", dockerContextPath: "services/api" }],
+  ])("saves the Dockerfile relative to the build path for %s", async (_label, saved) => {
+    // Dokploy joins both: <repository>/<build path>/<dockerfile>. The context stays <repository>/<context>.
+    if (saved) vi.mocked(readBuilderSelection).mockResolvedValue({ mode: "auto", buildType: "dockerfile", ...saved });
+    vi.mocked(request).mockResolvedValue({ ...initial, customGitBuildPath: "/services/api", ...(saved && { buildType: "dockerfile", ...saved }) });
+    vi.mocked(detectDockerfile).mockResolvedValue({ ...found, dockerfile: "services/api/Dockerfile", dockerContextPath: "services/api" });
+    expect(await autoDetectAppBuilder("app", !saved)).toBe(9090);
+    const builder = { buildType: "dockerfile", dockerfile: "Dockerfile", dockerContextPath: "services/api", dockerBuildStage: null };
+    expect(saveAppBuildType).toHaveBeenCalledWith("app", builder);
+    expect(writeBuilderSelection).toHaveBeenCalledWith("app", expect.objectContaining(builder));
+  });
+
   it("uses the actual Enterprise provider host, never a same-named github.com repo", async () => {
     vi.mocked(request).mockResolvedValue({ sourceType: "github", github: { githubUrl: "git.example:8443/" }, owner: "team", repository: "app", branch: "main", buildType: "nixpacks" });
     await autoDetectAppBuilder("app", true);

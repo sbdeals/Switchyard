@@ -868,7 +868,7 @@ function BuildStrategyForm({ app }: { app: Application }) {
 
       {buildType === "dockerfile" && (
         <div className="space-y-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
-          <Field label="Dockerfile path" hint="relative to the repo root">
+          <Field label="Dockerfile path" hint={`relative to ${app.buildPath?.replace(/^\/+|\/+$/g, "") || "the repo root"}`}>
             <input
               value={dockerfile}
               onChange={(e) => setDockerfile(e.target.value)}

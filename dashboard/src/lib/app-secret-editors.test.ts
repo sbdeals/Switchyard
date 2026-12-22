@@ -118,6 +118,15 @@ describe("application builder labels", () => {
     expect(html).toContain("Default branch resolution failed: HEAD has no branch symref; using main.");
   });
 
+  it.each([
+    [null, "relative to the repo root"], ["/", "relative to the repo root"], ["/services/api", "relative to services/api"],
+  ])("says where the Dockerfile path starts for the build path %s", (buildPath, hint) => {
+    const html = renderToStaticMarkup(createElement(DirtyGuardProvider, null,
+      createElement(AppBuildTab, { app: { ...app, buildType: "dockerfile", buildPath } }),
+    ));
+    expect(html).toContain(hint);
+  });
+
   it.each([AppBuildTab, AppOverviewTab])("shows automatic Dockerfile provenance", (tab) => {
     const html = renderToStaticMarkup(createElement(DirtyGuardProvider, null,
       createElement(tab, { app: {

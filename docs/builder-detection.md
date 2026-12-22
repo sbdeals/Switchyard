@@ -2,10 +2,11 @@
 
 New dashboard Git URL and GitHub-provider services check for `Dockerfile` at the
 configured build root before queuing their first deployment. A match sets
-Dokploy's `buildType` to `dockerfile`, with repository-relative Dockerfile and
-context paths. Otherwise Nixpacks remains the default. Overview and Build show
-whether the builder is automatic or chosen. Build shows a sanitized failure
-reason when inspection cannot complete.
+Dokploy's `buildType` to `dockerfile`. The Dockerfile path is relative to the
+build root, because Dokploy adds that folder itself; the context path is the
+build root, seen from the repository. Otherwise Nixpacks remains the default.
+Overview and Build show whether the builder is automatic or chosen. Build shows
+a sanitized failure reason when inspection cannot complete.
 
 For Git URL quick deploy, leaving the branch empty resolves the repository's
 default branch before saving the Dokploy Git provider. GitHub's repository API
@@ -88,9 +89,10 @@ switches a builder. The CLI prints the selected builder and its origin.
    `dockerfile=Dockerfile`, and `dockerContextPath=.` before the build; logs
    should follow Dockerfile stages. The generated domain should target 9090.
 2. Repeat through a GitHub provider with a public fixture. For a nested build
-   root such as `services/api`, verify `services/api/Dockerfile` and
-   `dockerContextPath=services/api`. Repeat with a public non-GitHub/GitLab host
-   supporting protocol v2 shallow filtered fetches.
+   root such as `services/api`, verify `dockerfile=Dockerfile` and
+   `dockerContextPath=services/api`, and that the build finds the file. Repeat
+   with a public non-GitHub/GitLab host supporting protocol v2 shallow filtered
+   fetches.
 3. Deploy a fixture without Dockerfile: expect Nixpacks (auto). Change an
    automatic service's branch/build root and deploy from the dashboard; verify
    it selects the builder for the new root. Choose Nixpacks in Build, save, and

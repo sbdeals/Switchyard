@@ -79,8 +79,10 @@ export async function autoDetectAppBuilder(
             dockerContextPath: current.dockerContextPath, dockerBuildStage: current.dockerBuildStage,
           }, latest)) return;
 
+      // Dokploy looks for the Dockerfile inside the build path, but reads the
+      // context path from the repository root.
       const patch: BuildTypePatch | undefined = result.status === "found"
-        ? { buildType: "dockerfile", dockerfile: result.dockerfile, dockerContextPath: result.dockerContextPath, dockerBuildStage: null }
+        ? { buildType: "dockerfile", dockerfile: "Dockerfile", dockerContextPath: result.dockerContextPath, dockerBuildStage: null }
         : result.status === "absent" ? { buildType: "nixpacks" } : undefined;
       const selection: BuilderSelection = {
         mode: "auto",
