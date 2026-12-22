@@ -110,6 +110,7 @@ if [ "$PURGE" = "1" ]; then
   for name in dokploy_postgres_password dokploy_auth_secret dokploy-auth-secret; do
     remove_resource secret "$name"
   done
+  rm -f /etc/switchyard/dokploy-auth-secret # Left when dokploy-up.sh was cut off while it installed Dokploy again.
   for name in dokploy dokploy-postgres dokploy-postgres-database dokploy-redis switchyard-metrics; do
     remove_resource volume "$name"
   done

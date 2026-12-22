@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { createHmac } from "node:crypto";
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -16,9 +16,14 @@ function server(t) {
   const dokploy = join(dir, "etc-dokploy");
   mkdirSync(dokploy);
   cpSync(fileURLToPath(new URL("../../scripts", import.meta.url)), join(dir, "scripts"), { recursive: true });
-  appendFileSync(join(dir, "scripts", "lib.sh"), "\nensure_docker() { :; }\n"); // It would change this machine's Docker.
+  // These would change this machine, or wait for a real Dokploy.
+  for (const name of ["ensure_docker", "wait_dokploy_healthy", "wait_dokploy_http", "converge_traefik_metrics"]) {
+    appendFileSync(join(dir, "scripts", "lib.sh"), `\n${name}() { :; }\n`);
+  }
+  for (const name of ["http-logs.sh", "dokploy-status.sh"]) writeFileSync(join(dir, "scripts", name), "");
   const script = join(dir, "scripts", "dokploy-up.sh");
-  writeFileSync(script, readFileSync(script, "utf8")
+  const copy = join(dir, "etc-switchyard", "dokploy-auth-secret");
+  writeFileSync(script, readFileSync(script, "utf8").replaceAll("/etc/switchyard", dirname(copy))
     .replaceAll("/etc/dokploy", dokploy).replaceAll("/run/secrets/dokploy_auth_secret", join(dir, "secret")));
 
   const volumes = join(dir, "volumes");
@@ -27,7 +32,7 @@ function server(t) {
   mkdirSync(running);
 
   /** Runs `up --force`. Returns what it said, and the secret that the installer made, if it ran. */
-  function forceUp({ secret, name = "dokploy_auth_secret", otherNames = [], swarm = "active", task = "Complete 1 second ago", image = true, pulling = image ? ":" : "echo 'no internet' >&2; exit 1", installer = "AUTH_SECRET=$(openssl rand -hex 32)", copying = 'copy "$1"', otherDisk = false, database = "", waiting = ":", removing = ":", force = "1" }) {
+  function forceUp({ secret, name = "dokploy_auth_secret", otherNames = [], swarm = "active", task = "Complete 1 second ago", image = true, pulling = image ? ":" : "echo 'no internet' >&2; exit 1", installer = "AUTH_SECRET=$(openssl rand -hex 32)", copying = 'copy "$1"', otherDisk = false, database = "", waiting = ":", removing = ":", force = "1", deployed = false }) {
     const installed = join(dir, "installed");
     rmSync(installed, { force: true });
     writeFileSync(join(dir, "secret"), `${secret}\n`);
@@ -38,7 +43,7 @@ function server(t) {
       openssl: "echo a-new-secret",
       curl: `cp '${dir}/installer' "$4"`, // curl -fsSL https://dokploy.com/install.sh -o FILE
       docker: `case "$*" in
-  "service inspect dokploy") exit 1 ;;
+  "service inspect dokploy") ${deployed} || [ -e '${installed}' ]; exit ;;
   "info --format {{.Swarm.LocalNodeState}}") echo ${swarm} ;;
   "info --format {{.Swarm.NodeID}}") echo node1 ;;
   "secret ls "*) [ ${swarm} = active ] || { echo "Swarm is encrypted" >&2; exit 1; }; printf '%s\\n' another ${[...otherNames, name].sort().join(" ")} dokploy_postgres_password ;;
@@ -74,7 +79,7 @@ esac`,
     return { status, output: stdout + stderr, secret: existsSync(installed) ? readFileSync(installed, "utf8").trim() : undefined };
   }
   const keys = () => readFileSync(join(dokploy, "encryption.key"), "utf8").split("\n").filter(Boolean);
-  return { forceUp, keys, keyFile: join(dokploy, "encryption.key"), volumes, running };
+  return { forceUp, keys, keyFile: join(dokploy, "encryption.key"), copy, volumes, running };
 }
 
 const keyOf = (secret) => createHmac("sha256", secret).update("dokploy:db-encryption:v1").digest("hex"); // As Dokploy makes it.
@@ -211,6 +216,50 @@ test("a second Ctrl+C doesn't keep up --force from deleting its copy of the secr
   const { status, output } = forceUp({ secret: "the-old-secret", task: "Running", waiting: once(`${volumes}/first`), removing: second });
   assert.ok(existsSync(join(volumes, "second")), output);
   assert.equal(status, 130, output);
+});
+
+// The installer first leaves the Swarm, and Docker's secrets go with it.
+const cutOff = (end) => `${end}\n    AUTH_SECRET=$(openssl rand -hex 32)`;
+for (const [reason, end] of [["an error", "exit 1"], ["Ctrl+C", ctrlC(130)], ["a closed terminal", "kill -HUP 0"]]) {
+  test(`up --force still has the old secret after ${reason} in the installer`, linux, (t) => {
+    const { forceUp, copy } = server(t);
+    const first = forceUp({ secret: "the-old-secret", installer: cutOff(end) });
+    assert.equal(first.secret, undefined, first.output);
+    assert.equal(statSync(copy).mode & 0o777, 0o600);
+    assert.equal(statSync(dirname(copy)).mode & 0o777, 0o700);
+
+    const again = forceUp({ secret: "unused", swarm: "inactive" });
+    assert.equal(again.secret, "the-old-secret", again.output);
+    assert.equal(again.status, 0, again.output);
+    assert.doesNotMatch(first.output + again.output, /the-old-secret|enter them again/);
+    assert.ok(!existsSync(copy), again.output);
+  });
+}
+
+test("up --force takes the secret from Docker when it has one, and not the copy of an earlier run", linux, (t) => {
+  const { forceUp, copy } = server(t);
+  forceUp({ secret: "the-old-secret", installer: cutOff("exit 1") });
+  const { secret, output } = forceUp({ secret: "a-newer-secret" });
+  assert.equal(secret, "a-newer-secret", output);
+  assert.ok(!existsSync(copy), output);
+});
+
+test("up deletes the copy of the secret when Dokploy is there already", linux, (t) => {
+  const { forceUp, copy } = server(t);
+  forceUp({ secret: "the-old-secret", installer: cutOff("exit 1") });
+  assert.ok(existsSync(copy));
+  const { status, output } = forceUp({ deployed: true, force: "0" });
+  assert.equal(status, 0, output);
+  assert.ok(!existsSync(copy), output);
+});
+
+test("up --force doesn't start the installer when it can't save a copy of the secret", linux, (t) => {
+  const { forceUp, copy } = server(t);
+  writeFileSync(dirname(copy), "");
+  const { status, secret, output } = forceUp({ secret: "the-old-secret" });
+  assert.equal(status, 1, output);
+  assert.equal(secret, undefined, output);
+  assert.match(output, /Couldn't save a copy of Dokploy's secret/);
 });
 
 test("up --force keeps every key when the installer has to make a new secret", linux, (t) => {

@@ -124,6 +124,8 @@ switchyard up --force                    # with the CLI
 sudo FORCE=1 bash scripts/dokploy-up.sh  # with the scripts
 ```
 
+If it's interrupted, run the same command again.
+
 This also keeps Dokploy's secret, which is stored in Docker Swarm. If you ran
 `docker swarm leave` or moved the data here from another machine, that secret is
 gone: enter variables that now look like `enc:v1:...` again. If two-factor

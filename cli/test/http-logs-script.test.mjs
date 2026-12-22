@@ -153,7 +153,9 @@ async function runCopy(name, args, env, dir) {
   const copy = join(dir, "scripts");
   await cp(scripts, copy, { recursive: true });
   await appendFile(join(copy, "lib.sh"), "\nrequire_root() { :; }\nensure_docker() { :; }\ndockerd_running() { :; }\nconverge_traefik_metrics() { :; }\n");
-  return run(args, env, join(copy, name));
+  const file = join(copy, name);
+  await writeFile(file, (await readFile(file, "utf8")).replaceAll("/etc/switchyard", dir));
+  return run(args, env, file);
 }
 
 test("dokploy-status.sh says when Traefik is down, because no site can be reached then", { skip: process.platform !== "linux" }, async () => {

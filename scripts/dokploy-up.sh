@@ -18,12 +18,16 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/lib.sh"
 
 NO_HTTP_LOGS="HTTP logs are off for now (see above). Everything else goes on."
+# The installer deletes Dokploy's secret from Docker before it stores it again. Until the new
+# Dokploy has it, this copy is there for the next run. Only root can read it.
+SECRET_COPY="/etc/switchyard/dokploy-auth-secret"
 
 require_root
 ensure_docker
 
 if service_exists dokploy; then
   ok "Dokploy is already deployed."
+  rm -f "$SECRET_COPY"
   # Converge the Traefik metrics config so existing installs pick it up too.
   converge_traefik_metrics
   bash "$SCRIPT_DIR/http-logs.sh" "$@" || warn "$NO_HTTP_LOGS"
@@ -53,6 +57,11 @@ To go on without them, run 'docker swarm leave --force' first. That deletes the 
   # Dokploy's own security update for older installs writes the name with hyphens.
   # If both exist, that one isn't used any more.
   if ! secret="$(grep -x dokploy_auth_secret <<<"$secrets" || grep -x dokploy-auth-secret <<<"$secrets")"; then
+    if [ -s "$SECRET_COPY" ]; then
+      log "Using the copy of Dokploy's secret that an earlier run saved..."
+      auth_secret="$(cat "$SECRET_COPY")"
+      return 0
+    fi
     warn "Dokploy's old secret isn't on this machine. If variables look like \"enc:v1:...\" afterwards, enter them again.
 If two-factor sign-in keeps you out: https://github.com/sbdeals/Switchyard/blob/main/docs/troubleshooting.md"
     return 0
@@ -161,6 +170,8 @@ if [ -n "$auth_secret" ]; then
   sed -i 's/AUTH_SECRET=\$(openssl rand -hex 32)/AUTH_SECRET=${OLD_AUTH_SECRET}/' "$tmp"
   grep -q 'OLD_AUTH_SECRET' "$tmp" \
     || warn "Dokploy will make a new secret. Variables stay readable, but two-factor sign-in has to be set up again."
+  (umask 077 && mkdir -p "$(dirname "$SECRET_COPY")" && printf '%s' "$auth_secret" >"$SECRET_COPY" && sync "$SECRET_COPY") \
+    || die "Couldn't save a copy of Dokploy's secret (see above), so nothing was installed. Is the disk full?"
 fi
 OLD_AUTH_SECRET="$auth_secret" \
 ADVERTISE_ADDR="$ADVERTISE_ADDR" \
@@ -173,6 +184,7 @@ rm -f "$tmp"
 # verify the service actually exists before waiting on its health.
 service_exists dokploy \
   || die "The installer finished but the 'dokploy' service was not created. Check the installer output above."
+rm -f "$SECRET_COPY"
 
 log "Waiting for the Dokploy app to become healthy..."
 if wait_dokploy_healthy 80 && wait_dokploy_http 40; then
