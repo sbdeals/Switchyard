@@ -79,7 +79,28 @@ async function ensureEtcDokploy(log: (m: string) => void): Promise<void> {
   if (code !== 0) throw new UserError("Could not pre-create /etc/dokploy inside the Docker Desktop VM.");
 }
 
-async function createServices(dokployPort: number, log: (m: string) => void): Promise<void> {
+/** Runs in the database's container. Dokploy also leaves out the line end that a secret can have. */
+const SET_DATABASE_PASSWORD = `pw=$(tr -d '\\r\\n' </run/secrets/dokploy_postgres_password) && [ "$pw" ] || exit 1
+for i in $(seq 60); do
+  echo "ALTER USER dokploy WITH PASSWORD :'pw'" | psql -q -v ON_ERROR_STOP=1 -v pw="$pw" -U dokploy -d dokploy && exit
+  sleep 1
+done
+exit 1`;
+
+/**
+ * A database from an earlier install only accepts the password it had then. Give
+ * it the one that Dokploy gets now, as Dokploy's own installer does on Linux.
+ */
+async function setDatabasePassword(log: (m: string) => void): Promise<void> {
+  log("Waiting for Dokploy's database, then setting its password ...");
+  await waitServicesConverged(["dokploy-postgres"], 600_000);
+  const { stdout } = await docker(["ps", "-q", "--filter", "label=com.docker.swarm.service.name=dokploy-postgres"]);
+  const [container = ""] = stdout.split("\n");
+  const res = await docker(["exec", "-i", container, "sh", "-c", SET_DATABASE_PASSWORD], { keepInputOpen: true });
+  if (res.code !== 0) log(`Couldn't set it, so Dokploy may not start. ${res.stderr.trim().split("\n").at(-1)}`);
+}
+
+async function createServices(dokployPort: number, oldDatabase: boolean, log: (m: string) => void): Promise<void> {
   if (!(await serviceExists("dokploy-postgres"))) {
     log("Creating service dokploy-postgres ...");
     const code = await dockerInherit([
@@ -95,6 +116,7 @@ async function createServices(dokployPort: number, log: (m: string) => void): Pr
     ]);
     if (code !== 0) throw new UserError("Creating dokploy-postgres failed.");
   }
+  if (oldDatabase) await setDatabasePassword(log);
 
   if (!(await serviceExists("dokploy-redis"))) {
     log("Creating service dokploy-redis ...");
@@ -172,22 +194,21 @@ export const dockerDesktopPlatform: PlatformModule = {
     await ensureSwarm();
     await ensureNetwork();
 
-    // Same trap the Linux script has: a leftover postgres volume without the
-    // matching secrets crash-loops Dokploy on database auth.
-    if (!(await serviceExists("dokploy"))) {
-      const staleVolume = await dockerOk(["volume", "inspect", "dokploy-postgres"]);
-      const havePgSecret = await dockerOk(["secret", "inspect", "dokploy_postgres_password"]);
-      if (staleVolume && !havePgSecret && !opts.force) {
-        throw new UserError(
-          "Found a leftover dokploy-postgres volume from a previous install (its password secret is gone).\n" +
-            "Run `switchyard down --purge` for a fresh slate, or re-run with --force to keep the old data.",
-        );
-      }
+    // After `down`, Dokploy's secrets are still here. If they're gone, stored
+    // variables can't be read any more, so ask before installing over the data.
+    const oldDatabase = !(await serviceExists("dokploy")) && (await dockerOk(["volume", "inspect", "dokploy-postgres"]));
+    if (oldDatabase && !opts.force && !(await dockerOk(["secret", "inspect", "dokploy_postgres_password"]))) {
+      throw new UserError(
+        "Found Dokploy's data from an earlier install (the dokploy-postgres volume), but the database's password is gone.\n" +
+          "`switchyard up --force` gives the database a new one. Your account, projects and settings are kept. " +
+          'If variables then look like "enc:v1:...", enter them again.\n' +
+          "To delete the data and start fresh: `switchyard down --purge`, then `switchyard up`.",
+      );
     }
 
     await ensureSecrets();
     await ensureEtcDokploy(log);
-    await createServices(cfg.dokployPort, log);
+    await createServices(cfg.dokployPort, oldDatabase, log);
 
     log("Waiting for services to converge (first image pulls take a while) ...");
     const ok = await waitServicesConverged([...SERVICES], 600_000, (pending) =>

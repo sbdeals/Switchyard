@@ -14,7 +14,7 @@ The commands on this page are written as `switchyard …`. That works after
 
 1. [Swarm rejects the Dokploy task: bind source path does not exist](#swarm-rejects-the-dokploy-task-bind-source-path-does-not-exist) *(Docker Desktop)*
 2. [Ports 80, 443, 3000 or 3001 are already in use](#ports-80-443-3000-or-3001-are-already-in-use)
-3. [`up` refuses: Dokploy's data from an earlier install](#up-refuses-dokploys-data-from-an-earlier-install) *(Linux)*
+3. [`up` refuses: Dokploy's data from an earlier install](#up-refuses-dokploys-data-from-an-earlier-install)
 4. [A new install says "This Dokploy already has an admin"](#a-new-install-says-this-dokploy-already-has-an-admin)
 5. [Traefik crash-loops: traefik.yml is a directory](#traefik-crash-loops-traefikyml-is-a-directory) *(Linux)*
 6. [Service names resolve but connections hang (no IPVS)](#service-names-resolve-but-connections-hang-no-ipvs) *(some Linux hosts)*
@@ -139,6 +139,12 @@ sign-in keeps you out of Dokploy, this switches it off for the owner's account:
 ```bash
 sudo docker exec $(sudo docker ps -qf name=dokploy.1.) node -r dotenv/config dist-server/reset-2fa.mjs
 ```
+
+On Windows and macOS, `up` only refuses if this secret and the database's
+password are gone. `switchyard up --force` then gives the database a new
+password and keeps your data. In the desktop app, choose "Keep the old data".
+Your apps come back when you deploy them again. The command above works without
+`sudo`.
 
 To start fresh, delete Dokploy's data first (this destroys all Dokploy state):
 

@@ -592,7 +592,7 @@ export class Orchestrator extends EventEmitter {
         { id: "freshStart", label: "Retry purge", kind: "danger" },
         { id: "logs", label: "View logs" },
       ];
-    } else if (/leftover dokploy-postgres volume/i.test(message)) {
+    } else if (/data from an earlier install/i.test(message)) {
       title = "Data from a previous install";
       actions = [
         { id: "forceKeepData", label: "Keep the old data", kind: "primary" },

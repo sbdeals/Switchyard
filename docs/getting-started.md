@@ -265,6 +265,10 @@ Any random string works — pipe one into each:
 [guid]::NewGuid().ToString("N") | docker secret create dokploy_auth_secret -
 ```
 
+If Docker still has a `dokploy-postgres` volume from an earlier install, its
+database only accepts the old password. Run `npx switchyard-cli up --force`
+instead of the next steps: it gives the database the new one.
+
 ### 3. Pre-create /etc/dokploy inside the Docker Desktop VM
 
 The `dokploy` service bind-mounts `/etc/dokploy` — a path inside Docker
