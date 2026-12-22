@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AppDeployment } from "./dokploy";
 import {
-  completeDockerLogFrames, containerInDeploymentWindow, deploymentRuntimeWindow,
+  containerInDeploymentWindow, deploymentRuntimeWindow,
   runtimeLogSeverity, scopeDeploymentRuntimeLines,
 } from "./deployment-runtime-logs";
 
@@ -74,23 +74,5 @@ describe("runtime severity", () => {
     ["null", "info"],
   ])("classifies %s as %s", (line, expected) => {
     expect(runtimeLogSeverity(line)).toBe(expected);
-  });
-});
-
-describe("bounded Docker log frames", () => {
-  const frame = (text: string) => {
-    const content = Buffer.from(text);
-    const header = Buffer.alloc(8);
-    header[0] = 1;
-    header.writeUInt32BE(content.length, 4);
-    return Buffer.concat([header, content]);
-  };
-
-  it("omits incomplete frames and TTY final lines", () => {
-    const whole = frame("2026-11-01T10:00:00Z complete\n");
-    const partial = frame("TOKEN=must-not-leak").subarray(0, 12);
-    expect(Buffer.from(completeDockerLogFrames(Buffer.concat([whole, partial])))).toEqual(whole);
-    expect(Buffer.from(completeDockerLogFrames(Buffer.from("complete\nTOKEN=part"))).toString()).toBe("complete\n");
-    expect(completeDockerLogFrames(Buffer.from("TOKEN=part"))).toHaveLength(0);
   });
 });

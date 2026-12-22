@@ -94,29 +94,6 @@ export function scopeDeploymentRuntimeLines(
     .slice(-DEPLOYMENT_RUNTIME_LINE_LIMIT);
 }
 
-/** Docker sends the oldest of the requested lines first. When they don't all fit,
- * look for the number of lines that does, so that the newest ones are kept. */
-export async function readNewestLines<T extends { lines: ExportLogLine[]; truncated: boolean }>(
-  read: (tail: number) => Promise<T>,
-): Promise<T> {
-  const first = await read(DEPLOYMENT_RUNTIME_LINE_LIMIT);
-  if (!first.truncated) return first;
-  let best = first;
-  let fits = 0;
-  let tooMany = DEPLOYMENT_RUNTIME_LINE_LIMIT;
-  let tail = Math.floor(first.lines.length * 0.9);
-  while (tail > fits && tail < tooMany) {
-    const next = await read(tail);
-    if (next.lines.length && (!next.truncated || best.truncated)) best = next;
-    if (next.truncated) tooMany = tail;
-    // Newer lines can be longer, or be left out because they are too new.
-    else if (next.lines.length >= first.lines.length / 2) break;
-    else fits = tail;
-    tail = Math.floor((fits + tooMany) / 2);
-  }
-  return { ...best, truncated: true };
-}
-
 /** Recognize structured levels before prose; stderr alone is not an error. */
 export function runtimeLogSeverity(text: string): RuntimeSeverity {
   const plain = stripAnsi(text);
@@ -140,21 +117,4 @@ export function runtimeLogSeverity(text: string): RuntimeSeverity {
   if (/\bwarn(?:ing)?\b/i.test(plain)) return "warn";
   if (/\b(?:debug|trace)\b/i.test(plain)) return "debug";
   return "info";
-}
-
-/** Discard an incomplete Docker frame when a bounded socket read was cut short. */
-export function completeDockerLogFrames(bytes: Uint8Array): Uint8Array {
-  if (bytes.length < 8 || bytes[0] > 2 || bytes[1] !== 0 || bytes[2] !== 0 || bytes[3] !== 0) {
-    // Raw TTY logs: omit the partial final line, including any partial secret.
-    const newline = bytes.lastIndexOf(10);
-    return bytes.subarray(0, newline < 0 ? 0 : newline + 1);
-  }
-  let offset = 0;
-  while (offset + 8 <= bytes.length) {
-    if (bytes[offset] > 2 || bytes[offset + 1] !== 0 || bytes[offset + 2] !== 0 || bytes[offset + 3] !== 0) break;
-    const length = new DataView(bytes.buffer, bytes.byteOffset + offset + 4, 4).getUint32(0);
-    if (offset + 8 + length > bytes.length) break;
-    offset += 8 + length;
-  }
-  return bytes.subarray(0, offset);
 }

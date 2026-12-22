@@ -120,36 +120,44 @@ describe("readDeploymentRuntimeLogs", () => {
   });
 
   describe("when a log is too long to show", () => {
-    type Line = { at: number; text: string };
+    type Line = { at: number; text: string; stderr?: boolean; unfinished?: boolean };
     const numbered = (count: number, width: number, name = "line", start = since + 1000): Line[] =>
       Array.from({ length: count }, (_, index) => ({ at: start + index, text: `${name} ${index + 1} ${"x".repeat(width)}` }));
+    const tooLong = (at: number, bytes = DEPLOYMENT_RUNTIME_BYTE_LIMIT): Line => ({ at, text: "x".repeat(bytes) });
+    const nameOf = ({ text }: { text: string }) => text.split(" ", 2).join(" ");
 
-    /** Answers like Docker: takes the last lines, then sends the oldest of them first. */
-    function serveLogs(logs: Record<string, Line[]>) {
+    /** Answers like Docker: cuts lines into pieces of 16 KB with the same time, takes the last
+     * pieces, then sends the oldest of them first. A TTY has one stream, and no frames. */
+    function serveLogs(logs: Record<string, Line[]>, tty = false) {
       docker.listContainers.mockResolvedValue(Object.keys(logs).map((Id, index) => ({ ...owned, Id, Created: owned.Created + index })));
       docker.dial.mockImplementation(({ path, options }, callback) => {
-        const lines = logs[path.split("/")[2]].slice(-options.tail)
-          .filter(({ at }) => at >= options.since * 1000 && at <= options.until * 1000);
-        callback(null, Readable.from([Buffer.concat(lines.map(({ at, text }) => {
-          const line = Buffer.from(`${new Date(at).toISOString()} ${text}\n`);
-          const header = Buffer.from([1, 0, 0, 0, 0, 0, 0, 0]);
-          header.writeUInt32BE(line.length, 4);
-          return Buffer.concat([header, line]);
-        }))]));
+        const pieces = logs[path.split("/")[2]].flatMap(({ text, unfinished, ...line }) =>
+          (`${text}${unfinished ? "" : "\n"}`.match(/[^]{1,16384}/g) ?? []).map((piece) => ({ ...line, piece })));
+        const answer = Buffer.concat(pieces.slice(-options.tail)
+          .filter(({ at }) => at >= options.since * 1000 && at <= options.until * 1000)
+          .map(({ at, stderr, piece }) => {
+            const content = Buffer.from(`${new Date(at).toISOString().replace("Z", "000000Z")} ${piece}`);
+            const header = Buffer.from([stderr ? 2 : 1, 0, 0, 0, 0, 0, 0, 0]);
+            header.writeUInt32BE(content.length, 4);
+            return tty ? content : Buffer.concat([header, content]);
+          }));
+        // The network cuts the answer anywhere, also inside a frame's header.
+        const chunks = Array.from({ length: Math.ceil(answer.length / 9_973) }, (_, index) => answer.subarray(index * 9_973, (index + 1) * 9_973));
+        callback(null, Readable.from(chunks));
       });
     }
     const read = async () => {
       const result = await readDeploymentRuntimeLogs("owned", window, allowed);
-      return { ...result, names: result.lines.map((line) => line.text.split(" ", 2).join(" ")) };
+      return { ...result, names: result.lines.map(nameOf) };
     };
 
     it.each([500, 1_000, 2_000])("keeps the newest lines (%i characters each)", async (width) => {
       serveLogs({ one: numbered(2_500, width) });
       const { names, truncated } = await read();
       expect(truncated).toBe(true);
-      expect(names).toEqual(numbered(2_500, 0).slice(-names.length).map((line) => line.text.trim()));
+      expect(names).toEqual(numbered(2_500, 0).slice(-names.length).map(nameOf));
       expect(names.length * width).toBeGreaterThan(DEPLOYMENT_RUNTIME_BYTE_LIMIT / 2);
-      expect(docker.dial).toHaveBeenCalledTimes(2);
+      expect(docker.dial).toHaveBeenCalledTimes(1);
     });
 
     it("keeps the newest lines of every container, and gives unused room to the newest one", async () => {
@@ -174,12 +182,51 @@ describe("readDeploymentRuntimeLogs", () => {
       expect(names.length).toBeGreaterThan(400);
     });
 
-    it("shows what comes before a single line that is too long", async () => {
-      serveLogs({ one: [...numbered(2_500, 10), { at: since + 9_000, text: "x".repeat(DEPLOYMENT_RUNTIME_BYTE_LIMIT) }] });
-      const { names, truncated } = await read();
-      expect(truncated).toBe(true);
-      expect(names.at(-1)).toMatch(/^line 24\d\d$/);
+    const early = numbered(10, 10, "early");
+    const late = numbered(100, 10, "late", since + 5_000);
+    it.each<[string, Line[]]>([
+      ["first", [tooLong(since + 3_000), ...late]],
+      ["in the middle", [...early, tooLong(since + 3_000), ...late]],
+      ["last", [...early, ...late, tooLong(since + 9_000)]],
+      ["last, without a line break", [...early, ...late, { ...tooLong(since + 9_000), unfinished: true }]],
+    ])("shows all other lines when a line that is too long comes %s", async (_where, lines) => {
+      for (const tty of [false, true]) {
+        serveLogs({ one: lines }, tty);
+        const { names, truncated } = await read();
+        expect(truncated).toBe(true);
+        expect(names).toEqual(lines.filter(({ text }) => text.includes(" ")).map(nameOf));
+      }
     });
+
+    it("shows the lines after a long one in each of several containers", async () => {
+      const crash = (name: string, start: number) => [tooLong(start, 400_000), ...numbered(100, 10, name, start + 1)];
+      serveLogs({ first: crash("first", since + 1_000), second: crash("second", since + 5_000), third: crash("third", since + 9_000) });
+      const { names } = await read();
+      expect(names.filter((name) => !name.startsWith("x")))
+        .toEqual(["first", "second", "third"].flatMap((name) => numbered(100, 0, name).map(nameOf)));
+    });
+
+    it("keeps the newest line when it has no line break, or is the only one on its stream", async () => {
+      const last = { at: since + 9_000, text: "Error: connect ECONNREFUSED" };
+      for (const line of [{ ...last, unfinished: true }, { ...last, stderr: true }, { ...last, stderr: true, unfinished: true }]) {
+        serveLogs({ one: [...numbered(2_500, 1_000), line] });
+        const { names } = await read();
+        expect(names.slice(-2)).toEqual(["line 2500", "Error: connect"]);
+      }
+    });
+  });
+
+  it("shows the container's lines when Docker sends a message of its own between them", async () => {
+    const frame = (type: number, text: string) => {
+      const header = Buffer.from([type, 0, 0, 0, 0, 0, 0, 0]);
+      header.writeUInt32BE(text.length, 4);
+      return Buffer.concat([header, Buffer.from(text)]);
+    };
+    docker.dial.mockImplementation((_options, callback) => callback(null, Readable.from([
+      frame(3, "Error grabbing logs: unexpected EOF\n"), frame(1, "2026-11-01T10:00:01Z ready\n"),
+      frame(3, "Error grabbing logs: unexpected EOF\n"), frame(2, "2026-11-01T10:00:02Z stopped\n"),
+    ])));
+    expect((await readDeploymentRuntimeLogs("owned", window, allowed)).lines.map(({ text }) => text)).toEqual(["ready", "stopped"]);
   });
 
   it("does not assign a timestamp to unscoped malformed log records", async () => {

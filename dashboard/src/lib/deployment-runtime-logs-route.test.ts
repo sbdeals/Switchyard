@@ -102,6 +102,10 @@ describe("deployment runtime logs endpoint", () => {
     loadWorkspace.mockResolvedValue({ services: [service] });
     readDeploymentRuntimeLogs.mockResolvedValue({ lines: [], containers: 0, truncated: false });
     expect(await (await GET(request())).json()).toMatchObject({ lines: [], message: expect.stringContaining("No retained containers") });
+    readDeploymentRuntimeLogs.mockResolvedValue({ lines: [], containers: 1, truncated: false });
+    expect(await (await GET(request())).json()).toMatchObject({ lines: [], message: expect.stringContaining("No runtime logs were recorded") });
+    readDeploymentRuntimeLogs.mockResolvedValue({ lines: [], containers: 1, truncated: true });
+    expect(await (await GET(request())).json()).toMatchObject({ lines: [], message: expect.stringContaining("very long lines are left out") });
   });
 
   it("does not guess which later restarts belong to a failed deployment without a finish", async () => {

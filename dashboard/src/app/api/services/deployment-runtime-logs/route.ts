@@ -51,7 +51,9 @@ export async function GET(request: Request) {
     const lines = redactDeploymentRuntimeLines(result.lines, secrets);
     const message = result.containers === 0
       ? "No retained containers were created for this deployment. It may have failed before startup, reused existing containers, or Docker may have removed its old tasks."
-      : lines.length === 0 ? "No runtime logs were recorded in this deployment's time window." : null;
+      : lines.length > 0 ? null
+      : result.truncated ? "Nothing to show here. Older and very long lines are left out."
+      : "No runtime logs were recorded in this deployment's time window.";
     return Response.json({
       lines, live: window.live, truncated: result.truncated, message,
       since: window.since, until: window.until,
