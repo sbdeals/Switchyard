@@ -1,4 +1,6 @@
 import { constants } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import type { Service } from "./dokploy";
 
@@ -106,6 +108,27 @@ describe("bounded deployment HTTP log reader", () => {
     expect(read).toHaveBeenCalledWith(expect.any(Buffer), 0, ACCESS_LOG_MAX_BYTES, 12);
     expect(result.entries.map((row) => row.path)).toEqual(["/ok"]);
     expect(result.truncated).toBe(true);
+  });
+
+  it("says that the server started a new log instead of showing the old one as live", async () => {
+    const files = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    const folder = await files.mkdtemp(join(tmpdir(), "access-log-"));
+    const path = join(folder, "access.log");
+    try {
+      await files.writeFile(path, `${line("/old")}\n`);
+      const mounted = await files.open(path);
+      openFile.mockResolvedValue({ stat: () => mounted.stat(), read: mounted.read.bind(mounted), close });
+      expect((await readDeploymentNetworkLogs(service(), "deploy")).entries.map((row) => row.path)).toEqual(["/old"]);
+      await files.writeFile(`${path}.new`, `${line("/new")}\n`);
+      await files.rename(`${path}.new`, path);
+      expect(await readDeploymentNetworkLogs(service(), "deploy")).toMatchObject({
+        state: "unavailable", entries: [], message: expect.stringContaining("Run switchyard up on the server"),
+      });
+      expect(close).toHaveBeenCalledTimes(2);
+      await mounted.close();
+    } finally {
+      await files.rm(folder, { recursive: true });
+    }
   });
 
   it("returns a safe empty state when the mount or file permissions are unavailable", async () => {

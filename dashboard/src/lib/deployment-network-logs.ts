@@ -28,12 +28,14 @@ async function openAccessLog() {
   }
 }
 
-/** No request-selected path and no shell/SSH. */
-async function readAccessLogTail(): Promise<{ lines: string[]; truncated: boolean }> {
+/** No request-selected path and no shell/SSH. Null when the file was replaced. */
+async function readAccessLogTail(): Promise<{ lines: string[]; truncated: boolean } | null> {
   const file = await openAccessLog();
   try {
     const stat = await file.stat();
     if (!stat.isFile()) throw new Error("Access log is not a regular file.");
+    // A single mounted file stays the old one when another takes its place.
+    if (stat.nlink === 0) return null;
     const length = Math.min(stat.size, ACCESS_LOG_MAX_BYTES);
     const start = Math.max(0, stat.size - length);
     const buffer = Buffer.alloc(length);
@@ -68,6 +70,7 @@ export async function readDeploymentNetworkLogs(service: Service, deploymentId: 
   try { tail = await readAccessLogTail(); } catch {
     return { ...empty, state: "unavailable", message: "The read-only HTTP access log is unavailable. Check the host configuration, file permissions and JSON log format." };
   }
+  if (!tail) return { ...empty, state: "unavailable", message: "Your server started a new request log, but Switchyard still reads the old one. Run switchyard up on the server to connect the new one." };
   const selected = selectAccessLogs(tail.lines, routes, window, serviceLogSecrets(service));
   return { ...empty, ...selected, state: "ready", truncated: tail.truncated || selected.truncated };
 }
