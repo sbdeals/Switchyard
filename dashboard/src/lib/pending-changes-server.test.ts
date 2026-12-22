@@ -179,10 +179,11 @@ describe("durable pending changes", () => {
   it.each([
     ["before it", 400, 720], ["while it was running", 705, 720], ["before it, read while it was running", 400, 706],
   ])("keeps a removed port when a deployment had started %s", async (_, started, read) => {
+    const at = (time: number, status: string) => ({ status, createdAt: new Date(time).toISOString(), startedAt: new Date(time).toISOString() });
+    const [earlier, deployment] = [at(10, "done"), at(started, "running")];
     const ports = [{ portId: "p", publishedPort: 8080, targetPort: 80 }];
-    await readPendingChanges("application", "app", { ports }, 90);
-    const deployment = { status: "running", createdAt: new Date(started).toISOString(), startedAt: new Date(started).toISOString() };
-    const look = async () => (await readPendingChanges("application", "app", { ports: [], deployments: [deployment] }, Date.now())).count;
+    await readPendingChanges("application", "app", { ports, deployments: [earlier] }, 90);
+    const look = async () => (await readPendingChanges("application", "app", { ports: [], deployments: [earlier, deployment] }, Date.now())).count;
     vi.setSystemTime(700);
     await withChangeTime(async () => {
       vi.setSystemTime(706);

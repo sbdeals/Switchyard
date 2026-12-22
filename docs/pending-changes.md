@@ -7,8 +7,8 @@ action, including reference resolution immediately before deployment. **Later**
 collapses the controls; the count remains visible and **Show** restores them.
 Reloading restores the full prompt.
 
-A new service shows no count until its first deployment has ended, because there
-is nothing to compare its settings with.
+A new service shows no count until a deployment has succeeded, because there is
+nothing to compare its settings with before that.
 
 Databases show no count, because Dokploy does not record when a database was
 deployed. Use **Redeploy** in a database's Overview tab to apply saved changes;

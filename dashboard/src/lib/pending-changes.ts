@@ -102,11 +102,15 @@ function startedDeployments(detail: Record<string, unknown>, now: number): { sta
   }).sort((a, b) => a.startedAt - b.startedAt);
 }
 
-export function pendingChangesSummary(state: PendingChangesState): PendingChanges {
+export function pendingChangesSummary(state: PendingChangesState, deployments?: unknown): PendingChanges {
   const current = state.snapshots[state.snapshots.length - 1].fields;
   const keys = new Set([...Object.keys(state.baseline), ...Object.keys(current)]);
   const count = [...keys].filter((key) => state.baseline[key] !== current[key]).length;
-  return { count, revision: state.revision };
+  // Until a deployment has succeeded, a new service has nothing to compare with.
+  // Dokploy keeps only the last ten deployments, so an earlier one counts too.
+  const deployed = state.successfulStartedAt > 0 || !Array.isArray(deployments)
+    || deployments.some((deployment) => deployment?.status === "done");
+  return { count: deployed ? count : 0, revision: state.revision };
 }
 
 /**

@@ -297,7 +297,7 @@ describe("saved deployment changes", () => {
     expect(app?.pendingChanges).toMatchObject({ count: 0 });
   });
 
-  it.each([["done", 1], ["error", 2]])("shows no count for a new service until its first deployment is %s", async (status, count) => {
+  it.each([["done", 1], ["error", 0]])("shows no count for a new service until a deployment has succeeded (first deployment: %s)", async (status, count) => {
     const state = installApi();
     state.app.deployments = [];
     const { saveApplicationEnvAction } = await import("../app/actions");
@@ -317,6 +317,34 @@ describe("saved deployment changes", () => {
     vi.setSystemTime(new Date("2026-01-02T00:01:00Z"));
     state.app.deployments[0].status = status;
     expect(await pending()).toBe(count);
+
+    state.app.deployments.push({
+      deploymentId: "second", status: "done", title: "Manual deployment",
+      createdAt: "2026-01-02T00:01:01Z", startedAt: "2026-01-02T00:01:01Z",
+    });
+    vi.setSystemTime(new Date("2026-01-02T00:02:00Z"));
+    expect(await pending()).toBe(0);
+    expect(await saveApplicationEnvAction("app-1", "PORT=3000\nFIRST=changed again\nSECOND=during-the-build")).toMatchObject({ ok: true });
+    expect(await pending()).toBe(1);
+  });
+
+  it.each<[string, Deployment[]]>([
+    ["only failed ones", Array.from({ length: 10 }, (_, second) => ({
+      deploymentId: `failed-${second}`, status: "error", title: "Commit",
+      createdAt: `2026-01-02T00:00:1${second}Z`, startedAt: `2026-01-02T00:00:1${second}Z`,
+    }))],
+    ["none", []],
+  ])("keeps the count of a service that was deployed before when Dokploy's list has %s", async (_, deployments) => {
+    const state = installApi();
+    const { saveApplicationEnvAction } = await import("../app/actions");
+    const { loadWorkspace } = await import("./dokploy");
+    const pending = async () => (await loadWorkspace({ includeRuntime: false })).services.find(({ id }) => id === "app-1")?.pendingChanges?.count ?? 0;
+
+    expect(await saveApplicationEnvAction("app-1", "PORT=3000\nFIRST=changed\nSECOND=original")).toMatchObject({ ok: true });
+    expect(await pending()).toBe(1);
+    state.app.deployments = deployments;
+    vi.setSystemTime(new Date("2026-01-02T00:01:00Z"));
+    expect(await pending()).toBe(1);
   });
 
   it.each<[string, (actions: typeof import("../app/actions")) => Promise<unknown>]>([

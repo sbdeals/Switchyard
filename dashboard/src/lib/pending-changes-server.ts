@@ -81,14 +81,14 @@ async function observe(file: string, detail: Record<string, unknown>, observedAt
   // Workspace detail can have been fetched before a mutation obtained this
   // lock. Do not let that older response append a false configuration revert.
   if (previous && observedAt !== undefined && observedAt <= previous.snapshots.at(-1)!.capturedAt) {
-    return pendingChangesSummary(previous);
+    return pendingChangesSummary(previous, detail.deployments);
   }
   const now = Date.now();
   const lastRead = Math.max(reads.get(file) ?? 0, runtime.__switchyardOtherChangeAt ?? 0);
   const next = observePendingChanges(previous, detail, now, lastRead);
   reads.set(file, observedAt ?? now);
   if (JSON.stringify(previous) !== JSON.stringify(next)) await persist(file, next);
-  return pendingChangesSummary(next);
+  return pendingChangesSummary(next, detail.deployments);
 }
 
 /** Detail must already have been fetched through the caller's authorized session. */
