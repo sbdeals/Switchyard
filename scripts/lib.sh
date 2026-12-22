@@ -46,7 +46,7 @@ detect_advertise_addr() {
   fi
   if command -v ip >/dev/null 2>&1; then
     ip -4 -o addr show scope global 2>/dev/null \
-      | awk '$2 !~ /^(docker0|docker_gwbridge|br-[0-9a-f]+|veth.*)$/ {print $4}' \
+      | awk '$2 !~ /^(docker0|docker_gwbridge|veth.*)$/ && !($2 ~ /^br-[0-9a-f]+$/ && length($2) == 15) {print $4}' \
       | cut -d/ -f1 \
       | head -n1
     return 0

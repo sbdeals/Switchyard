@@ -262,3 +262,16 @@ test("Docker's own networks are never taken for the server's address", needsBash
   });
   assert.equal(ip, "192.168.1.20");
 });
+
+// People name them after a VLAN. Docker's have exactly 12 characters after "br-".
+test("a server's own bridge isn't taken for one of Docker's", needsBash, async () => {
+  for (const name of ["br-10", "br-0", "br-100", "br-ad", "br-fdbfbb68063"]) {
+    const { ip } = await detectWithStubs({
+      HOST_IP_TEST_INTERFACES: [
+        "5: br-fdbfbb680634    inet 172.20.0.1/16 brd 172.20.255.255 scope global br-fdbfbb680634",
+        `11: ${name}    inet 192.168.10.5/24 brd 192.168.10.255 scope global ${name}`,
+      ].join("\n"),
+    });
+    assert.equal(ip, "192.168.10.5", name);
+  }
+});
