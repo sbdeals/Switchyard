@@ -13,6 +13,7 @@ import { serviceExists, servicePublishedPort } from "../core/swarm.js";
 import {
   CONTAINER_NAME,
   ensureSwitchyard,
+  oldDashboardNote,
   waitSwitchyardHealthy,
 } from "../core/switchyard-container.js";
 import { EMAIL_HINT, generatePassword, isStrongPassword, isValidEmail, PASSWORD_RULE, randomSecret } from "../core/util.js";
@@ -282,6 +283,8 @@ export async function upCommand(flags: UpFlags): Promise<void> {
       `The Switchyard container did not answer on http://127.0.0.1:${cfg.dashboardPort}/api/health.\nCheck: docker logs ${CONTAINER_NAME}`,
     );
   }
+  const oldDashboard = oldDashboardNote(cfg, health.version, CLI_VERSION);
+  if (oldDashboard) warn(oldDashboard);
   if (!health.deep) {
     const err = health.deepError ?? "unknown error";
     const remedy = /origin/i.test(err)

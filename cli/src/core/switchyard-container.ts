@@ -177,8 +177,16 @@ export async function ensureSwitchyard(
   return exists ? "recreated" : "created";
 }
 
+/** A tag in the config names the dashboard's image, whatever version Switchyard itself has. */
+export function oldDashboardNote(cfg: SwitchyardConfig, version: string | undefined, cliVersion: string): string {
+  if (!cfg.imageTag || !version || !/^\d/.test(version) || version.localeCompare(cliVersion, "en", { numeric: true }) >= 0) return "";
+  return `The dashboard stays on version ${version}, because your settings name its image (imageTag: ${cfg.imageTag}). To get version ${cliVersion}: \`switchyard config set imageTag ""\`.`;
+}
+
 export interface HealthReport {
   shallow: boolean;
+  /** What the running dashboard says about itself: "0.3.0", or "dev" for an image without a version. */
+  version?: string;
   deep: boolean;
   deepError?: string;
 }
@@ -191,11 +199,13 @@ export async function waitSwitchyardHealthy(
   const base = `http://127.0.0.1:${dashboardPort}`;
   const start = Date.now();
   let shallow = false;
+  let version: string | undefined;
   while (Date.now() - start < timeoutMs) {
     try {
       const res = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(4000) });
       if (res.ok) {
         shallow = true;
+        version = ((await res.json().catch(() => ({}))) as { version?: string }).version;
         break;
       }
     } catch {
@@ -207,7 +217,7 @@ export async function waitSwitchyardHealthy(
 
   try {
     const res = await fetch(`${base}/api/health?deep=1`, { signal: AbortSignal.timeout(30000) });
-    if (res.ok) return { shallow: true, deep: true };
+    if (res.ok) return { shallow: true, version, deep: true };
     let message = `HTTP ${res.status}`;
     try {
       const body = (await res.json()) as { error?: string };
@@ -215,8 +225,8 @@ export async function waitSwitchyardHealthy(
     } catch {
       /* keep status */
     }
-    return { shallow: true, deep: false, deepError: message };
+    return { shallow: true, version, deep: false, deepError: message };
   } catch (e) {
-    return { shallow: true, deep: false, deepError: e instanceof Error ? e.message : String(e) };
+    return { shallow: true, version, deep: false, deepError: e instanceof Error ? e.message : String(e) };
   }
 }

@@ -323,6 +323,9 @@ docker build -t ghcr.io/sbdeals/switchyard:dev dashboard/
 switchyard config set imageTag dev
 ```
 
+The dashboard then stays on that image, also after an update. To get the CLI's
+version again: `switchyard config set imageTag ""`.
+
 ## Dashboard container can't talk to Dokploy (deep health check fails)
 
 **Symptom.** `switchyard up` reports the dashboard running but failing the

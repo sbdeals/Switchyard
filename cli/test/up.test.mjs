@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -27,9 +27,9 @@ function update(ports, args) {
  * of an existing Dokploy, `busy` the ones in use, `launcher` its exit code,
  * `accepts` the admin's password, `volume` one that's already there,
  * `account` the stored one, and `newAccount` says that Dokploy has none yet.
- * `docker` answers a command in another way than below.
+ * `docker` answers a command in another way than below. `version` is the running dashboard's.
  */
-function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboard = false, accepts, volume, account = { adminEmail: "admin@example.test", adminPassword: "Fixture-1" }, dockerOff = false, newAccount = false, docker = () => undefined }) {
+function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboard = false, accepts, volume, account = { adminEmail: "admin@example.test", adminPassword: "Fixture-1" }, dockerOff = false, newAccount = false, docker = () => undefined, version }) {
   const dir = mkdtempSync(join(tmpdir(), "switchyard-ports-"));
   const original = process.env.SWITCHYARD_CONFIG;
   process.env.SWITCHYARD_CONFIG = join(dir, "config.json");
@@ -78,7 +78,7 @@ function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboar
     if (url.endsWith("/settings.health")) return Response.json({ result: { data: { json: { status: "ok" } } } });
     if (url.endsWith("/settings.isAdminPresent")) return Response.json({ result: { data: { json: !newAccount } } });
     if (!url.includes("/api/")) return new Response("<!doctype html>");
-    if (url.includes("/api/health")) return Response.json({ status: "ok" });
+    if (url.includes("/api/health")) return Response.json({ ok: true, version });
     if (accepts && url.endsWith("/sign-in/email") && JSON.parse(init.body).password === accepts) {
       return new Response("{}", { headers: { "set-cookie": "session=one; Max-Age=3600; Path=/" } });
     }
@@ -344,6 +344,27 @@ test("`up` doesn't say Ready while Traefik is down, because no site can be reach
       else await assert.rejects(up({ httpLogs: false, ...flags }), /^UserError: The dashboard works, but your sites can't be reached, because Traefik isn't running\..*docker logs dokploy-traefik.*--skip-traefik/s);
       assert.equal(/Ready/.test(shown()), ready, shown());
       assert.match(shown(), /Switchyard +http:\/\/127\.0\.0\.1:3001/);
+    });
+  }
+});
+
+test("`up` says when the settings keep the dashboard on an old version", async (t) => {
+  const current = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+  for (const [imageTag, version, said] of [
+    ["0.2.0", "0.2.0", true],
+    ["latest", "0.2.0", true], // The image is only downloaded again when another setting changes.
+    ["latest", current, false],
+    ["latest", "99.0.0", false],
+    ["dev", "dev", false],
+    ["", current, false],
+  ]) {
+    await t.test(`imageTag "${imageTag}", running ${version}`, async (t) => {
+      const { up } = setup(t, { ...working, version, docker: network, account: { adminEmail: "admin@example.test", adminPassword: "Fixture-1", imageTag } });
+      const shown = terminal(t, []);
+      await up({ httpLogs: false });
+      const text = `The dashboard stays on version 0.2.0, because your settings name its image (imageTag: ${imageTag}). To get version ${current}: \`switchyard config set imageTag ""\`.`;
+      assert.equal(shown().includes(text), said, shown());
+      assert.equal(shown().includes("The dashboard stays"), said, shown());
     });
   }
 });

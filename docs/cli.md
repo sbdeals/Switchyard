@@ -86,7 +86,9 @@ curl -fsSL .../install.sh | bash -s -- --headless --email you@example.com
 
 Re-running `up` converges: same config → no-op; changed config or a newer CLI
 version → the container is recreated (that's also the upgrade path:
-`npx switchyard-cli@latest up`).
+`npx switchyard-cli@latest up`). With an image tag of your own (`--tag` or
+`imageTag`), the dashboard stays on that image. If it's older than the CLI, `up`
+says so. `switchyard config set imageTag ""` replaces it with the CLI's version.
 
 On Linux, every `up` refreshes the host IPv4 used for automatic app URLs.
 An explicit `--host-ip` or `config set hostIp` override wins; the existing
@@ -165,7 +167,7 @@ You then have two ways on:
 | `--expose` | Publish the dashboard on all interfaces — a Dokploy login is required but there's **no TLS**; requires confirmation (`--yes` in scripts) |
 | `--skip-traefik` | Don't run the Traefik proxy (domains won't route); default on Docker Desktop. On Linux, a new install still needs ports 80 and 443 free until it's done |
 | `--no-http-logs` | Stop recording visits to your sites, and turn off the dashboard's HTTP Logs view. Stays off in later runs until you use `--http-logs` |
-| `--tag <tag>` | Dashboard image tag (default: the CLI's own version; `latest` works too) |
+| `--tag <tag>` | Dashboard image tag (default: the CLI's own version; `latest` works too). It's stored as `imageTag` |
 | `--email` / `--password` / `--admin-name` | Dokploy admin identity (otherwise prompted or generated) |
 | `--headless` | Never prompt; generate missing credentials; implies `--no-claude` |
 | `--no-claude` | Skip the Claude Code step |
@@ -361,7 +363,7 @@ everybody together. The CLI waits that out and tries once more.
 | `adminName` / `adminEmail` / `adminPassword` | — | The Dokploy admin the dashboard signs in with |
 | `sessionSecret` | `""` (generated at install) | CSPRNG secret that signs the dashboard's session cookie |
 | `image` | `ghcr.io/sbdeals/switchyard` | Dashboard image repo |
-| `imageTag` | `""` (= CLI version) | Pin a dashboard image tag |
+| `imageTag` | `""` (= CLI version) | Keep the dashboard on this image tag. `latest` is only downloaded again when another setting changes |
 | `dokployUrlInContainer` | `http://dokploy:3000` | How the container reaches Dokploy (service DNS) |
 | `hostIp` | `""` (auto-detected on Linux) | Host IPv4 handed to the dashboard as `SWITCHYARD_HOST_IP`. `config set hostIp <ip>` pins it; setting it to `""` resumes automatic detection on the next Linux `up`. Unset on Docker Desktop / dev |
 | `hostIpSource` | `auto` | `auto` refreshes the address each Linux `up`, but keeps a public one when only a private one is found; `explicit` preserves a pinned `hostIp` |
@@ -376,7 +378,7 @@ your client config:
 ```bash
 switchyard config set dashboardPort 3101
 switchyard config set adminPassword                  # after changing it in Dokploy
-switchyard config set imageTag latest                # track latest instead of the CLI version
+switchyard config set imageTag ""                    # the dashboard has the CLI's version again
 ```
 
 Editing the JSON by hand is fine too — run `switchyard up` afterwards to
