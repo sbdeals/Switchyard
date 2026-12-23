@@ -38,7 +38,8 @@ else if (args.includes('acknowledge')) console.log('{}');
 else if (args[0] === 'inspect' && args[1] === 'switchyard-http-logs') {
   if (process.env.HTTP_TEST_EXISTING) console.log(process.env.HTTP_TEST_EXISTING);
   else process.exitCode = 1;
-} else if (args[0] === 'inspect') console.log(process.env.HTTP_TEST_TRAEFIK ?? 'true');
+} else if (process.env.HTTP_TEST_HEALTHY && args.includes('name=dokploy.1.')) console.log('dokploy-container');
+else if (args[0] === 'inspect') console.log(args.at(-1) === 'dokploy-container' ? 'healthy' : process.env.HTTP_TEST_TRAEFIK ?? 'true');
 else if (args[0] === 'service' && args[1] === 'ps') console.log(process.env.HTTP_TEST_SERVICE ?? '');
 else if (args[0] === 'network') console.log(process.env.HTTP_TEST_NETWORK ?? '');
 else if (args[2] === 'dokploy-traefik' && process.env.HTTP_TEST_STOPPED) { // The container is there, and no service.
@@ -181,11 +182,12 @@ test("dokploy-status.sh says when Traefik is down, because no site can be reache
 
 // Only Dokploy's installer starts Traefik, near its end.
 test("dokploy-up.sh starts Traefik after an install that was cut off", { skip: process.platform !== "linux" }, async (t) => {
-  const missing = "There's no Traefik, so your sites can't be reached. 'switchyard up' or 'make up' starts it.";
-  for (const [what, { env: extra = {}, skipTraefik = false, settings = "before" }, said, starts] of [
+  const missing = "There's no Traefik, so your sites can't be reached, unless another program serves them. 'switchyard up' or 'make up' starts it.";
+  for (const [what, { env: extra = {}, skipTraefik = false, settings = "before" }, said, starts, looks] of [
     ["it's missing", {}, "Starting Traefik, which serves your sites...", 1],
     ["Dokploy is still starting", { settings: "later" }, "Starting Traefik, which serves your sites...", 1],
-    ["Dokploy doesn't start", { settings: "never" }, `It has no settings yet, because Dokploy hasn't started.`, 0],
+    ["Dokploy doesn't start", { settings: "never" }, "It has no settings yet. Dokploy writes them when it starts:", 0, 80],
+    ["Dokploy runs, but hasn't written its settings", { settings: "never", env: { HTTP_TEST_HEALTHY: "1" } }, "It has no settings yet. Dokploy writes them when it starts:", 0, 1],
     ["the image can't be downloaded", { env: { HTTP_TEST_FAILS: "-d" } }, "It didn't start (see above).", 1],
     ["it runs", { env: { HTTP_TEST_MISSING: "" } }, "", 0],
     ["it's a service, as on older installs", { env: { HTTP_TEST_MISSING: "service" } }, "", 0],
@@ -205,6 +207,8 @@ test("dokploy-up.sh starts Traefik after an install that was cut off", { skip: p
         assert.equal(/Starting Traefik/.test(output), said !== "", output);
         const made = (await calls()).filter((args) => args[0] === "run");
         assert.equal(made.length, starts, output);
+        // The status at the end looks once more.
+        if (looks) assert.equal((await calls()).filter((args) => args.includes("name=dokploy.1.")).length, looks + 1);
         assert.equal(output.includes(missing), said !== "" && !said.startsWith("Starting"), output);
         // As in Dokploy's installer.
         if (starts) assert.equal(made[0].join(" "), `run -d --name dokploy-traefik --restart always --network dokploy-network -v ${traefik}/traefik.yml:/etc/traefik/traefik.yml -v ${traefik}/dynamic:${traefik}/dynamic -v /var/run/docker.sock:/var/run/docker.sock:ro -p 80:80/tcp -p 443:443/tcp -p 443:443/udp traefik:v3.8.0`);

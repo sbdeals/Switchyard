@@ -36,11 +36,10 @@ ensure_traefik() {
   fi
   # Dokploy writes its settings when it starts. Without them, Docker would make a directory there.
   for _ in $(seq 1 80); do
-    [ ! -f /etc/dokploy/traefik/traefik.yml ] || break
-    sleep 3
+    if [ -f /etc/dokploy/traefik/traefik.yml ] || wait_dokploy_healthy 1; then break; fi
   done
   if [ ! -f /etc/dokploy/traefik/traefik.yml ]; then
-    warn "It has no settings yet, because Dokploy hasn't started."
+    warn "It has no settings yet. Dokploy writes them when it starts: 'docker service update --force dokploy' restarts it. Then run this again."
     return 0
   fi
   # As in Dokploy's installer.

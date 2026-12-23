@@ -190,19 +190,24 @@ a directory, or `docker restart dokploy-traefik` stops with "not a directory".
 name. Dokploy replaces it with the real file when it starts, but the container
 can't use a file where it was given a directory.
 
-**Fix.** Remove the container and let Switchyard make a new one. Your settings
-and certificates are in `/etc/dokploy/traefik`, not in the container.
+**Fix.** Remove the container. Your settings and certificates are in
+`/etc/dokploy/traefik`, not in the container.
 
 ```bash
 docker rm -f dokploy-traefik
-sudo npx switchyard-cli@latest up
 ```
 
-If `ls -ld /etc/dokploy/traefik/traefik.yml` still shows a directory (`d` at the
-start of the line), restart Dokploy first, so that it writes the file:
+If `ls -ld /etc/dokploy/traefik/traefik.yml` shows a directory (`d` at the start
+of the line), restart Dokploy, so that it writes the file:
 
 ```bash
 docker service update --force dokploy
+```
+
+Then let Switchyard make a new container:
+
+```bash
+sudo npx switchyard-cli@latest up
 ```
 
 `scripts/dokploy-up.sh` also removes the bogus directory automatically before

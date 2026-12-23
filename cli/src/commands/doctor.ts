@@ -66,7 +66,7 @@ export async function doctorCommand(): Promise<void> {
         else if (process.platform === "linux" && !loadConfig().config.skipTraefik && !(await serviceExists("dokploy-traefik"))) {
           if (/^(created|exited)$/.test(traefikState)) fail("traefik", "stopped, so your sites can't be reached — `switchyard up` starts it");
           else if (traefikState) fail("traefik", `container is ${traefikState}, so your sites can't be reached — docker logs dokploy-traefik`);
-          else print("warn", "traefik", "not there, so your sites can't be reached — `switchyard up` starts it");
+          else print("warn", "traefik", "not there, so your sites can't be reached, unless another program serves them — `switchyard up` starts it");
         }
       } else {
         print("warn", "dokploy service", "not deployed — run `switchyard up`");
