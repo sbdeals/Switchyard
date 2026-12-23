@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import test, { mock } from "node:test";
+import { stripVTControlCharacters } from "node:util";
 
 import {
   assertHostConfigWritable,
@@ -366,7 +367,7 @@ test("doctor says when no site can be reached, because Traefik is missing or dow
       });
       try {
         await doctorCommand();
-        const line = logs.find((text) => /\] traefik/.test(text));
+        const line = logs.map(stripVTControlCharacters).find((text) => /\] traefik/.test(text));
         if (expected) assert.match(line, expected);
         else assert.equal(line, undefined);
       } finally { docker.restore(); output.mock.restore(); fetch.mock.restore(); process.exitCode = 0; }
