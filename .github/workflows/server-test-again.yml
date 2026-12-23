@@ -27,6 +27,6 @@ jobs:
           failed=$(scripts/ci/failed-jobs.sh "$RUN_ID")
           if [ "$failed" ]; then
             echo "Really failed: $failed"
-          else
-            gh api --silent --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/rerun-failed-jobs"
+          else # A release asks for them too, and may have been faster.
+            gh api --silent --method POST "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/rerun-failed-jobs" || true
           fi
