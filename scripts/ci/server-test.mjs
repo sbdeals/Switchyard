@@ -1,24 +1,24 @@
 #!/usr/bin/env node
 // Installs this checkout on a new, empty Ubuntu server and uses it the way a
-// person would. GitHub runs it on new machines: .github/workflows/server-test.yml
+// person would. GitHub runs it: .github/workflows/server-test.yml
 //
-//   node scripts/ci/server-test.mjs fresh|upgrade|rescue --cli FILE.tgz --image FILE.tar --tag TAG [--out DIR]
-//   node scripts/ci/server-test.mjs restart --server USER@ADDRESS --key FILE [--public] --cli ...
+//   node scripts/ci/server-test.mjs fresh|upgrade|rescue|restart --server USER@ADDRESS --key FILE
+//     --cli FILE.tgz --image FILE.tar --tag TAG [--public] [--out DIR]
 //
 //   fresh     install as the README says, deploy apps and open their links,
 //             restart Docker, stop, start again, start over
 //   upgrade   install the published version, deploy apps, upgrade to this checkout
 //   rescue    finish an install that version 0.2.0 left without an admin account
-//   restart   install and deploy on another server over SSH, restart it, and cut its power
+//   restart   install, deploy apps, restart the server, and cut its power
 //
+//   --server  the server
+//   --key     the private SSH key for it
 //   --cli     this checkout's CLI, from `npm pack` in cli/
 //   --image   this checkout's dashboard, from `docker save`
 //   --tag     that image's tag, which must not be a published one
-//   --out     folder for the screenshots
-//   --server  the other server
-//   --key     the private SSH key for it
-//   --public  that server has a public address: open its links as anyone would,
+//   --public  the server has a public address: open its links as anyone would,
 //             and check their certificates
+//   --out     folder for the screenshots
 //
 // It takes over the server, so it only starts where Docker and Node aren't
 // installed. Needs sudo without a password there, and playwright-core with
@@ -28,7 +28,6 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -48,16 +47,14 @@ const { positionals: [scenario], values: options } = parseArgs({
   },
 });
 const scenarios = { fresh, upgrade, rescue, restart };
-const remote = scenario === "restart";
-if (!scenarios[scenario] || !options.cli || !options.image || !options.tag
-  || remote !== /^[^@]+@[\d.]+$/.test(options.server) || remote !== Boolean(options.key) || options.public && !remote) {
-  console.error("Usage: server-test.mjs fresh|upgrade|rescue|restart --cli FILE.tgz --image FILE.tar --tag TAG [--out DIR]\n"
-    + "       restart also needs: --server USER@ADDRESS --key FILE [--public]");
+if (!scenarios[scenario] || !/^[^@]+@[\d.]+$/.test(options.server) || !options.key || !options.cli || !options.image || !options.tag) {
+  console.error("Usage: server-test.mjs fresh|upgrade|rescue|restart --server USER@ADDRESS --key FILE\n"
+    + "         --cli FILE.tgz --image FILE.tar --tag TAG [--public] [--out DIR]");
   process.exit(2);
 }
 
 mkdirSync(options.out, { recursive: true });
-// What the server needs. On another server, it gets the same path there.
+// What the server needs. It gets the same path there.
 const scratch = mkdtempSync(join(tmpdir(), "server-test-"));
 const installScript = join(scratch, "install.sh");
 const cli = join(scratch, "cli.tgz");
@@ -72,10 +69,7 @@ const hide = (text) => text.replaceAll(password, "***").replace(/(admin .* )\S+(
 
 // ---- running commands ------------------------------------------------------
 
-// Commands get what they'd have after signing in to a server, not this job's environment.
 const loginPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
-const login = { HOME: process.env.HOME, USER: process.env.USER, LANG: "C.UTF-8", TERM: "xterm" };
-
 const [, address] = options.server.split("@");
 const ssh = [
   "-i", resolve(options.key), "-o", `UserKnownHostsFile=${scratch}/known-hosts`, "-o", "StrictHostKeyChecking=accept-new",
@@ -84,16 +78,16 @@ const ssh = [
 const quoted = (text) => `'${text.replaceAll("'", "'\\''")}'`;
 
 /**
- * Runs a command, shows its output and returns it. With --server it runs there, unless `here`.
+ * Runs a command on the server, or `here`, shows its output and returns it.
  * Throws when it fails, unless `mayFail`, or prints nothing for `minutes`.
  */
-function run(command, args = [], { path = loginPath, mayFail = false, quiet = false, minutes = 5, onOutput, here = !remote } = {}) {
+function run(command, args = [], { path = loginPath, mayFail = false, quiet = false, minutes = 5, onOutput, here = false } = {}) {
   const line = hide([command, ...args].join(" "));
   if (!quiet) console.log(`$ ${line}`);
   const overSsh = [...ssh, options.server, ["env", `PATH=${path}`, "LANG=C.UTF-8", "TERM=xterm", command, ...args].map(quoted).join(" ")];
   return new Promise((done, fail) => {
     const child = spawn(...here ? [command, args] : ["ssh", overSsh],
-      { env: { ...login, PATH: here ? path : loginPath }, stdio: [onOutput ? "pipe" : "ignore", "pipe", "pipe"] });
+      { env: { PATH: loginPath }, stdio: [onOutput ? "pipe" : "ignore", "pipe", "pipe"] });
     let out = "";
     let timer;
     const waitForMore = () => {
@@ -144,11 +138,12 @@ const here = { ...quiet, here: true };
 
 /** Opens the connection that all commands share, and the way to both dashboards that the guide describes. */
 const connect = () => until("a connection to the server", () => run("ssh", [
-  ...ssh, "-M", "-N", "-f", "-o", "ExitOnForwardFailure=yes", "-L", "3000:localhost:3000", "-L", "3001:127.0.0.1:3001", options.server,
+  ...ssh, "-M", "-N", "-f", "-o", "ExitOnForwardFailure=yes",
+  "-L", "3000:localhost:3000", "-L", "3300:localhost:3300", "-L", "3001:127.0.0.1:3001", options.server,
 ], here), 300);
 
-/** Copies something from the scratch folder to the same place on the other server. */
-const copyOver = async (path) => remote && run("scp", [...ssh, "-r", path, `${options.server}:${path}`], here);
+/** Copies something from the scratch folder to the same place on the server. */
+const copyOver = (path) => run("scp", [...ssh, "-r", path, `${options.server}:${path}`], here);
 
 const docker = async (...args) => (await run("sudo", ["docker", ...args], quiet)).out.trim();
 const switchyard = (args, settings) => run("sudo", ["switchyard", ...args], settings);
@@ -204,17 +199,14 @@ const upWithThisCheckout = () => run("sudo", [
 ]);
 
 async function startsEmpty() {
-  if (remote) {
-    await connect();
-    await copyOver(scratch);
-  }
+  await connect();
+  await copyOver(scratch);
   for (const tool of ["docker", "node"]) {
     const { code, out } = await run("bash", ["-c", `command -v ${tool}`], { mayFail: true, quiet: true });
     assert.notEqual(code, 0, `${tool} is already installed: ${out}`);
   }
   const { out } = await run("sudo", ["ss", "--no-header", "--listening", "--tcp", "--numeric", "--processes"], quiet);
-  assert.deepEqual(out.split("\n").filter((line) => /:(80|443|3000|3001)\s/.test(line)), [],
-    "Something uses a port that Switchyard needs. If it's part of GitHub's machine, run this job again to get another one.");
+  assert.deepEqual(out.split("\n").filter((line) => /:(80|443|3000|3001)\s/.test(line)), [], "Something uses a port that Switchyard needs.");
 }
 
 /** Holds the locks of apt, like a new server that installs its own updates. */
@@ -312,11 +304,11 @@ async function deploy(path) {
   return new URL(url).href;
 }
 
-// GitHub's machines can't be reached from outside. So their links are opened on
-// the machine itself, and nobody can issue a certificate for them.
+// Without --public, only this machine can reach the server. So links are opened
+// at its private address, and nobody can issue a certificate for them.
 const curl = (url) => run("curl", [
   "--silent", "--show-error", "--location", "--max-time", "10",
-  ...options.public ? [] : ["--insecure", "--connect-to", `::${address ?? "127.0.0.1"}:`], url,
+  ...options.public ? [] : ["--insecure", "--connect-to", `::${address}:`], url,
 ], { ...here, mayFail: true });
 
 /** Opens a link until its page contains `text`, and returns how many seconds that took. */
@@ -330,7 +322,7 @@ async function opens({ url, text }, seconds = 120) {
 
 /** Links look like https://node-app-10-1-0-4.sslip.io, which leads to 10.1.0.4. */
 const leadsTo = (url, address) => assert(address && url.includes(address.replaceAll(".", "-")), `${url} doesn't lead to ${address}.`);
-// GitHub's machines only have a private address. Their links use the public one that Dokploy finds out.
+// A server without a public address of its own gets links with the one that Dokploy finds out.
 const leadsHere = async (url) => leadsTo(url, options.public ? address : (await api("settings.getWebServerSettings")).serverIp);
 
 // ---- the dashboard, in a browser -------------------------------------------
@@ -395,7 +387,7 @@ async function installAndDeploy() {
   await step("The machine is empty: no Docker, no Node, free ports", startsEmpty);
 
   await step("Install with the command from the README and answer its questions", async (note) => {
-    const updates = !remote && installsItsUpdates(20); // A new server does that by itself.
+    const updates = scenario === "fresh" && installsItsUpdates(20); // Not every new server does that by itself.
     await sleep(2000);
     const out = await inTerminal(`cat '${installScript}' | bash -s -- --tag ${options.tag}`, [
       ["Admin email", email],
@@ -404,8 +396,8 @@ async function installAndDeploy() {
     ], withThisCheckout);
     await updates;
     const waited = /probably its own updates\. Waiting/.test(out);
-    if (remote) note(waited ? "waited for the server's own updates" : "the server wasn't installing updates");
-    else assert(waited, "It didn't wait for the other install.");
+    if (updates) assert(waited, "It didn't wait for the other install.");
+    else note(waited ? "waited for the server's own updates" : "the server wasn't installing updates");
     await useGeneratedPassword();
     assert.equal(await dashboardVersion(), options.tag);
     note(`Docker ${await docker("version", "--format", "{{.Server.Version}}")}, Dokploy ${await api("settings.getDokployVersion")}`);
@@ -569,9 +561,10 @@ async function fresh() {
     await switchyard(["down", "--purge", "--yes"]);
     assert.deepEqual(await volumes(/^(dokploy|switchyard)/), []);
     await database.check();
-    const other = createServer((request, answer) => answer.end("Not Dokploy")).listen(3000);
+    await run("sudo", ["systemd-run", "--unit=other", "python3", "-m", "http.server", "3000"], quiet);
+    await until("another program on port 3000", () => fetch("http://localhost:3000"));
     const { code, out } = await switchyard(["up", "--headless", "--dokploy-port", "3300"], { mayFail: true });
-    await new Promise((closed) => other.close(closed));
+    await run("sudo", ["systemctl", "stop", "other"], quiet);
     assert.notEqual(code, 0);
     assert.match(out, /installer needs ports 80, 443 and 3000, but port 3000 is already in use/);
     await switchyard(["up", "--headless", "--email", email, "--dokploy-port", "3300"]);
