@@ -187,7 +187,7 @@ export function startWorkspacePolling(options: {
     if (closed || !visible || active) return;
     const delay = pollingDelay(recheck || fastServices().length > 0, failures, attempts);
     const untilBackground = Math.max(0, BACKGROUND_MS - (Date.now() - lastFull));
-    timer = setTimeout(() => void poll(), immediate ? 0 : failures ? delay : Math.min(delay, untilBackground));
+    timer = setTimeout(() => void poll(), immediate || asked.length ? 0 : failures ? delay : Math.min(delay, untilBackground));
   }
   function invalidate() {
     revision++;
@@ -199,7 +199,7 @@ export function startWorkspacePolling(options: {
     if (active) { queued = true; return; }
     const ids = fastServices().map((service) => service.id);
     // Full snapshots also discover external deploys, creates and deletes.
-    const serviceIds = forceFull || asked.length || !ids.length || ids.length > 100 || Date.now() - lastFull >= BACKGROUND_MS ? null : ids.slice(0, 100);
+    const serviceIds = forceFull || recheck || asked.length || !ids.length || ids.length > 100 || Date.now() - lastFull >= BACKGROUND_MS ? null : ids.slice(0, 100);
     forceFull = false;
     const controller = new AbortController();
     active = controller;
@@ -227,7 +227,10 @@ export function startWorkspacePolling(options: {
         expireActions();
         if (pending.size < waiting) options.onData(data());
         options.onError(error);
-        if (serviceIds === null) answer(false);
+        if (serviceIds === null) {
+          recheck ||= asked.length > 0;
+          answer(false);
+        }
       }
     } finally {
       active = null;

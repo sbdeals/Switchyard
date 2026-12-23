@@ -325,6 +325,46 @@ describe("the current state after a change", () => {
     poller.close();
   });
 
+  it("is fetched at once, also if the address changes in the same moment", async () => {
+    const { requests, poller } = setup();
+    const fetched = poller.refresh();
+    poller.setScope("one", "app");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests).toHaveLength(1);
+    requests[0].resolve(workspace());
+    await expect(fetched).resolves.toBe(true);
+    poller.close();
+  });
+
+  it("is fetched completely the second time too, also while an app is building", async () => {
+    const { requests, load, poller } = setup(busy());
+    void poller.refresh();
+    await vi.advanceTimersByTimeAsync(0);
+    requests[0].resolve(busy());
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(requests[1].ids).toBeNull();
+    requests[1].resolve(busy());
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(load).toHaveBeenCalledTimes(3);
+    expect(requests[2].ids).toEqual(["app"]);
+    poller.close();
+  });
+
+  it("is asked for again soon and completely if the server didn't answer", async () => {
+    const { requests, load, poller } = setup();
+    const fetched = poller.refresh();
+    await vi.advanceTimersByTimeAsync(0);
+    requests[0].reject(new Error("offline"));
+    await expect(fetched).resolves.toBe(false);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(requests[1].ids).toBeNull();
+    requests[1].resolve(workspace());
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(load).toHaveBeenCalledTimes(2);
+    poller.close();
+  });
+
   it("is fetched once for several changes, however they interrupt each other", async () => {
     const { action, requests, poller } = setup(busy());
     const answers = Promise.all([poller.refresh(), poller.refresh()]);

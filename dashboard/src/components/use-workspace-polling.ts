@@ -41,7 +41,7 @@ export function useWorkspacePolling(initial: WorkspaceData, projectId: string | 
       async load(serviceIds, signal, volumes) {
         const query = new URLSearchParams(volumes ? { volumes: "1" } : undefined);
         serviceIds?.forEach((id) => query.append("serviceId", id));
-        const response = await fetch(`/api/workspace${query.size ? `?${query}` : ""}`, { cache: "no-store", signal });
+        const response = await fetch(`/api/workspace?${query}`, { cache: "no-store", signal });
         if (response.status === 401 || (response.redirected && new URL(response.url).pathname === "/login")) {
           // Keep unsaved forms mounted, matching the shared action boundary.
           noticeSessionExpired();

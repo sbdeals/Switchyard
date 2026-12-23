@@ -113,12 +113,23 @@ export function useServiceDeeplink(services: Service[]) {
     // A creation result is not authority to display a service: wait for it to
     // arrive in the signed-in workspace before asking to abandon the old form.
     // On a slow server, that can take as long as one request to Dokploy may.
-    const timer = window.setTimeout(() => {
-      setDeployedId(null);
-      if (arrived) navigate(deployedId, "overview");
-      else setNotice(deployedId);
-    }, arrived ? 0 : 30_000);
-    return () => window.clearTimeout(timer);
+    let timer: number | undefined;
+    const wait = () => {
+      window.clearTimeout(timer);
+      // Nothing is fetched while the browser shows another tab.
+      if (!arrived && document.visibilityState === "hidden") return;
+      timer = window.setTimeout(() => {
+        setDeployedId(null);
+        if (arrived) navigate(deployedId, "overview");
+        else setNotice(deployedId);
+      }, arrived ? 0 : 30_000);
+    };
+    wait();
+    document.addEventListener("visibilitychange", wait);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", wait);
+    };
   }, [deployedId, arrived, navigate]);
 
   return {

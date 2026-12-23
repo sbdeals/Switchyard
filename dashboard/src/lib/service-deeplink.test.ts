@@ -126,6 +126,16 @@ function mount(path = "/", initialHistoryState: unknown = null, synchronousNext 
     return true;
   });
   vi.stubGlobal("window", { location, history, setTimeout, clearTimeout, addEventListener, removeEventListener, dispatchEvent });
+  const visibility = new Set<() => void>();
+  vi.stubGlobal("document", {
+    visibilityState: "visible",
+    addEventListener: (_type: string, listener: () => void) => visibility.add(listener),
+    removeEventListener: (_type: string, listener: () => void) => visibility.delete(listener),
+  });
+  function show(visibilityState: "visible" | "hidden") {
+    Object.assign(document, { visibilityState });
+    [...visibility].forEach((listener) => listener());
+  }
   // Run the same head bootstrap before Next registers its window listener.
   // Window-target listeners dispatch in registration order, regardless of capture.
   new Function("window", POPSTATE_GUARD_SCRIPT)(window);
@@ -211,6 +221,7 @@ function mount(path = "/", initialHistoryState: unknown = null, synchronousNext 
   }
 
   return {
+    show,
     location, history, render, flushEffects, guard, registry, entries, addEventListener, removeEventListener, dispatchEvent, nextPopstate,
     back: () => travel(-1),
     forward: () => travel(1),
@@ -451,6 +462,22 @@ describe("newly created service links", () => {
     expect(hook.location.href).toBe("http://localhost:3067/");
     expect(hook.history.pushState).not.toHaveBeenCalled();
     expect(hook.history.replaceState).not.toHaveBeenCalled();
+  });
+
+  it("waits on while the browser shows another tab, because nothing is fetched then", () => {
+    const hook = mount();
+    hook.render().onDeployed("new-app");
+    hook.render();
+    vi.advanceTimersByTime(10_000);
+    hook.show("hidden");
+    vi.advanceTimersByTime(600_000);
+    expect(hook.render()).toMatchObject({ service: null, notFound: false });
+    hook.show("visible");
+    vi.advanceTimersByTime(5000);
+    const all = [...services, { ...services[0], id: "new-app" }];
+    hook.render(all);
+    vi.advanceTimersByTime(0);
+    expect(hook.render(all)).toMatchObject({ service: all[2], notFound: false });
   });
 });
 
