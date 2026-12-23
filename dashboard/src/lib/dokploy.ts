@@ -1877,7 +1877,7 @@ async function syncApplicationSettings(id: string, current: RawApplicationDetail
   const taken = holds && current.appName && !current.serverId
     ? await findPortOwner(current.appName, (current.ports ?? []).filter((port) => holdsServerPort([port]))).catch(() => null) : null;
   // With our rules the old version would stop for a new one that never gets the port.
-  if (taken && now) throw new Error(`Port ${taken.port} of the server is used by another service (${taken.owner}). Stop that one, or choose another port under Networking.`);
+  if (taken && now) throw new ReferenceVariableError(`Port ${taken.port} of the server is used by another service (${taken.owner}). Stop that one, or choose another port under Networking.`);
   await syncApplicationPort(id, current);
   if (holds && !taken) await saveSwarmRules(id, current, true);
 }
@@ -1907,8 +1907,15 @@ export async function applicationAction(id: string, action: Action): Promise<voi
   // does not exist — it 404s, which used to break the Destroy button).
   const proc = action === "remove" ? "delete" : action;
   if (action === "deploy") await ensureApplicationPort(id, true);
-  // A deployment reads the variables, fills in the links and saves them again.
-  await withApplicationPortLock(id, () => request(`application.${proc}`, { method: "POST", body: { applicationId: id } }));
+  try {
+    // A deployment reads the variables, fills in the links and saves them again.
+    await withApplicationPortLock(id, () => request(`application.${proc}`, { method: "POST", body: { applicationId: id } }));
+  } catch (error) {
+    // Dokploy only answers when the app is healthy. That can take longer than we wait for it.
+    const late = error instanceof Error && error.cause instanceof Error && error.cause.name === "TimeoutError";
+    if (action === "start" && late) await startAllCopies(id);
+    throw error;
+  }
   if (action === "start") await startAllCopies(id);
 }
 

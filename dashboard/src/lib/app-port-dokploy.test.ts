@@ -22,6 +22,7 @@ import {
 } from "./dokploy";
 import { redactServiceForClient } from "./service-redaction";
 import { runTool } from "./agent/tools";
+import { deployOptionsAction } from "../app/deploy-actions";
 import { quickDeployGithubAction, quickDeployImageAction, quickDeployRepoAction, saveApplicationEnvAction } from "../app/actions";
 
 const host = "web-abcdef.203.0.113.10.traefik.me";
@@ -728,6 +729,19 @@ describe("an app with several copies", () => {
     expect(scaleService).toHaveBeenCalledTimes(1);
     expect(writes.map(({ procedure }) => procedure)).toEqual(["application.start", "application.start"]);
   });
+
+  it("starts the others of an app that takes longer than we wait for Dokploy, but none if Dokploy refuses", async () => {
+    detail.replicas = 3;
+    const answer = fetchMock.getMockImplementation()!;
+    const start = (result: () => Response) => fetchMock.mockImplementation(async (url: string, init: RequestInit) =>
+      url.endsWith("application.start") ? result() : answer(url, init));
+    start(() => Response.json({ message: "Permission denied", code: "UNAUTHORIZED" }, { status: 401 }));
+    await expect(applicationAction("app-1", "start")).rejects.toMatchObject({ status: 403 });
+    expect(scaleService).not.toHaveBeenCalled();
+    start(() => { throw new DOMException("The operation was aborted due to timeout", "TimeoutError"); });
+    await expect(applicationAction("app-1", "start")).rejects.toThrow("Dokploy has not answered yet.");
+    expect(vi.mocked(scaleService).mock.calls).toEqual([["web", 3]]);
+  });
 });
 
 describe("an app with a published port", () => {
@@ -802,7 +816,7 @@ describe("an app with a published port", () => {
     vi.mocked(findPortOwner).mockResolvedValue({ port: 8080, owner: "other-app" });
     const refused = "Port 8080 of the server is used by another service (other-app). Stop that one, or choose another port under Networking.";
     await expect(applicationAction("app-1", "deploy")).rejects.toThrow(refused);
-    await expect(applyDeployOptions("app-1", { kind: "redeploy" })).rejects.toThrow(refused);
+    expect(await deployOptionsAction("app-1", { kind: "redeploy" })).toEqual({ ok: false, error: refused });
     expect(writes).toEqual([]);
     expect(findPortOwner).toHaveBeenLastCalledWith("web-abc", [port]);
     // With Dokploy's order, a push to the repository fails while the old version goes on.
