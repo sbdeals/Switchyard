@@ -17,7 +17,7 @@ printf '#cloud-config\nssh_authorized_keys: ["%s"]\n' "$(cat key.pub)" > user-da
 
 if [ "$arch" = arm64 ]; then
   touch meta-data
-  curl --fail --silent --show-error "$image-root.tar.xz" | xz --decompress --threads 0 | docker import - server
+  curl --fail --silent --show-error --location "$image-root.tar.xz" | xz --decompress --threads 0 | docker import - server
   docker network create --subnet 10.9.0.0/24 server
   docker run --detach --tty --name server --hostname server --network server --ip 10.9.0.2 --privileged \
     --volume "$dns:/etc/resolv.conf:ro" --volume /lib/modules:/lib/modules:ro \
@@ -37,8 +37,8 @@ sudo timeout 90 sh -c "apt-get update && apt-get install --yes --download-only -
 # shellcheck disable=SC2086 # Each word is a package.
 sudo apt-get install --yes --no-install-recommends $packages
 
-curl --fail --silent --show-error --output disk.img "$image.img"
-qemu-img resize disk.img 40G
+curl --fail --silent --show-error --location --output disk.img "$image.img"
+qemu-img resize -f qcow2 disk.img 40G
 cat > network <<END
 version: 2
 ethernets:
