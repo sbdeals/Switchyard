@@ -8,12 +8,15 @@ import { removeVariable, setVariable, variableValues, type SharedScope } from "@
 import { SaveRow, useSavedFlash, inputCls } from "@/components/service/primitives";
 import { useSharedVariables } from "@/components/use-shared-variables";
 
+/** An unsaved text, and the one that it was made from: what changed elsewhere since then stays. */
+type Draft = { value: string; baseline: string };
+
 export function SharedVariablesPanel({ project }: { project: ProjectNode }) {
   const [environmentId, setEnvironmentId] = useState(project.environments[0]?.environmentId);
-  const [drafts, setDrafts] = useState<Record<string, string | undefined>>({});
+  const [drafts, setDrafts] = useState<Record<string, Draft | undefined>>({});
   const [saving, setSaving] = useState<Record<string, boolean>>({});
   const result = useSharedVariables(project.projectId, environmentId);
-  const rememberDraft = (key: string, value: string | undefined) => setDrafts((current) => ({ ...current, [key]: value }));
+  const rememberDraft = (key: string, draft: Draft | undefined) => setDrafts((current) => ({ ...current, [key]: draft }));
 
   return (
     <div className="space-y-5">
@@ -35,8 +38,8 @@ export function SharedVariablesPanel({ project }: { project: ProjectNode }) {
       {result?.error && <p role="alert" className="text-xs text-[var(--color-danger)]">{result.error}</p>}
       {result?.variables && (
         <>
-          <SharedVariableEditor key={project.projectId} projectId={project.projectId} scope="project" initialValue={result.variables.project} initialDraft={drafts.project} onDraftChange={(value) => rememberDraft("project", value)} onSavingChange={(pending) => setSaving((current) => ({ ...current, project: pending }))} />
-          {environmentId && <SharedVariableEditor key={environmentId} projectId={project.projectId} environmentId={environmentId} scope="environment" initialValue={result.variables.environment} initialDraft={drafts[environmentId]} onDraftChange={(value) => rememberDraft(environmentId, value)} onSavingChange={(pending) => setSaving((current) => ({ ...current, environment: pending }))} />}
+          <SharedVariableEditor key={project.projectId} projectId={project.projectId} scope="project" initialValue={result.variables.project} initialDraft={drafts.project} onDraftChange={(draft) => rememberDraft("project", draft)} onSavingChange={(pending) => setSaving((current) => ({ ...current, project: pending }))} />
+          {environmentId && <SharedVariableEditor key={environmentId} projectId={project.projectId} environmentId={environmentId} scope="environment" initialValue={result.variables.environment} initialDraft={drafts[environmentId]} onDraftChange={(draft) => rememberDraft(environmentId, draft)} onSavingChange={(pending) => setSaving((current) => ({ ...current, environment: pending }))} />}
         </>
       )}
     </div>
@@ -48,12 +51,12 @@ export function SharedVariableEditor({ projectId, environmentId, scope, initialV
   environmentId?: string;
   scope: SharedScope;
   initialValue: string;
-  initialDraft?: string;
-  onDraftChange?: (value: string | undefined) => void;
+  initialDraft?: Draft;
+  onDraftChange?: (draft: Draft | undefined) => void;
   onSavingChange?: (saving: boolean) => void;
 }) {
-  const [value, setValue] = useState(initialDraft ?? initialValue);
-  const [baseline, setBaseline] = useState(initialValue);
+  const [value, setValue] = useState(initialDraft?.value ?? initialValue);
+  const [baseline, setBaseline] = useState(initialDraft?.baseline ?? initialValue);
   const [newKey, setNewKey] = useState("");
   const [newValue, setNewValue] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -64,7 +67,7 @@ export function SharedVariableEditor({ projectId, environmentId, scope, initialV
 
   function changeValue(next: string) {
     setValue(next);
-    onDraftChange?.(next === baseline ? undefined : next);
+    onDraftChange?.(next === baseline ? undefined : { value: next, baseline });
   }
 
   function edit(key: string, next: string) {
