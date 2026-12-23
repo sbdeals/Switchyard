@@ -50,8 +50,7 @@ jobs:
     runs-on: ${{ matrix.machine }}
     timeout-minutes: 45
     steps:
-      # Some of GitHub's machines use port 443 themselves. Then run the job again to get another
-      # one. Before a release, that happens by itself.
+      # Some of GitHub's machines use port 443 themselves. server-test-again.yml gets another one then.
       - name: Free ports
         if: matrix.scenario != 'restart'
         run: "! sudo ss --no-header --listening --tcp --numeric --processes | grep --extended-regexp ':(80|443|3000|3001)[[:space:]]'"
