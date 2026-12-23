@@ -7,9 +7,10 @@ import {
   normalizeServiceNotes,
   SERVICE_NOTES_MAX_LENGTH,
 } from "@/lib/service-notes";
-import { inputCls } from "@/components/service/primitives";
+import { inputCls, useFormValues } from "@/components/service/primitives";
 
 export function ServiceNotes({ id, description }: { id: string; description: string | null }) {
+  const { stored, keep } = useFormValues({ notes: description ?? "" });
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -28,11 +29,13 @@ export function ServiceNotes({ id, description }: { id: string; description: str
     setError(null);
     startTransition(async () => {
       try {
-        const result = await saveServiceNotesAction(id, normalizeServiceNotes(draft));
+        const notes = normalizeServiceNotes(draft);
+        const result = await saveServiceNotesAction(id, notes);
         if (!result.ok) {
           setError(result.error);
           return;
         }
+        keep({ notes });
         setSaved(true);
         finish();
       } catch {
@@ -93,14 +96,14 @@ export function ServiceNotes({ id, description }: { id: string; description: str
           type="button"
           aria-label="Edit service notes"
           onClick={() => {
-            setDraft(capServiceNotesLength(description ?? ""));
+            setDraft(capServiceNotesLength(stored.notes));
             setSaved(false);
             setError(null);
             setEditing(true);
           }}
           className="max-h-28 w-full overflow-auto whitespace-pre-wrap break-words rounded-md text-left text-[var(--color-fg-muted)] hover:text-[var(--color-fg)] focus-visible:outline-2 focus-visible:outline-[var(--color-brand)]"
         >
-          {description || "Add a description…"}
+          {stored.notes || "Add a description…"}
         </button>
       )}
       <div role="status" aria-live="polite" className="mt-1 text-[11px] text-[var(--color-fg-muted)]">

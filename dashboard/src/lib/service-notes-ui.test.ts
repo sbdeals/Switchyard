@@ -6,7 +6,6 @@ import { ServiceNode } from "../components/canvas/ServiceNode";
 import type { ComposeService } from "./dokploy";
 
 vi.mock("@/lib/client-actions", () => ({ saveServiceNotesAction: vi.fn() }));
-vi.mock("@/components/service/primitives", () => ({ inputCls: "" }));
 vi.mock("@xyflow/react", () => ({
   Handle: () => null,
   Position: { Left: "left", Right: "right" },

@@ -73,8 +73,8 @@ import {
   SaveRow,
   DangerZone,
   useLifecycle,
+  useFormValues,
   useSavedFlash,
-  useStored,
 } from "@/components/service/primitives";
 import { cn } from "@/lib/utils";
 import { nextTabIndex } from "@/lib/tab-navigation";
@@ -581,15 +581,12 @@ function SettingsTab({ db, services, onSelectService, onClose }: PortConflictPro
   const meta = ENGINE_META[db.engine];
   const currentVersion = db.dockerImage?.split(":")[1] ?? meta.versions[0];
 
-  const [name, setName] = useState(db.name);
-  const [version, setVersion] = useState(currentVersion);
-  const [port, setPort] = useState(db.externalPort != null ? String(db.externalPort) : "");
+  const { values: { name, version, port }, stored, edit, keep } = useFormValues({
+    name: db.name, version: currentVersion, port: db.externalPort != null ? String(db.externalPort) : "",
+  });
   const [saving, startSave] = useTransition();
   const [saved, flashSaved] = useSavedFlash();
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [stored, keep] = useStored({
-    name: db.name, version: currentVersion, port: db.externalPort != null ? String(db.externalPort) : "",
-  });
   const renamed = name.trim() !== stored.name.trim();
   const portChanged = port !== stored.port;
   const validPort = !port || isValidPort(Number(port));
@@ -609,7 +606,7 @@ function SettingsTab({ db, services, onSelectService, onClose }: PortConflictPro
     startSave(async () => {
       const res = await updateDatabaseAction(db.engine, db.id, patch);
       if (res.ok) {
-        keep({ name, version, port });
+        keep({ name: name.trim(), version, port });
         flashSaved();
       } else setSaveError(res.error);
     });
@@ -619,14 +616,14 @@ function SettingsTab({ db, services, onSelectService, onClose }: PortConflictPro
     <div className="space-y-5">
       <div className="space-y-3">
         <Field label="Name">
-          <input value={name} onChange={(e) => setName(e.target.value)} className={inputCls} />
+          <input value={name} onChange={(e) => edit({ name: e.target.value })} className={inputCls} />
         </Field>
         <div className="grid grid-cols-2 gap-3">
           <Field label="Version" hint={db.engine === "postgres" ? undefined : "only newer ones, redeploys"}>
             {db.engine === "postgres" ? (
               <input value={db.dockerImage ?? "—"} disabled className={cn(inputCls, "cursor-not-allowed opacity-60")} />
             ) : (
-              <select value={version} onChange={(e) => setVersion(e.target.value)} className={inputCls}>
+              <select value={version} onChange={(e) => edit({ version: e.target.value })} className={inputCls}>
                 <option value={currentVersion}>{db.dockerImage ?? `${meta.image}:${currentVersion}`}</option>
                 {newerVersions(db.engine, currentVersion).map((v) => (
                   <option key={v} value={v}>
@@ -639,7 +636,7 @@ function SettingsTab({ db, services, onSelectService, onClose }: PortConflictPro
           <Field label="External port" hint="blank = internal only">
             <input
               value={port}
-              onChange={(e) => setPort(e.target.value.replace(/[^0-9]/g, ""))}
+              onChange={(e) => edit({ port: e.target.value.replace(/[^0-9]/g, "") })}
               placeholder="—"
               className={inputCls}
             />

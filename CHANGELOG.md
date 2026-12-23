@@ -97,6 +97,9 @@ stopped at "registration was rejected".
   Before, quick clicks there could freeze the page. Saving is also faster.
 - **Refresh** no longer throws away unsaved text when Dokploy can't be reached.
   The browser asks first.
+- An open form shows what somebody else, or Claude, has changed in the meantime,
+  and keeps what you have typed. Before, it kept the old values, and saving put
+  them back.
 - Quitting the desktop app with unsaved changes asks whether to discard them.
   Before, nothing happened.
 - The map is laid out from left to right.

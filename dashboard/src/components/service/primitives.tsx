@@ -77,16 +77,34 @@ export function useSavedFlash(ms = 1800) {
   return [saved, flash] as const;
 }
 
+/** Gives every field that still has its value from `before` the one from `after`. */
+function follow<T extends object>(values: T, before: T, after: T): T {
+  const next = { ...values };
+  for (const field of Object.keys(after) as (keyof T)[]) {
+    if (values[field] === before[field]) next[field] = after[field];
+  }
+  return next;
+}
+
 /**
- * The page's values that a form compares its own with. After saving, the page still has the old
- * ones for a moment. `keep` tells the form what is stored now, or it would look unsaved.
+ * What a form shows, and what of it is stored. A field that nobody changed here follows the page:
+ * right after saving, the page still has the old values, and others can change them too.
  */
-export function useStored<T>(page: T) {
-  const [kept, setKept] = useState<{ values: T; page: string } | null>(null);
-  const now = JSON.stringify(page);
-  if (kept && kept.page !== now) setKept(null);
-  const keep = (values: T) => setKept({ values, page: now });
-  return [kept?.page === now ? kept.values : page, keep] as const;
+export function useFormValues<T extends { [K in keyof T]: string | boolean }>(page: T) {
+  const [state, setState] = useState({ page, stored: page, values: page });
+  let form = state;
+  if ((Object.keys(page) as (keyof T)[]).some((field) => page[field] !== form.page[field])) {
+    form = { page, stored: page, values: follow(form.values, form.stored, page) };
+    setState(form);
+  }
+  const { stored, values } = form;
+  return {
+    stored,
+    values,
+    edit: (changes: Partial<T>) => setState((now) => ({ ...now, values: { ...now.values, ...changes } })),
+    /** After saving. What somebody typed in the meantime stays. */
+    keep: (saved: T) => setState((now) => ({ ...now, stored: saved, values: follow(now.values, values, saved) })),
+  };
 }
 
 // --- primitives ---------------------------------------------------------------

@@ -63,8 +63,8 @@ import {
   PublicUrlBar,
   PrivateNetwork,
   GenerateUrlBtn,
+  useFormValues,
   useSavedFlash,
-  useStored,
 } from "@/components/service/primitives";
 import { cn } from "@/lib/utils";
 import { isGitSource } from "@/lib/deploy-triggers";
@@ -509,13 +509,12 @@ function WebhookUrl({ app }: { app: Application }) {
  * Existing custom-git branch and webhook settings; trigger controls live in Settings.
  */
 function AutoDeployPanel({ app }: { app: Application }) {
-  const [branch, setBranch] = useState(app.branch ?? "main");
+  const { values: { branch }, stored, edit, keep } = useFormValues({ branch: app.branch ?? "main" });
   const [saving, start] = useTransition();
   const [saved, flashSaved] = useSavedFlash();
   const [error, setError] = useState<string | null>(null);
 
-  const [stored, keep] = useStored(app.branch ?? "main");
-  const dirty = branch.trim() !== stored.trim();
+  const dirty = branch.trim() !== stored.branch.trim();
   useDirtyGuard("Deployments", dirty);
 
   function save() {
@@ -523,7 +522,7 @@ function AutoDeployPanel({ app }: { app: Application }) {
     start(async () => {
       const res = await updateAppGitBranchAction(app.id, branch);
       if (res.ok) {
-        keep(branch);
+        keep({ branch: branch.trim() });
         flashSaved();
       } else setError(res.error);
     });
@@ -552,7 +551,7 @@ function AutoDeployPanel({ app }: { app: Application }) {
           <GitBranch className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--color-fg-subtle)]" />
           <input
             value={branch}
-            onChange={(e) => setBranch(e.target.value)}
+            onChange={(e) => edit({ branch: e.target.value })}
             placeholder="main"
             maxLength={255}
             className={`${inputCls} pl-8`}
@@ -790,28 +789,33 @@ export function AppBuildTab({ app }: { app: Application }) {
   );
 }
 
-function BuildStrategyForm({ app }: { app: Application }) {
-  const [buildType, setBuildType] = useState<BuildType>(app.buildType ?? "nixpacks");
-  const [builderTouched, setBuilderTouched] = useState(false);
-  const [dockerfile, setDockerfile] = useState(app.dockerfile ?? "Dockerfile");
-  const [contextPath, setContextPath] = useState(app.dockerContextPath ?? "");
-  const [buildStage, setBuildStage] = useState(app.dockerBuildStage ?? "");
-  const [redeploy, setRedeploy] = useState(false);
-  const [saving, startSave] = useTransition();
-  const [saved, flashSaved] = useSavedFlash();
-  const [error, setError] = useState<string | null>(null);
+/** What is stored for what was typed. */
+function asSaved<T extends { dockerfile: string; contextPath: string; buildStage: string }>(values: T): T {
+  return {
+    ...values, dockerfile: values.dockerfile.trim() || "Dockerfile", contextPath: values.contextPath.trim(), buildStage: values.buildStage.trim(),
+  };
+}
 
-  const [stored, keep] = useStored({
+function BuildStrategyForm({ app }: { app: Application }) {
+  const { values, stored, edit, keep } = useFormValues({
     buildType: app.buildType ?? "nixpacks",
     dockerfile: app.dockerfile ?? "Dockerfile",
     contextPath: app.dockerContextPath ?? "",
     buildStage: app.dockerBuildStage ?? "",
   });
+  const { buildType, dockerfile, contextPath, buildStage } = values;
+  const next = asSaved(values), before = asSaved(stored);
+  const [builderTouched, setBuilderTouched] = useState(false);
+  const [redeploy, setRedeploy] = useState(false);
+  const [saving, startSave] = useTransition();
+  const [saved, flashSaved] = useSavedFlash();
+  const [error, setError] = useState<string | null>(null);
+
   const dirty =
     builderTouched ||
-    buildType !== stored.buildType ||
+    buildType !== before.buildType ||
     (buildType === "dockerfile" &&
-      (dockerfile !== stored.dockerfile || contextPath !== stored.contextPath || buildStage !== stored.buildStage));
+      (next.dockerfile !== before.dockerfile || next.contextPath !== before.contextPath || next.buildStage !== before.buildStage));
   useDirtyGuard("Build", dirty);
 
   function save() {
@@ -819,15 +823,15 @@ function BuildStrategyForm({ app }: { app: Application }) {
     setError(null);
     const patch: BuildTypePatch = { buildType };
     if (buildType === "dockerfile") {
-      patch.dockerfile = dockerfile.trim() || "Dockerfile";
-      patch.dockerContextPath = contextPath.trim() || null;
-      patch.dockerBuildStage = buildStage.trim() || null;
+      patch.dockerfile = next.dockerfile;
+      patch.dockerContextPath = next.contextPath || null;
+      patch.dockerBuildStage = next.buildStage || null;
     }
     startSave(async () => {
       const res = await saveAppBuildTypeAction(app.id, patch, redeploy);
       if (res.ok) {
         setBuilderTouched(false);
-        keep({ buildType, dockerfile, contextPath, buildStage });
+        keep(next);
         flashSaved();
       }
       else setError(res.error);
@@ -862,7 +866,7 @@ function BuildStrategyForm({ app }: { app: Application }) {
         <select
           value={buildType}
           onChange={(e) => {
-            setBuildType(e.target.value as BuildType);
+            edit({ buildType: e.target.value as BuildType });
             setBuilderTouched(true);
           }}
           className={inputCls}
@@ -880,7 +884,7 @@ function BuildStrategyForm({ app }: { app: Application }) {
           <Field label="Dockerfile path" hint={`relative to ${app.buildPath?.replace(/^\/+|\/+$/g, "") || (app.sourceType === "drop" ? "the uploaded folder" : "the repo root")}`}>
             <input
               value={dockerfile}
-              onChange={(e) => setDockerfile(e.target.value)}
+              onChange={(e) => edit({ dockerfile: e.target.value })}
               placeholder="Dockerfile"
               className={inputCls}
             />
@@ -889,7 +893,7 @@ function BuildStrategyForm({ app }: { app: Application }) {
             <Field label="Build context" hint="optional">
               <input
                 value={contextPath}
-                onChange={(e) => setContextPath(e.target.value)}
+                onChange={(e) => edit({ contextPath: e.target.value })}
                 placeholder="."
                 className={inputCls}
               />
@@ -897,7 +901,7 @@ function BuildStrategyForm({ app }: { app: Application }) {
             <Field label="Build stage" hint="optional target">
               <input
                 value={buildStage}
-                onChange={(e) => setBuildStage(e.target.value)}
+                onChange={(e) => edit({ buildStage: e.target.value })}
                 placeholder="—"
                 className={inputCls}
               />
@@ -915,9 +919,9 @@ function BuildStrategyForm({ app }: { app: Application }) {
 }
 
 function DockerSourceForm({ app }: { app: Application }) {
-  const [image, setImage] = useState(app.dockerImage ?? "");
-  const [registryUrl, setRegistryUrl] = useState<string | null>(null);
-  const [username, setUsername] = useState<string | null>(null);
+  const { values: { image, registryUrl, username }, stored, edit, keep } = useFormValues({
+    image: app.dockerImage ?? "", registryUrl: app.registryUrl ?? "", username: app.registryUsername ?? "",
+  });
   const [password, setPassword] = useState("");
   const [clearCredentials, setClearCredentials] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
@@ -926,12 +930,13 @@ function DockerSourceForm({ app }: { app: Application }) {
   const [saved, flashSaved] = useSavedFlash();
   const [error, setError] = useState<string | null>(null);
 
-  // Null drafts mean untouched: the server rereads their current values.
-  const [storedImage, keepImage] = useStored(app.dockerImage ?? "");
+  // Only what changed is sent: the server rereads the rest.
+  const newUrl = registryUrl.trim() === stored.registryUrl ? undefined : registryUrl.trim();
+  const newUsername = username.trim() === stored.username ? undefined : username.trim() || undefined;
   const dirty =
-    image.trim() !== storedImage ||
-    (registryUrl !== null && registryUrl.trim() !== (app.registryUrl ?? "")) ||
-    (username !== null && username.trim() !== "" && username.trim() !== (app.registryUsername ?? "")) ||
+    image.trim() !== stored.image ||
+    newUrl !== undefined ||
+    newUsername !== undefined ||
     password !== "" ||
     clearCredentials;
   useDirtyGuard("Build", dirty);
@@ -944,19 +949,21 @@ function DockerSourceForm({ app }: { app: Application }) {
         app.id,
         image,
         {
-          username: username?.trim() || undefined,
+          username: newUsername,
           password: password || undefined,
-          registryUrl: registryUrl?.trim(),
+          registryUrl: newUrl,
           clearCredentials,
         },
         redeploy
       );
       if (res.ok) {
-        setRegistryUrl(null);
-        setUsername(null);
         setPassword("");
         setClearCredentials(false);
-        keepImage(image.trim());
+        keep({
+          image: image.trim(),
+          registryUrl: clearCredentials ? "" : newUrl ?? stored.registryUrl,
+          username: clearCredentials ? "" : newUsername ?? stored.username,
+        });
         flashSaved();
       } else setError(res.error);
     });
@@ -965,15 +972,15 @@ function DockerSourceForm({ app }: { app: Application }) {
   return (
     <div className="space-y-3">
       <h3 className="text-sm font-semibold text-[var(--color-fg)]">Image &amp; registry</h3>
-      <ImageTagPicker image={image} currentImage={app.dockerImage ?? ""} onChange={setImage} />
+      <ImageTagPicker image={image} currentImage={app.dockerImage ?? ""} onChange={(next) => edit({ image: next })} />
       <div className="space-y-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
         <p className="text-[11px] text-[var(--color-fg-subtle)]">
           Leave username or password blank to keep saved credentials. Clear credentials for public images.
         </p>
         <Field label="Registry URL" hint="optional">
           <input
-            value={registryUrl ?? app.registryUrl ?? ""}
-            onChange={(e) => setRegistryUrl(e.target.value)}
+            value={registryUrl}
+            onChange={(e) => edit({ registryUrl: e.target.value })}
             disabled={clearCredentials}
             placeholder="registry.example.com"
             className={inputCls}
@@ -982,8 +989,8 @@ function DockerSourceForm({ app }: { app: Application }) {
         <div className="grid grid-cols-2 gap-3">
           <Field label="Username">
             <input
-              value={username ?? app.registryUsername ?? ""}
-              onChange={(e) => setUsername(e.target.value)}
+              value={username}
+              onChange={(e) => edit({ username: e.target.value })}
               disabled={clearCredentials}
               autoComplete="off"
               className={inputCls}
@@ -1060,13 +1067,13 @@ function AppCommandEditor({ app, healthcheck = false }: { app: Application; heal
 }
 
 function StartCommandForm({ app, onSaved }: { app: Application; onSaved: (command: string | null) => void }) {
-  const [command, setCommand] = useState(app.command ?? "");
+  const { values: { command }, stored, edit, keep } = useFormValues({ command: app.command ?? "" });
   const [redeploy, setRedeploy] = useState(false);
   const [saving, startSave] = useTransition();
   const [saved, flashSaved] = useSavedFlash();
   const [error, setError] = useState<string | null>(null);
 
-  const dirty = command !== (app.command ?? "");
+  const dirty = command.trim() !== stored.command.trim();
   useDirtyGuard("Build", dirty);
 
   function save() {
@@ -1079,6 +1086,7 @@ function StartCommandForm({ app, onSaved }: { app: Application; onSaved: (comman
         redeploy
       );
       if (res.ok) {
+        keep({ command: command.trim() });
         onSaved(command.trim() || null);
         flashSaved();
       }
@@ -1092,7 +1100,7 @@ function StartCommandForm({ app, onSaved }: { app: Application; onSaved: (comman
       <Field label="Custom run command" hint="blank = image/build default">
         <input
           value={command}
-          onChange={(e) => setCommand(e.target.value)}
+          onChange={(e) => edit({ command: e.target.value })}
           placeholder="e.g. node dist/server.js"
           className={`${inputCls} font-mono`}
         />
@@ -1164,10 +1172,9 @@ function useDeploySave(app: Application) {
 }
 
 function ReplicasForm({ app }: { app: Application }) {
-  const [current, keep] = useStored(String(app.replicas ?? 1));
-  const [replicas, setReplicas] = useState(current);
+  const { values: { replicas }, stored, edit, keep } = useFormValues({ replicas: String(app.replicas ?? 1) });
   const { redeploy, setRedeploy, saving, saved, error, save } = useDeploySave(app);
-  const dirty = replicas !== "" && replicas !== current;
+  const dirty = replicas !== "" && replicas !== stored.replicas;
   const invalid = dirty ? validateReplicas(Number(replicas)) : null;
   useDirtyGuard("Deploy", dirty);
 
@@ -1180,7 +1187,7 @@ function ReplicasForm({ app }: { app: Application }) {
         <Field label="Instances">
           <input
             value={replicas}
-            onChange={(e) => setReplicas(e.target.value.replace(/[^0-9]/g, ""))}
+            onChange={(e) => edit({ replicas: e.target.value.replace(/[^0-9]/g, "") })}
             inputMode="numeric"
             placeholder="1"
             className={inputCls}
@@ -1194,7 +1201,7 @@ function ReplicasForm({ app }: { app: Application }) {
           saved={saved}
           error={invalid ?? error}
           disabled={!dirty || invalid !== null || (redeploy && isServiceTransitioning(app.status, app.runtime, app))}
-          onSave={() => save({ replicas: Number(replicas) }, () => keep(replicas))}
+          onSave={() => save({ replicas: Number(replicas) }, () => keep({ replicas }))}
         />
       </div>
     </DeploySection>
@@ -1202,12 +1209,10 @@ function ReplicasForm({ app }: { app: Application }) {
 }
 
 function RestartPolicyForm({ app }: { app: Application }) {
-  const [stored, keep] = useStored({
+  const { values: { condition, maxAttempts }, stored, edit, keep } = useFormValues<{ condition: string; maxAttempts: string }>({
     condition: app.restartPolicySwarm?.Condition ?? "",
     maxAttempts: app.restartPolicySwarm?.MaxAttempts != null ? String(app.restartPolicySwarm.MaxAttempts) : "",
   });
-  const [condition, setCondition] = useState<string>(stored.condition);
-  const [maxAttempts, setMaxAttempts] = useState(stored.maxAttempts);
   const { redeploy, setRedeploy, saving, saved, error, save } = useDeploySave(app);
   const dirty = condition !== stored.condition || maxAttempts !== stored.maxAttempts;
   useDirtyGuard("Deploy", dirty);
@@ -1232,7 +1237,7 @@ function RestartPolicyForm({ app }: { app: Application }) {
         <Field label="Condition">
           <select
             value={condition}
-            onChange={(e) => setCondition(e.target.value)}
+            onChange={(e) => edit({ condition: e.target.value })}
             className={inputCls}
           >
             <option value="">Default (any)</option>
@@ -1244,7 +1249,7 @@ function RestartPolicyForm({ app }: { app: Application }) {
         <Field label="Max attempts" hint="0 = unlimited">
           <input
             value={maxAttempts}
-            onChange={(e) => setMaxAttempts(e.target.value.replace(/[^0-9]/g, ""))}
+            onChange={(e) => edit({ maxAttempts: e.target.value.replace(/[^0-9]/g, "") })}
             inputMode="numeric"
             placeholder="unset"
             className={inputCls}
@@ -1265,25 +1270,24 @@ function RestartPolicyForm({ app }: { app: Application }) {
   );
 }
 
+const healthCheckFields = (hc: HealthCheckSwarm | null | undefined) => ({
+  cmd: decodeTest(hc?.Test),
+  intervalSec: nsToSec(hc?.Interval),
+  timeoutSec: nsToSec(hc?.Timeout),
+  startSec: nsToSec(hc?.StartPeriod),
+  retries: hc?.Retries != null ? String(hc.Retries) : "",
+});
+
 function HealthCheckForm({ app, onSaved }: { app: Application; onSaved: (healthCheck: HealthCheckSwarm | null) => void }) {
-  const hc = app.healthCheckSwarm;
-  const curCmd = decodeTest(hc?.Test);
-  const curInterval = nsToSec(hc?.Interval);
-  const curTimeout = nsToSec(hc?.Timeout);
-  const curStart = nsToSec(hc?.StartPeriod);
-  const curRetries = hc?.Retries != null ? String(hc.Retries) : "";
-  const [cmd, setCmd] = useState(curCmd);
-  const [intervalSec, setIntervalSec] = useState(curInterval);
-  const [timeoutSec, setTimeoutSec] = useState(curTimeout);
-  const [startSec, setStartSec] = useState(curStart);
-  const [retries, setRetries] = useState(curRetries);
+  const { values, stored, edit, keep } = useFormValues(healthCheckFields(app.healthCheckSwarm));
+  const { cmd, intervalSec, timeoutSec, startSec, retries } = values;
   const { redeploy, setRedeploy, saving, saved, error, save } = useDeploySave(app);
   const dirty =
-    cmd !== curCmd ||
-    intervalSec !== curInterval ||
-    timeoutSec !== curTimeout ||
-    startSec !== curStart ||
-    retries !== curRetries;
+    cmd.trim() !== stored.cmd.trim() ||
+    intervalSec !== stored.intervalSec ||
+    timeoutSec !== stored.timeoutSec ||
+    startSec !== stored.startSec ||
+    retries !== stored.retries;
   useDirtyGuard("Deploy", dirty);
 
   const decimal = (v: string) => v.replace(/[^0-9.]/g, "");
@@ -1297,7 +1301,10 @@ function HealthCheckForm({ app, onSaved }: { app: Application; onSaved: (healthC
     if (startSec !== "") next.StartPeriod = secToNs(startSec);
     if (retries !== "") next.Retries = Number(retries);
     const healthCheckSwarm = Object.keys(next).length > 0 ? next : null;
-    save({ healthCheckSwarm }, () => onSaved(healthCheckSwarm));
+    save({ healthCheckSwarm }, () => {
+      keep(healthCheckFields(healthCheckSwarm));
+      onSaved(healthCheckSwarm);
+    });
   }
 
   return (
@@ -1308,7 +1315,7 @@ function HealthCheckForm({ app, onSaved }: { app: Application; onSaved: (healthC
       <Field label="Test command" hint="wrapped as CMD-SHELL">
         <input
           value={cmd}
-          onChange={(e) => setCmd(e.target.value)}
+          onChange={(e) => edit({ cmd: e.target.value })}
           placeholder="curl -f http://localhost:3000/health"
           className={inputCls}
         />
@@ -1317,7 +1324,7 @@ function HealthCheckForm({ app, onSaved }: { app: Application; onSaved: (healthC
         <Field label="Interval (s)">
           <input
             value={intervalSec}
-            onChange={(e) => setIntervalSec(decimal(e.target.value))}
+            onChange={(e) => edit({ intervalSec: decimal(e.target.value) })}
             inputMode="decimal"
             placeholder="unset"
             className={inputCls}
@@ -1326,7 +1333,7 @@ function HealthCheckForm({ app, onSaved }: { app: Application; onSaved: (healthC
         <Field label="Timeout (s)">
           <input
             value={timeoutSec}
-            onChange={(e) => setTimeoutSec(decimal(e.target.value))}
+            onChange={(e) => edit({ timeoutSec: decimal(e.target.value) })}
             inputMode="decimal"
             placeholder="unset"
             className={inputCls}
@@ -1335,7 +1342,7 @@ function HealthCheckForm({ app, onSaved }: { app: Application; onSaved: (healthC
         <Field label="Start period (s)">
           <input
             value={startSec}
-            onChange={(e) => setStartSec(decimal(e.target.value))}
+            onChange={(e) => edit({ startSec: decimal(e.target.value) })}
             inputMode="decimal"
             placeholder="unset"
             className={inputCls}
@@ -1344,7 +1351,7 @@ function HealthCheckForm({ app, onSaved }: { app: Application; onSaved: (healthC
         <Field label="Retries">
           <input
             value={retries}
-            onChange={(e) => setRetries(e.target.value.replace(/[^0-9]/g, ""))}
+            onChange={(e) => edit({ retries: e.target.value.replace(/[^0-9]/g, "") })}
             inputMode="numeric"
             placeholder="unset"
             className={inputCls}
@@ -1382,13 +1389,12 @@ export function AppDeployTab({ app }: { app: Application }) {
 }
 
 export function AppSettingsTab({ app, onClose }: { app: Application; onClose: () => void }) {
-  const [name, setName] = useState(app.name);
+  const { values: { name }, stored, edit, keep } = useFormValues({ name: app.name });
   const [saving, startSave] = useTransition();
   const [saved, flashSaved] = useSavedFlash();
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  const [stored, keep] = useStored(app.name);
-  const dirty = name.trim() !== stored.trim();
+  const dirty = name.trim() !== stored.name.trim();
   useDirtyGuard("Settings", dirty);
 
   function save() {
@@ -1396,7 +1402,7 @@ export function AppSettingsTab({ app, onClose }: { app: Application; onClose: ()
     startSave(async () => {
       const res = await updateApplicationAction(app.id, { name: name.trim() });
       if (res.ok) {
-        keep(name);
+        keep({ name: name.trim() });
         flashSaved();
       } else setSaveError(res.error);
     });
@@ -1407,7 +1413,7 @@ export function AppSettingsTab({ app, onClose }: { app: Application; onClose: ()
       {isGitSource(app.sourceType) && <DeployTriggerSettings key={app.id} service={app} />}
       <div className="space-y-3">
         <Field label="Name">
-          <input value={name} onChange={(e) => setName(e.target.value)} className={inputCls} />
+          <input value={name} onChange={(e) => edit({ name: e.target.value })} className={inputCls} />
         </Field>
         <SaveRow saving={saving} saved={saved} error={saveError} disabled={!dirty} onSave={save} />
       </div>

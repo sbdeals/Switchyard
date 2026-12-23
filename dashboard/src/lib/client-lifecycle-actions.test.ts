@@ -131,9 +131,18 @@ describe("the current state after an action", () => {
       "createComposeDomainAction", "createDomainAction", "createEnvironmentAction", "createPortAction",
       "createProjectAction", "createRedirectAction", "createSecurityAction", "deleteDomainAction", "deletePortAction",
       "deleteRedirectAction", "deleteSecurityAction", "generateComposeDomainAction", "generateDomainAction",
-      "removeEnvironmentAction", "removeProjectAction", "saveServiceNotesAction", "updateDomainAction",
+      "removeEnvironmentAction", "removeProjectAction", "updateDomainAction",
       "updateRedirectAction", "updateSecurityAction",
     ]);
+  });
+
+  it("has arrived when the menu shows whether builds skip their cache", async () => {
+    refresh.mockReturnValue(new Promise(() => {}));
+    const settled = vi.fn();
+    void client.deployOptionsAction("app", { kind: "clean-cache", enabled: true }).then(settled);
+    void client.deployOptionsAction("app", { kind: "deploy" }).then(settled);
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(settled).toHaveBeenCalledTimes(1);
   });
 
   it("is also fetched after a failure, which may have changed something", async () => {

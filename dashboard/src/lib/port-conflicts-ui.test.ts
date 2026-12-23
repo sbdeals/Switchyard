@@ -81,7 +81,8 @@ function databaseEditor(externalPort: number | null, proposed: string) {
   } as Database;
   draft(650);
   const settings = component(ServiceDrawer({ service: db, services: [db, owner], onSelectService, tab: "settings", sessionKey: db.id, onTabChange: vi.fn(), onClose: vi.fn() }), "SettingsTab");
-  draft(db.name, "7", proposed);
+  const stored = { name: db.name, version: "7", port: externalPort === null ? "" : String(externalPort) };
+  draft({ page: stored, stored, values: { ...stored, port: proposed } });
   return renderToStaticMarkup(shallow(settings));
 }
 

@@ -66,6 +66,9 @@ browser ──> Switchyard (Next.js server) ──> Dokploy API (:3000)
 - **Mutations**: create / deploy / start / stop / destroy run as Next.js Server
   Actions (`src/app/actions.ts`). The open page then fetches its data again
   (`src/lib/workspace-refresh.ts`).
+- **Forms**: the settings of a service use `useFormValues()`
+  (`src/components/service/primitives.tsx`). A field that nobody has touched
+  follows the page, and typed text stays.
 
 ## Run locally
 

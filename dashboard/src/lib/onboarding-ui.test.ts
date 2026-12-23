@@ -58,8 +58,8 @@ vi.mock("@/components/service/ComposeTabs", () => ({
   ComposeOverviewTab: () => "Overview panel", ComposeEditorTab: () => null,
   ComposeDomainsTab: () => "Networking panel", ComposeSettingsTab: () => null,
 }));
-vi.mock("@/components/service/primitives", () => ({
-  inputCls: "", Field: () => null, Info: () => null, CopyButton: () => null,
+vi.mock("@/components/service/primitives", async (importOriginal) => ({
+  ...await importOriginal<object>(), inputCls: "", Field: () => null, Info: () => null, CopyButton: () => null,
   LifecycleButtons: () => null, SaveRow: () => null, DangerZone: () => null,
   useLifecycle: vi.fn(), useSavedFlash: () => [false, vi.fn()],
 }));

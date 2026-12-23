@@ -9,13 +9,14 @@ import {
 } from "@/app/deploy-trigger-actions";
 import { MAX_WATCH_PATHS_LENGTH, parseDeployTriggers } from "@/lib/deploy-triggers";
 import { refreshWorkspace } from "@/lib/workspace-refresh";
-import { Field, Info, inputCls, SaveRow, useSavedFlash, useStored } from "./primitives";
+import { Field, Info, inputCls, SaveRow, useFormValues, useSavedFlash } from "./primitives";
 
 export function DeployTriggerSettings({ service }: { service: Application | ComposeService }) {
   const isTagTrigger = service.triggerType === "tag";
   const autoDeployLabel = isTagTrigger ? "Auto-deploy on tag" : "Auto-deploy on push";
-  const [autoDeploy, setAutoDeploy] = useState(service.autoDeploy);
-  const [watchPaths, setWatchPaths] = useState(service.watchPaths.join("\n"));
+  const { values: { autoDeploy, watchPaths }, stored, edit, keep } = useFormValues({
+    autoDeploy: service.autoDeploy, watchPaths: service.watchPaths.join("\n"),
+  });
   const [examples, setExamples] = useState("src/index.ts\nsrc/index.test.ts\nREADME.md\npackage.json");
   const [saving, start] = useTransition();
   const [saved, flashSaved] = useSavedFlash();
@@ -34,8 +35,7 @@ export function DeployTriggerSettings({ service }: { service: Application | Comp
     validationError = e instanceof Error ? e.message : "Invalid watch paths.";
   }
   const paths = normalizedPaths.join("\n");
-  const [stored, keep] = useStored({ autoDeploy: service.autoDeploy, paths: service.watchPaths.join("\n") });
-  const dirty = autoDeploy !== stored.autoDeploy || !!validationError || paths !== stored.paths;
+  const dirty = autoDeploy !== stored.autoDeploy || !!validationError || paths !== stored.watchPaths;
   useDirtyGuard("Deploy triggers", dirty);
 
   useEffect(() => {
@@ -62,7 +62,7 @@ export function DeployTriggerSettings({ service }: { service: Application | Comp
     start(async () => {
       const result = await updateDeployTriggersAction(service.kind, service.id, { autoDeploy, watchPaths });
       if (result.ok) {
-        keep({ autoDeploy, paths });
+        keep({ autoDeploy, watchPaths: paths });
         flashSaved();
         void refreshWorkspace();
       } else setError(result.error);
@@ -81,7 +81,7 @@ export function DeployTriggerSettings({ service }: { service: Application | Comp
         aria-label={autoDeployLabel}
         aria-checked={autoDeploy}
         disabled={saving}
-        onClick={() => setAutoDeploy((value) => !value)}
+        onClick={() => edit({ autoDeploy: !autoDeploy })}
         className="flex w-full items-center justify-between gap-3 rounded-lg border border-[var(--color-border-control)] px-3 py-2 text-xs font-medium disabled:opacity-40"
       >
         <span>{autoDeployLabel}</span>
@@ -97,7 +97,7 @@ export function DeployTriggerSettings({ service }: { service: Application | Comp
       <Field label="Watch paths" hint="one glob per line · blank = any change">
         <textarea
           value={watchPaths}
-          onChange={(e) => setWatchPaths(e.target.value)}
+          onChange={(e) => edit({ watchPaths: e.target.value })}
           disabled={saving}
           maxLength={MAX_WATCH_PATHS_LENGTH}
           placeholder={"src/**\n!**/*.test.ts\npackage.json"}

@@ -126,9 +126,13 @@ export const saveAppBuildTypeAction = guardLifecycleAction(serverActions.saveApp
 export const setAppDockerSourceAction = guardLifecycleAction(serverActions.setAppDockerSourceAction, (...args) => (
   args[3] ? { serviceId: args[0], action: "redeploy" } : null
 ));
-export const deployOptionsAction = guardLifecycleAction(serverDeployOptionsAction, (serviceId, input) => (
-  input.kind === "clean-cache" ? null : { serviceId, action: input.kind === "deploy" ? "deploy" : "redeploy" }
-));
+const guardedDeployOptions = guardLifecycleAction(serverDeployOptionsAction, (serviceId, input) => ({
+  serviceId, action: input.kind === "deploy" ? "deploy" : "redeploy",
+}));
+const saveCleanCache = guardShownAction(serverDeployOptionsAction);
+export const deployOptionsAction: typeof serverDeployOptionsAction = (serviceId, input) => (
+  input.kind === "clean-cache" ? saveCleanCache(serviceId, input) : guardedDeployOptions(serviceId, input)
+);
 export const updateAppGitBranchAction = guardAction(serverActions.updateAppGitBranchAction);
 export const createDomainAction = guardShownAction(serverActions.createDomainAction);
 export const updateDomainAction = guardShownAction(serverActions.updateDomainAction);
@@ -153,7 +157,7 @@ export const createScheduleAction = guardAction(serverActions.createScheduleActi
 export const updateScheduleAction = guardAction(serverActions.updateScheduleAction);
 export const deleteScheduleAction = guardAction(serverActions.deleteScheduleAction);
 export const runScheduleAction = guardAction(serverActions.runScheduleAction);
-export const saveServiceNotesAction = guardShownAction(serverActions.saveServiceNotesAction);
+export const saveServiceNotesAction = guardAction(serverActions.saveServiceNotesAction);
 export const listScheduleExecutionsAction = guardRead(serverActions.listScheduleExecutionsAction);
 export const createComposeAction = guardAction(serverActions.createComposeAction);
 export const composeLifecycleAction = guardLifecycleAction(serverActions.composeLifecycleAction, (serviceId, action) => ({
