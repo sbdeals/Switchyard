@@ -1,6 +1,5 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
 import { unstable_rethrow } from "next/navigation";
 import { sessionExpiredResult } from "@/lib/session-action-error";
 import { PortDiagnosisError, applyDetectedApplicationPort } from "@/lib/runtime-port-diagnosis.server";
@@ -14,7 +13,6 @@ export async function applyDetectedApplicationPortAction(
 ): Promise<ActionResult> {
   try {
     await applyDetectedApplicationPort(applicationId, domainId, port, expectedPort);
-    revalidatePath("/");
     return { ok: true };
   } catch (error) {
     const expired = sessionExpiredResult(error);

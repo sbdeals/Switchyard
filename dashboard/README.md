@@ -64,7 +64,8 @@ browser ──> Switchyard (Next.js server) ──> Dokploy API (:3000)
   `project.all` returns the tree (trimmed to IDs), so each database is enriched
   via `<engine>.one`. See `src/lib/dokploy.ts`.
 - **Mutations**: create / deploy / start / stop / destroy run as Next.js Server
-  Actions (`src/app/actions.ts`) and `revalidatePath` the page.
+  Actions (`src/app/actions.ts`). The open page then fetches its data again
+  (`src/lib/workspace-refresh.ts`).
 
 ## Run locally
 

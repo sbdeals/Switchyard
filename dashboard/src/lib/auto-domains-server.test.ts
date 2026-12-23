@@ -1,11 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  request: vi.fn(), revalidatePath: vi.fn(), redirect: new Error("NEXT_REDIRECT"),
+  request: vi.fn(), redirect: new Error("NEXT_REDIRECT"),
 }));
 vi.mock("server-only", () => ({}));
 vi.mock("./dokploy", () => ({ request: mocks.request }));
-vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("next/navigation", () => ({
   unstable_rethrow: (error: unknown) => { if (error === mocks.redirect) throw error; },
 }));
@@ -126,7 +125,6 @@ describe("explicit auto URL repair", () => {
       ["domain.update", { method: "POST", body: { domainId: "domain-1", host: newHost } }],
     ]);
     // No https/port/path/certificate/middleware/disabled/compose fields are reset.
-    expect(mocks.revalidatePath).toHaveBeenCalledWith("/");
   });
 
   it("re-reads membership and domains after a prior status view", async () => {
@@ -159,17 +157,15 @@ describe("explicit auto URL repair", () => {
     expect(result).toMatchObject({ ok: false, updated: 0, serverIpUpdated: false });
     expect(JSON.stringify(result)).not.toContain("SENTINEL_CREDENTIAL");
     expect(writes().map(([path]) => path)).toEqual(["trpc/settings.updateServerIp"]);
-    expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
-  it("reports and revalidates partial progress without exposing backend errors", async () => {
+  it("reports partial progress without exposing backend errors", async () => {
     const currentApp = { ...app, domains: [domain, { ...domain, domainId: "domain-2" }] };
     respond(tree, trpc(currentIp), currentApp, currentApp, {}, currentApp);
     mocks.request.mockRejectedValueOnce(new Error("SENTINEL_BACKEND_SECRET"));
     const result = await repairAutoDomainsAction();
     expect(result).toMatchObject({ ok: false, updated: 1, serverIpUpdated: false });
     expect(JSON.stringify(result)).not.toContain("SENTINEL_BACKEND_SECRET");
-    expect(mocks.revalidatePath).toHaveBeenCalledWith("/");
   });
 
   it("keeps compose routing intact and returns one explicit redeploy reminder per changed stack", async () => {
@@ -218,7 +214,6 @@ describe("explicit auto URL repair", () => {
     mocks.request.mockRejectedValueOnce(new Error("Traefik configuration failed after save"));
     const failed = await repairAutoDomainsAction();
     expect(failed).toMatchObject({ ok: false, updated: 0, failedDomainIds: ["domain-1"] });
-    expect(mocks.revalidatePath).toHaveBeenCalledWith("/");
     const persisted = { ...app, domains: [{ ...domain, host: newHost }] };
     respond(tree, trpc(currentIp), persisted);
     expect(await getAutoDomainStatusAction()).toMatchObject({ ok: true, status: { staleCount: 0 } });
@@ -257,7 +252,6 @@ describe("explicit auto URL repair", () => {
       ok: false, code: "unauthenticated", updated: 0, serverIpUpdated: false, composeNeedsDeploy: [],
     });
     expect(writes()).toEqual([]);
-    expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
   it("returns recoverable session expiry with completed and uncertain writes intact", async () => {
@@ -269,7 +263,6 @@ describe("explicit auto URL repair", () => {
     expect(await repairAutoDomainsAction()).toMatchObject({
       ok: false, code: "unauthenticated", updated: 1, failedDomainIds: ["domain-2"],
     });
-    expect(mocks.revalidatePath).toHaveBeenCalledWith("/");
   });
 
   it("fails closed when host IP is not usable", async () => {

@@ -1,9 +1,8 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { X, Plus, Settings, Trash2, FolderGit2, Layers, Loader2, GitCompareArrows, Settings2, ArrowLeft } from "lucide-react";
-import { useRouter } from "next/navigation";
 import type { ProjectNode, Service } from "@/lib/dokploy";
 import { deleteImpact } from "@/lib/delete-impact";
 import { DeleteConfirmDialog } from "@/components/DeleteConfirmDialog";
@@ -16,6 +15,7 @@ import {
 import { useDialogFocus } from "@/components/use-focus-trap";
 import { ProjectSettings } from "@/components/ProjectSettings";
 import { formatVolumeBytes } from "@/lib/volume-usage";
+import { refreshWorkspace } from "@/lib/workspace-refresh";
 import { SharedVariablesPanel } from "@/components/SharedVariablesPanel";
 import { EnvironmentCompare } from "@/components/EnvironmentCompare";
 import { DuplicateEnvironmentForm } from "@/components/DuplicateEnvironmentForm";
@@ -33,7 +33,6 @@ export function ProjectsPanel({
   selectedProjectId: string | null;
   services: Service[];
 }) {
-  const router = useRouter();
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [newProject, setNewProject] = useState("");
@@ -51,6 +50,9 @@ export function ProjectsPanel({
   const comparingProject = projects.find((project) => project.projectId === compareProjectId && project.environments.length >= 2);
   const [duplicate, setDuplicate] = useState<{ project: ProjectNode; environmentId: string; name: string } | null>(null);
   const [duplicating, setDuplicating] = useState(false);
+  useEffect(() => {
+    if (open) void refreshWorkspace({ volumes: true });
+  }, [open]);
   const close = () => {
     if (duplicating) return;
     setSettingsProjectId(null);
@@ -65,7 +67,7 @@ export function ProjectsPanel({
     start(async () => {
       const r = await fn();
       if (!r.ok) setError(r.error);
-      else router.refresh();
+      else void refreshWorkspace({ volumes: true });
     });
   };
 
@@ -274,7 +276,7 @@ export function ProjectsPanel({
               impact={deleting.impact}
               onConfirm={deleting.confirm}
               onClose={() => setDeleting(null)}
-              onDeleted={() => router.refresh()}
+              onDeleted={() => void refreshWorkspace({ volumes: true })}
             />
           )}
         </motion.div>

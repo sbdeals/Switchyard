@@ -1,6 +1,5 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
 import { unstable_rethrow } from "next/navigation";
 import { applyDeployOptions } from "../lib/dokploy";
 import type { DeployOptionsRequest } from "../lib/deploy-options";
@@ -13,7 +12,6 @@ export async function deployOptionsAction(
 ): Promise<ActionResult> {
   try {
     await applyDeployOptions(applicationId, input);
-    revalidatePath("/");
     return { ok: true };
   } catch (error) {
     unstable_rethrow(error);

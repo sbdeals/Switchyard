@@ -1,7 +1,7 @@
 import "server-only";
 import { unstable_rethrow } from "next/navigation";
 
-import { readMounts, type Mount, type Service } from "./dokploy";
+import { readMounts, type Mount, type ProjectNode, type Service } from "./dokploy";
 import { listVolumeDiskUsage } from "./docker";
 import { serviceVolumeUsage, totalVolumeUsage } from "./volume-usage";
 
@@ -45,4 +45,13 @@ export async function readProjectVolumeUsage(services: Service[]): Promise<Recor
       : totalVolumeUsage(project.flatMap((r) => r.usage ?? []));
   }
   return totals;
+}
+
+/** 0 for a project without services, null if the size is unknown. */
+export async function withVolumeSizes(projects: ProjectNode[], services: Service[]): Promise<ProjectNode[]> {
+  const sizes = await readProjectVolumeUsage(services);
+  return projects.map((project) => ({
+    ...project,
+    volumeSizeBytes: sizes[project.projectId] === undefined ? 0 : sizes[project.projectId],
+  }));
 }

@@ -29,7 +29,6 @@ const api = vi.hoisted(() => ({
     )) throw new Error("Service unavailable.");
   },
 }));
-const revalidatePath = vi.hoisted(() => vi.fn());
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/builder-auto", () => ({ autoDetectAppBuilder: vi.fn(), saveChosenAppBuilder: vi.fn() }));
@@ -52,7 +51,6 @@ vi.mock("@/lib/project-settings-server", () => ({
     await api.removeProject(id);
   },
 }));
-vi.mock("next/cache", () => ({ revalidatePath }));
 vi.mock("next/navigation", () => ({ unstable_rethrow: vi.fn() }));
 
 beforeEach(() => {
@@ -114,20 +112,17 @@ describe.each(deleteCases)("$name deletion ownership", ({ id, remove, mutation, 
     await expect(remove(id)).resolves.toEqual({ ok: true });
     expect(mutation).toHaveBeenCalledExactlyOnceWith(...args);
     expect(lookup.mock.invocationCallOrder[0]).toBeLessThan(mutation.mock.invocationCallOrder[0]);
-    expect(revalidatePath).toHaveBeenCalledExactlyOnceWith("/");
   });
 
   it("does not delete a resource outside the workspace", async () => {
     await expect(remove("unowned")).resolves.toMatchObject({ ok: false });
     expect(mutation).not.toHaveBeenCalled();
-    expect(revalidatePath).not.toHaveBeenCalled();
   });
 
   it("does not delete when the membership lookup fails", async () => {
     lookup.mockRejectedValueOnce(new Error("Workspace unavailable."));
     await expect(remove(id)).resolves.toMatchObject({ ok: false });
     expect(mutation).not.toHaveBeenCalled();
-    expect(revalidatePath).not.toHaveBeenCalled();
   });
 });
 

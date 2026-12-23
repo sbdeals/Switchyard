@@ -9,7 +9,6 @@ const mocks = vi.hoisted(() => ({
   openSession: vi.fn(),
   redirect: vi.fn(),
   unstable_rethrow: vi.fn(),
-  revalidatePath: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
@@ -18,7 +17,6 @@ vi.mock("next/navigation", () => ({
   redirect: mocks.redirect,
   unstable_rethrow: mocks.unstable_rethrow,
 }));
-vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("./session", () => ({ SESSION_COOKIE: "test-session", openSession: mocks.openSession }));
 vi.mock("./builder-auto", () => ({ autoDetectAppBuilder: vi.fn() }));
 vi.mock("./docker", () => ({
@@ -277,12 +275,11 @@ describe("applyDeployOptions", () => {
 });
 
 describe("deployOptionsAction", () => {
-  it("revalidates the workspace after a successful mutation", async () => {
+  it("returns only ok after a successful mutation", async () => {
     respondApp({ applicationStatus: "done", sourceType: "git", env: "PORT=3000" });
 
     await expect(deployOptionsAction("app-1", { kind: "redeploy" })).resolves.toEqual({ ok: true });
 
-    expect(mocks.revalidatePath).toHaveBeenCalledWith("/");
     expect(mutationCalls()).toHaveLength(1);
   });
 
@@ -295,7 +292,6 @@ describe("deployOptionsAction", () => {
     });
 
     expect(mocks.unstable_rethrow).toHaveBeenCalled();
-    expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
   it("preserves Next.js authentication redirects", async () => {
@@ -304,7 +300,6 @@ describe("deployOptionsAction", () => {
     await expect(deployOptionsAction("app-1", { kind: "redeploy" })).rejects.toBe(redirectError);
 
     expect(mocks.unstable_rethrow).toHaveBeenCalledWith(redirectError);
-    expect(mocks.revalidatePath).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });

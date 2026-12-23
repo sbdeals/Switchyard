@@ -93,6 +93,10 @@ stopped at "registration was rejected".
   with an error.
 - After saving, the page no longer asks "Discard unsaved changes?". In an app's
   **Build** tab, the first click on **Save changes** counts.
+- Right after saving or refreshing, you can switch tabs or close the panel.
+  Before, quick clicks there could freeze the page. Saving is also faster.
+- **Refresh** no longer throws away unsaved text when Dokploy can't be reached.
+  The browser asks first.
 - The map is laid out from left to right.
 
 Accounts with two-factor sign-in still can't be used to sign in to Switchyard.

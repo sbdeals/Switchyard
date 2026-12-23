@@ -1,6 +1,5 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
 import { unstable_rethrow } from "next/navigation";
 import { getSharedVariables, getSharedVariableKeys, saveSharedVariables } from "@/lib/dokploy";
 import { ReferenceVariableError } from "@/lib/reference-environment";
@@ -44,7 +43,6 @@ export async function saveSharedVariablesAction(
     const next = loaded === undefined ? env
       : keepOutsideChanges(loaded, (await getSharedVariables(projectId, environmentId))[scope], env);
     await saveSharedVariables(projectId, environmentId, scope, next);
-    revalidatePath("/");
     return { ok: true, env: next };
   } catch (e) {
     unstable_rethrow(e);

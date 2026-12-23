@@ -8,6 +8,7 @@ import {
   updateDeployTriggersAction,
 } from "@/app/deploy-trigger-actions";
 import { MAX_WATCH_PATHS_LENGTH, parseDeployTriggers } from "@/lib/deploy-triggers";
+import { refreshWorkspace } from "@/lib/workspace-refresh";
 import { Field, Info, inputCls, SaveRow, useSavedFlash, useStored } from "./primitives";
 
 export function DeployTriggerSettings({ service }: { service: Application | ComposeService }) {
@@ -63,6 +64,7 @@ export function DeployTriggerSettings({ service }: { service: Application | Comp
       if (result.ok) {
         keep({ autoDeploy, paths });
         flashSaved();
+        void refreshWorkspace();
       } else setError(result.error);
     });
   }

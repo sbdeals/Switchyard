@@ -1,6 +1,7 @@
 import { Children, isValidElement, type ReactElement, type ReactNode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Service } from "./dokploy";
+import { setSessionExpired } from "./session-expiry";
 import { Workspace } from "../components/Workspace";
 import { ProjectsPanel } from "../components/ProjectsPanel";
 import { ServiceDrawer } from "../components/service/ServiceDrawer";
@@ -10,7 +11,9 @@ const mocks = vi.hoisted(() => ({
   useServiceDeeplink: vi.fn(),
   navigate: vi.fn(),
   close: vi.fn(),
+  refreshWorkspace: vi.fn(),
 }));
+vi.mock("@/lib/workspace-refresh", () => ({ refreshWorkspace: mocks.refreshWorkspace }));
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/docker", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/docker")>()), listVolumeDiskUsage: vi.fn(async () => null) }));
 vi.mock("react", async (importOriginal) => ({
@@ -21,7 +24,7 @@ vi.mock("react", async (importOriginal) => ({
   useRef: <T,>(value: T) => ({ current: value }),
   useEffect: () => {},
 }));
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }), useSearchParams: () => new URLSearchParams() }));
+vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams() }));
 vi.mock("@/components/use-service-deeplink", () => ({ useServiceDeeplink: mocks.useServiceDeeplink }));
 vi.mock("@/components/DirtyGuard", () => ({
   DirtyGuardProvider: () => null,
@@ -85,6 +88,8 @@ function mount() {
       serviceDrawer: nodes.find((node) => node.type === ServiceDrawer)!.props,
       openProjects: nodes.find((node) => node.type === "button" &&
         Children.toArray(node.props.children).includes(" Projects"))!.props.onClick as () => void,
+      refresh: nodes.find((node) => node.type === "button" &&
+        elements(node.props.children).some((child) => child.props.children === "Refresh"))!.props.onClick as () => void,
     };
   }
   return { drawer, render };
@@ -124,5 +129,39 @@ describe("project settings in the deep-linked workspace", () => {
       service, tab: "variables", sessionKey: "editor-session",
       onTabChange: ui.drawer.selectTab, onClose: mocks.close,
     });
+  });
+});
+
+describe("the Refresh button", () => {
+  const reload = vi.fn();
+  beforeEach(() => vi.stubGlobal("window", { location: { reload } }));
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    setSessionExpired(false);
+  });
+
+  it("fetches the current state without reloading the page", async () => {
+    mocks.refreshWorkspace.mockResolvedValue(true);
+    mount().render().refresh();
+    await Promise.resolve();
+    expect(mocks.refreshWorkspace).toHaveBeenCalledExactlyOnceWith();
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it("reloads the page if that failed, because the page says why", async () => {
+    mocks.refreshWorkspace.mockResolvedValue(false);
+    mount().render().refresh();
+    await Promise.resolve();
+    expect(reload).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the page if the session has expired: the notice about it is already there", async () => {
+    mocks.refreshWorkspace.mockImplementation(async () => {
+      setSessionExpired(true);
+      return false;
+    });
+    mount().render().refresh();
+    await Promise.resolve();
+    expect(reload).not.toHaveBeenCalled();
   });
 });

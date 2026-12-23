@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import type { ServiceReferenceGraph } from "@/lib/service-references";
 import { Activity, Boxes, RefreshCw, Network, LayoutGrid, FolderGit2, Search, ScrollText } from "lucide-react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import type { Service, ProjectNode} from "@/lib/dokploy";
 import { ServiceCard } from "@/components/ServiceCard";
 import { BulkActionDialog } from "@/components/BulkActionDialog";
@@ -26,6 +26,8 @@ import type { DeploymentEvent } from "@/lib/deploy-notifications";
 import { DirtyGuardProvider, useGuardedNavigation } from "@/components/DirtyGuard";
 import { cn } from "@/lib/utils";
 import { SessionExpiredBanner } from "@/lib/client-actions";
+import { isSessionExpired } from "@/lib/session-expiry";
+import { refreshWorkspace } from "@/lib/workspace-refresh";
 import {
   SERVICE_FILTERS,
   filterServices,
@@ -65,7 +67,6 @@ function WorkspaceContent({
   const [deployOpen, setDeployOpen] = useState(false);
   const [deployment, setDeployment] = useState<DeploymentEvent | null>(null);
   const [activityOpen, setActivityOpen] = useState(false);
-  const router = useRouter();
   const { services, projects, graph } = useWorkspacePolling({
     services: initialServices,
     projects: initialProjects,
@@ -231,7 +232,10 @@ function WorkspaceContent({
             <Activity className="size-3.5" /> Activity
           </button>
           <button
-            onClick={() => router.refresh()}
+            onClick={() => void refreshWorkspace().then((fetched) => {
+              // The reloaded page says why, for example that Dokploy doesn't answer.
+              if (!fetched && !isSessionExpired()) window.location.reload();
+            })}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-strong)] px-3 py-2 text-xs font-medium text-[var(--color-fg-muted)] hover:bg-[var(--color-surface)] hover:text-[var(--color-fg)] max-lg:min-h-10"
           >
             <RefreshCw className="size-3.5" /> <span className="sr-only sm:not-sr-only">Refresh</span>
@@ -360,7 +364,6 @@ function WorkspaceContent({
           projects={projects}
           services={services}
           onClose={() => setDuplicateSource(null)}
-          onCreated={() => router.refresh()}
           onOpen={(id) => {
             setDuplicateSource(null);
             onDeployed(id);
@@ -381,7 +384,7 @@ function WorkspaceContent({
             setActivityOpen(false);
             setDeployment(null);
             drawer.open(entry.serviceId, "deployments");
-            router.refresh();
+            void refreshWorkspace();
           })}
         />
       )}

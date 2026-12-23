@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Mount, Service } from "./dokploy";
-import { readProjectVolumeUsage, readServiceVolumes } from "./volume-usage.server";
+import type { Mount, ProjectNode, Service } from "./dokploy";
+import { readProjectVolumeUsage, readServiceVolumes, withVolumeSizes } from "./volume-usage.server";
 
 const { listMounts, listVolumeDiskUsage, unstable_rethrow } = vi.hoisted(() => ({
   listMounts: vi.fn<typeof import("./dokploy").listMounts>(),
@@ -179,5 +179,21 @@ describe("readProjectVolumeUsage", () => {
 
   it("returns an empty result for no services", async () => {
     await expect(readProjectVolumeUsage([])).resolves.toEqual({});
+  });
+});
+
+describe("withVolumeSizes", () => {
+  it("adds each project's size: 0 without services, null if unknown", async () => {
+    const project = (projectId: string) => ({ projectId, name: projectId, environments: [] }) as unknown as ProjectNode;
+    listMounts.mockImplementation(async (_type, id) => [mount(id === "third" ? "missing" : "data")]);
+    listVolumeDiskUsage.mockResolvedValue([{ Name: "data", UsageData: { Size: 50 } }]);
+
+    await expect(withVolumeSizes([project("project-1"), project("empty"), project("project-2")], [
+      service("application"), service("database", "third", "project-2"),
+    ])).resolves.toEqual([
+      { ...project("project-1"), volumeSizeBytes: 50 },
+      { ...project("empty"), volumeSizeBytes: 0 },
+      { ...project("project-2"), volumeSizeBytes: null },
+    ]);
   });
 });

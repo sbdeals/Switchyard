@@ -1,6 +1,5 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
 import { unstable_rethrow } from "next/navigation";
 import { after } from "next/server";
 import { randomUUID } from "node:crypto";
@@ -163,7 +162,6 @@ function fail(e: unknown): ActionFailure {
 async function wrap(fn: () => Promise<unknown>): Promise<ActionResult> {
   try {
     await fn();
-    revalidatePath("/");
     return { ok: true };
   } catch (e) {
     return fail(e);
@@ -178,7 +176,6 @@ async function wrapSensitive(
 ): Promise<ActionResult> {
   try {
     await fn();
-    revalidatePath("/");
     return { ok: true };
   } catch (e) {
     const expired = sessionExpiredResult(e);
@@ -193,7 +190,6 @@ async function wrapSensitive(
 async function wrapId(fn: () => Promise<string>): Promise<QuickDeployResult> {
   try {
     const id = await fn();
-    revalidatePath("/");
     return { ok: true, id };
   } catch (e) {
     return fail(e);
@@ -222,7 +218,6 @@ export async function duplicateServiceAction(
 async function wrapHost(fn: () => Promise<string>): Promise<GenerateUrlResult> {
   try {
     const host = await fn();
-    revalidatePath("/");
     return { ok: true, host };
   } catch (e) {
     return fail(e);
@@ -251,7 +246,6 @@ export async function saveServiceNotesAction(id: string, notes: string): Promise
     const service = services.find((candidate) => candidate.id === id);
     if (!service) throw new Error("Service unavailable.");
     await updateServiceNotes(service, normalizeServiceNotes(notes));
-    revalidatePath("/");
     return { ok: true };
   } catch (e) {
     unstable_rethrow(e);
@@ -882,7 +876,6 @@ export async function deleteSecurityAction(applicationId: string, securityId: st
 async function wrapSecurity(fn: () => Promise<unknown>, error: string): Promise<ActionResult> {
   try {
     await fn();
-    revalidatePath("/");
     return { ok: true };
   } catch (e) {
     const expired = sessionExpiredResult(e);
@@ -1028,7 +1021,6 @@ export async function runScheduleAction(scheduleId: string): Promise<RunSchedule
   try {
     // Dokploy can return HTTP 200 with status "error"; surface it.
     const result = await runSchedule(scheduleId);
-    revalidatePath("/");
     return scheduleRunResult(result?.status);
   } catch (e) {
     unstable_rethrow(e);
@@ -1249,7 +1241,6 @@ export async function createMountAction(input: CreateMountInput): Promise<Action
     const error = validateMount(mount, mounts);
     if (error) return { ok: false, error };
     await createMount({ serviceType: input.serviceType, serviceId: input.serviceId, ...mount });
-    revalidatePath("/");
     return { ok: true };
   } catch (e) {
     unstable_rethrow(e);
@@ -1280,7 +1271,6 @@ export async function updateMountAction(
     const error = validateMount(mount, mounts, mountId);
     if (error) return { ok: false, error };
     await updateMount(mountId, mount);
-    revalidatePath("/");
     return { ok: true };
   } catch (e) {
     unstable_rethrow(e);
@@ -1298,7 +1288,6 @@ export async function removeMountAction(
     const mount = mounts.find((mount) => mount.mountId === mountId);
     if (!mount || mount.type === "bind") return { ok: false, error: "Could not remove mount." };
     await removeMount(mountId);
-    revalidatePath("/");
     return { ok: true };
   } catch (e) {
     unstable_rethrow(e);

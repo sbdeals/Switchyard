@@ -1,4 +1,3 @@
-import { revalidatePath } from "next/cache";
 import { verifySessionForRequest } from "@/lib/dokploy";
 import { authorizationFailure } from "@/lib/api-auth";
 import { duplicateError, duplicateOptions, executeEnvironmentDuplicate } from "@/lib/environment-duplicate-server";
@@ -41,7 +40,6 @@ export async function POST(request: Request) {
       } catch (error) {
         emit({ type: "error", error: duplicateError(error) });
       } finally {
-        revalidatePath("/");
         if (connected) controller.close();
       }
     },

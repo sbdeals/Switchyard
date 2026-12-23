@@ -6,7 +6,7 @@ import { readReferenceEnvironment, storeReferenceEnvironment } from "./reference
 import { variableValues } from "./shared-variables";
 
 const mocks = vi.hoisted(() => ({
-  fetch: vi.fn(), openSession: vi.fn(), revalidatePath: vi.fn(),
+  fetch: vi.fn(), openSession: vi.fn(),
   redirect: new Error("NEXT_REDIRECT"),
 }));
 vi.mock("server-only", () => ({}));
@@ -17,7 +17,6 @@ vi.mock("./session", () => ({
 vi.mock("next/headers", () => ({
   cookies: async () => ({ get: () => ({ value: "sealed-user-session" }) }),
 }));
-vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("next/navigation", () => ({
   redirect: () => { throw mocks.redirect; },
   unstable_rethrow: (error: unknown) => { if (error === mocks.redirect) throw error; },
@@ -96,7 +95,6 @@ describe("reference variable actions and request interception", () => {
       buildSecrets: "TOKEN=private-build-secret", createEnvFile: true,
     });
     for (const call of state.calls) expect(call.headers.get("Cookie")).toBe("current-user-cookie");
-    expect(mocks.revalidatePath).toHaveBeenCalledWith("/");
   });
 
   it.each([
@@ -111,7 +109,6 @@ describe("reference variable actions and request interception", () => {
     expect(result).toMatchObject({ error: expect.stringContaining(available) });
     expect(JSON.stringify(result)).not.toContain(password);
     expect(state.mutations()).toEqual([]);
-    expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
   it.each(["deploy", "redeploy"] as const)("returns an actionable %s error before any upstream mutation", async (kind) => {

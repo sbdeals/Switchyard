@@ -18,14 +18,12 @@ export function DuplicateServiceDialog({
   projects,
   services,
   onClose,
-  onCreated,
   onOpen,
 }: {
   service: Service;
   projects: ProjectNode[];
   services: Service[];
   onClose: () => void;
-  onCreated: () => void;
   onOpen: (id: string) => void;
 }) {
   const [name, setName] = useState(`${service.name}-copy`);
@@ -58,7 +56,6 @@ export function DuplicateServiceDialog({
           return;
         }
         setCreatedId(result.id);
-        onCreated();
       } catch {
         setError("Could not duplicate the service. Please try again.");
       }

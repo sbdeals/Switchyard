@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { revalidatePath } from "next/cache";
 import { unstable_rethrow } from "next/navigation";
 import {
   appLifecycleAction,
@@ -25,7 +24,6 @@ import {
 } from "./dokploy";
 
 vi.mock("server-only", () => ({}));
-vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("next/navigation", () => ({ unstable_rethrow: vi.fn() }));
 vi.mock("@/lib/docker", () => ({ listVolumeDiskUsage: vi.fn() }));
 vi.mock("@/lib/project-settings-server", () => ({}));
@@ -75,7 +73,6 @@ describe("quick deploy builder selection", () => {
     expect(vi.mocked(setAppGitSource).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(autoDetectAppBuilder).mock.invocationCallOrder[0]);
     expect(vi.mocked(autoDetectAppBuilder).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(applicationAction).mock.invocationCallOrder[0]);
     expect(vi.mocked(ensureAutoDomain).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(applicationAction).mock.invocationCallOrder[0]);
-    expect(revalidatePath).toHaveBeenCalledWith("/");
   });
 
   it("configures a GitHub provider's branch and build root before detecting and deploying", async () => {
@@ -147,7 +144,6 @@ describe("quick deploy builder selection", () => {
       : await quickDeployGithubAction(github);
     expect(result).toEqual({ ok: true, id: appId });
     expect(applicationAction).toHaveBeenCalledOnce();
-    expect(revalidatePath).toHaveBeenCalledWith("/");
   });
 
   it("stops before detection and deployment if source configuration is rejected", async () => {
@@ -184,7 +180,6 @@ describe("builder choices and source edits", () => {
     expect(await appLifecycleAction(appId, "deploy")).toEqual({ ok: false, error: "Forbidden" });
     expect(autoDetectAppBuilder).not.toHaveBeenCalled();
     expect(applicationAction).not.toHaveBeenCalled();
-    expect(revalidatePath).not.toHaveBeenCalled();
   });
 
   it.each(["start", "stop"] as const)("does not re-detect the builder when the lifecycle action is %s", async (action) => {

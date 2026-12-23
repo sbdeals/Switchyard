@@ -1,7 +1,6 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
 import { Loader2, RefreshCw } from "lucide-react";
 import type { AutoDomainStatus } from "@/lib/auto-domains";
 import { getAutoDomainStatusAction, repairAutoDomainsAction } from "@/lib/client-actions";
@@ -21,7 +20,6 @@ type DetailsProps = {
 
 /** Shared by Overview and Networking; the repair always requires a click. */
 export function AutoDomainNotice() {
-  const router = useRouter();
   const [status, setStatus] = useState<AutoDomainStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState(false);
@@ -97,15 +95,12 @@ export function AutoDomainNotice() {
           setMessage(`Updated ${result.updated} auto URL${result.updated === 1 ? "" : "s"} before the error. Recheck the remaining URLs before retrying.`);
         }
       }
-      // A partial repair still changes the public URL list and remaining count.
-      router.refresh();
       await load();
     } catch {
       if (!live.current) return;
       // A lost response can hide a saved host whose routing update failed.
       setRetryDomainIds((previous) => [...new Set([...previous, ...status.domains.map((domain) => domain.domainId)])]);
       setError("Could not update auto URLs. Recheck before retrying.");
-      router.refresh();
       await load();
     } finally {
       submitting.current = false;

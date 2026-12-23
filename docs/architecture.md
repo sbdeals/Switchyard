@@ -62,14 +62,16 @@ This is a deliberate N+1 fan-out — one detail request per service — which is
 
 `page.tsx` exports `dynamic = "force-dynamic"`, so the page is rendered per request from live Dokploy state (verified against the bundled Next 16 docs: `force-dynamic` forces request-time rendering). If `loadWorkspace()` throws — Dokploy down, bad credentials — the page renders an inline error panel showing the message and pointing at `DOKPLOY_URL` / `DOKPLOY_EMAIL` / `DOKPLOY_PASSWORD` in `.env.local` instead of crashing.
 
-## Server Actions and cache revalidation
+## Server Actions and refreshing
 
-All mutations live in [`src/app/actions.ts`](../dashboard/src/app/actions.ts), a `"use server"` file — every export is a Server Function that client components import and call directly (Next 16 calls these Server Functions; "Server Actions" is the familiar name). Two wrappers give every action the same shape:
+All mutations live in [`src/app/actions.ts`](../dashboard/src/app/actions.ts), a `"use server"` file — every export is a Server Function that client components call directly (Next 16 calls these Server Functions; "Server Actions" is the familiar name). Two wrappers give every action the same shape:
 
-- `wrap(fn)` runs the mutation, calls `revalidatePath("/")`, and normalizes failures into `{ ok: false, error }` — so tabs and menus render errors inline instead of tripping error boundaries.
+- `wrap(fn)` runs the mutation and normalizes failures into `{ ok: false, error }` — so tabs and menus render errors inline instead of tripping error boundaries.
 - `wrapId(fn)` does the same but returns the created service's id, so the UI can immediately open its drawer.
 
-`revalidatePath("/")` invalidates the cached page; because the action is a Server Function, the UI updates in the same round trip when the affected path is being viewed. Client code additionally calls `router.refresh()` after quick-deploys (in `Workspace.onDeployed`) to re-fetch Server Components without losing client state — e.g. so the freshly opened drawer fills in as the new service appears.
+Components call them through [`src/lib/client-actions.tsx`](../dashboard/src/lib/client-actions.tsx). After every change it calls `refreshWorkspace()`: the open workspace fetches `/api/workspace` at once, and again a moment later, because Dokploy starts a deployment only after it has answered. An action that a component calls directly needs that call too.
+
+Actions don't call `revalidatePath()`, and nothing calls `router.refresh()` while the workspace is open. If the address changes during such a reload, for example because of a click on another tab, Next.js can leave the page frozen.
 
 The action surface, one line each:
 

@@ -2,7 +2,6 @@
 
 import { useEffect, useState, useTransition } from "react";
 import { ArrowLeft, Layers, Loader2, Pencil, Trash2 } from "lucide-react";
-import { useRouter } from "next/navigation";
 import { getProjectSettingsAction, type ActionResult } from "@/app/actions";
 import { updateProjectAction, renameEnvironmentAction, removeProjectAction } from "@/lib/client-actions";
 import {
@@ -30,7 +29,6 @@ export function ProjectSettings({
   onBack: () => void;
   onDeleted: () => void;
 }) {
-  const router = useRouter();
   const [project, setProject] = useState<Settings>();
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -86,7 +84,6 @@ export function ProjectSettings({
         } else {
           setError(refreshed.error);
         }
-        router.refresh();
       } catch {
         setError("Could not save project settings. Please try again.");
       }
@@ -219,10 +216,8 @@ export function ProjectSettings({
                         if (refreshed?.ok) setProject(refreshed.project);
                         setTypedName("");
                         setAcknowledged(false);
-                        router.refresh();
                         return;
                       }
-                      router.refresh();
                       onDeleted();
                     } catch {
                       setError("Could not delete this project. Please try again.");

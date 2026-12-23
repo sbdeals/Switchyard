@@ -4,6 +4,7 @@ import { logoutAction as serverLogout } from "@/app/login/actions";
 import { OTHER_PAGE_MESSAGE, SESSION_EXPIRED_MESSAGE } from "./action-call";
 import { dismissSessionExpiry, isSessionExpired, setSessionExpired } from "./session-expiry";
 import { subscribeServiceLifecycle, type ServiceLifecycleEvent } from "./service-lifecycle";
+import { offerWorkspaceRefresh } from "./workspace-refresh";
 
 const server = vi.hoisted(() => new Proxy({} as Record<string, ReturnType<typeof vi.fn>>, {
   has: (_target, key) => typeof key === "string" && key.endsWith("Action"),
@@ -83,6 +84,66 @@ describe("client lifecycle action coverage", () => {
     expect(isSessionExpired()).toBe(false);
     await client.appLifecycleAction("service", "stop");
     expect(isSessionExpired()).toBe(true);
+  });
+});
+
+describe("the current state after an action", () => {
+  const refresh = vi.fn(async () => true);
+  let takeBack: () => void;
+  beforeEach(() => {
+    refresh.mockReset().mockResolvedValue(true);
+    takeBack = offerWorkspaceRefresh(refresh);
+  });
+  afterEach(() => takeBack());
+
+  it("is fetched after every change, but not after reading", async () => {
+    const reads: string[] = [];
+    for (const [name, run] of Object.entries(client)) {
+      if (!name.endsWith("Action") || name === "logoutAction") continue;
+      refresh.mockClear();
+      await (run as (...args: unknown[]) => Promise<unknown>)("one", "two", {}, {});
+      if (refresh.mock.calls.length === 0) reads.push(name);
+    }
+    expect(reads.sort()).toEqual([
+      "getAutoDomainStatusAction", "getDatabaseConnectionAction", "githubBranchesAction", "githubConnectionsAction",
+      "githubRepositoriesAction", "listBackupFilesAction", "listDatabaseBackupsAction", "listDestinationsAction",
+      "listMountsAction", "listScheduleExecutionsAction", "listSchedulesAction", "listTemplatesAction",
+      "loadComposeFileAction", "loadServiceCommandsAction", "loadServiceEnvAction", "loadServiceWebhookAction",
+      "testDestinationAction",
+    ]);
+  });
+
+  it("has arrived when an action is done whose result the page shows straight from it", async () => {
+    let arrive!: () => void;
+    refresh.mockImplementation(() => new Promise((resolve) => { arrive = () => resolve(true); }));
+    const waiting: string[] = [];
+    for (const [name, run] of Object.entries(client)) {
+      if (!name.endsWith("Action") || name === "logoutAction") continue;
+      let done = false;
+      void (run as (...args: unknown[]) => Promise<unknown>)("one", "two", {}, {}).then(() => { done = true; });
+      await new Promise((resolve) => setTimeout(resolve));
+      if (!done) waiting.push(name);
+      arrive?.();
+      await new Promise((resolve) => setTimeout(resolve));
+      expect(done, name).toBe(true);
+    }
+    expect(waiting.sort()).toEqual([
+      "createComposeDomainAction", "createDomainAction", "createEnvironmentAction", "createPortAction",
+      "createProjectAction", "createRedirectAction", "createSecurityAction", "deleteDomainAction", "deletePortAction",
+      "deleteRedirectAction", "deleteSecurityAction", "generateComposeDomainAction", "generateDomainAction",
+      "removeEnvironmentAction", "removeProjectAction", "saveServiceNotesAction", "updateDomainAction",
+      "updateRedirectAction", "updateSecurityAction",
+    ]);
+  });
+
+  it("is also fetched after a failure, which may have changed something", async () => {
+    server.createDomainAction.mockResolvedValueOnce({ ok: false, error: "No" });
+    refresh.mockReturnValueOnce(new Promise(() => {})); // An error is shown at once.
+    await client.createDomainAction("app", { host: "shop.example.com" } as never);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    server.createDomainAction.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await expect(client.createDomainAction("app", { host: "shop.example.com" } as never)).rejects.toThrow("Failed to fetch");
+    expect(refresh).toHaveBeenCalledTimes(2);
   });
 });
 

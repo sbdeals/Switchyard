@@ -31,7 +31,6 @@ vi.mock("./session", () => ({ SESSION_COOKIE: "test-session", openSession: mocks
 vi.mock("next/headers", () => ({
   cookies: async () => ({ get: () => ({ value: "sealed-test-session" }) }),
 }));
-vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("next/navigation", () => ({
   redirect: () => { throw mocks.redirect; },
   unstable_rethrow: (error: unknown) => {

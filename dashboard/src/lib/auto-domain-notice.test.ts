@@ -7,12 +7,10 @@ import type { AutoDomainStatus } from "./auto-domains";
 const mocks = vi.hoisted(() => ({
   getAutoDomainStatusAction: vi.fn(),
   repairAutoDomainsAction: vi.fn(),
-  refresh: vi.fn(),
   effects: [] as (() => void | (() => void))[],
 }));
 
 vi.mock("@/lib/client-actions", () => mocks);
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: mocks.refresh }) }));
 vi.mock("react", async (importOriginal) => ({
   ...await importOriginal<typeof import("react")>(),
   useState: vi.fn((initial: unknown) => [initial, vi.fn()]),
@@ -149,7 +147,7 @@ describe("auto URL notice lifecycle", () => {
     expect(setStatus).not.toHaveBeenCalled();
   });
 
-  it("refreshes domains and rereads remaining changes after a partial repair", async () => {
+  it("rereads the remaining changes after a partial repair", async () => {
     vi.mocked(useState).mockReturnValueOnce([status(), vi.fn()]).mockReturnValueOnce([false, vi.fn()]);
     const node = AutoDomainNotice();
     mocks.effects[0]();
@@ -158,7 +156,6 @@ describe("auto URL notice lifecycle", () => {
     node.props.onUpdate();
     await vi.waitFor(() => expect(mocks.getAutoDomainStatusAction).toHaveBeenCalledTimes(2));
     expect(mocks.repairAutoDomainsAction).toHaveBeenCalledOnce();
-    expect(mocks.refresh).toHaveBeenCalledOnce();
   });
 
   it("passes only retry IDs on an explicit retry and clears them after success", async () => {
@@ -176,7 +173,7 @@ describe("auto URL notice lifecycle", () => {
     expect(mocks.repairAutoDomainsAction).toHaveBeenCalledExactlyOnceWith(["domain-one"]);
   });
 
-  it("retains Compose display names before refreshing away repaired candidates", async () => {
+  it("retains Compose display names before rereading without the repaired candidates", async () => {
     const candidates = status();
     candidates.domains[1].serviceName = "Production API";
     const saveLabels = vi.fn();
@@ -189,7 +186,7 @@ describe("auto URL notice lifecycle", () => {
     await Promise.resolve();
     mocks.repairAutoDomainsAction.mockResolvedValue({ ok: true, updated: 2, serverIpUpdated: false, composeNeedsDeploy: ["compose"], failedDomainIds: [] });
     node.props.onUpdate();
-    await vi.waitFor(() => expect(mocks.refresh).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(mocks.getAutoDomainStatusAction).toHaveBeenCalledTimes(2));
     expect(saveLabels.mock.calls[0][0]({ earlier: "Earlier stack" })).toEqual({ earlier: "Earlier stack", compose: "Production API" });
   });
 });

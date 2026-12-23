@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useTransition } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import type { Service } from "@/lib/dokploy";
 import { parseDeeplink, serializeDeeplink, type TabId } from "@/lib/deeplink";
 import { decideDeeplinkNavigation } from "@/lib/dirty-guard";
@@ -10,9 +10,7 @@ import { installPopstateGuard, replayPopstate } from "@/lib/popstate-guard";
 
 export function useServiceDeeplink(services: Service[]) {
   const query = useSearchParams().toString();
-  const router = useRouter();
   const { navigate: guard, getState, activateScope, session } = useGuardedNavigation();
-  const [refreshing, startRefresh] = useTransition();
   const [deployedId, setDeployedId] = useState<string | null>(null);
   const { serviceId, tab, invalidService, invalidTab } = parseDeeplink(query, services);
   const scope = serviceId ? JSON.stringify([serviceId, tab, session]) : null;
@@ -111,18 +109,17 @@ export function useServiceDeeplink(services: Service[]) {
 
   const arrived = services.some((service) => service.id === deployedId);
   useEffect(() => {
-    if (refreshing || deployedId === null) return;
+    if (deployedId === null) return;
     // A creation result is not authority to display a service: wait for it to
     // arrive in the signed-in workspace before asking to abandon the old form.
-    // It can arrive after the refresh seems over: one render later, or a whole
-    // request later when Back or Forward ended the wait early.
+    // On a slow server, that can take as long as one request to Dokploy may.
     const timer = window.setTimeout(() => {
       setDeployedId(null);
       if (arrived) navigate(deployedId, "overview");
       else setNotice(deployedId);
-    }, arrived ? 0 : 5000);
+    }, arrived ? 0 : 30_000);
     return () => window.clearTimeout(timer);
-  }, [refreshing, deployedId, arrived, navigate]);
+  }, [deployedId, arrived, navigate]);
 
   return {
     service: services.find((service) => service.id === serviceId) ?? null,
@@ -132,11 +129,6 @@ export function useServiceDeeplink(services: Service[]) {
     open: (id: string, nextTab: TabId = "overview") => navigate(id, nextTab),
     close: () => navigate(null),
     selectTab: (nextTab: TabId) => navigate(serviceId, nextTab, true),
-    onDeployed: (id: string) => {
-      startRefresh(() => {
-        setDeployedId(id);
-        router.refresh();
-      });
-    },
+    onDeployed: setDeployedId,
   };
 }

@@ -1,12 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { revalidatePath } from "next/cache";
 import { unstable_rethrow } from "next/navigation";
 import { loadWorkspace, updateServiceNotes, type Service } from "./dokploy";
 import { saveServiceNotesAction } from "../app/actions";
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/docker", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/docker")>()), listVolumeDiskUsage: vi.fn(async () => null) }));
-vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("next/navigation", () => ({ unstable_rethrow: vi.fn() }));
 vi.mock("@/lib/project-settings-server", () => ({}));
 vi.mock("@/lib/dokploy", () => ({
@@ -24,10 +22,9 @@ beforeEach(() => {
 });
 
 describe("saveServiceNotesAction", () => {
-  it("resolves the owned service, normalizes notes, and refreshes the workspace", async () => {
+  it("resolves the owned service and normalizes notes", async () => {
     expect(await saveServiceNotesAction("owned", "  first\r\n<script>text</script>  ")).toEqual({ ok: true });
     expect(updateServiceNotes).toHaveBeenCalledWith(owned, "first\n<script>text</script>");
-    expect(revalidatePath).toHaveBeenCalledWith("/");
   });
 
   it("caps direct action input at 500 characters", async () => {
@@ -43,7 +40,6 @@ describe("saveServiceNotesAction", () => {
   it("rejects a service outside the current workspace before writing", async () => {
     expect(await saveServiceNotesAction("someone-elses-service", "note")).toEqual(failure);
     expect(updateServiceNotes).not.toHaveBeenCalled();
-    expect(revalidatePath).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -67,7 +63,6 @@ describe("saveServiceNotesAction", () => {
   it("returns a generic error for upstream failures", async () => {
     vi.mocked(updateServiceNotes).mockRejectedValue(new Error("Private backend details"));
     expect(await saveServiceNotesAction("owned", "note")).toEqual(failure);
-    expect(revalidatePath).not.toHaveBeenCalled();
   });
 
   it("preserves Next authentication redirects", async () => {

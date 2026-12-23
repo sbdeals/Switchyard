@@ -18,7 +18,7 @@ function deferred<T>() {
 }
 function setup(initial = workspace(), visible = true) {
   const requests: (ReturnType<typeof deferred<WorkspaceData | ServiceSnapshot>> & { signal: AbortSignal; ids: string[] | null })[] = [];
-  const load = vi.fn((ids: string[] | null, signal: AbortSignal) => {
+  const load = vi.fn<Parameters<typeof startWorkspacePolling>[0]["load"]>((ids, signal) => {
     const request = { ...deferred<WorkspaceData | ServiceSnapshot>(), ids, signal };
     requests.push(request);
     return request.promise;
@@ -297,6 +297,87 @@ describe("deployment and runtime reconciliation", () => {
     requests[0].resolve(workspace());
     await vi.advanceTimersByTimeAsync(0);
     expect(onData.mock.lastCall?.[0].services[0].runtime.running).toBe(1);
+    poller.close();
+  });
+});
+
+describe("the current state after a change", () => {
+  const busy = () => workspace([service({ deployments: [deployment("running")] })]);
+
+  it("is fetched at once and completely, and once more soon because deployments start later", async () => {
+    const { requests, load, onData, poller } = setup(busy());
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(requests[0].ids).toEqual(["app"]);
+    const fetched = poller.refresh();
+    expect(requests[0].signal.aborted).toBe(true);
+    requests[0].resolve({ serviceIds: ["app"], services: [] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onData).not.toHaveBeenCalled();
+    expect(requests[1].ids).toBeNull();
+    requests[1].resolve(workspace([service({ name: "New name" })]));
+    await expect(fetched).resolves.toBe(true);
+    expect(onData.mock.lastCall?.[0].services[0].name).toBe("New name");
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(load).toHaveBeenCalledTimes(3);
+    requests[2].resolve(workspace());
+    await vi.advanceTimersByTimeAsync(19_999);
+    expect(load).toHaveBeenCalledTimes(3);
+    poller.close();
+  });
+
+  it("is fetched once for several changes, however they interrupt each other", async () => {
+    const { action, requests, poller } = setup(busy());
+    const answers = Promise.all([poller.refresh(), poller.refresh()]);
+    await vi.advanceTimersByTimeAsync(0);
+    action("restart");
+    requests[0].resolve(workspace([]));
+    action("restart", "success");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(requests).toHaveLength(2);
+    expect(requests[1].ids).toBeNull();
+    requests[1].resolve(workspace());
+    await expect(answers).resolves.toEqual([true, true]);
+    poller.close();
+  });
+
+  it("is fetched when a hidden tab is visible again", async () => {
+    const { requests, load, poller } = setup(workspace(), false);
+    const fetched = poller.refresh();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(load).not.toHaveBeenCalled();
+    poller.setVisible(true);
+    await vi.advanceTimersByTimeAsync(0);
+    requests[0].resolve(workspace());
+    await expect(fetched).resolves.toBe(true);
+    poller.close();
+  });
+
+  it("is reported as missing if the server doesn't answer or the page closes", async () => {
+    const { requests, poller } = setup();
+    const failed = poller.refresh();
+    await vi.advanceTimersByTimeAsync(0);
+    requests[0].reject(new Error("offline"));
+    await expect(failed).resolves.toBe(false);
+    const closed = poller.refresh();
+    poller.close();
+    await expect(closed).resolves.toBe(false);
+    await expect(poller.refresh()).resolves.toBe(false);
+  });
+
+  it("holds the size of the volumes only for those who need it", async () => {
+    const { requests, load, onData, poller } = setup();
+    void poller.refresh();
+    void poller.refresh(true);
+    void poller.refresh();
+    await vi.advanceTimersByTimeAsync(0);
+    const measured = workspace();
+    measured.projects[0].volumeSizeBytes = 4096;
+    requests[0].resolve(measured);
+    await vi.advanceTimersByTimeAsync(2500);
+    requests[1].resolve(workspace());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(load.mock.calls.map(([, , volumes]) => volumes)).toEqual([true, false]);
+    expect(onData.mock.lastCall?.[0].projects[0].volumeSizeBytes).toBe(4096);
     poller.close();
   });
 });

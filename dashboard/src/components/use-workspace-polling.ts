@@ -5,6 +5,7 @@ import { useSearchParams } from "next/navigation";
 import { subscribeServiceLifecycle } from "@/lib/service-lifecycle";
 import { noticeSessionExpired, setSessionExpired } from "@/lib/session-expiry";
 import { startWorkspacePolling, type ServiceSnapshot, type WorkspaceData } from "@/lib/workspace-polling";
+import { offerWorkspaceRefresh } from "@/lib/workspace-refresh";
 
 /** One snapshot feeds every surface without remounting an unsaved drawer. */
 export function useWorkspacePolling(initial: WorkspaceData, projectId: string | null): WorkspaceData {
@@ -37,10 +38,10 @@ export function useWorkspacePolling(initial: WorkspaceData, projectId: string | 
     const polling = startWorkspacePolling({
       ...start,
       visible: document.visibilityState !== "hidden",
-      async load(serviceIds, signal) {
-        const query = new URLSearchParams();
+      async load(serviceIds, signal, volumes) {
+        const query = new URLSearchParams(volumes ? { volumes: "1" } : undefined);
         serviceIds?.forEach((id) => query.append("serviceId", id));
-        const response = await fetch(`/api/workspace${serviceIds ? `?${query}` : ""}`, { cache: "no-store", signal });
+        const response = await fetch(`/api/workspace${query.size ? `?${query}` : ""}`, { cache: "no-store", signal });
         if (response.status === 401 || (response.redirected && new URL(response.url).pathname === "/login")) {
           // Keep unsaved forms mounted, matching the shared action boundary.
           noticeSessionExpired();
@@ -56,17 +57,19 @@ export function useWorkspacePolling(initial: WorkspaceData, projectId: string | 
     });
     poller.current = polling;
     const unsubscribe = subscribeServiceLifecycle((event) => polling.lifecycle(event));
+    const takeBack = offerWorkspaceRefresh((volumes) => polling.refresh(volumes));
     const visibilityChanged = () => polling.setVisible(document.visibilityState !== "hidden");
     document.addEventListener("visibilitychange", visibilityChanged);
     return () => {
       unsubscribe();
+      takeBack();
       polling.close();
       poller.current = null;
       document.removeEventListener("visibilitychange", visibilityChanged);
     };
   }, [store]);
 
-  // Accept server action/manual refresh props without restarting the request
+  // Accept the props of a reloaded page without restarting the request
   // owner or dropping pending transitions. Earlier poll responses are discarded.
   useEffect(() => {
     if (source.current.services === initial.services && source.current.projects === initial.projects && source.current.graph === initial.graph) return;

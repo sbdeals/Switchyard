@@ -5,7 +5,7 @@ import { readReferenceEnvironment } from "./reference-environment";
 import { variableValues } from "./shared-variables";
 
 const mocks = vi.hoisted(() => ({
-  fetch: vi.fn(), openSession: vi.fn(), revalidatePath: vi.fn(),
+  fetch: vi.fn(), openSession: vi.fn(),
   redirect: new Error("NEXT_REDIRECT"),
 }));
 vi.mock("server-only", () => ({}));
@@ -16,7 +16,6 @@ vi.mock("./session", () => ({
 vi.mock("next/headers", () => ({
   cookies: async () => ({ get: () => ({ value: "sealed-test-session" }) }),
 }));
-vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("next/navigation", () => ({
   redirect: () => { throw mocks.redirect; },
   unstable_rethrow: (error: unknown) => { if (error === mocks.redirect) throw error; },

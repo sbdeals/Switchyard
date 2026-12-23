@@ -5,12 +5,14 @@ import { readReferenceEnvironment, storeReferenceEnvironment } from "./reference
 import { redactServiceForClient } from "./service-redaction";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const { loadWorkspace, inferEdges } = vi.hoisted(() => ({
+const { loadWorkspace, inferEdges, withVolumeSizes } = vi.hoisted(() => ({
   loadWorkspace: vi.fn(),
   inferEdges: vi.fn(),
+  withVolumeSizes: vi.fn(),
 }));
 
 vi.mock("@/lib/dokploy", () => ({ loadWorkspace, inferEdges }));
+vi.mock("@/lib/volume-usage.server", () => ({ withVolumeSizes }));
 vi.mock("next/navigation", () => ({
   unstable_rethrow: (error: unknown) => {
     if (error instanceof Error && error.message === "NEXT_REDIRECT") throw error;
@@ -99,6 +101,15 @@ describe("workspace polling endpoint", () => {
     expect(await response.json()).toEqual({ error: "Workspace unavailable.", code: "unavailable" });
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
     expect(inferEdges).not.toHaveBeenCalled();
+  });
+
+  it("measures the volumes only if the page asks for it", async () => {
+    const measured = [{ ...projects[0], volumeSizeBytes: 4096 }];
+    withVolumeSizes.mockResolvedValue(measured);
+    expect((await (await GET(new Request("http://localhost/api/workspace"))).json()).projects).toEqual(projects);
+    expect(withVolumeSizes).not.toHaveBeenCalled();
+    expect((await (await GET(new Request("http://localhost/api/workspace?volumes=1"))).json()).projects).toEqual(measured);
+    expect(withVolumeSizes).toHaveBeenCalledExactlyOnceWith(projects, services);
   });
 
   it("preserves login redirects from the user's authentication", async () => {

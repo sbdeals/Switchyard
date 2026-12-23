@@ -17,7 +17,6 @@ vi.mock("./store", () => mocks.store);
 vi.mock("./postgres", () => mocks.postgres);
 vi.mock("./traefik-metrics", () => ({ getHttpMetrics: mocks.http }));
 vi.mock("./image-tags", () => ({ getImageTags: mocks.tags }));
-vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("./environment-duplicate-server", () => ({
   duplicateOptions: (options: unknown) => options,
   duplicateError: () => "Unavailable",

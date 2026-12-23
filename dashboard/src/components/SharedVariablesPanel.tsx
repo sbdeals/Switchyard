@@ -7,6 +7,7 @@ import { saveSharedVariablesAction } from "@/app/shared-variable-actions";
 import { removeVariable, setVariable, variableValues, type SharedScope } from "@/lib/shared-variables";
 import { SaveRow, useSavedFlash, inputCls } from "@/components/service/primitives";
 import { useSharedVariables } from "@/components/use-shared-variables";
+import { refreshWorkspace } from "@/lib/workspace-refresh";
 
 /** An unsaved text, and the one that it was made from: what changed elsewhere since then stays. */
 type Draft = { value: string; baseline: string };
@@ -92,6 +93,7 @@ export function SharedVariableEditor({ projectId, environmentId, scope, initialV
           setBaseline(res.env);
           onDraftChange?.(undefined);
           flashSaved();
+          void refreshWorkspace();
         } else setError(res.error);
       } catch {
         setError("Could not save shared variables. Try again.");

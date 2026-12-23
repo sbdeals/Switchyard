@@ -47,7 +47,7 @@ export function mergeServiceSnapshot(current: WorkspaceData, next: ServiceSnapsh
   } };
 }
 
-/** Only a page load measures how much space the volumes use. A refresh keeps what it found. */
+/** Only a page load and the Projects dialog measure how much space the volumes use. Other refreshes keep it. */
 function keepVolumeSizes(current: WorkspaceData, next: WorkspaceData): WorkspaceData {
   const sizes = new Map(current.projects.map((project) => [project.projectId, project.volumeSizeBytes]));
   return { ...next, projects: next.projects.map((project) => ({ volumeSizeBytes: sizes.get(project.projectId), ...project })) };
@@ -56,7 +56,7 @@ function keepVolumeSizes(current: WorkspaceData, next: WorkspaceData): Workspace
 /** Timer/request owner shared by drawer, deployment history, grid and canvas. */
 export function startWorkspacePolling(options: {
   initial: WorkspaceData;
-  load: (serviceIds: string[] | null, signal: AbortSignal) => Promise<WorkspaceData | ServiceSnapshot>;
+  load: (serviceIds: string[] | null, signal: AbortSignal, volumes: boolean) => Promise<WorkspaceData | ServiceSnapshot>;
   onData: (snapshot: WorkspaceData) => void;
   onError: (error: unknown) => void;
   visible?: boolean;
@@ -76,6 +76,10 @@ export function startWorkspacePolling(options: {
   let failures = 0;
   let attempts = 0;
   let lastFull = Date.now();
+  // Those who asked for the current state, and whether one of them needs the size of the volumes.
+  let asked: ((fetched: boolean) => void)[] = [];
+  let volumes = false;
+  let recheck = false;
   const pending = new Map<string, PendingAction>();
   const convergence = new Map<string, { deploymentId?: string; until: number }>();
 
@@ -172,39 +176,50 @@ export function startWorkspacePolling(options: {
     }
   }
   function clearTimer() { clearTimeout(timer); timer = undefined; }
+  function answer(fetched: boolean) {
+    const resolvers = asked;
+    asked = [];
+    volumes = false;
+    resolvers.forEach((resolve) => resolve(fetched));
+  }
   function schedule(immediate = false) {
     clearTimer();
     if (closed || !visible || active) return;
-    const delay = pollingDelay(fastServices().length > 0, failures, attempts);
+    const delay = pollingDelay(recheck || fastServices().length > 0, failures, attempts);
     const untilBackground = Math.max(0, BACKGROUND_MS - (Date.now() - lastFull));
-    timer = setTimeout(() => void refresh(), immediate ? 0 : failures ? delay : Math.min(delay, untilBackground));
+    timer = setTimeout(() => void poll(), immediate ? 0 : failures ? delay : Math.min(delay, untilBackground));
   }
   function invalidate() {
     revision++;
     active?.abort();
   }
-  async function refresh() {
+  async function poll() {
     clearTimer();
     if (closed || !visible) return;
     if (active) { queued = true; return; }
     const ids = fastServices().map((service) => service.id);
     // Full snapshots also discover external deploys, creates and deletes.
-    const serviceIds = forceFull || !ids.length || ids.length > 100 || Date.now() - lastFull >= BACKGROUND_MS ? null : ids.slice(0, 100);
+    const serviceIds = forceFull || asked.length || !ids.length || ids.length > 100 || Date.now() - lastFull >= BACKGROUND_MS ? null : ids.slice(0, 100);
     forceFull = false;
     const controller = new AbortController();
     active = controller;
     const version = revision;
     const before = fingerprint();
     try {
-      const next = await options.load(serviceIds, controller.signal);
+      const next = await options.load(serviceIds, controller.signal, volumes);
       if (closed || controller.signal.aborted || version !== revision) return;
       snapshot = "serviceIds" in next ? mergeServiceSnapshot(snapshot, next) : keepVolumeSizes(snapshot, next);
-      if (!("serviceIds" in next)) lastFull = Date.now();
+      if (!("serviceIds" in next)) {
+        lastFull = Date.now();
+        // Dokploy starts a deployment a moment after the change that asked for it: look again soon.
+        recheck = asked.length > 0;
+      }
       reconcile();
       trackConvergence();
       failures = 0;
       attempts = before === fingerprint() ? Math.min(8, attempts + 1) : 0;
       options.onData(data());
+      if (serviceIds === null) answer(true);
     } catch (error) {
       if (!closed && !controller.signal.aborted && version === revision) {
         failures = Math.min(8, failures + 1);
@@ -212,6 +227,7 @@ export function startWorkspacePolling(options: {
         expireActions();
         if (pending.size < waiting) options.onData(data());
         options.onError(error);
+        if (serviceIds === null) answer(false);
       }
     } finally {
       active = null;
@@ -244,6 +260,18 @@ export function startWorkspacePolling(options: {
       if (event.phase === "start") schedule();
       else if (active) queued = true;
       else schedule(true);
+    },
+    /** Fetches everything again, no answer from before this call counts. */
+    refresh(withVolumes = false): Promise<boolean> {
+      if (closed) return Promise.resolve(false);
+      volumes ||= withVolumes;
+      const fetched = new Promise<boolean>((resolve) => asked.push(resolve));
+      invalidate();
+      attempts = 0;
+      failures = 0;
+      if (active) queued = true;
+      else schedule(true);
+      return fetched;
     },
     replace(next: WorkspaceData) {
       if (closed) return;
@@ -281,6 +309,7 @@ export function startWorkspacePolling(options: {
       clearTimer();
       invalidate();
       pending.clear();
+      answer(false);
     },
   };
 }

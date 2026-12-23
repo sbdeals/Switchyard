@@ -1,11 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ execute: vi.fn(), revalidate: vi.fn() }));
+const mocks = vi.hoisted(() => ({ execute: vi.fn() }));
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/dokploy", () => ({
   verifySessionForRequest: vi.fn(async () => ({ tree: [{ projectId: "project", environments: [{ environmentId: "source" }] }] })),
 }));
-vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidate }));
 vi.mock("@/lib/environment-duplicate-server", () => ({
   executeEnvironmentDuplicate: mocks.execute,
   duplicateOptions: (input: unknown) => {
@@ -27,7 +26,6 @@ function request(fingerprint = "a".repeat(64)) {
 
 beforeEach(() => {
   mocks.execute.mockReset();
-  mocks.revalidate.mockReset();
 });
 
 describe("duplicate environment stream", () => {
@@ -36,7 +34,7 @@ describe("duplicate environment stream", () => {
     expect(mocks.execute).not.toHaveBeenCalled();
   });
 
-  it("sends newline-delimited progress and refreshes the canvas", async () => {
+  it("sends newline-delimited progress", async () => {
     mocks.execute.mockImplementation(async (_options, _fingerprint, emit) => {
       emit({ type: "environment", environmentId: "target" });
       emit({ type: "done", failed: 0, environmentId: "target" });
@@ -47,7 +45,6 @@ describe("duplicate environment stream", () => {
       { type: "environment", environmentId: "target" },
       { type: "done", failed: 0, environmentId: "target" },
     ]);
-    expect(mocks.revalidate).toHaveBeenCalledWith("/");
   });
 
   it("completes the server operation after a disconnected client without writing to a closed stream", async () => {
@@ -66,13 +63,11 @@ describe("duplicate environment stream", () => {
     await reader.cancel();
     resume();
     await vi.waitFor(() => expect(completed).toBe(true));
-    expect(mocks.revalidate).toHaveBeenCalledWith("/");
   });
 
   it("reports an execution failure without leaking the backend body", async () => {
     mocks.execute.mockRejectedValue(new Error("SECRET=must-never-leak"));
     const response = await POST(request());
     expect(await response.text()).toBe('{"type":"error","error":"Could not duplicate the environment."}\n');
-    expect(mocks.revalidate).toHaveBeenCalledWith("/");
   });
 });

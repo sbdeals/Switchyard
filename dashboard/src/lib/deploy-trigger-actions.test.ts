@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  revalidatePath: vi.fn(),
   redirectError: new Error("NEXT_REDIRECT"),
 }));
 
@@ -12,7 +11,6 @@ vi.mock("./pending-changes-server", () => ({
   readPendingChanges: async () => ({ count: 0, revision: "test" }),
   withPendingChangeTracking: (_type: string, _id: string, _readDetail: unknown, mutate: () => Promise<unknown>) => mutate(),
 }));
-vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("next/headers", () => ({
   cookies: async () => ({ get: () => ({ value: "test-session" }) }),
 }));
@@ -66,7 +64,6 @@ beforeEach(() => {
   fetchMock.mockReset();
   fetchMock.mockImplementation(async () => { throw new Error("Unexpected Dokploy request"); });
   vi.stubGlobal("fetch", fetchMock);
-  mocks.revalidatePath.mockReset();
 });
 
 describe.each(["application", "compose"] as const)("%s deploy triggers", (kind) => {
@@ -201,24 +198,21 @@ describe("branch settings", () => {
 });
 
 describe("server actions", () => {
-  it("revalidates the workspace after a successful save", async () => {
+  it("returns only ok after a successful save", async () => {
     respond(tree, { sourceType: "git" }, {});
     await expect(updateDeployTriggersAction("compose", "compose-1", input)).resolves.toEqual({ ok: true });
-    expect(mocks.revalidatePath).toHaveBeenCalledWith("/");
   });
 
-  it("returns a safe error without revalidating", async () => {
+  it("returns a safe error", async () => {
     respond([]);
     await expect(updateDeployTriggersAction("compose", "compose-1", input)).resolves.toEqual({
       ok: false, error: "Could not save deploy triggers.",
     });
-    expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
   it("lets expired-session redirects propagate", async () => {
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 401 }));
     await expect(updateDeployTriggersAction("compose", "compose-1", input)).rejects.toBe(mocks.redirectError);
-    expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
   it.each(["read", "write"])("hides backend secrets on a failed %s", async (stage) => {
@@ -229,7 +223,6 @@ describe("server actions", () => {
     await expect(updateDeployTriggersAction("application", "app-1", input)).resolves.toEqual({
       ok: false, error: "Could not save deploy triggers.",
     });
-    expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
   it("previews parsed settings without making a network request", async () => {
