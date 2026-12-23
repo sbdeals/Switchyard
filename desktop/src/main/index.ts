@@ -35,6 +35,7 @@ let win: BrowserWindow | null = null;
 let currentView: "status" | "dashboard" = "status";
 let ready: ReadyInfo | null = null;
 let signedInAt = 0;
+let signingIn = Promise.resolve(false);
 let quitting = false;
 
 const orchestrator = new Orchestrator();
@@ -141,9 +142,10 @@ function createWindow(show: boolean): void {
   const afterSignIn = (url: string) => pageAfterSignIn(url, orchestrator.snapshot().dashboardUrl);
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (afterSignIn(url)) {
-      void signInAgain().then((ok) => {
-        if (!ok) return loadDashboard(url);
-        if (win) void dialog.showMessageBox(win, { type: "info", title: "Switchyard", message: "You're signed in again.", detail: "Repeat your last step." });
+      void signInAgain().then(async (ok) => {
+        if (ok && win) void dialog.showMessageBox(win, { type: "info", title: "Switchyard", message: "You're signed in again.", detail: "Repeat your last step." });
+        // After a second click, the app has just signed in, or is doing that.
+        else if (!(await signingIn)) await loadDashboard(url);
       });
     } else if (decideNavigation(url) !== "deny") {
       const { protocol } = new URL(url);
@@ -223,7 +225,8 @@ async function loadDashboard(url: string): Promise<void> {
 async function signInAgain(): Promise<boolean> {
   if (!ready || Date.now() - signedInAt < 60_000) return false;
   signedInAt = Date.now();
-  return establishDashboardSession(session.defaultSession, ready.cfg);
+  signingIn = establishDashboardSession(session.defaultSession, ready.cfg);
+  return signingIn;
 }
 
 function showWindow(): void {
