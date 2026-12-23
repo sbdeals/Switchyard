@@ -64,6 +64,7 @@ import {
   PrivateNetwork,
   GenerateUrlBtn,
   useSavedFlash,
+  useStored,
 } from "@/components/service/primitives";
 import { cn } from "@/lib/utils";
 import { isGitSource } from "@/lib/deploy-triggers";
@@ -513,15 +514,18 @@ function AutoDeployPanel({ app }: { app: Application }) {
   const [saved, flashSaved] = useSavedFlash();
   const [error, setError] = useState<string | null>(null);
 
-  const dirty = branch !== (app.branch ?? "main");
+  const [stored, keep] = useStored(app.branch ?? "main");
+  const dirty = branch.trim() !== stored.trim();
   useDirtyGuard("Deployments", dirty);
 
   function save() {
     setError(null);
     start(async () => {
       const res = await updateAppGitBranchAction(app.id, branch);
-      if (res.ok) flashSaved();
-      else setError(res.error);
+      if (res.ok) {
+        keep(branch);
+        flashSaved();
+      } else setError(res.error);
     });
   }
 
@@ -797,13 +801,17 @@ function BuildStrategyForm({ app }: { app: Application }) {
   const [saved, flashSaved] = useSavedFlash();
   const [error, setError] = useState<string | null>(null);
 
+  const [stored, keep] = useStored({
+    buildType: app.buildType ?? "nixpacks",
+    dockerfile: app.dockerfile ?? "Dockerfile",
+    contextPath: app.dockerContextPath ?? "",
+    buildStage: app.dockerBuildStage ?? "",
+  });
   const dirty =
     builderTouched ||
-    buildType !== (app.buildType ?? "nixpacks") ||
+    buildType !== stored.buildType ||
     (buildType === "dockerfile" &&
-      (dockerfile !== (app.dockerfile ?? "Dockerfile") ||
-        contextPath !== (app.dockerContextPath ?? "") ||
-        buildStage !== (app.dockerBuildStage ?? "")));
+      (dockerfile !== stored.dockerfile || contextPath !== stored.contextPath || buildStage !== stored.buildStage));
   useDirtyGuard("Build", dirty);
 
   function save() {
@@ -819,6 +827,7 @@ function BuildStrategyForm({ app }: { app: Application }) {
       const res = await saveAppBuildTypeAction(app.id, patch, redeploy);
       if (res.ok) {
         setBuilderTouched(false);
+        keep({ buildType, dockerfile, contextPath, buildStage });
         flashSaved();
       }
       else setError(res.error);
@@ -918,8 +927,9 @@ function DockerSourceForm({ app }: { app: Application }) {
   const [error, setError] = useState<string | null>(null);
 
   // Null drafts mean untouched: the server rereads their current values.
+  const [storedImage, keepImage] = useStored(app.dockerImage ?? "");
   const dirty =
-    image.trim() !== (app.dockerImage ?? "") ||
+    image.trim() !== storedImage ||
     (registryUrl !== null && registryUrl.trim() !== (app.registryUrl ?? "")) ||
     (username !== null && username.trim() !== "" && username.trim() !== (app.registryUsername ?? "")) ||
     password !== "" ||
@@ -946,6 +956,7 @@ function DockerSourceForm({ app }: { app: Application }) {
         setUsername(null);
         setPassword("");
         setClearCredentials(false);
+        keepImage(image.trim());
         flashSaved();
       } else setError(res.error);
     });
@@ -1153,7 +1164,7 @@ function useDeploySave(app: Application) {
 }
 
 function ReplicasForm({ app }: { app: Application }) {
-  const current = String(app.replicas ?? 1);
+  const [current, keep] = useStored(String(app.replicas ?? 1));
   const [replicas, setReplicas] = useState(current);
   const { redeploy, setRedeploy, saving, saved, error, save } = useDeploySave(app);
   const dirty = replicas !== "" && replicas !== current;
@@ -1183,7 +1194,7 @@ function ReplicasForm({ app }: { app: Application }) {
           saved={saved}
           error={invalid ?? error}
           disabled={!dirty || invalid !== null || (redeploy && isServiceTransitioning(app.status, app.runtime, app))}
-          onSave={() => save({ replicas: Number(replicas) })}
+          onSave={() => save({ replicas: Number(replicas) }, () => keep(replicas))}
         />
       </div>
     </DeploySection>
@@ -1191,15 +1202,14 @@ function ReplicasForm({ app }: { app: Application }) {
 }
 
 function RestartPolicyForm({ app }: { app: Application }) {
-  const curCond = app.restartPolicySwarm?.Condition ?? "";
-  const curMax =
-    app.restartPolicySwarm?.MaxAttempts != null
-      ? String(app.restartPolicySwarm.MaxAttempts)
-      : "";
-  const [condition, setCondition] = useState<string>(curCond);
-  const [maxAttempts, setMaxAttempts] = useState(curMax);
+  const [stored, keep] = useStored({
+    condition: app.restartPolicySwarm?.Condition ?? "",
+    maxAttempts: app.restartPolicySwarm?.MaxAttempts != null ? String(app.restartPolicySwarm.MaxAttempts) : "",
+  });
+  const [condition, setCondition] = useState<string>(stored.condition);
+  const [maxAttempts, setMaxAttempts] = useState(stored.maxAttempts);
   const { redeploy, setRedeploy, saving, saved, error, save } = useDeploySave(app);
-  const dirty = condition !== curCond || maxAttempts !== curMax;
+  const dirty = condition !== stored.condition || maxAttempts !== stored.maxAttempts;
   useDirtyGuard("Deploy", dirty);
 
   function onSave() {
@@ -1210,7 +1220,7 @@ function RestartPolicyForm({ app }: { app: Application }) {
     else delete base.Condition;
     if (maxAttempts !== "") base.MaxAttempts = Number(maxAttempts);
     else delete base.MaxAttempts;
-    save({ restartPolicySwarm: Object.keys(base).length > 0 ? base : null });
+    save({ restartPolicySwarm: Object.keys(base).length > 0 ? base : null }, () => keep({ condition, maxAttempts }));
   }
 
   return (
@@ -1377,15 +1387,18 @@ export function AppSettingsTab({ app, onClose }: { app: Application; onClose: ()
   const [saved, flashSaved] = useSavedFlash();
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  const dirty = name !== app.name;
+  const [stored, keep] = useStored(app.name);
+  const dirty = name.trim() !== stored.trim();
   useDirtyGuard("Settings", dirty);
 
   function save() {
     setSaveError(null);
     startSave(async () => {
       const res = await updateApplicationAction(app.id, { name: name.trim() });
-      if (res.ok) flashSaved();
-      else setSaveError(res.error);
+      if (res.ok) {
+        keep(name);
+        flashSaved();
+      } else setSaveError(res.error);
     });
   }
 

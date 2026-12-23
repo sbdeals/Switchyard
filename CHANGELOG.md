@@ -91,6 +91,8 @@ stopped at "registration was rejected".
 - Right after a restart of the server or the computer, `switchyard up` and the
   desktop app wait until the dashboard reaches Dokploy. Before, they could stop
   with an error.
+- After saving, the page no longer asks "Discard unsaved changes?". In an app's
+  **Build** tab, the first click on **Save changes** counts.
 - The map is laid out from left to right.
 
 Accounts with two-factor sign-in still can't be used to sign in to Switchyard.

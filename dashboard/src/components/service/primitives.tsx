@@ -77,6 +77,18 @@ export function useSavedFlash(ms = 1800) {
   return [saved, flash] as const;
 }
 
+/**
+ * The page's values that a form compares its own with. After saving, the page still has the old
+ * ones for a moment. `keep` tells the form what is stored now, or it would look unsaved.
+ */
+export function useStored<T>(page: T) {
+  const [kept, setKept] = useState<{ values: T; page: string } | null>(null);
+  const now = JSON.stringify(page);
+  if (kept && kept.page !== now) setKept(null);
+  const keep = (values: T) => setKept({ values, page: now });
+  return [kept?.page === now ? kept.values : page, keep] as const;
+}
+
 // --- primitives ---------------------------------------------------------------
 
 export function Btn({

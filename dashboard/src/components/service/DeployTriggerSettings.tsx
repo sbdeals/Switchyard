@@ -8,13 +8,12 @@ import {
   updateDeployTriggersAction,
 } from "@/app/deploy-trigger-actions";
 import { MAX_WATCH_PATHS_LENGTH, parseDeployTriggers } from "@/lib/deploy-triggers";
-import { Field, Info, inputCls, SaveRow, useSavedFlash } from "./primitives";
+import { Field, Info, inputCls, SaveRow, useSavedFlash, useStored } from "./primitives";
 
 export function DeployTriggerSettings({ service }: { service: Application | ComposeService }) {
-  const initialAutoDeploy = service.autoDeploy;
   const isTagTrigger = service.triggerType === "tag";
   const autoDeployLabel = isTagTrigger ? "Auto-deploy on tag" : "Auto-deploy on push";
-  const [autoDeploy, setAutoDeploy] = useState(initialAutoDeploy);
+  const [autoDeploy, setAutoDeploy] = useState(service.autoDeploy);
   const [watchPaths, setWatchPaths] = useState(service.watchPaths.join("\n"));
   const [examples, setExamples] = useState("src/index.ts\nsrc/index.test.ts\nREADME.md\npackage.json");
   const [saving, start] = useTransition();
@@ -33,7 +32,9 @@ export function DeployTriggerSettings({ service }: { service: Application | Comp
   } catch (e) {
     validationError = e instanceof Error ? e.message : "Invalid watch paths.";
   }
-  const dirty = autoDeploy !== initialAutoDeploy || !!validationError || normalizedPaths.join("\n") !== service.watchPaths.join("\n");
+  const paths = normalizedPaths.join("\n");
+  const [stored, keep] = useStored({ autoDeploy: service.autoDeploy, paths: service.watchPaths.join("\n") });
+  const dirty = autoDeploy !== stored.autoDeploy || !!validationError || paths !== stored.paths;
   useDirtyGuard("Deploy triggers", dirty);
 
   useEffect(() => {
@@ -59,8 +60,10 @@ export function DeployTriggerSettings({ service }: { service: Application | Comp
     setError(null);
     start(async () => {
       const result = await updateDeployTriggersAction(service.kind, service.id, { autoDeploy, watchPaths });
-      if (result.ok) flashSaved();
-      else setError(result.error);
+      if (result.ok) {
+        keep({ autoDeploy, paths });
+        flashSaved();
+      } else setError(result.error);
     });
   }
 

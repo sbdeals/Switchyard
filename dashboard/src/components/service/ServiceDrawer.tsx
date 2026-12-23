@@ -74,6 +74,7 @@ import {
   DangerZone,
   useLifecycle,
   useSavedFlash,
+  useStored,
 } from "@/components/service/primitives";
 import { cn } from "@/lib/utils";
 import { nextTabIndex } from "@/lib/tab-navigation";
@@ -586,28 +587,31 @@ function SettingsTab({ db, services, onSelectService, onClose }: PortConflictPro
   const [saving, startSave] = useTransition();
   const [saved, flashSaved] = useSavedFlash();
   const [saveError, setSaveError] = useState<string | null>(null);
-  const portChanged = port !== (db.externalPort != null ? String(db.externalPort) : "");
+  const [stored, keep] = useStored({
+    name: db.name, version: currentVersion, port: db.externalPort != null ? String(db.externalPort) : "",
+  });
+  const renamed = name.trim() !== stored.name.trim();
+  const portChanged = port !== stored.port;
   const validPort = !port || isValidPort(Number(port));
   const warnings = getPortWarnings(services, db.id, portChanged && port ? [{ port: Number(port), protocol: "tcp" }] : []);
 
-  const dirty =
-    name !== db.name ||
-    version !== currentVersion ||
-    portChanged;
+  const dirty = renamed || version !== stored.version || portChanged;
   useDirtyGuard("Settings", dirty);
 
   function save() {
     if (!validPort) return;
     setSaveError(null);
     const patch: DatabasePatch = {};
-    if (name !== db.name) patch.name = name.trim();
-    if (version !== currentVersion) patch.dockerImage = `${meta.image}:${version}`;
+    if (renamed) patch.name = name.trim();
+    if (version !== stored.version) patch.dockerImage = `${meta.image}:${version}`;
     if (portChanged)
       patch.externalPort = port ? Number(port) : null;
     startSave(async () => {
       const res = await updateDatabaseAction(db.engine, db.id, patch);
-      if (res.ok) flashSaved();
-      else setSaveError(res.error);
+      if (res.ok) {
+        keep({ name, version, port });
+        flashSaved();
+      } else setSaveError(res.error);
     });
   }
 

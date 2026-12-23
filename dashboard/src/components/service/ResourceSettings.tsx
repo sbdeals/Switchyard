@@ -16,6 +16,7 @@ import {
   inputCls,
   SaveRow,
   useSavedFlash,
+  useStored,
 } from "@/components/service/primitives";
 
 export function ResourceSettings({ service }: { service: Application | Database }) {
@@ -24,7 +25,7 @@ export function ResourceSettings({ service }: { service: Application | Database 
   const [saving, startSave] = useTransition();
   const [saved, flashSaved] = useSavedFlash();
   const [error, setError] = useState<string | null>(null);
-  const current = resourceInputs(service);
+  const [current, keep] = useStored(resourceInputs(service));
   const dirty = (Object.keys(input) as (keyof ResourceInputs)[]).some(
     (field) => input[field] !== current[field]
   );
@@ -51,7 +52,9 @@ export function ResourceSettings({ service }: { service: Application | Database 
         input
       );
       if (res.ok) {
-        setInput(resourceInputs(parseResources(input)));
+        const stored = resourceInputs(parseResources(input));
+        setInput(stored);
+        keep(stored);
         setCustom(false);
         flashSaved();
       } else setError(res.error);
