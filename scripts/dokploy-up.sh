@@ -23,9 +23,17 @@ NO_HTTP_LOGS="HTTP logs are off for now (see above). Everything else goes on."
 # Dokploy has it, this copy is there for the next run. Only root can read it.
 SECRET_COPY="/etc/switchyard/dokploy-auth-secret"
 
+# Only Dokploy's installer starts Traefik, near its end. So there is none after an install that was
+# cut off, or that couldn't download it. Cut off while it started, or stopped by hand, it stays down.
 ensure_traefik() {
-  traefik_missing || return 0
+  local state
+  state="$(docker container inspect dokploy-traefik --format '{{.State.Status}}' 2>/dev/null)" || state=none
+  case "$state" in none | created | exited) traefik_wanted || return 0 ;; *) return 0 ;; esac
   log "Starting Traefik, which serves your sites..."
+  if [ "$state" != none ]; then
+    docker start dokploy-traefik >/dev/null || warn "It didn't start (see above)."
+    return 0
+  fi
   # Dokploy writes its settings when it starts. Without them, Docker would make a directory there.
   for _ in $(seq 1 80); do
     [ ! -f /etc/dokploy/traefik/traefik.yml ] || break

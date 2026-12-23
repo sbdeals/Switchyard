@@ -89,8 +89,8 @@ curl -fsSL .../install.sh | bash -s -- --headless --email you@example.com
    missing; `switchyard claude` launches it (its own first run signs you in).
 8. **Checks that Traefik runs** — it serves all your sites. If it's down, `up`
    ends with an error that says how to find the reason, not with "Ready". On
-   Linux, `up` starts it if it's missing, for example after an install that was
-   cut off.
+   Linux, `up` starts it if it's stopped or missing, for example after an install
+   that was cut off.
 
 Re-running `up` converges: same config → no-op; changed config or a newer CLI
 version → the container is recreated (that's also the upgrade path:

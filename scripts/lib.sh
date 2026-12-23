@@ -163,12 +163,11 @@ service_exists() {
   docker service inspect "$1" >/dev/null 2>&1
 }
 
-# Only Dokploy's installer starts Traefik, near its end. So there is none after an install that was
-# cut off, or that couldn't download it. On older installs, it's a service.
-traefik_missing() {
-  if docker container inspect dokploy-traefik >/dev/null 2>&1 || service_exists dokploy-traefik; then return 1; fi
-  # `switchyard up --skip-traefik` saves this: another program serves the sites.
-  [ "${SWITCHYARD_SKIP_TRAEFIK:-0}" != 1 ] \
+# Whether Traefik has to run here as a container. On older installs, it's a service.
+# `switchyard up --skip-traefik` saves that another program serves the sites.
+traefik_wanted() {
+  ! service_exists dokploy-traefik \
+    && [ "${SWITCHYARD_SKIP_TRAEFIK:-0}" != 1 ] \
     && ! grep -Eqs '"skipTraefik" *: *true' "${SWITCHYARD_CONFIG:-/etc/switchyard/config.json}"
 }
 

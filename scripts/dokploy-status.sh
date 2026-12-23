@@ -35,7 +35,8 @@ fi
 traefik="$(docker container inspect dokploy-traefik --format '{{.State.Status}}' 2>/dev/null)" || traefik=none
 case "$traefik" in
   running*) ;;
-  none) if traefik_missing; then warn "There's no Traefik, so your sites can't be reached. 'switchyard up' or 'make up' starts it."; fi ;;
+  none) if traefik_wanted; then warn "There's no Traefik, so your sites can't be reached. 'switchyard up' or 'make up' starts it."; fi ;;
+  created | exited) warn "Traefik is stopped, so your sites can't be reached. 'switchyard up' or 'make up' starts it." ;;
   *) warn "Traefik isn't running, so your sites can't be reached. 'docker logs dokploy-traefik' says why." ;;
 esac
 # `switchyard up --dokploy-port` moves it.

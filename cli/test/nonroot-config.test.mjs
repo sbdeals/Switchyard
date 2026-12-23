@@ -351,6 +351,7 @@ test("doctor says when no site can be reached, because Traefik is missing or dow
   for (const [what, container, service, skipTraefik, expected] of [
     ["running", { stdout: "running\n" }, false, false, /\[ ok \] traefik +running/],
     ["restarting", { stdout: "restarting\n" }, false, false, /\[FAIL\] traefik +container is restarting, so your sites can't be reached/],
+    ["stopped", { stdout: "exited\n" }, false, false, /\[FAIL\] traefik +stopped, .*`switchyard up` starts it/],
     ["missing", { code: 1 }, false, false, /\[warn\] traefik +not there, .*`switchyard up` starts it/],
     ["a service, as on older installs", { code: 1 }, true, false],
     ["not wanted", { code: 1 }, false, true],

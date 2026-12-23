@@ -41,7 +41,10 @@ else if (args[0] === 'inspect' && args[1] === 'switchyard-http-logs') {
 } else if (args[0] === 'inspect') console.log(process.env.HTTP_TEST_TRAEFIK ?? 'true');
 else if (args[0] === 'service' && args[1] === 'ps') console.log(process.env.HTTP_TEST_SERVICE ?? '');
 else if (args[0] === 'network') console.log(process.env.HTTP_TEST_NETWORK ?? '');
-else if (args[2] === 'dokploy-traefik' && process.env.HTTP_TEST_MISSING && (process.env.HTTP_TEST_FAILS === '-d' || !readFileSync(process.env.HTTP_TEST_RECORD, 'utf8').includes('"run","-d"'))) {
+else if (args[2] === 'dokploy-traefik' && process.env.HTTP_TEST_STOPPED) { // The container is there, and no service.
+  if (args[0] === 'service') process.exitCode = 1;
+  else console.log(!process.env.HTTP_TEST_FAILS && readFileSync(process.env.HTTP_TEST_RECORD, 'utf8').includes('["start"') ? 'running' : process.env.HTTP_TEST_STOPPED);
+} else if (args[2] === 'dokploy-traefik' && process.env.HTTP_TEST_MISSING && (process.env.HTTP_TEST_FAILS === '-d' || !readFileSync(process.env.HTTP_TEST_RECORD, 'utf8').includes('"run","-d"'))) {
   console.log(''); // As Docker does.
   if (args[0] !== process.env.HTTP_TEST_MISSING) process.exitCode = 1;
 } else if (args[0] === 'service' && args[1] === 'inspect') console.log(process.env.HTTP_TEST_PORTS ?? '');
@@ -166,6 +169,8 @@ async function runCopy(name, args, env, dir) {
 
 test("dokploy-status.sh says when Traefik is down, because no site can be reached then", { skip: process.platform !== "linux" }, async () => {
   await fixture(async (env, calls, dir) => {
+    const { output } = await runCopy("dokploy-status.sh", [], { ...env, HTTP_TEST_STOPPED: "exited" }, dir);
+    assert.ok(output.includes("Traefik is stopped, so your sites can't be reached. 'switchyard up' or 'make up' starts it."), output);
     for (const crashes of ["", "always"]) {
       const result = await runCopy("dokploy-status.sh", [], { ...env, HTTP_TEST_CRASHES: crashes }, dir);
       assert.equal(result.code, 0, result.output);
@@ -204,6 +209,25 @@ test("dokploy-up.sh starts Traefik after an install that was cut off", { skip: p
         // As in Dokploy's installer.
         if (starts) assert.equal(made[0].join(" "), `run -d --name dokploy-traefik --restart always --network dokploy-network -v ${traefik}/traefik.yml:/etc/traefik/traefik.yml -v ${traefik}/dynamic:${traefik}/dynamic -v /var/run/docker.sock:/var/run/docker.sock:ro -p 80:80/tcp -p 443:443/tcp -p 443:443/udp traefik:v3.8.0`);
       });
+    });
+  }
+});
+
+test("dokploy-up.sh starts a Traefik that was stopped, or cut off while it started", { skip: process.platform !== "linux" }, async () => {
+  for (const [state, extra, starts, failed] of [
+    ["exited", {}, 1, false],
+    ["created", {}, 1, false],
+    ["exited", { HTTP_TEST_FAILS: "start" }, 1, true],
+    ["exited", { SWITCHYARD_SKIP_TRAEFIK: "1" }, 0, false],
+    ["restarting", {}, 0, false], // Docker does it already.
+  ]) {
+    await fixture(async (env, calls, dir) => {
+      const { code, output } = await runCopy("dokploy-up.sh", [], { ...env, SWITCHYARD_HTTP_LOGS: "0", HTTP_TEST_STOPPED: state, ...extra }, dir);
+      assert.equal(code, 0, output);
+      const recorded = await calls();
+      assert.deepEqual(recorded.filter((args) => args[0] === "start"), Array(starts).fill(["start", "dokploy-traefik"]), output);
+      assert.equal(recorded.some((args) => args[0] === "run"), false, output);
+      assert.equal(output.includes("It didn't start (see above)."), failed, output);
     });
   }
 });
