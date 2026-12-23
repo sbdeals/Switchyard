@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ containers: vi.fn(), services: vi.fn() }));
+const mocks = vi.hoisted(() => ({ containers: vi.fn(), services: vi.fn(), inspect: vi.fn(), update: vi.fn() }));
 vi.mock("server-only", () => ({}));
 vi.mock("dockerode", () => ({
   default: class {
     listContainers = mocks.containers;
     listServices = mocks.services;
+    getService = () => ({ inspect: mocks.inspect, update: mocks.update });
   },
 }));
 
@@ -16,6 +17,19 @@ beforeEach(() => {
   mocks.services.mockResolvedValue([]);
 });
 afterEach(() => vi.useRealTimers());
+
+describe("copies of a service", () => {
+  it("changes only their number, and nothing for a service that has it or runs on every server", async () => {
+    const TaskTemplate = { ContainerSpec: { Image: "nginx" } };
+    for (const Mode of [{ Replicated: { Replicas: 1 } }, { Replicated: { Replicas: 3 } }, { Global: {} }]) {
+      mocks.inspect.mockResolvedValueOnce({ Version: { Index: 7 }, Spec: { Name: "web", TaskTemplate, Mode } });
+    }
+    mocks.update.mockResolvedValue({});
+    const { scaleService } = await import("./docker");
+    for (let i = 0; i < 3; i++) await scaleService("web", 3);
+    expect(mocks.update.mock.calls).toEqual([[{ _query: { version: 7 }, _body: { Name: "web", TaskTemplate, Mode: { Replicated: { Replicas: 3 } } } }]]);
+  });
+});
 
 describe("ports of the server", () => {
   const service = (Name: string, RunningTasks: number, PublishedPort: number, Protocol = "tcp") => ({

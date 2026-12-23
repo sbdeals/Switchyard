@@ -11,6 +11,8 @@
  *   DOKPLOY_URL, DOKPLOY_ORIGIN (optional), DOKPLOY_EMAIL, DOKPLOY_PASSWORD.
  */
 
+import { scaleService } from "./docker.js";
+
 const BASE = process.env.DOKPLOY_URL ?? "http://localhost:3000";
 // Origin header for better-auth's CSRF check. Dokploy only trusts its
 // host-facing origins; when reaching it over container service DNS the two
@@ -238,6 +240,8 @@ interface RawDetail {
   buildArgs?: string | null;
   buildSecrets?: string | null;
   createEnvFile?: boolean | null;
+  serverId?: string | null;
+  replicas?: number | null;
 }
 
 async function dbDetail(engine: Engine, id: string): Promise<RawDetail> {
@@ -360,6 +364,17 @@ export async function applicationAction(id: string, action: Action): Promise<voi
   // Like compose, applications use delete instead of remove.
   const proc = action === "remove" ? "delete" : action;
   await request(`application.${proc}`, { method: "POST", body: { applicationId: id } });
+  if (action === "start") await startAllCopies(id);
+}
+
+/** Dokploy starts an app with one copy, even if its settings ask for more. */
+async function startAllCopies(id: string): Promise<void> {
+  try {
+    const { appName, serverId, replicas } = await appDetail(id);
+    if (appName && !serverId && replicas && replicas > 1) await scaleService(appName, replicas);
+  } catch {
+    // The app runs. The next deployment starts the other copies.
+  }
 }
 export async function composeAction(id: string, action: Action): Promise<void> {
   // compose uses delete instead of remove.

@@ -50,6 +50,15 @@ function demux(buf: Buffer): string {
   return chunks.length ? Buffer.concat(chunks).toString("utf8") : buf.toString("utf8");
 }
 
+/** Run this many copies of a service. */
+export async function scaleService(appName: string, replicas: number): Promise<void> {
+  const service = docker.getService(appName);
+  const { Version, Spec } = await service.inspect();
+  if (!Spec?.Mode?.Replicated || Spec.Mode.Replicated.Replicas === replicas) return;
+  // Without _query and _body, dockerode also puts the app's variables into the address.
+  await service.update({ _query: { version: Version.Index }, _body: { ...Spec, Mode: { Replicated: { Replicas: replicas } } } });
+}
+
 export interface LogsResult {
   running: boolean;
   lines: string[];

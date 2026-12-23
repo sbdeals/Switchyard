@@ -9,11 +9,12 @@ vi.mock("./session", () => ({
 }));
 vi.mock("./docker", () => ({
   readImageExposedPorts: vi.fn(async () => []), readLocalImagePorts: vi.fn(async () => null), findPortOwner: vi.fn(async () => null),
+  scaleService: vi.fn(async () => {}),
   listRuntimeStates: vi.fn(async () => ({ compose: new Map(), swarm: new Map() })),
 }));
 
 import { after } from "next/server";
-import { findPortOwner, readImageExposedPorts, readLocalImagePorts } from "./docker";
+import { findPortOwner, readImageExposedPorts, readLocalImagePorts, scaleService } from "./docker";
 import { managedAppPort, withManagedAppPort } from "./app-port-env";
 import {
   applicationAction, applyDeployOptions, createDomain, createPort, deleteDomain, deletePort, ensureAutoDomain, loadWorkspace, saveAppBuildType,
@@ -27,7 +28,7 @@ const host = "web-abcdef.203.0.113.10.traefik.me";
 type Domain = { domainId: string; host: string; port: number; applicationId?: string; uniqueConfigKey?: number; enabled?: boolean; https: boolean; certificateType: "none"; path: string };
 let detail: {
   appName: string; sourceType: string; buildType: string; env: string; dockerImage: string;
-  registryUrl?: string; username?: string; serverId?: string;
+  registryUrl?: string; username?: string; serverId?: string; replicas?: number;
   domains: Domain[]; buildArgs: string; buildSecrets: string; createEnvFile: boolean;
   applicationStatus?: string; deployments?: { deploymentId: string; status: string }[];
   ports?: { portId: string; publishedPort: number; publishMode: string }[];
@@ -70,6 +71,7 @@ beforeEach(() => {
         return Response.json({});
       case "port.create": detail.ports = [...(detail.ports ?? []), { portId: "port-new", ...body }]; return Response.json({});
       case "port.delete": detail.ports = detail.ports?.filter((port) => port.portId !== body.portId); return Response.json({});
+      case "application.start": case "application.stop":
       case "application.deploy":
       case "application.redeploy": return Response.json({});
       case "domain.generateDomain": return Response.json(host);
@@ -703,6 +705,28 @@ describe("port synchronization on edits", () => {
     await expect(saveApplicationEnvironment("app-1", "TOKEN=private")).rejects.toThrow("Service unavailable.");
     expect(fetchMock.mock.calls).toHaveLength(1);
     expect(writes).toHaveLength(0);
+  });
+});
+
+describe("an app with several copies", () => {
+  it("starts all of them, because Dokploy starts one", async () => {
+    await applicationAction("app-1", "start");
+    detail.replicas = 3;
+    await applicationAction("app-1", "stop");
+    await applicationAction("app-1", "deploy");
+    expect(scaleService).not.toHaveBeenCalled();
+    await applicationAction("app-1", "start");
+    expect(vi.mocked(scaleService).mock.calls).toEqual([["web", 3]]);
+  });
+
+  it("counts as started when Docker can't start the others, and leaves other servers alone", async () => {
+    detail.replicas = 3;
+    vi.mocked(scaleService).mockRejectedValueOnce(new Error("no Docker"));
+    await applicationAction("app-1", "start");
+    detail.serverId = "server-2";
+    await applicationAction("app-1", "start");
+    expect(scaleService).toHaveBeenCalledTimes(1);
+    expect(writes.map(({ procedure }) => procedure)).toEqual(["application.start", "application.start"]);
   });
 });
 

@@ -73,6 +73,8 @@ stopped at "registration was rejected".
 - A new version of a MySQL, MariaDB, MongoDB or Redis database runs as soon as you
   save it. Before, it waited for the next deployment.
 - Closing the page during a restart no longer leaves the service stopped.
+- An app with several replicas gets all of them back when you restart it. Before,
+  only one ran until the next deployment.
 - An app can't be set to 0 replicas any more, which blocked every deployment for
   ten minutes. Use Stop.
 - `switchyard up --force` also brings the dashboard back after `make down`, or

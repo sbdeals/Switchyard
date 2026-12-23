@@ -61,6 +61,7 @@ import {
   listRuntimeStates,
   readImageExposedPorts,
   readLocalImagePorts,
+  scaleService,
   type ServiceRuntime,
 } from "./docker";
 
@@ -1908,6 +1909,17 @@ export async function applicationAction(id: string, action: Action): Promise<voi
   if (action === "deploy") await ensureApplicationPort(id, true);
   // A deployment reads the variables, fills in the links and saves them again.
   await withApplicationPortLock(id, () => request(`application.${proc}`, { method: "POST", body: { applicationId: id } }));
+  if (action === "start") await startAllCopies(id);
+}
+
+/** Dokploy starts an app with one copy, even if its settings ask for more. */
+async function startAllCopies(id: string): Promise<void> {
+  try {
+    const { appName, serverId, replicas } = await readApplicationPortSettings(id);
+    if (appName && !serverId && replicas && replicas > 1) await scaleService(appName, replicas);
+  } catch {
+    // The app runs. The next deployment starts the other copies.
+  }
 }
 
 /** Check the user's project tree before applying a narrowly scoped deploy option. */

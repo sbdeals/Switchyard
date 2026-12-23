@@ -843,6 +843,18 @@ export async function sampleStatsOnce(appName: string): Promise<Sample | null> {
   return toSample(stats);
 }
 
+/** Run this many copies of a service. */
+export async function scaleService(appName: string, replicas: number): Promise<void> {
+  const service = docker.getService(appName);
+  const { Version, Spec } = await withTimeout(service.inspect(), DOCKER_OP_TIMEOUT_MS, "Reading the service");
+  if (!Spec?.Mode?.Replicated || Spec.Mode.Replicated.Replicas === replicas) return;
+  // Without _query and _body, dockerode also puts the app's variables into the address.
+  await withTimeout(
+    service.update({ _query: { version: Version.Index }, _body: { ...Spec, Mode: { Replicated: { Replicas: replicas } } } }),
+    DOCKER_OP_TIMEOUT_MS, "Starting all copies",
+  );
+}
+
 /** Another running service that has one of these ports of the server. */
 export async function findPortOwner(
   appName: string,
