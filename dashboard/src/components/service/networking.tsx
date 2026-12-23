@@ -268,7 +268,10 @@ function PortsSection({ app, services, onSelectService }: PortConflictProps & { 
   const validPorts = isValidPort(Number(published)) && isValidPort(Number(target));
 
   function add() {
-    const validationError = validatePort(published, "Published port") || validatePort(target, "Target port");
+    // Docker refuses to deploy an app that has the same port twice.
+    const twice = app.ports.some((port) => port.publishedPort === Number(published) && port.protocol === protocol);
+    const validationError = validatePort(published, "Published port") || validatePort(target, "Target port") ||
+      (twice ? `This app already publishes port ${published}/${protocol}. Remove that entry first.` : null);
     setError(validationError);
     if (validationError) return;
     const p = Number(published);
