@@ -21,7 +21,7 @@ vi.mock("react", async (importOriginal) => {
   };
 });
 vi.mock("@/app/actions", () => ({}));
-vi.mock("@/lib/client-actions", () => ({}));
+vi.mock("@/lib/client-actions", () => ({ createPortAction: vi.fn(async () => ({ ok: true })) }));
 vi.mock("@/app/db-connect-actions", () => ({}));
 vi.mock("@/app/deploy-trigger-actions", () => ({}));
 vi.mock("@/app/deploy-actions", () => ({ deployOptionsAction: vi.fn() }));
@@ -147,6 +147,21 @@ describe("port editor confirmation labels", () => {
     const free = appEditor("3073");
     expect(free).toContain("Add</button>");
     expect(free).not.toContain('role="status"');
+  });
+
+  it("refuses a second entry for the same published or the same target port", () => {
+    const add = (published: string, target: string, protocol: string) => {
+      const ports = component(NetworkingTab({ app: { ...app, ports: owner.ports }, services, onSelectService }), "PortsSection");
+      const setError = vi.fn();
+      draft(published, target, protocol);
+      vi.mocked(useState).mockReturnValueOnce([null, setError]);
+      (component(shallow(ports), "AddBtn").props.onClick as () => void)();
+      return setError.mock.calls[0][0];
+    };
+    expect(add("3072", "81", "tcp")).toBe("This app already publishes port 3072/tcp. Remove that entry first.");
+    expect(add("3073", "80", "tcp")).toBe("Docker can publish port 80/tcp of an app only once, and here it's on 3072. Remove that entry first.");
+    expect(add("3073", "80", "udp")).toBeNull();
+    expect(add("3073", "81", "tcp")).toBeNull();
   });
 
   it("disables saving an out-of-range published or target port", () => {
