@@ -21,7 +21,6 @@ import {
   requireServiceOwnership,
   saveEnvironment,
   updateDatabase,
-  reloadDatabase,
   createApplication,
   setAppDockerSource,
   setAppGitSource,
@@ -114,7 +113,7 @@ import {
   type UpdateBackupInput,
   type RestoreBackupInput,
 } from "@/lib/dokploy";
-import { ENGINE_META } from "@/lib/engines";
+import { ENGINE_META, POSTGRES_KEEPS_ITS_VERSION } from "@/lib/engines";
 import { randomPassword, randomServiceName } from "@/lib/names";
 import { sessionExpiredResult } from "@/lib/session-action-error";
 import { autoDetectAppBuilder, saveChosenAppBuilder } from "@/lib/builder-auto";
@@ -306,34 +305,28 @@ export async function restartServiceAction(type: MountServiceType, id: string): 
   });
 }
 
-/**
- * Patch a database's settings. Image/resource/port changes are applied to the
- * running container with a reload.
- */
+/** Patch a database's settings. A new image, limit or port is deployed at once. */
 export async function updateDatabaseAction(
   engine: Engine,
   id: string,
-  appName: string,
   patch: DatabasePatch
 ): Promise<ActionResult> {
   const secrets = [patch.dockerImage];
   return wrapSensitive(async () => {
     const savedPatch = { ...patch };
     if (typeof savedPatch.dockerImage === "string") {
-      savedPatch.dockerImage = preserveUrlCredentials(
-        savedPatch.dockerImage, await getServiceDockerImage(engine, id)
-      );
+      const current = await getServiceDockerImage(engine, id);
+      savedPatch.dockerImage = preserveUrlCredentials(savedPatch.dockerImage, current);
+      if (engine === "postgres" && savedPatch.dockerImage !== current) throw new ReferenceVariableError(POSTGRES_KEEPS_ITS_VERSION);
       secrets.push(savedPatch.dockerImage);
     } else {
       await requireServiceOwnership(engine, id);
     }
     await updateDatabase(engine, id, savedPatch);
-    const needsReload =
-      patch.dockerImage !== undefined ||
-      patch.cpuLimit !== undefined ||
-      patch.memoryLimit !== undefined ||
-      patch.externalPort !== undefined;
-    if (needsReload) await reloadDatabase(engine, id, appName);
+    // Dokploy deploys a new external port itself. Its "reload" only restarts the old image with the old limits.
+    if (patch.externalPort === undefined && [patch.dockerImage, patch.cpuLimit, patch.memoryLimit].some((value) => value !== undefined)) {
+      await databaseAction(engine, id, "deploy");
+    }
   }, "Could not save database settings.", secrets);
 }
 

@@ -281,7 +281,7 @@ describe("secret-bearing settings saves", () => {
 
   it.each([
     { type: "application" as const, run: () => updateApplicationAction("owned-id", { cpuLimit: "invalid" }), endpoint: "application.update" },
-    { type: "postgres" as const, run: () => updateDatabaseAction("postgres", "owned-id", "db-app", { cpuLimit: "invalid" }), endpoint: "postgres.update" },
+    { type: "postgres" as const, run: () => updateDatabaseAction("postgres", "owned-id", { cpuLimit: "invalid" }), endpoint: "postgres.update" },
   ])("preserves $type scalar validation errors", async ({ type, run, endpoint }) => {
     mocks.fetch
       .mockResolvedValueOnce(Response.json(projectsWith(type)))
@@ -354,21 +354,41 @@ describe("secret-bearing settings saves", () => {
   });
 
   it("preserves stored database image URL userinfo", async () => {
-    const dockerImage = "https://user:SENTINEL_image@host/postgres:16";
+    const dockerImage = "https://user:SENTINEL_image@host/redis:7";
     mocks.fetch
-      .mockResolvedValueOnce(Response.json(projectsWith("postgres")))
+      .mockResolvedValueOnce(Response.json(projectsWith("redis")))
       .mockResolvedValueOnce(Response.json({ dockerImage }))
-      .mockResolvedValueOnce(Response.json({}))
-      .mockResolvedValueOnce(Response.json({}));
-    expect(await updateDatabaseAction("postgres", "owned-id", "db-app", { dockerImage: "https://host/postgres:16" }))
-      .toEqual({ ok: true });
+      .mockImplementation(async () => Response.json({}));
+    expect(await updateDatabaseAction("redis", "owned-id", { dockerImage: "https://host/redis:7" })).toEqual({ ok: true });
     expect(JSON.parse(mocks.fetch.mock.calls[2][1].body)).toMatchObject({ dockerImage });
+  });
+
+  // Dokploy deploys a new port itself, and its "reload" would start the old image with the old limits again.
+  it.each([
+    { patch: { dockerImage: "redis:6" }, posts: ["redis.update", "redis.deploy"] },
+    { patch: { memoryLimit: "1" }, posts: ["redis.update", "redis.deploy"] },
+    { patch: { externalPort: 16379 }, posts: ["redis.saveExternalPort"] },
+    { patch: { externalPort: null, dockerImage: "redis:6" }, posts: ["redis.update", "redis.saveExternalPort"] },
+    { patch: { name: "cache" }, posts: ["redis.update"] },
+  ])("applies $patch to a database with $posts", async ({ patch, posts }) => {
+    mocks.fetch.mockImplementation(async (url: string) =>
+      Response.json(url.endsWith("project.all") ? projectsWith("redis") : { dockerImage: "redis:7", env: "" }));
+    expect(await updateDatabaseAction("redis", "owned-id", patch)).toEqual({ ok: true });
+    expect(mocks.fetch.mock.calls.filter(([, init]) => init?.method === "POST").map(([url]) => String(url).split("/api/")[1])).toEqual(posts);
+  });
+
+  it("keeps PostgreSQL on its version, because another one starts empty and loses everything with a restart", async () => {
+    mocks.fetch.mockImplementation(async (url: string) =>
+      Response.json(url.endsWith("project.all") ? projectsWith("postgres") : { dockerImage: "postgres:18" }));
+    expect(await updateDatabaseAction("postgres", "owned-id", { name: "orders", dockerImage: "postgres:16" }))
+      .toEqual({ ok: false, error: expect.stringContaining("PostgreSQL can't open the data of another version.") });
+    expect(mocks.fetch.mock.calls.filter(([, init]) => init?.method === "POST")).toEqual([]);
   });
 
   const sourceMutations = [
     { type: "application" as const, field: "customGitUrl", run: (url: string) => updateGitDeployAction("owned-id", { gitUrl: url, autoDeploy: false }), endpoint: "application.saveGitProvider" },
     { type: "application" as const, field: "dockerImage", run: (url: string) => setAppDockerSourceAction("owned-id", url), endpoint: "application.saveDockerProvider" },
-    { type: "postgres" as const, field: "dockerImage", run: (url: string) => updateDatabaseAction("postgres", "owned-id", "db-app", { dockerImage: url }), endpoint: "postgres.update" },
+    { type: "redis" as const, field: "dockerImage", run: (url: string) => updateDatabaseAction("redis", "owned-id", { dockerImage: url }), endpoint: "redis.update" },
   ];
 
   describe.each(sourceMutations)("$endpoint error redaction", ({ type, field, run, endpoint }) => {
@@ -414,8 +434,8 @@ describe("secret-bearing settings saves", () => {
     { type: "application" as const, run: () => updateGitDeployAction("other-id", { gitUrl: "https://host/repo.git", autoDeploy: false }), error: "Could not save Git deploy settings.", generic: false },
     { type: "application" as const, run: () => setAppDockerSourceAction("other-id", "image:tag"), error: "Could not save Docker source.", generic: false },
     { type: "application" as const, run: () => updateApplicationAction("other-id", { command: "SENTINEL" }), error: "Could not save application settings.", generic: true },
-    { type: "postgres" as const, run: () => updateDatabaseAction("postgres", "other-id", "db-app", { dockerImage: "image:tag" }), error: "Could not save database settings.", generic: false },
-    { type: "postgres" as const, run: () => updateDatabaseAction("postgres", "other-id", "db-app", { name: "renamed-db" }), error: "Could not save database settings.", generic: false },
+    { type: "postgres" as const, run: () => updateDatabaseAction("postgres", "other-id", { dockerImage: "image:tag" }), error: "Could not save database settings.", generic: false },
+    { type: "postgres" as const, run: () => updateDatabaseAction("postgres", "other-id", { name: "renamed-db" }), error: "Could not save database settings.", generic: false },
   ];
 
   it.each(mutations)("rejects unowned $type settings before detail reads or mutation ($error)", async ({ type, run, error, generic }) => {

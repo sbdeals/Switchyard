@@ -74,3 +74,11 @@ export const ENGINE_META: Record<Engine, EngineMeta> = {
 };
 
 export const ENGINE_LIST = Object.values(ENGINE_META);
+
+/**
+ * Every major version has its own files and, from 18 on, its own folder. Dokploy
+ * keeps only the folder of the version that the database was created with, so
+ * after a change it looks empty, and each restart deletes what was written since.
+ */
+export const POSTGRES_KEEPS_ITS_VERSION =
+  "PostgreSQL can't open the data of another version. To switch, create a new database with that version in Dokploy, then restore a backup into it.";

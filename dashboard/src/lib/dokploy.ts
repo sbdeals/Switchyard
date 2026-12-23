@@ -1100,7 +1100,7 @@ export interface DatabasePatch {
   memoryLimit?: string | null;
 }
 
-/** Patch a database's settings. Image/resource changes need a reload to apply. */
+/** Patch a database's settings. A new image or limit needs a deployment, a new external port gets one from Dokploy. */
 export async function updateDatabase(
   engine: Engine,
   id: string,
@@ -1121,14 +1121,6 @@ export async function updateDatabase(
       body: { [idKey(engine)]: id, externalPort },
     });
   }
-}
-
-/** Re-apply a database's config to its running container. */
-export async function reloadDatabase(engine: Engine, id: string, appName: string): Promise<void> {
-  await request(`${engine}.reload`, {
-    method: "POST",
-    body: { [idKey(engine)]: id, appName },
-  });
 }
 
 // --- applications -----------------------------------------------------------

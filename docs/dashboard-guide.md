@@ -95,7 +95,7 @@ Click an engine row and Switchyard provisions and deploys a database immediately
 - a random 20-character password,
 - the newest curated version of the engine (the tag shown in the menu).
 
-For PostgreSQL, MySQL, and MariaDB the user defaults to `admin` and the database name to the service name; MongoDB gets a user but no database name; Redis takes neither. The menu closes and the new database's drawer opens so you can watch it come up. Version, name, ports, and resource limits can all be changed later in [Settings](#settings-and-the-danger-zone).
+For PostgreSQL, MySQL, and MariaDB the user defaults to `admin` and the database name to the service name; MongoDB gets a user but no database name; Redis takes neither. The menu closes and the new database's drawer opens so you can watch it come up. Name, port and resource limits can be changed later in [Settings](#settings-and-the-danger-zone). So can the version, except for PostgreSQL.
 
 ### Deploy from a Docker image
 
@@ -303,7 +303,7 @@ The **Settings** tab depends on the service kind. A database has these:
 <img src="images/db-settings.png" width="480" alt="Settings tab of orders-db: name, version, external port, and the resource limits">
 
 - **Name** — rename the service (display name only; the app name is fixed).
-- **Version** — a dropdown of curated tags per engine (PostgreSQL 18/17/16/15, MySQL 8.4/8.0, MariaDB 11/10, MongoDB 8/7/6, Redis 7/6). As the hint warns, changing it redeploys.
+- **Version** — a dropdown of curated tags per engine (MySQL 8.4/8.0, MariaDB 11/10, MongoDB 8/7/6, Redis 7/6). As the hint warns, changing it redeploys. PostgreSQL can't open the data of another version, so its version stays. To switch, create a new database with that version in Dokploy, then restore a backup into it.
 - **External port** — publish the database on the host to reach it from outside the stack; "blank = internal only".
 - **Resources** — limits and reservations for CPU cores and memory (`512 MiB` or `1 GiB`), with presets. They take effect with the next deployment.
 - **App name** and **Created** — the generated Swarm identity (the hostname other services use) and the creation timestamp.

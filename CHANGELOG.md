@@ -28,6 +28,10 @@ stopped at "registration was rejected".
   Claude Code still works with Switchyard.
 - An app that answers "Bad Gateway" may have a link to the wrong port: open it in
   the dashboard and click "Use port …".
+- If you changed a PostgreSQL database from version 18 to an older one in the
+  dashboard, make a backup of it now. What was written since then isn't on the
+  database's volume, so it's gone after the next restart. The dashboard doesn't
+  offer this change any more.
 - Scripts that run `switchyard down` on Linux need `--yes`, because it asks now.
 
 ### New
@@ -65,6 +69,8 @@ stopped at "registration was rejected".
   too.
 - A database's external port can be opened and closed again, and an app's notes
   and a stack's mounts are shown again.
+- A new version of a MySQL, MariaDB, MongoDB or Redis database runs as soon as you
+  save it. Before, it waited for the next deployment.
 - Closing the page during a restart no longer leaves the service stopped.
 - An app can't be set to 0 replicas any more, which blocked every deployment for
   ten minutes. Use Stop.

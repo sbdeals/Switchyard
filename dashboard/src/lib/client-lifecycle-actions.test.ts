@@ -46,7 +46,7 @@ describe("client lifecycle action coverage", () => {
     { action: "redeploy", run: () => client.setAppDockerSourceAction("service", "image", undefined, true) },
     { action: "redeploy", run: () => client.saveComposeFileAction("service", "services: {}", true) },
     { action: "restart", run: () => client.restartServiceAction("postgres", "service") },
-    { action: "restart", run: () => client.updateDatabaseAction("postgres", "service", "service", { externalPort: 5432 }) },
+    { action: "restart", run: () => client.updateDatabaseAction("postgres", "service", { externalPort: 5432 }) },
   ])("tracks $action through its guarded client request", async ({ action, run }) => {
     await expect(run()).resolves.toEqual({ ok: true });
     expect(events).toEqual([
@@ -61,7 +61,7 @@ describe("client lifecycle action coverage", () => {
     await client.saveAppBuildTypeAction("service", { buildType: "nixpacks" });
     await client.setAppDockerSourceAction("service", "image");
     await client.saveComposeFileAction("service", "services: {}");
-    await client.updateDatabaseAction("postgres", "service", "service", { name: "Name" });
+    await client.updateDatabaseAction("postgres", "service", { name: "Name" });
     expect(events).toEqual([]);
   });
 

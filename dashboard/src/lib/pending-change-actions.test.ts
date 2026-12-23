@@ -117,7 +117,7 @@ function installApi(env = "PORT=3000\nFIRST=original\nSECOND=original") {
       return Response.json(true);
     }
     // Dokploy restarts a database, but writes no deployment record for it.
-    if (["postgres.deploy", "postgres.reload"].includes(procedure)) return Response.json(true);
+    if (procedure === "postgres.deploy") return Response.json(true);
     if (procedure === "application.deploy" || procedure === "application.redeploy") {
       queuedEnvironments.push(app.env);
       return Response.json(true);
@@ -235,7 +235,7 @@ describe("saved deployment changes", () => {
     expect(await lifecycleAction("postgres", "db-1", "deploy")).toEqual({ ok: true });
     vi.setSystemTime(new Date("2026-01-02T00:00:03Z"));
     expect(await pending()).toBe(0);
-    expect(await updateDatabaseAction("postgres", "db-1", "postgres-test", { dockerImage: "postgres:18" })).toEqual({ ok: true });
+    expect(await updateDatabaseAction("postgres", "db-1", { memoryLimit: "1" })).toEqual({ ok: true });
     expect(await pending()).toBe(0);
   });
 

@@ -25,7 +25,7 @@ import {
   Copy,
 } from "lucide-react";
 import type { Database, DatabasePatch, Service } from "@/lib/dokploy";
-import { ENGINE_META } from "@/lib/engines";
+import { ENGINE_META, POSTGRES_KEEPS_ITS_VERSION } from "@/lib/engines";
 import { newestDeployment } from "@/lib/deployment-commit";
 import { isServiceTransitioning, resolveLastDeployLabel, serviceAccent, serviceLabel } from "@/lib/service-meta";
 import { resolveServiceLogo, useTemplateLogos } from "@/lib/service-logo";
@@ -605,7 +605,7 @@ function SettingsTab({ db, services, onSelectService, onClose }: PortConflictPro
     if (portChanged)
       patch.externalPort = port ? Number(port) : null;
     startSave(async () => {
-      const res = await updateDatabaseAction(db.engine, db.id, db.appName, patch);
+      const res = await updateDatabaseAction(db.engine, db.id, patch);
       if (res.ok) flashSaved();
       else setSaveError(res.error);
     });
@@ -618,14 +618,19 @@ function SettingsTab({ db, services, onSelectService, onClose }: PortConflictPro
           <input value={name} onChange={(e) => setName(e.target.value)} className={inputCls} />
         </Field>
         <div className="grid grid-cols-2 gap-3">
-          <Field label="Version" hint="changing redeploys">
-            <select value={version} onChange={(e) => setVersion(e.target.value)} className={inputCls}>
-              {meta.versions.map((v) => (
-                <option key={v} value={v}>
-                  {meta.image}:{v}
-                </option>
-              ))}
-            </select>
+          <Field label="Version" hint={db.engine === "postgres" ? undefined : "changing redeploys"}>
+            {db.engine === "postgres" ? (
+              <input value={db.dockerImage ?? "—"} disabled className={cn(inputCls, "cursor-not-allowed opacity-60")} />
+            ) : (
+              <select value={version} onChange={(e) => setVersion(e.target.value)} className={inputCls}>
+                {!meta.versions.includes(currentVersion) && <option value={currentVersion}>{db.dockerImage}</option>}
+                {meta.versions.map((v) => (
+                  <option key={v} value={v}>
+                    {meta.image}:{v}
+                  </option>
+                ))}
+              </select>
+            )}
           </Field>
           <Field label="External port" hint="blank = internal only">
             <input
@@ -636,6 +641,7 @@ function SettingsTab({ db, services, onSelectService, onClose }: PortConflictPro
             />
           </Field>
         </div>
+        {db.engine === "postgres" && <p className="text-xs text-[var(--color-fg-subtle)]">{POSTGRES_KEEPS_ITS_VERSION}</p>}
         <PortConflictWarning warnings={warnings} onSelectService={onSelectService} />
         {!validPort && <p role="alert" className="text-xs text-[var(--color-danger)]">Use a port from 1 to 65535, or leave it blank.</p>}
         <SaveRow saving={saving} saved={saved} error={saveError} disabled={!dirty || !validPort} onSave={save} label={warnings.length ? "Save anyway" : "Save changes"} />

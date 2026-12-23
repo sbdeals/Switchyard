@@ -71,7 +71,7 @@ export const lifecycleAction = guardLifecycleAction(serverActions.lifecycleActio
 export const restartServiceAction = guardLifecycleAction(serverActions.restartServiceAction, (_type, serviceId) => ({
   serviceId, action: "restart",
 }));
-export const updateDatabaseAction = guardLifecycleAction(serverActions.updateDatabaseAction, (_engine, serviceId, _appName, patch) => (
+export const updateDatabaseAction = guardLifecycleAction(serverActions.updateDatabaseAction, (_engine, serviceId, patch) => (
   patch.dockerImage !== undefined || patch.cpuLimit !== undefined || patch.memoryLimit !== undefined || patch.externalPort !== undefined
     ? { serviceId, action: "restart" } : null
 ));
