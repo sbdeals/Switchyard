@@ -59,6 +59,14 @@ export async function doctorCommand(): Promise<void> {
           if (answers) print("ok", "dokploy http", `http://localhost:${port} answers`);
           else fail("dokploy http", `no answer on http://localhost:${port}`);
         }
+        // Traefik serves every site. On older Linux installs it's a service, on Windows and a Mac there is none.
+        const traefik = await docker(["container", "inspect", "dokploy-traefik", "--format", "{{.State.Status}}"]);
+        const traefikState = traefik.stdout.trim();
+        if (traefikState === "running") print("ok", "traefik", "running, serves your sites");
+        else if (process.platform === "linux" && !loadConfig().config.skipTraefik && !(await serviceExists("dokploy-traefik"))) {
+          if (traefikState) fail("traefik", `container is ${traefikState}, so your sites can't be reached — docker logs dokploy-traefik`);
+          else print("warn", "traefik", "not there, so your sites can't be reached — `switchyard up` starts it");
+        }
       } else {
         print("warn", "dokploy service", "not deployed — run `switchyard up`");
       }

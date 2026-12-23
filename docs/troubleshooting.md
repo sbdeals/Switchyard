@@ -182,34 +182,27 @@ Dokploy controls it completely.
 ## Traefik crash-loops: traefik.yml is a directory
 
 **Symptom.** `switchyard up` says that your sites can't be reached, because
-Traefik isn't running. The `dokploy-traefik` container restart-loops and
-`docker logs dokploy-traefik` shows it failing to read its configuration. On
-the host, the config "file" turns out to be a directory:
+Traefik isn't running. `docker logs dokploy-traefik` says that `traefik.yml` is
+a directory, or `docker restart dokploy-traefik` stops with "not a directory".
+
+**Cause.** The Traefik container was created before Dokploy had written
+`/etc/dokploy/traefik/traefik.yml`. Docker then makes a directory with that
+name. Dokploy replaces it with the real file when it starts, but the container
+can't use a file where it was given a directory.
+
+**Fix.** Remove the container and let Switchyard make a new one. Your settings
+and certificates are in `/etc/dokploy/traefik`, not in the container.
 
 ```bash
-ls -ld /etc/dokploy/traefik/traefik.yml    # drwxr-xr-x ... (a directory)
+docker rm -f dokploy-traefik
+sudo npx switchyard-cli@latest up
 ```
 
-**Cause.** The Traefik container was created — bind-mounting
-`/etc/dokploy/traefik/traefik.yml` — before the Dokploy app had written that
-file. For plain containers Docker auto-creates a missing bind source *as a
-directory*, so the config path became an empty directory Traefik can never
-read, and the app can no longer write the real file in its place.
-
-**Fix.** Remove the bogus directory so the app can write the real file, then
-restart Traefik:
-
-```bash
-sudo rm -rf /etc/dokploy/traefik/traefik.yml
-docker restart dokploy-traefik
-```
-
-If the file does not reappear, force-restart the Dokploy app so it rewrites
-its Traefik config, then restart Traefik again:
+If `ls -ld /etc/dokploy/traefik/traefik.yml` still shows a directory (`d` at the
+start of the line), restart Dokploy first, so that it writes the file:
 
 ```bash
 docker service update --force dokploy
-docker restart dokploy-traefik
 ```
 
 `scripts/dokploy-up.sh` also removes the bogus directory automatically before

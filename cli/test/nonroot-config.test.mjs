@@ -346,6 +346,34 @@ test("doctor checks the actual published dashboard port without needing the root
   });
 });
 
+test("doctor says when no site can be reached, because Traefik is missing or down", { skip: process.platform !== "linux" }, async (t) => {
+  for (const [what, container, service, skipTraefik, expected] of [
+    ["running", { stdout: "running\n" }, false, false, /\[ ok \] traefik +running/],
+    ["restarting", { stdout: "restarting\n" }, false, false, /\[FAIL\] traefik +container is restarting, so your sites can't be reached/],
+    ["missing", { code: 1 }, false, false, /\[warn\] traefik +not there, .*`switchyard up` starts it/],
+    ["a service, as on older installs", { code: 1 }, true, false],
+    ["not wanted", { code: 1 }, false, true],
+  ]) {
+    await t.test(what, () => withUserConfig(async () => {
+      saveConfig({ ...defaultConfig(), skipTraefik });
+      const logs = [];
+      const output = mock.method(console, "log", (line) => logs.push(line));
+      const fetch = mock.method(globalThis, "fetch", async () => Response.json({}));
+      const docker = mockDocker((command, args) => {
+        if (args.includes("dokploy-traefik")) return args[0] === "container" ? container : { code: service ? 0 : 1 };
+        if (args[0] === "service" && args.includes("--format")) return { stdout: JSON.stringify([{ TargetPort: 3000, PublishedPort: 3000 }]) };
+        return { stdout: args[0] === "info" ? "active" : "" };
+      });
+      try {
+        await doctorCommand();
+        const line = logs.find((text) => /\] traefik/.test(text));
+        if (expected) assert.match(line, expected);
+        else assert.equal(line, undefined);
+      } finally { docker.restore(); output.mock.restore(); fetch.mock.restore(); process.exitCode = 0; }
+    }));
+  }
+});
+
 test("client status authenticates against configured Dokploy URL without local Docker", { skip: process.platform !== "linux" }, async () => {
   await withUserConfig(async () => {
     saveConfig({ ...defaultConfig(), dokployUrl: "https://dokploy.example.test", adminEmail: "client@example.test", adminPassword: "user-provided-password" });
