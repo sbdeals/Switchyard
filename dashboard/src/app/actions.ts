@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import {
   createDatabase,
   databaseAction,
+  deployDatabaseImage,
   createProject,
   createEnvironment,
   listProjects,
@@ -17,7 +18,7 @@ import {
   getServiceComposeFile,
   getServiceCommands,
   getApplicationSource,
-  getServiceDockerImage,
+  getDatabaseImage,
   requireServiceOwnership,
   saveEnvironment,
   updateDatabase,
@@ -313,20 +314,22 @@ export async function updateDatabaseAction(
 ): Promise<ActionResult> {
   const secrets = [patch.dockerImage];
   return wrapSensitive(async () => {
-    const savedPatch = { ...patch };
-    if (typeof savedPatch.dockerImage === "string") {
-      const current = await getServiceDockerImage(engine, id);
-      savedPatch.dockerImage = preserveUrlCredentials(savedPatch.dockerImage, current);
-      if (engine === "postgres" && savedPatch.dockerImage !== current) throw new ReferenceVariableError(POSTGRES_KEEPS_ITS_VERSION);
-      secrets.push(savedPatch.dockerImage);
+    const { externalPort, ...settings } = patch;
+    if (typeof settings.dockerImage === "string") {
+      const before = await getDatabaseImage(engine, id);
+      const dockerImage = preserveUrlCredentials(settings.dockerImage, before.dockerImage);
+      if (engine === "postgres" && dockerImage !== before.dockerImage) throw new ReferenceVariableError(POSTGRES_KEEPS_ITS_VERSION);
+      secrets.push(dockerImage);
+      await updateDatabase(engine, id, { ...settings, dockerImage });
+      await deployDatabaseImage(engine, id, dockerImage, before);
     } else {
       await requireServiceOwnership(engine, id);
+      await updateDatabase(engine, id, settings);
+      // Not "reload": that only restarts the old containers with the old limits.
+      if (settings.cpuLimit !== undefined || settings.memoryLimit !== undefined) await databaseAction(engine, id, "deploy");
     }
-    await updateDatabase(engine, id, savedPatch);
-    // Dokploy deploys a new external port itself. Its "reload" only restarts the old image with the old limits.
-    if (patch.externalPort === undefined && [patch.dockerImage, patch.cpuLimit, patch.memoryLimit].some((value) => value !== undefined)) {
-      await databaseAction(engine, id, "deploy");
-    }
+    // Dokploy deploys a new external port itself.
+    if (externalPort !== undefined) await updateDatabase(engine, id, { externalPort });
   }, "Could not save database settings.", secrets);
 }
 

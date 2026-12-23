@@ -46,6 +46,7 @@ import { prepareReferenceDeployment, prepareReferenceEnvironment } from "./refer
 import { readPendingChanges, withChangeTime, withPendingChangeTracking } from "./pending-changes-server";
 import { hasDeploySetting, type PendingChanges } from "./pending-changes";
 import { formatBackupError, validateS3Endpoint } from "./backup-errors";
+import { newVersionDidNotStart } from "./engines";
 import { redactErrorMessage } from "./error-redaction";
 import {
   newestDeployment,
@@ -58,6 +59,7 @@ import {
   deriveComposeRuntime,
   deriveSwarmRuntime,
   findPortOwner,
+  imageAfterUpdate,
   listRuntimeStates,
   readImageExposedPorts,
   readLocalImagePorts,
@@ -112,6 +114,10 @@ const HOST_ORIGIN = (process.env.DOKPLOY_ORIGIN ?? BASE).replace(/\/+$/, "");
 
 export const ENGINES = ["postgres", "mysql", "mariadb", "mongo", "redis"] as const;
 export type Engine = (typeof ENGINES)[number];
+
+/** Dokploy hasn't answered in time. It may still be working on it. */
+const timedOut = (error: unknown): error is Error =>
+  error instanceof Error && error.cause instanceof Error && error.cause.name === "TimeoutError";
 
 /** The id query/body key each engine uses, e.g. postgres -> postgresId. */
 const idKey = (engine: Engine) => `${engine}Id` as const;
@@ -514,7 +520,7 @@ export async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
     } catch (error) {
       unstable_rethrow(error);
       if (error instanceof ReferenceVariableError) throw error;
-      if (secrets) throw new Error(deployErrorMessage(error, secrets));
+      if (secrets) throw new Error(deployErrorMessage(error, secrets), timedOut(error) ? { cause: error.cause } : undefined);
       // Saved and generated env values can appear in upstream error bodies.
       throw new Error(variables[2] === "saveEnvironment"
         ? "Could not save environment variables. Check your session and service access."
@@ -925,10 +931,10 @@ export async function getApplicationSource(id: string): Promise<{
   };
 }
 
-export async function getServiceDockerImage(type: Engine, id: string): Promise<string | null> {
-  await requireServiceOwnership(type, id);
-  const detail = await getDetail(type, id);
-  return detail.dockerImage ?? null;
+export async function getDatabaseImage(engine: Engine, id: string): Promise<{ appName?: string; dockerImage: string | null }> {
+  await requireServiceOwnership(engine, id);
+  const { appName, dockerImage } = await getDetail(engine, id);
+  return { appName, dockerImage: dockerImage ?? null };
 }
 
 export async function createProject(name: string): Promise<void> {
@@ -1122,6 +1128,31 @@ export async function updateDatabase(
       body: { [idKey(engine)]: id, externalPort },
     });
   }
+}
+
+/**
+ * Deploy a database's new image. If it doesn't start, for example because it can't open the
+ * data, Docker goes back to the old one. So does Dokploy then: otherwise the next deployment
+ * would try the new one again, and Docker would undo every other change together with it.
+ */
+export async function deployDatabaseImage(
+  engine: Engine, id: string, dockerImage: string, before: { appName?: string; dockerImage: string | null },
+): Promise<void> {
+  let failure: unknown;
+  try {
+    await databaseAction(engine, id, "deploy");
+  } catch (error) {
+    if (timedOut(error)) throw error; // Dokploy still works on it.
+    failure = error;
+  }
+  if (before.appName && before.dockerImage && before.dockerImage !== dockerImage) {
+    const image = await imageAfterUpdate(before.appName).catch(() => undefined);
+    if (image?.split("@")[0] === before.dockerImage.split("@")[0]) {
+      await updateDatabase(engine, id, { dockerImage: before.dockerImage });
+      failure ??= new ReferenceVariableError(newVersionDidNotStart(engine));
+    }
+  }
+  if (failure) throw failure;
 }
 
 // --- applications -----------------------------------------------------------
@@ -1912,8 +1943,7 @@ export async function applicationAction(id: string, action: Action): Promise<voi
     await withApplicationPortLock(id, () => request(`application.${proc}`, { method: "POST", body: { applicationId: id } }));
   } catch (error) {
     // Dokploy only answers when the app is healthy. That can take longer than we wait for it.
-    const late = error instanceof Error && error.cause instanceof Error && error.cause.name === "TimeoutError";
-    if (action === "start" && late) await startAllCopies(id);
+    if (action === "start" && timedOut(error)) await startAllCopies(id);
     throw error;
   }
   if (action === "start") await startAllCopies(id);

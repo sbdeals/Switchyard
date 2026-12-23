@@ -855,6 +855,19 @@ export async function scaleService(appName: string, replicas: number): Promise<v
   );
 }
 
+/** The image of a service once Docker has finished its update. If the new one didn't start, that's the old one again. */
+export async function imageAfterUpdate(appName: string): Promise<string | undefined> {
+  const service = docker.getService(appName);
+  for (const from = Date.now(); ; await new Promise((resolve) => setTimeout(resolve, 1000))) {
+    const { Spec, UpdateStatus } = await withTimeout(service.inspect(), DOCKER_OP_TIMEOUT_MS, "Reading the service");
+    const waited = Date.now() - from;
+    // Docker sets the state a moment after an update, and never for a service that was stopped.
+    if (UpdateStatus?.State ? UpdateStatus.State !== "updating" || waited > 60_000 : waited > 5_000) {
+      return Spec?.TaskTemplate?.ContainerSpec?.Image;
+    }
+  }
+}
+
 /** Another running service that has one of these ports of the server. */
 export async function findPortOwner(
   appName: string,

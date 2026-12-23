@@ -15,11 +15,12 @@ import { ENGINES, type DockerRegistryPatch, type MountServiceType } from "./dokp
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
   openSession: vi.fn(),
+  imageAfterUpdate: vi.fn(),
   redirect: new Error("NEXT_REDIRECT"),
 }));
 
 vi.mock("server-only", () => ({}));
-vi.mock("./docker", () => ({}));
+vi.mock("./docker", () => ({ imageAfterUpdate: mocks.imageAfterUpdate }));
 // Persistence and its extra detail reads are covered by pending-change-actions.test.ts.
 // Keep these fixtures focused on the original authorization and secret-handling calls.
 vi.mock("./pending-changes-server", () => ({
@@ -376,13 +377,55 @@ describe("secret-bearing settings saves", () => {
     { patch: { dockerImage: "redis:6" }, posts: ["redis.update", "redis.deploy"] },
     { patch: { memoryLimit: "1" }, posts: ["redis.update", "redis.deploy"] },
     { patch: { externalPort: 16379 }, posts: ["redis.saveExternalPort"] },
-    { patch: { externalPort: null, dockerImage: "redis:6" }, posts: ["redis.update", "redis.saveExternalPort"] },
+    { patch: { externalPort: null, dockerImage: "redis:6" }, posts: ["redis.update", "redis.deploy", "redis.saveExternalPort"] },
     { patch: { name: "cache" }, posts: ["redis.update"] },
   ])("applies $patch to a database with $posts", async ({ patch, posts }) => {
     mocks.fetch.mockImplementation(async (url: string) =>
       Response.json(url.endsWith("project.all") ? projectsWith("redis") : { dockerImage: "redis:7", env: "" }));
     expect(await updateDatabaseAction("redis", "owned-id", patch)).toEqual({ ok: true });
     expect(mocks.fetch.mock.calls.filter(([, init]) => init?.method === "POST").map(([url]) => String(url).split("/api/")[1])).toEqual(posts);
+  });
+
+  describe("a new version of a database", () => {
+    const timeout = new DOMException("deadline", "TimeoutError");
+    const change = async (engine: "mongo" | "redis", deploy: () => Response, image: string | Error) => {
+      mocks.fetch.mockImplementation(async (url: string) => url.endsWith(".deploy") ? deploy()
+        : Response.json(url.endsWith("project.all") ? projectsWith(engine) : { appName: "db-app", dockerImage: `${engine}:6` }));
+      mocks.imageAfterUpdate.mockImplementation(async () => { if (image instanceof Error) throw image; return image; });
+      const result = await updateDatabaseAction(engine, "owned-id", { dockerImage: `${engine}:8`, externalPort: 9000 });
+      const posts = mocks.fetch.mock.calls.filter(([, init]) => init?.method === "POST").map(([url, init]) => {
+        const { dockerImage } = JSON.parse(init.body);
+        return `${String(url).split("/api/")[1]}${dockerImage ? ` ${dockerImage}` : ""}`;
+      });
+      return { result, posts };
+    };
+    const done = () => Response.json({});
+
+    it("stays when it runs, or when Docker can't be asked", async () => {
+      for (const image of ["redis:8", "redis:8@sha256:123", new Error("no Docker here")]) {
+        mocks.fetch.mockClear();
+        const { result, posts } = await change("redis", done, image);
+        expect(result).toEqual({ ok: true });
+        expect(posts).toEqual(["redis.update redis:8", "redis.deploy", "redis.saveExternalPort"]);
+      }
+    });
+
+    it("is taken back when Docker went back to the old one, or every later change would be undone too", async () => {
+      const { result, posts } = await change("mongo", done, "mongo:6");
+      expect(result).toEqual({ ok: false, error: expect.stringMatching(/^The new version didn't start with this database's data, so the old one runs again\. MongoDB first needs/) });
+      expect(posts).toEqual(["mongo.update mongo:8", "mongo.deploy", "mongo.update mongo:6"]);
+      expect(mocks.imageAfterUpdate).toHaveBeenLastCalledWith("db-app");
+    });
+
+    it("is taken back when it can't be downloaded, but not while Dokploy still works on it", async () => {
+      const refused = await change("redis", () => Response.json({ message: "manifest unknown" }, { status: 500 }), "redis:6");
+      expect(refused.result).toEqual({ ok: false, error: expect.not.stringContaining("so the old one runs again") });
+      expect(refused.posts).toEqual(["redis.update redis:8", "redis.deploy", "redis.update redis:6"]);
+      mocks.fetch.mockClear();
+      const late = await change("redis", () => { throw timeout; }, "redis:6");
+      expect(late.result).toEqual({ ok: false, error: expect.stringContaining("Dokploy has not answered yet") });
+      expect(late.posts).toEqual(["redis.update redis:8", "redis.deploy"]);
+    });
   });
 
   it("keeps PostgreSQL on its version, because another one starts empty and loses everything with a restart", async () => {

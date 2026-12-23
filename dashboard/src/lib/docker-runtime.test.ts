@@ -31,6 +31,32 @@ describe("copies of a service", () => {
   });
 });
 
+describe("the image after an update", () => {
+  const spec = (Image: string) => ({ TaskTemplate: { ContainerSpec: { Image } } });
+
+  it.each([
+    ["runs", [["mongo:8"], ["mongo:8", "updating"], ["mongo:8", "updating"], ["mongo:8", "completed"]], "mongo:8", 3000],
+    ["didn't start", [["mongo:8", "updating"], ["mongo:6", "rollback_started"]], "mongo:6", 1000],
+    ["was stopped before", [["mongo:8"]], "mongo:8", 6000],
+    ["takes too long", [["mongo:8", "updating"]], "mongo:8", 61_000],
+  ] as const)("is the one that runs if a database's new version %s", async (_what, states, expected, takes) => {
+    vi.useFakeTimers();
+    try {
+      const last = states[states.length - 1];
+      const answer = ([image, State]: readonly string[]) => ({ Spec: spec(image), ...(State && { UpdateStatus: { State } }) });
+      mocks.inspect.mockReset().mockResolvedValue(answer(last));
+      for (const state of states.slice(0, -1)) mocks.inspect.mockResolvedValueOnce(answer(state));
+      const { imageAfterUpdate } = await import("./docker");
+      const from = Date.now();
+      const image = imageAfterUpdate("db").then((value) => ({ value, after: Date.now() - from }));
+      await vi.advanceTimersByTimeAsync(70_000);
+      expect(await image).toEqual({ value: expected, after: takes });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("ports of the server", () => {
   const service = (Name: string, RunningTasks: number, PublishedPort: number, Protocol = "tcp") => ({
     Spec: { Name }, ServiceStatus: { RunningTasks, DesiredTasks: 1 }, Endpoint: { Ports: [{ PublishedPort, Protocol, TargetPort: 80 }] },
