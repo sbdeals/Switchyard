@@ -92,7 +92,7 @@ export function ComposeEditorTab({ compose, services, onSelectService }: PortCon
       return;
     }
     start(async () => {
-      const res = await saveComposeFileAction(compose.id, value, redeploy);
+      const res = await saveComposeFileAction(compose.id, value, redeploy, baseline);
       if (res.ok) {
         setBaseline(value);
         if (issue) setError(`Saved as draft. ${issue} Fix the YAML before deploying.`);

@@ -112,7 +112,7 @@ describe("shared variable actions", () => {
 
   it.each(["project", "environment"] as const)("saves %s variables verbatim after authorization", async (scope) => {
     const env = '# comment\nVALUE="first\nsecond"\nDUP=one\nDUP=two\n';
-    await expect(saveSharedVariablesAction("mine", "development", scope, env)).resolves.toEqual({ ok: true });
+    await expect(saveSharedVariablesAction("mine", "development", scope, env)).resolves.toEqual({ ok: true, env });
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(String(fetchMock.mock.calls[0][0])).toContain("/api/project.all");
     const [url, init] = fetchMock.mock.calls[1];
@@ -123,6 +123,18 @@ describe("shared variable actions", () => {
       : { environmentId: "development", env });
     expect(init?.headers).toMatchObject({ Cookie: "test-user-session" });
     expect(mocks.revalidatePath).toHaveBeenCalledWith("/");
+  });
+
+  it.each(["project", "environment"] as const)("keeps %s variables that were changed elsewhere, and saves nothing over the same one", async (scope) => {
+    const stored = "A=1\nTHEIRS=2\n";
+    fetchMock.mockImplementation(async (url) => Response.json(String(url).includes("project.all") ? [{ ...projects[0], env: stored }] : { env: stored }));
+    const env = "A=1\nMINE=3\nTHEIRS=2\n";
+    await expect(saveSharedVariablesAction("mine", "development", scope, "A=1\nMINE=3\n", "A=1\n")).resolves.toEqual({ ok: true, env });
+    const saved = () => fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
+    expect(JSON.parse(String(saved()[0][1]?.body))).toMatchObject({ env });
+    await expect(saveSharedVariablesAction("mine", "development", scope, "A=1\nTHEIRS=mine\n", "A=1\nTHEIRS=old\n"))
+      .resolves.toEqual({ ok: false, error: expect.stringContaining("Nothing was saved: THEIRS was changed somewhere else too.") });
+    expect(saved()).toHaveLength(1);
   });
 
   it.each([

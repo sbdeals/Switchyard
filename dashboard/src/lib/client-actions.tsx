@@ -136,7 +136,7 @@ export const createComposeAction = guardAction(serverActions.createComposeAction
 export const composeLifecycleAction = guardLifecycleAction(serverActions.composeLifecycleAction, (serviceId, action) => ({
   serviceId, action: action === "remove" ? "delete" : action,
 }));
-export const saveComposeFileAction = guardLifecycleAction(serverActions.saveComposeFileAction, (serviceId, _file, redeploy = false) => (
+export const saveComposeFileAction = guardLifecycleAction(serverActions.saveComposeFileAction, (...[serviceId, , redeploy]) => (
   redeploy ? { serviceId, action: "redeploy" } : null
 ));
 export const saveComposeEnvAction = guardAction(serverActions.saveComposeEnvAction);

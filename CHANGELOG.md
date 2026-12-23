@@ -62,6 +62,7 @@ stopped at "registration was rejected".
 - Passwords and tokens are hidden in more places in the logs of a deployment.
 - A copy of a service or an environment keeps its mounted files.
 - Saving variables keeps what somebody else, or Claude, changed in the meantime.
+  If a Compose file was changed, Switchyard tells you instead of replacing it.
 - Variables with quotes or backslashes reach the app as you type them. A value
   saved with 0.2.0 may show extra backslashes now. The app already gets those, so
   correct the value once.

@@ -260,6 +260,14 @@ describe("secret-bearing settings saves", () => {
     expect(JSON.parse(mocks.fetch.mock.calls[1][1].body)).toEqual({ composeId: "owned-id", composeFile });
   });
 
+  it("doesn't save over a compose file that was changed elsewhere", async () => {
+    mocks.fetch.mockImplementation(async (url) => Response.json(String(url).includes("project.all") ? projectsWith("compose") : { composeFile: "services: { theirs: {} }" }));
+    expect(await saveComposeFileAction("owned-id", "services: { mine: {} }", false, "services: {}"))
+      .toEqual({ ok: false, error: expect.stringContaining("this file was changed somewhere else after you opened it") });
+    expect(mocks.fetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+    expect(await saveComposeFileAction("owned-id", "services: { mine: {} }", false, "services: { theirs: {} }")).toEqual({ ok: true });
+  });
+
   it("does not echo compose content when the save itself fails", async () => {
     mocks.fetch
       .mockResolvedValueOnce(Response.json(projectsWith("compose")))

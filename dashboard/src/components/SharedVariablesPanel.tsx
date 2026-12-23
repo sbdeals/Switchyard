@@ -83,9 +83,10 @@ export function SharedVariableEditor({ projectId, environmentId, scope, initialV
     onSavingChange?.(true);
     start(async () => {
       try {
-        const res = await saveSharedVariablesAction(projectId, environmentId, scope, value);
+        const res = await saveSharedVariablesAction(projectId, environmentId, scope, value, baseline);
         if (res.ok) {
-          setBaseline(value);
+          setValue(res.env);
+          setBaseline(res.env);
           onDraftChange?.(undefined);
           flashSaved();
         } else setError(res.error);

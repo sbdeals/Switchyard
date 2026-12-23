@@ -1055,13 +1055,17 @@ export async function composeLifecycleAction(id: string, action: Action): Promis
 export async function saveComposeFileAction(
   id: string,
   composeFile: string,
-  redeploy = false
+  redeploy = false,
+  loaded?: string
 ): Promise<ActionResult> {
   if (redeploy) {
     const error = validateComposeFile(composeFile, true);
     if (error) return { ok: false, error };
   }
   return wrapSensitive(async () => {
+    if (loaded !== undefined && await getServiceComposeFile(id) !== loaded) {
+      throw new ReferenceVariableError("Nothing was saved: this file was changed somewhere else after you opened it. Copy your changes, then reload the page.");
+    }
     await updateComposeFile(id, composeFile);
     if (redeploy) await composeAction(id, "deploy");
   }, "Could not save compose file.", null);
