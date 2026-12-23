@@ -198,6 +198,24 @@ function createWindow(show: boolean): void {
       ),
     );
   });
+  // Browsers ask before they leave a page with unsaved text. Electron stays there without
+  // a word, so "Quit" would do nothing.
+  win.webContents.on("will-prevent-unload", (e) => {
+    if (!win) return;
+    showWindow();
+    const choice = dialog.showMessageBoxSync(win, {
+      type: "question",
+      title: "Switchyard",
+      message: "Discard unsaved changes?",
+      detail: "The page has changes that aren't saved.",
+      buttons: ["Keep editing", "Discard"],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    if (choice === 1) e.preventDefault();
+    else quitting = false;
+  });
   win.webContents.on("did-fail-load", (_e, code, desc, url) => {
     if (currentView === "dashboard") {
       log(`Dashboard window failed to load (${code} ${desc} at ${url}) — showing status view.`);

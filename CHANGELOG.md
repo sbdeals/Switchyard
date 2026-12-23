@@ -97,6 +97,8 @@ stopped at "registration was rejected".
   Before, quick clicks there could freeze the page. Saving is also faster.
 - **Refresh** no longer throws away unsaved text when Dokploy can't be reached.
   The browser asks first.
+- Quitting the desktop app with unsaved changes asks whether to discard them.
+  Before, nothing happened.
 - The map is laid out from left to right.
 
 Accounts with two-factor sign-in still can't be used to sign in to Switchyard.
