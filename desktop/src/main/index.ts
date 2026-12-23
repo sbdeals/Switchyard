@@ -11,7 +11,7 @@
  */
 import { join } from "node:path";
 
-import { app, BrowserWindow, dialog, ipcMain, Menu, session, shell } from "electron";
+import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Menu, session, shell } from "electron";
 
 import { CONTROL_PLANE_RESET_NOTICE } from "../../../cli/src/core/control-plane.js";
 import { establishDashboardSession } from "./autologin.js";
@@ -37,6 +37,7 @@ let ready: ReadyInfo | null = null;
 let signedInAt = 0;
 let signingIn = Promise.resolve(false);
 let quitting = false;
+let asking = false;
 
 const orchestrator = new Orchestrator();
 const settings = loadSettings();
@@ -93,12 +94,17 @@ async function main(): Promise<void> {
 
   createWindow(!hiddenLaunch);
   createTray(trayDeps());
-  initUpdater();
+  initUpdater(leavePage);
   wireOrchestrator();
   wireIpc();
 
   app.on("activate", () => showWindow()); // macOS dock click
-  app.on("before-quit", () => {
+  app.on("before-quit", (e) => {
+    if (asking) e.preventDefault();
+    else quitting = true;
+  });
+  // On a Mac, an update closes the window before "before-quit".
+  autoUpdater.on("before-quit-for-update", () => {
     quitting = true;
   });
   app.on("window-all-closed", () => {
@@ -129,6 +135,7 @@ function createWindow(show: boolean): void {
 
   // Closing the window minimizes to the tray; the stack (and the app) live on.
   win.on("close", (e) => {
+    if (asking) return e.preventDefault();
     if (!quitting) {
       e.preventDefault();
       win?.hide();
@@ -203,6 +210,7 @@ function createWindow(show: boolean): void {
   win.webContents.on("will-prevent-unload", (e) => {
     if (!win) return;
     showWindow();
+    asking = true;
     const choice = dialog.showMessageBoxSync(win, {
       type: "question",
       title: "Switchyard",
@@ -213,8 +221,12 @@ function createWindow(show: boolean): void {
       cancelId: 0,
       noLink: true,
     });
-    if (choice === 1) e.preventDefault();
-    else quitting = false;
+    asking = false;
+    if (choice === 1) {
+      e.preventDefault();
+      // Clicking the window's X while the question is open stops the quitting.
+      if (quitting) win.once("closed", () => app.quit());
+    } else quitting = false;
   });
   win.webContents.on("did-fail-load", (_e, code, desc, url) => {
     if (currentView === "dashboard") {
@@ -230,6 +242,17 @@ async function loadStatusView(): Promise<void> {
   if (!win) return;
   currentView = "status";
   await win.loadFile(STATUS_FILE_PATH).catch(() => {});
+}
+
+/** Before an update's installer starts, which waits for no answer. False if unsaved text should stay. */
+async function leavePage(): Promise<boolean> {
+  try {
+    await win?.loadFile(STATUS_FILE_PATH);
+  } catch {
+    return false;
+  }
+  currentView = "status";
+  return true;
 }
 
 async function loadDashboard(url: string): Promise<void> {

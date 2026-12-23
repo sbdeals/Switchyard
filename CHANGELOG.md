@@ -100,8 +100,9 @@ stopped at "registration was rejected".
 - An open form shows what somebody else, or Claude, has changed in the meantime,
   and keeps what you have typed. Before, it kept the old values, and saving put
   them back.
-- Quitting the desktop app with unsaved changes asks whether to discard them.
-  Before, nothing happened.
+- The desktop app asks before you lose unsaved changes by quitting it or by
+  installing an update. Before, quitting did nothing then, and an update could
+  discard them.
 - The map is laid out from left to right.
 
 Accounts with two-factor sign-in still can't be used to sign in to Switchyard.
