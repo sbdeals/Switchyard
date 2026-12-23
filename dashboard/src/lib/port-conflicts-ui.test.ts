@@ -181,6 +181,10 @@ describe("port editor confirmation labels", () => {
     expect(cleared).not.toContain('role="status"');
   });
 
+  it("offers a database no version that can't open its data", () => {
+    expect(databaseEditor(null, "").match(/<option[^>]*>redis:.*?<\/option>/g)).toEqual(['<option value="7" selected="">redis:7</option>']);
+  });
+
   it("marks both compose save paths and restores their labels for a free port", () => {
     const conflict = composeEditor(3072);
     expect(conflict).toContain("Save anyway</button>");

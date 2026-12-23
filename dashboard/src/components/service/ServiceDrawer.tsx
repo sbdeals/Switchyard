@@ -25,7 +25,7 @@ import {
   Copy,
 } from "lucide-react";
 import type { Database, DatabasePatch, Service } from "@/lib/dokploy";
-import { ENGINE_META, POSTGRES_KEEPS_ITS_VERSION } from "@/lib/engines";
+import { ENGINE_META, newerVersions, POSTGRES_KEEPS_ITS_VERSION } from "@/lib/engines";
 import { newestDeployment } from "@/lib/deployment-commit";
 import { isServiceTransitioning, resolveLastDeployLabel, serviceAccent, serviceLabel } from "@/lib/service-meta";
 import { resolveServiceLogo, useTemplateLogos } from "@/lib/service-logo";
@@ -618,13 +618,13 @@ function SettingsTab({ db, services, onSelectService, onClose }: PortConflictPro
           <input value={name} onChange={(e) => setName(e.target.value)} className={inputCls} />
         </Field>
         <div className="grid grid-cols-2 gap-3">
-          <Field label="Version" hint={db.engine === "postgres" ? undefined : "changing redeploys"}>
+          <Field label="Version" hint={db.engine === "postgres" ? undefined : "only newer ones, redeploys"}>
             {db.engine === "postgres" ? (
               <input value={db.dockerImage ?? "—"} disabled className={cn(inputCls, "cursor-not-allowed opacity-60")} />
             ) : (
               <select value={version} onChange={(e) => setVersion(e.target.value)} className={inputCls}>
-                {!meta.versions.includes(currentVersion) && <option value={currentVersion}>{db.dockerImage}</option>}
-                {meta.versions.map((v) => (
+                <option value={currentVersion}>{db.dockerImage ?? `${meta.image}:${currentVersion}`}</option>
+                {newerVersions(db.engine, currentVersion).map((v) => (
                   <option key={v} value={v}>
                     {meta.image}:{v}
                   </option>

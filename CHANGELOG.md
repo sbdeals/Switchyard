@@ -70,8 +70,9 @@ stopped at "registration was rejected".
   too.
 - A database's external port can be opened and closed again, and an app's notes
   and a stack's mounts are shown again.
-- A new version of a MySQL, MariaDB, MongoDB or Redis database runs as soon as you
-  save it. Before, it waited for the next deployment.
+- A newer version of a MySQL, MariaDB, MongoDB or Redis database runs as soon as
+  you save it. Before, it waited for the next deployment. Older versions aren't
+  offered any more, because they can't open the database's data.
 - Closing the page during a restart no longer leaves the service stopped.
 - An app with several replicas gets all of them back when you restart it. Before,
   only one ran until the next deployment.

@@ -303,7 +303,7 @@ The **Settings** tab depends on the service kind. A database has these:
 <img src="images/db-settings.png" width="480" alt="Settings tab of orders-db: name, version, external port, and the resource limits">
 
 - **Name** — rename the service (display name only; the app name is fixed).
-- **Version** — a dropdown of curated tags per engine (MySQL 8.4/8.0, MariaDB 11/10, MongoDB 8/7/6, Redis 7/6). As the hint warns, changing it redeploys. PostgreSQL can't open the data of another version, so its version stays. To switch, create a new database with that version in Dokploy, then restore a backup into it.
+- **Version** — the newer versions this database can change to (from MySQL 8.4/8.0, MariaDB 11/10, MongoDB 8/7/6, Redis 7/6). An older version can't open its data. As the hint warns, changing it redeploys. PostgreSQL can't open the data of any other version, so its version stays. To move to a newer one, create a new database with that version in Dokploy, then restore a backup into it.
 - **External port** — publish the database on the host to reach it from outside the stack; "blank = internal only".
 - **Resources** — limits and reservations for CPU cores and memory (`512 MiB` or `1 GiB`), with presets. They take effect with the next deployment.
 - **App name** and **Created** — the generated Swarm identity (the hostname other services use) and the creation timestamp.

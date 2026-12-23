@@ -75,10 +75,24 @@ export const ENGINE_META: Record<Engine, EngineMeta> = {
 
 export const ENGINE_LIST = Object.values(ENGINE_META);
 
+/** The versions that can open the data of this one. An older version can't: it doesn't start. */
+export function newerVersions(engine: Engine, current: string): string[] {
+  // "8" stands for the newest 8, "latest" for the newest of all.
+  const parts = (version: string) => (/^\d+(\.\d+)*/.exec(version)?.[0].split(".").map(Number) ?? []);
+  return ENGINE_META[engine].versions.filter((version) => {
+    const [one, other] = [parts(version), parts(current)];
+    for (let i = 0; i < Math.max(one.length, other.length); i++) {
+      const difference = (one[i] ?? Infinity) - (other[i] ?? Infinity);
+      if (difference) return difference > 0;
+    }
+    return false;
+  });
+}
+
 /**
  * Every major version has its own files and, from 18 on, its own folder. Dokploy
  * keeps only the folder of the version that the database was created with, so
  * after a change it looks empty, and each restart deletes what was written since.
  */
 export const POSTGRES_KEEPS_ITS_VERSION =
-  "PostgreSQL can't open the data of another version. To switch, create a new database with that version in Dokploy, then restore a backup into it.";
+  "PostgreSQL can't open the data of another version. To move to a newer one, create a new database with that version in Dokploy, then restore a backup into it.";
