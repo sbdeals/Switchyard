@@ -12,7 +12,7 @@ const success = (stdout = "") => ({ code: 0, stdout, stderr: "" });
 const failure = { code: 1, stdout: "", stderr: "private-operator-secret" };
 // The last one stands for the settings of this machine's own Traefik.
 const ensure = (cfg, fake, settings = "") => ensureHttpLogs(cfg, fake.log, fake.run, 0, () => settings);
-const steps = (fake) => fake.calls.map(({ args }) => ["configure", "remove", "acknowledge"].find((action) => args.includes(action)) ?? (args[0] === "container" ? "look" : undefined) ?? `${args[0]} ${args[0] === "inspect" ? args[1] : args.at(-1)}`);
+const steps = (fake) => fake.calls.map(({ args }) => args[0] === "service" ? args.slice(0, 2).join(" ") : ["configure", "remove", "acknowledge"].find((action) => args.includes(action)) ?? (args[0] === "container" ? "look" : undefined) ?? `${args[0]} ${args[0] === "inspect" ? args[1] : args.at(-1)}`);
 
 function scenario(result = { enabled: true, changed: false, sourcePath: DEDICATED }, options = {}) {
   const calls = [];
@@ -39,11 +39,13 @@ function scenario(result = { enabled: true, changed: false, sourcePath: DEDICATE
       const running = options.proxies?.[args[1]];
       return running === undefined ? failure : success(String(running));
     }
+    if (args[0] === "restart" && options.service) return failure;
     if (args[0] === "restart") {
       starts++;
       return options.restartFails?.(recording) ? failure : success();
     }
     if (args[0] === "container" && args[1] === "inspect") return success(options.traefik?.(recording) ?? `running start-${starts}`);
+    if (args[0] === "service") return success(options.service ? "task-id" : "");
     assert.fail(`Unexpected Docker operation: ${args.slice(0, 4).join(" ")}`);
   };
   return { calls, messages, run, log: (message) => messages.push(message) };
@@ -69,6 +71,8 @@ test("switching HTTP logs off stops the recording that Switchyard switched on", 
     ["after `down`, which removes the container", { httpLogsSource: DEDICATED }, { proxies }, stop],
     ["when an earlier try failed", {}, { proxies, existing: true }, ["inspect switchyard-http-logs", ...stop]],
     ["after `make up` and `make down`", {}, { proxies }, stop, `accessLog:\n  filePath: "${DEDICATED}"\n`],
+    ["when Traefik is a service, as on older installs", { httpLogsSource: DEDICATED }, { service: true, existing: true },
+      ["remove", "inspect dokploy-traefik", "inspect switchyard-traefik", "service ps", "restart dokploy-traefik", "service ps", "service update", "acknowledge", "rm switchyard-http-logs"]],
   ]) {
     const cfg = { ...defaultConfig(), httpLogs: false, ...before };
     const fake = scenario({ enabled: true, changed: true, restartRequired: true, sourcePath: DEDICATED }, options);
@@ -109,6 +113,8 @@ test("`up` says what it records when it switches HTTP logs on, and only then", a
     ["Windows and macOS, without a Traefik", { changed: true }, {}, ready],
     ["Traefik is stopped", { changed: true }, { proxies: { "dokploy-traefik": false } }, ready],
     ["they were on", { changed: false }, { proxies }, `HTTP logs on (${DEDICATED}; bounded retention enabled).`],
+    ["they were off, and Traefik is a service, as on older installs", { changed: true }, { service: true }, on],
+    ["they were on, and Traefik is a service", { changed: false }, { service: true }, `HTTP logs on (${DEDICATED}; bounded retention enabled).`],
     ["they were on, without a Traefik", { changed: false }, {}, "HTTP logs are switched on, but nothing is recorded, because Traefik isn't running."],
     ["Dokploy's own log", { changed: true, sourcePath: LEGACY, fileId: "1:2" }, { proxies }, "HTTP logs are on. They come from the log of Dokploy's Requests page, which stays as it is."],
   ]) {
@@ -144,7 +150,7 @@ test("Dokploy's own request log is only read, never cut", async () => {
     const cfg = defaultConfig();
     const fake = scenario({ enabled: true, changed: false, sourcePath: LEGACY, fileId: "1:22" }, options);
     await ensure(cfg, fake);
-    assert.deepEqual(steps(fake), ["configure", "inspect switchyard-http-logs", ...expected, "inspect dokploy-traefik", "inspect switchyard-traefik"], what);
+    assert.deepEqual(steps(fake), ["configure", "inspect switchyard-http-logs", ...expected, "inspect dokploy-traefik", "inspect switchyard-traefik", "service ps"], what);
     assert.deepEqual([cfg.httpLogsSource, cfg.httpLogsFileId], [LEGACY, "1:22"], what);
     assert.equal(fake.messages.at(-1), "HTTP logs are on. They come from the log of Dokploy's Requests page, which stays as it is.");
   }
@@ -223,7 +229,7 @@ test("unchanged helper and running rotation leave containers untouched", async (
   const cfg = defaultConfig();
   const fake = scenario(undefined, { existing: true });
   await ensureHttpLogs(cfg, fake.log, fake.run);
-  assert.deepEqual(steps(fake), ["configure", "inspect switchyard-http-logs", "inspect dokploy-traefik", "inspect switchyard-traefik"]);
+  assert.deepEqual(steps(fake), ["configure", "inspect switchyard-http-logs", "inspect dokploy-traefik", "inspect switchyard-traefik", "service ps"]);
 });
 
 for (const state of [{ stale: true }, { retentionStopped: true }]) {
@@ -295,7 +301,7 @@ test("when Traefik doesn't stay up with HTTP logs, it gets its old settings back
     const fake = scenario({ enabled: true, changed: true, restartRequired: true, sourcePath: DEDICATED }, { existing: true, proxies: { "dokploy-traefik": true }, ...options });
     await assert.rejects(ensure(cfg, fake), (error) => error instanceof UserError &&
       error.message === "HTTP logs are off, because Traefik didn't keep running with them. Its old settings are back, and it runs again. To try once more: `switchyard up --http-logs`.", what);
-    assert.deepEqual(steps(fake).filter((step) => step !== "look").slice(4), ["restart dokploy-traefik", "remove", "restart dokploy-traefik", "acknowledge", "rm switchyard-http-logs"], what);
+    assert.deepEqual(steps(fake).filter((step) => !["look", "service ps"].includes(step)).slice(4), ["restart dokploy-traefik", "remove", "restart dokploy-traefik", "acknowledge", "rm switchyard-http-logs"], what);
     assert.equal(cfg.httpLogsSource, "", what);
     assert.equal(cfg.httpLogs, false, "The next `up` would take the sites down again.");
   }

@@ -39,6 +39,7 @@ else if (args[0] === 'inspect' && args[1] === 'switchyard-http-logs') {
   if (process.env.HTTP_TEST_EXISTING) console.log(process.env.HTTP_TEST_EXISTING);
   else process.exitCode = 1;
 } else if (args[0] === 'inspect') console.log(process.env.HTTP_TEST_TRAEFIK ?? 'true');
+else if (args[0] === 'service' && args[1] === 'ps') console.log(process.env.HTTP_TEST_SERVICE ?? '');
 else if (args[0] === 'network') console.log(process.env.HTTP_TEST_NETWORK ?? '');
 else if (args[2] === 'dokploy-traefik' && process.env.HTTP_TEST_MISSING && (process.env.HTTP_TEST_FAILS === '-d' || !readFileSync(process.env.HTTP_TEST_RECORD, 'utf8').includes('"run","-d"'))) {
   console.log(''); // As Docker does.
@@ -259,12 +260,12 @@ test("`make up` leaves HTTP logs off after `switchyard up --no-http-logs`", { sk
 });
 
 test("the script says the same as `switchyard up` when it switches HTTP logs on", { skip: process.platform === "win32" }, async () => {
-  for (const [running, expected] of [["true", /each visit to your sites, .* the visitor's IP address\..*To stop it: `npx switchyard-cli@latest up --no-http-logs`/], ["false", /Nothing is recorded yet/]]) {
+  for (const [running, expected, service = ""] of [["false", /^HTTP logs are on: from now on/, "task-id"], ["true", /each visit to your sites, .* the visitor's IP address\..*To stop it: `npx switchyard-cli@latest up --no-http-logs`/], ["false", /Nothing is recorded yet/]]) {
     await fixture(async (env) => {
-      Object.assign(env, { HTTP_TEST_RESULT: JSON.stringify({ enabled: true, changed: true, sourcePath: dedicated }), HTTP_TEST_TRAEFIK: running });
+      Object.assign(env, { HTTP_TEST_RESULT: JSON.stringify({ enabled: true, changed: true, sourcePath: dedicated }), HTTP_TEST_TRAEFIK: running, HTTP_TEST_SERVICE: service });
       const said = [];
       await ensureHttpLogs(defaultConfig("linux"), (message) => said.push(message), async (args) => {
-        const stdout = args.includes("configure") ? env.HTTP_TEST_RESULT : args[0] === "container" ? "running start" : running;
+        const stdout = args.includes("configure") ? env.HTTP_TEST_RESULT : args[0] === "container" ? "running start" : args[0] === "service" ? service : running;
         return { code: 0, stdout, stderr: "" };
       }, 0);
       assert.match(said.at(-1), expected);

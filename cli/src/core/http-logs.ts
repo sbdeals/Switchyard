@@ -92,12 +92,18 @@ function traefikSettings(): string {
   }
 }
 
+/** Older installs run Dokploy's Traefik as a service. */
+async function isService(name: string, runDocker: Runner): Promise<boolean> {
+  return (await runDocker(["service", "ps", name, "--filter", "desired-state=running", "--quiet"])).stdout.trim() !== "";
+}
+
 async function runningProxies(runDocker: Runner): Promise<string[]> {
   const running = [];
   for (const name of ["dokploy-traefik", "switchyard-traefik"]) {
     const inspected = await runDocker(["inspect", name, "--format", "{{.State.Running}}"]);
     if (inspected.code === 0 && inspected.stdout.trim() === "true") running.push(name);
   }
+  if (!running.length && await isService("dokploy-traefik", runDocker)) running.push("dokploy-traefik");
   return running;
 }
 
@@ -113,12 +119,16 @@ export async function staysUp(name: string, runDocker: Runner = docker, waitMs =
 /** Restarts Traefik, so that it reads its settings. Returns its name if that fails, or if it doesn't stay up. */
 async function restartProxies(names: string[], log: (message: string) => void, runDocker: Runner, waitMs?: number): Promise<string | undefined> {
   let failed: string | undefined;
+  const services: string[] = [];
   for (const name of names) {
     log(`Restarting ${name}. Your sites can't be reached for a moment.`);
     // While it waits for open connections, Traefik lets no new visitors in. Docker's default is ten seconds.
-    if ((await runDocker(["restart", "-t", "3", name])).code !== 0) failed ??= name;
+    if ((await runDocker(["restart", "-t", "3", name])).code === 0) continue;
+    // Docker waits here until the service stays up.
+    if (await isService(name, runDocker) && (await runDocker(["service", "update", "--force", "--quiet", name])).code === 0) services.push(name);
+    else failed ??= name;
   }
-  for (const name of names) if (!failed && !(await staysUp(name, runDocker, waitMs))) failed = name;
+  for (const name of names) if (!failed && !services.includes(name) && !(await staysUp(name, runDocker, waitMs))) failed = name;
   return failed;
 }
 

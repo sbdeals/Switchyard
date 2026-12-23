@@ -40,13 +40,17 @@ stays_up() {
 }
 # Restart Traefik, so that it reads its settings. Fails if it doesn't stay up.
 proxies=""
+service=""
 restart_proxies() {
   if [ -z "$proxies" ]; then # The second time, it may be down.
     for proxy in dokploy-traefik switchyard-traefik; do
       [ "$(docker inspect "$proxy" --format '{{.State.Running}}' 2>/dev/null || true)" != "true" ] || proxies+=" $proxy"
     done
+    # Older installs run Dokploy's Traefik as a service.
+    if [ -z "$proxies" ] && [ -n "$(docker service ps dokploy-traefik --filter desired-state=running --quiet 2>/dev/null || true)" ]; then service=dokploy-traefik; fi
   fi
   failed=""
+  if [ -n "$service" ]; then docker service update --force --quiet "$service" >/dev/null || failed="$service"; fi # Docker waits until it stays up.
   for proxy in $proxies; do docker restart -t 3 "$proxy" >/dev/null || failed="${failed:-$proxy}"; done
   for proxy in $proxies; do [ -n "$failed" ] || stays_up "$proxy" || failed="$proxy"; done
   [ -z "$failed" ]
@@ -57,7 +61,7 @@ stop_recording() {
   removed="$(helper remove)"
   [[ "$removed" == *'"enabled":true'* ]] || { echo "Traefik still records visits to your sites: $removed" >&2; exit 1; }
   # Traefik only reads its settings when it starts, so it doesn't know new ones yet: no restart for them.
-  if [ -n "$proxies" ] || [[ "$result" != *'"changed":true'* ]]; then
+  if [ -n "$proxies$service" ] || [[ "$result" != *'"changed":true'* ]]; then
     restart_proxies || { echo "Traefik, which serves your sites, didn't restart properly. 'docker logs $failed' says why." >&2; exit 1; }
   fi
   helper acknowledge >/dev/null
@@ -95,7 +99,7 @@ if [[ "$result" == *'"changed":true'* || "$result" == *'"restartRequired":true'*
   if [[ "$result" == *'"sourcePath":"/etc/dokploy/traefik/dynamic/switchyard-access/access.log"'* ]]; then
     # The same words as in cli/src/core/http-logs.ts.
     visits="records each visit to your sites, with the time, the full address and the visitor's IP address."
-    if [ -n "$proxies" ]; then
+    if [ -n "$proxies$service" ]; then
       done_text="HTTP logs are on: from now on, Traefik $visits It keeps about 20 MB in $root/dynamic/switchyard-access. To stop it: \`npx switchyard-cli@latest up --no-http-logs\`."
     else
       done_text="HTTP logs are ready. Nothing is recorded yet, because Traefik isn't running. Once it runs, it $visits If you don't want that: \`npx switchyard-cli@latest up --no-http-logs\`."
