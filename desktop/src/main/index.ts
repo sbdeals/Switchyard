@@ -140,13 +140,16 @@ function createWindow(show: boolean): void {
   const decideNavigation = (url: string) =>
     navigationDecision(url, STATUS_FILE_PATH, orchestrator.snapshot().dashboardUrl);
   const afterSignIn = (url: string) => pageAfterSignIn(url, orchestrator.snapshot().dashboardUrl);
+  let answering = false;
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (afterSignIn(url)) {
+      // The page's notice stays for a while, so people click again. They get one answer at a time.
+      if (answering) return { action: "deny" };
+      answering = true;
       void signInAgain().then(async (ok) => {
-        if (ok && win) void dialog.showMessageBox(win, { type: "info", title: "Switchyard", message: "You're signed in again.", detail: "Repeat your last step." });
-        // After a second click, the app has just signed in, or is doing that.
-        else if (!(await signingIn)) await loadDashboard(url);
-      });
+        if (!ok && !(await signingIn)) await loadDashboard(url);
+        else if (win) await dialog.showMessageBox(win, { type: "info", title: "Switchyard", message: "You're signed in again.", detail: "Repeat your last step." });
+      }).finally(() => { answering = false; });
     } else if (decideNavigation(url) !== "deny") {
       const { protocol } = new URL(url);
       if (protocol === "http:" || protocol === "https:") void shell.openExternal(url);
