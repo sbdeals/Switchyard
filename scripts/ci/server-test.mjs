@@ -501,6 +501,12 @@ async function fresh() {
     note(`after ${Math.round((Date.now() - started) / 1000)} s`);
   });
 
+  await step("Restart Docker, and run `switchyard up` right away", async () => {
+    await run("sudo", ["systemctl", "restart", "docker"]);
+    await switchyard(["up", "--headless"]);
+    await everythingWorks();
+  });
+
   await step("`switchyard up` again changes nothing", async () => {
     const before = await containers();
     await switchyard(["up", "--headless"]);

@@ -206,7 +206,7 @@ export interface HealthReport {
   deepError?: string;
 }
 
-/** Poll the shallow health endpoint, then verify Dokploy reachability once. */
+/** Poll the shallow health endpoint, then verify Dokploy reachability. */
 export async function waitSwitchyardHealthy(
   dashboardPort: number,
   timeoutMs = 120_000,
@@ -230,18 +230,23 @@ export async function waitSwitchyardHealthy(
   }
   if (!shallow) return { shallow: false, deep: false };
 
+  // After a restart of the server, Dokploy answers some seconds before Docker's network knows its name.
+  for (const from = Date.now(); ; await sleep(2000)) {
+    const deepError = await dokployError(base);
+    if (!deepError || !/fetch failed|timeout/i.test(deepError) || Date.now() - from > 60_000) {
+      return { shallow: true, version, deep: !deepError, deepError };
+    }
+  }
+}
+
+/** Why the dashboard can't use Dokploy, or undefined if it can. */
+async function dokployError(base: string): Promise<string | undefined> {
   try {
     const res = await fetch(`${base}/api/health?deep=1`, { signal: AbortSignal.timeout(30000) });
-    if (res.ok) return { shallow: true, version, deep: true };
-    let message = `HTTP ${res.status}`;
-    try {
-      const body = (await res.json()) as { error?: string };
-      if (body.error) message = body.error;
-    } catch {
-      /* keep status */
-    }
-    return { shallow: true, version, deep: false, deepError: message };
+    if (res.ok) return undefined;
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    return body.error || `HTTP ${res.status}`;
   } catch (e) {
-    return { shallow: true, version, deep: false, deepError: e instanceof Error ? e.message : String(e) };
+    return e instanceof Error ? e.message : String(e);
   }
 }

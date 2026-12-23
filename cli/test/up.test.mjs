@@ -358,6 +358,28 @@ test("`up` goes on without HTTP logs when Docker Hub refuses their helper", asyn
   assert.deepEqual([stored().httpLogs, stored().httpLogsSource], [true, ""]);
 });
 
+test("right after a restart of the server, `up` waits until the dashboard reaches Dokploy", async (t) => {
+  for (const [what, errors, seconds, message] of [
+    ["Docker's network knows Dokploy's name after some seconds", ["fetch failed", "The operation was aborted due to timeout"], 4],
+    ["it never does", Array(99).fill("fetch failed"), 62, /can't talk to Dokploy \(fetch failed\)\.\nThe container could not reach Dokploy/],
+    ["waiting doesn't help", Array(99).fill("Dokploy sign-in failed (401)"), 0, /doesn't let the dashboard in/],
+  ]) {
+    await t.test(what, async (t) => {
+      const { up } = setup(t, { ...working, docker: network });
+      let now = 0, looks = 0;
+      t.mock.method(Date, "now", () => now);
+      t.mock.method(globalThis, "setTimeout", (done, ms) => { now += ms; setImmediate(done); }); // Don't wait for real.
+      const answer = globalThis.fetch;
+      t.mock.method(globalThis, "fetch", (url, init) => url.endsWith("?deep=1") && errors[looks++] ? Response.json({ error: errors[looks - 1] }, { status: 503 }) : answer(url, init));
+      const shown = terminal(t, []);
+      if (message) await assert.rejects(up({ httpLogs: false }), message);
+      else await up({ httpLogs: false });
+      assert.equal(/Ready/.test(shown()), !message, shown());
+      assert.equal((looks - 1) * 2, seconds);
+    });
+  }
+});
+
 test("`up` says how app links get a private address: Dokploy has to know it too", async (t) => {
   const account = { adminEmail: "admin@example.test", adminPassword: "Fixture-1", hostIp: "35.1.1.1" };
   const { up, stored } = setup(t, { ...working, docker: network, account, hostIp: "10.0.0.4" });
