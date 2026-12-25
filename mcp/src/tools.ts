@@ -235,7 +235,7 @@ export const TOOLS: ToolDef[] = [
     name: "manage_env",
     title: "Read or replace env vars",
     description:
-      "Read a service's raw environment block, or replace it wholesale. mode='read' returns the current env; mode='replace' sets it (env required). Databases and applications only.",
+      "Read a service's raw environment block, or replace it wholesale. mode='read' returns the current env. mode='replace' sets it (env required) and discards dashboard reference metadata. Use the dashboard to preserve cross-service links. Databases and applications only.",
     inputSchema: {
       service: serviceQuery,
       mode: z.enum(["read", "replace"]).describe("read | replace"),
@@ -264,9 +264,9 @@ export const TOOLS: ToolDef[] = [
           : name.includes(".") ? `${link[0]} is a link to another service. Only the dashboard can fill it in, so nothing was saved. Set it in the service's Variables tab, or use the value itself.`
           : `The service has no variable for ${link[0]}, so nothing was saved. Check the name.`);
       }
-      // The dashboard remembers links such as ${{Postgres.DATABASE_URL}} in this line.
-      const links = svc.env?.match(/^# switchyard:reference-source.*$/m)?.[0];
-      let next = links && env.trim() && !env.includes(links) ? `${env}\n${links}\n` : env;
+      // The dashboard's encoded source includes old literal secrets. A caller
+      // editing a raw read may have copied that comment into the replacement.
+      let next = env.replace(/^[ \t]*# switchyard:reference-source[^\r\n]*(?:\r\n?|\n)?/gm, "");
       if (port) next = `${port[0]}\n${next}`;
       if (svc.kind === "database") await saveDatabaseEnvironment(svc.engine!, svc.id, next);
       else if (svc.kind === "application") await saveApplicationEnvironment(svc.id, next);

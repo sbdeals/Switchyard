@@ -43,11 +43,17 @@ function runHelper(action: "configure" | "remove" | "acknowledge", runDocker: Ru
 }
 
 /** Pure, deterministic companion spec. No socket, network, or dynamic directory. */
-export function renderHttpLogsRotation() {
-  const mount = `type=bind,source=${ROOT}/dynamic/switchyard-access,target=/logs`;
+export function renderHttpLogsRotation(sourcePath = DEDICATED, fileId = "") {
+  if (sourcePath !== DEDICATED && sourcePath !== LEGACY) throw new UserError("Unsupported HTTP access log path.");
+  const legacy = sourcePath === LEGACY;
+  const mount = legacy
+    ? `type=bind,source=${LEGACY},target=/logs/access.log`
+    : `type=bind,source=${ROOT}/dynamic/switchyard-access,target=/logs`;
   const command = ["node", "--input-type=module", "-e", __HTTP_LOGS_ROTATE_SCRIPT__, "rotate", "--path", "/logs/access.log"];
+  // A single-file mount follows the inode and cannot write a sibling archive.
+  if (legacy) command.push("--archive", "false");
   // Same serialization as scripts/http-logs.sh, including the final newline.
-  const hash = sha256([IMAGE, ...ISOLATION, mount, ...command].join("\n") + "\n");
+  const hash = sha256([IMAGE, ...ISOLATION, mount, ...command, legacy ? fileId : ""].join("\n") + "\n");
   return {
     hash,
     runArgs: ["run", "-d", "--name", HTTP_LOGS_CONTAINER, "--restart", "unless-stopped", ...ISOLATION,
@@ -169,7 +175,9 @@ export async function ensureHttpLogs(
         cfg.httpLogsSource = httpLogsSource; // Traefik may still record, so the next `up` has to try again.
         throw error;
       });
-      log(`HTTP logs are off. What was recorded before is still in ${ROOT}/dynamic/switchyard-access on the server. Delete that folder if you don't need it.`);
+      log(httpLogsSource === LEGACY
+        ? "Switchyard HTTP logs are off. Dokploy still manages its Requests log."
+        : `HTTP logs are off. What was recorded before is still in ${ROOT}/dynamic/switchyard-access on the server. Delete that folder if you don't need it.`);
     } else log("HTTP logs are off.");
     return { enabled: false, changed: false };
   }
@@ -178,16 +186,13 @@ export async function ensureHttpLogs(
     log(`HTTP logs off: ${result.reason || "Traefik config is not available yet; rerun switchyard up after deploying an app."}`);
     return result;
   }
-  // The other log belongs to Dokploy's Requests page. Dokploy limits it itself, so nothing is cut there.
-  const own = result.sourcePath === DEDICATED;
-  const plan = renderHttpLogsRotation();
+  const plan = renderHttpLogsRotation(result.sourcePath, result.fileId);
   const current = await runDocker(["inspect", HTTP_LOGS_CONTAINER, "--format", `{{ index .Config.Labels "${HASH_LABEL}" }}|{{ .State.Running }}`]);
-  const existing = current.code === 0 ? current.stdout.trim() : "";
-  if (existing !== (own ? `${plan.hash}|true` : "")) {
-    if (existing && (await runDocker(["rm", "-f", HTTP_LOGS_CONTAINER])).code !== 0) {
+  if (current.code !== 0 || current.stdout.trim() !== `${plan.hash}|true`) {
+    if (current.code === 0 && (await runDocker(["rm", "-f", HTTP_LOGS_CONTAINER])).code !== 0) {
       throw new UserError(`HTTP logs are off for now, because Docker couldn't replace the container ${HTTP_LOGS_CONTAINER}. Switchyard tries again next time.`);
     }
-    if (own && (await runDocker(plan.runArgs)).code !== 0) {
+    if ((await runDocker(plan.runArgs)).code !== 0) {
       // Traefik only reads its settings when it starts, so it doesn't know new ones yet: no restart for them.
       await stopRecording(log, runDocker, waitMs, result.changed ? [] : undefined);
       throw new UserError("HTTP logs are off for now, because the container that limits their size didn't start. Switchyard tries again next time.");
@@ -213,6 +218,8 @@ export async function ensureHttpLogs(
   }
   cfg.httpLogsSource = result.sourcePath!;
   cfg.httpLogsFileId = result.fileId || "";
-  log(own ? message : "HTTP logs are on. They come from the log of Dokploy's Requests page, which stays as it is.");
+  log(result.sourcePath === LEGACY
+    ? "Switchyard truncates Dokploy's Requests log in place above 10 MiB without keeping an archive."
+    : message);
   return result;
 }

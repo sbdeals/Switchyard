@@ -238,6 +238,29 @@ test("--email and --password replace the stored ones once Dokploy has accepted t
   });
 });
 
+test("credential flags never replace the saved pair during rejected registration, even if the admin check is stale", async (t) => {
+  for (const flags of [{ email: "me@example.test" }, { password: "Other-1!" }, { email: "me@example.test", password: "Other-1!" }]) {
+    await t.test(Object.keys(flags).join(" and "), async (t) => {
+      // A legacy password also exercises the automatic strong-password retry.
+      const account = { adminEmail: "old@example.test", adminPassword: "old-password" };
+      const { up, stored } = setup(t, { ports: [host(3000)], account, newAccount: true });
+      const original = globalThis.fetch;
+      const observed = [];
+      t.mock.method(globalThis, "fetch", async (url, init) => {
+        if (url.endsWith("/sign-up/email")) {
+          observed.push([stored().adminEmail, stored().adminPassword]);
+          return new Response(null, { status: 403 });
+        }
+        return original(url, init);
+      });
+      await assert.rejects(up(flags), /didn't create an account/);
+      const expected = [account.adminEmail, account.adminPassword];
+      assert.deepEqual(observed, flags.password ? [expected] : [expected, expected]);
+      assert.deepEqual([stored().adminEmail, stored().adminPassword], expected);
+    });
+  }
+});
+
 test("an empty --email or --password counts as not given", async (t) => {
   const { up, stored } = setup(t, { ports: [host(3000)], busy: [3000], accepts: "Fixture-1" });
   await assert.rejects(up({ email: "", password: "" }), (error) => !/admin/.test(error.message));

@@ -28,8 +28,10 @@ function fixture(t, platform, failures = {}, extraState = {}, extraConfig = {}) 
     copyFileSync(join(dirname(script), name), join(scripts, name));
   }
   const secretCopy = join(dir, "etc-switchyard", "dokploy-auth-secret");
+  const encryptionKey = join(dir, "etc-dokploy", "encryption.key");
   const down = join(scripts, "dokploy-down.sh");
-  writeFileSync(down, readFileSync(down, "utf8").replaceAll("/etc/switchyard", dirname(secretCopy)));
+  writeFileSync(down, readFileSync(down, "utf8").replaceAll("/etc/switchyard", dirname(secretCopy))
+    .replaceAll("/etc/dokploy", dirname(encryptionKey)));
   const bin = join(dir, "bin");
   mkdirSync(bin);
   copyFileSync(fakeDocker, join(bin, "docker"));
@@ -82,7 +84,7 @@ function fixture(t, platform, failures = {}, extraState = {}, extraConfig = {}) 
     run: (flags = ["--purge", "--yes"]) => run(process.execPath, [localCli, "down", ...flags]),
     runScript: (purge = true) => run("bash", [join(scripts, "dokploy-down.sh"), ...(purge ? ["--purge"] : [])]),
     runScriptAlone: () => run("setsid", ["bash", join(scripts, "dokploy-down.sh"), "--purge"]), // Ctrl+C reaches a whole group of processes.
-    secretCopy,
+    secretCopy, encryptionKey,
     config: () => JSON.parse(readFileSync(configPath, "utf8")),
     sessionExists: () => existsSync(sessionPath),
     state: () => JSON.parse(readFileSync(statePath, "utf8")),
@@ -305,15 +307,28 @@ test("Ctrl+C stops a shell purge", { skip: process.platform !== "linux" }, (t) =
   assert.equal(result.status, 130, output(result));
 });
 
-test("shell purge also deletes the copy of Dokploy's secret that a reinstall saves", unix, (t) => {
+test("only a purge removes the auth secret copy and encryption keys saved by up --force", unix, (t) => {
   const f = fixture(t, "linux");
-  mkdirSync(dirname(f.secretCopy));
-  writeFileSync(f.secretCopy, "fixture");
+  for (const file of [f.secretCopy, f.encryptionKey]) {
+    mkdirSync(dirname(file));
+    writeFileSync(file, "fixture");
+  }
   assert.equal(f.runScript(false).status, 0);
-  assert.ok(existsSync(f.secretCopy), "The next up --force may need it.");
+  assert.ok(existsSync(f.secretCopy));
+  assert.ok(existsSync(f.encryptionKey));
   const result = f.runScript();
   assert.equal(result.status, 0, output(result));
   assert.ok(!existsSync(f.secretCopy), output(result));
+  assert.ok(!existsSync(f.encryptionKey), output(result));
+});
+
+test("a failed purge keeps the encryption key for a surviving database", unix, (t) => {
+  const f = fixture(t, "linux", { "volume/dokploy-postgres": -1 });
+  mkdirSync(dirname(f.encryptionKey));
+  writeFileSync(f.encryptionKey, "fixture");
+  const result = f.runScript();
+  assert.equal(result.status, 1, output(result));
+  assert.equal(readFileSync(f.encryptionKey, "utf8"), "fixture");
 });
 
 test("shell stop without purge leaves all resources alone", unix, (t) => {

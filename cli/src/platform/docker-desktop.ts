@@ -95,7 +95,7 @@ async function setDatabasePassword(log: (m: string) => void): Promise<void> {
   log("Waiting for Dokploy's database, then setting its password ...");
   await waitServicesConverged(["dokploy-postgres"], 600_000);
   const { stdout } = await docker(["ps", "-q", "--filter", "label=com.docker.swarm.service.name=dokploy-postgres"]);
-  const [container = ""] = stdout.split("\n");
+  const [container = ""] = stdout.trim().split(/\r?\n/);
   const res = await docker(["exec", "-i", container, "sh", "-c", SET_DATABASE_PASSWORD], { keepInputOpen: true });
   if (res.code !== 0) log(`Couldn't set it, so Dokploy may not start. ${res.stderr.trim().split("\n").at(-1)}`);
 }

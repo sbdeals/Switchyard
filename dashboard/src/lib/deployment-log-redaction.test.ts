@@ -45,6 +45,19 @@ describe("deployment log redaction", () => {
     ]);
   });
 
+  it("masks explicit build secrets even when short, numeric, common or split across lines", () => {
+    const service = rememberFilledInVariables({ kind: "application" } as Service, {
+      env: "PASSWORD_MIN_LENGTH=8", buildArgs: "TOKEN_LOGIN=true",
+      buildSecrets: 'MOUNT=xy\nCODE=${{project.PIN}}\nFILE="abc\\n7"\nMODE=node\nEMPTY=',
+      environment: { project: { env: "PIN=01234567" } },
+    });
+    const secrets = serviceLogSecrets(service);
+    expect(secrets).not.toContain("");
+    expect(redactDeploymentLog("xy 01234567 node 8 true", secrets)).toBe("*** *** *** 8 true");
+    expect(redactDeploymentLog("abc", secrets)).toBe("***");
+    expect(redactDeploymentLog("7", secrets)).toBe("***");
+  });
+
   it("redacts JSON structure before known secret values can disguise its field names", () => {
     const result = redactDeploymentLog('{"password":"unknown-private-value","access_token":"other-private-value"}', ["password", "token"]);
     expect(result).not.toContain("unknown-private-value");

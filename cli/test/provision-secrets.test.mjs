@@ -134,8 +134,9 @@ case "$1 $2" in
   "secret create") cat > "secret-$3"; echo "secret $3" >> calls ;;
   "service create") while [ "$1" != --name ]; do shift; done; echo "service $2" >> calls ;;
   "service ls") for name in dokploy dokploy-postgres dokploy-redis; do echo "{\\"Name\\":\\"$name\\",\\"Replicas\\":\\"1/1\\"}"; done ;;
-  "ps -q") [ "$4" != label=com.docker.swarm.service.name=dokploy-postgres ] || echo database ;;
+  "ps -q") [ "$4" != label=com.docker.swarm.service.name=dokploy-postgres ] || printf 'database\\r\\n' ;;
   "exec "*)
+    [ "$3" = database ] || exit 1 # docker exec -i must receive the ID without the Windows CR.
     # Like WSL's localhost: when the input ends, the connection is over and the answer is lost.
     "${process.execPath}" -e 'process.stdin.resume().on("end", () => process.exit(1)); setTimeout(process.exit, 300, 0)' || exit 0
     [ "$2" != -i ] || shift
@@ -157,7 +158,7 @@ echo "$* < $(cat)" >> calls
 }
 const setPassword = (password) => `-q -v ON_ERROR_STOP=1 -v pw=${password} -U dokploy -d dokploy < ALTER USER dokploy WITH PASSWORD :'pw'`;
 
-test("on Windows and macOS, --force gives an old database the new password before Dokploy starts", { skip: process.platform === "win32" }, async (t) => {
+test("--force strips CRLF from the container ID and resets the old database password before Dokploy starts", { skip: process.platform === "win32" }, async (t) => {
   const { up, calls, password } = oldInstall(t, { have: [["volume-dokploy-postgres"]], starting: 3 });
   await assert.rejects(up(), (error) => {
     assert.match(error.message, /^Found Dokploy's data from an earlier install \(the dokploy-postgres volume\), but the database's password is gone\./);

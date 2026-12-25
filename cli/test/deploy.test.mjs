@@ -867,6 +867,23 @@ test("streamed output and terminal errors mask application and build credentials
   assert.doesNotMatch(output.join("\n"), /sentinel/);
 });
 
+test("explicit build secrets mask short, numeric and multiline values in output and errors", async (t) => {
+  const path = await fixture(t);
+  const current = {
+    ...app, buildSecrets: 'MOUNT=xy\nCODE=${{project.PIN}}\nFILE="abc\\n7"\nMODE=node',
+    environment: { project: { env: "PIN=01234567" } },
+  };
+  const client = clientFor([...startSteps([], "dockerfile", current, providedPort(3000)),
+    { path: deployments, value: [{ deploymentId: "new", status: "error", errorMessage: "failed: xy 01234567" }] },
+    { path: "deployment.readLogs?deploymentId=new&tail=10000", value: "values: x\u001b[32my 01234567 node\nabc\n7\n" },
+  ]);
+  const output = [];
+  await assert.rejects(deployDirectory(path, { service: "web" }, client, { ...quiet, log: (line) => output.push(line) }), /failed: \*\*\* \*\*\*/);
+  client.done();
+  assert.ok(output.includes("values: *** *** ***"));
+  assert.equal(output.filter((line) => line === "***").length, 2);
+});
+
 test("the build log is masked by the dashboard's rule", async (t) => {
   const path = await fixture(t);
   const secrets = {

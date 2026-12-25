@@ -33,7 +33,7 @@ export class DokployHttpError extends UserError {
   }
 }
 
-function retryAfterSeconds(value: string | null): number {
+function proxyRetryAfterSeconds(value: string): number {
   if (value && /^\d+(?:\.\d+)?$/.test(value.trim())) {
     const seconds = Math.ceil(Number(value));
     return Number.isSafeInteger(seconds) ? seconds : 60;
@@ -45,9 +45,18 @@ function retryAfterSeconds(value: string | null): number {
   return 60;
 }
 
+function retryAfterSeconds(headers: Headers, grace = 0): number {
+  const header = headers.get("x-retry-after")?.trim();
+  const proxy = headers.get("retry-after");
+  if (header === undefined && proxy !== null) return proxyRetryAfterSeconds(proxy) + grace;
+  // Dokploy reports seconds. Bound the whole delay, including the sign-in
+  // grace period, and fall back to its ten-second window on invalid input.
+  const seconds = header ? Number(header) : NaN;
+  return Math.min(30, Math.max(1, (Number.isFinite(seconds) ? Math.ceil(seconds) : 10) + grace));
+}
+
 function rateLimitError(res: Response, action: "sign-ins" | "requests" | "registrations"): DokployAuthError {
-  // Dokploy sends X-Retry-After, a proxy in front of it Retry-After.
-  const seconds = retryAfterSeconds(res.headers.get("x-retry-after") ?? res.headers.get("retry-after"));
+  const seconds = retryAfterSeconds(res.headers);
   return new DokployAuthError(
     `Dokploy is rate limiting ${action}; retry in ${seconds} s`,
     "rate-limit", seconds,
@@ -70,11 +79,11 @@ async function signInSession(base: string, email: string, password: string, pati
   void res.body?.cancel().catch(() => {});
   if (res.status === 429) {
     const limit = rateLimitError(res, "sign-ins");
-    const seconds = limit.retryAfterSeconds ?? 60;
-    if (!patient || seconds > 15) throw limit;
+    if (!patient || (limit.retryAfterSeconds ?? 60) > 15) throw limit;
     // `up` and the new dashboard already need two.
-    console.error(`Dokploy allows three sign-ins in ten seconds. Trying again in ${seconds + 1} s.`);
-    await sleep((seconds + 1) * 1000);
+    const delay = retryAfterSeconds(res.headers, 1);
+    console.error(`Dokploy allows three sign-ins in ten seconds. Trying again in ${delay} s.`);
+    await sleep(delay * 1000);
     return signInSession(base, email, password, false);
   }
   if ([400, 401, 403].includes(res.status)) { // 400: not an email address, says Dokploy.
@@ -452,9 +461,9 @@ export async function signUp(
  * since 0.31.5, which left installs without an admin. Those get a new password.
  * With an account, the stored one can be the only copy of one that works.
  */
-export async function replaceWeakPassword(cfg: SwitchyardConfig, base: string, path: string): Promise<boolean> {
+export async function replaceWeakPassword(cfg: SwitchyardConfig, base: string, path?: string): Promise<boolean> {
   if (isStrongPassword(cfg.adminPassword) || !(await hasNoAdmin(base))) return false;
   cfg.adminPassword = generatePassword();
-  saveConfig(cfg, path); // Before it's used: the account can exist even if Dokploy's answer gets lost.
+  if (path) saveConfig(cfg, path); // Keep first-install credentials if the registration response is lost.
   return true;
 }

@@ -22,7 +22,7 @@ import { augmentPath, DOCKER_INSTALL_DOCS_URL, DOCKER_LICENSE_URL } from "./prer
 import { loadSettings, saveSettings } from "./settings.js";
 import { createTray, refreshTray, TrayDeps } from "./tray.js";
 import { checkForUpdatesInteractive, initUpdater } from "./updater.js";
-import { isTrustedIpcSender, navigationDecision, pageAfterSignIn, permissionDecision } from "./url-policy.js";
+import { isTrustedIpcSender, navigationDecision, pageAfterSignIn, permissionDecision, shouldShowStatusOnLoadFailure } from "./url-policy.js";
 
 const SMOKE = process.env.SWITCHYARD_DESKTOP_SMOKE === "1";
 const SMOKE_TIMEOUT_MS = 12 * 60_000;
@@ -229,7 +229,7 @@ function createWindow(show: boolean): void {
     } else quitting = false;
   });
   win.webContents.on("did-fail-load", (_e, code, desc, url) => {
-    if (currentView === "dashboard") {
+    if (shouldShowStatusOnLoadFailure(currentView, code)) {
       log(`Dashboard window failed to load (${code} ${desc} at ${url}) — showing status view.`);
       void loadStatusView();
     }
