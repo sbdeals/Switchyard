@@ -91,7 +91,9 @@ export interface ToolDef {
 
 const serviceQuery = z
   .string()
-  .describe("Service name, appName, or id (use list_services to discover values)");
+  .trim()
+  .min(1)
+  .describe("Service id, appName, or name from list_services. A unique substring also matches.");
 
 export const TOOLS: ToolDef[] = [
   {
@@ -204,7 +206,7 @@ export const TOOLS: ToolDef[] = [
     name: "get_logs",
     title: "Get service logs",
     description:
-      "Read a bounded tail of a service's container logs (stdout+stderr, with timestamps) straight from the Docker engine.",
+      "Read recent container logs with timestamps from the Docker engine. Logs can contain secrets.",
     inputSchema: {
       service: serviceQuery,
       tail: z.number().int().min(1).max(2000).optional().describe("Number of trailing lines (default 200)"),
@@ -235,7 +237,7 @@ export const TOOLS: ToolDef[] = [
     name: "manage_env",
     title: "Read or replace env vars",
     description:
-      "Read a service's raw environment block, or replace it wholesale. mode='read' returns the current env. mode='replace' sets it (env required) and discards dashboard reference metadata. Use the dashboard to preserve cross-service links. Databases and applications only.",
+      "Read a service's raw environment block, including secrets, with mode='read'. For applications and databases, mode='replace' requires env and replaces the entire block, discarding dashboard reference metadata. Use the dashboard to preserve cross-service links.",
     inputSchema: {
       service: serviceQuery,
       mode: z.enum(["read", "replace"]).describe("read | replace"),
@@ -338,7 +340,9 @@ export function registerTools(server: McpServer): void {
       {
         title: t.title,
         description: t.description,
-        inputSchema: t.inputSchema,
+        // Use the same closed schema for discovery and validation. With a raw
+        // shape the SDK strips unknown arguments and leaves empty shapes open.
+        inputSchema: z.object(t.inputSchema).strict(),
         ...(t.annotations ? { annotations: t.annotations } : {}),
       },
       t.handler

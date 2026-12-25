@@ -1,12 +1,13 @@
 import { existsSync } from "node:fs";
 
 import { configPath, isLocalDokployEndpoint, isUserConfig, loadConfig } from "../core/config.js";
-import { containerPortBinding, dashboardBindingUrl, docker, probeDocker, run } from "../core/docker.js";
+import { containerPortBinding, dashboardBindingUrl, docker, probeDocker } from "../core/docker.js";
 import { httpReady } from "../core/dokploy-api.js";
 import { pc } from "../core/prompts.js";
 import { serviceExists, servicePublishedPort } from "../core/swarm.js";
 import { CONTAINER_NAME } from "../core/switchyard-container.js";
 import { CLI_VERSION } from "../version.js";
+import { agents, agentVersion } from "./agent.js";
 
 type Level = "ok" | "warn" | "fail";
 
@@ -111,9 +112,11 @@ export async function doctorCommand(): Promise<void> {
   if (existsSync(cfgPath)) print("ok", "config", cfgPath);
   else print("warn", "config", `${cfgPath} (use \`switchyard config set\` for client access; host setup uses \`switchyard up\`${process.platform === "linux" ? " with sudo" : ""})`);
 
-  const claude = await run("claude", ["--version"], { shell: process.platform === "win32" });
-  if (claude.code === 0) print("ok", "claude code", claude.stdout.trim());
-  else print("warn", "claude code", "not installed (npm install -g @anthropic-ai/claude-code)");
+  for (const agent of ["claude", "codex"] as const) {
+    const version = await agentVersion(agent);
+    const { name, pkg } = agents[agent];
+    print(version ? "ok" : "warn", name, version ?? `not installed (npm install -g ${pkg})`);
+  }
 
   console.log("");
   if (failures > 0) {

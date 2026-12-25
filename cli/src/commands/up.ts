@@ -345,6 +345,8 @@ export async function upCommand(flags: UpFlags): Promise<void> {
       `Settings     ${sudo}${command} config set dashboardPort 3101`,
       `Upgrade      ${sudo}npx switchyard-cli@latest up`,
       `Claude Code  ${command} claude`,
+      `OpenAI Codex ${command} codex`,
+      `Connect MCP  switchyard mcp --client codex (also claude or cursor)`,
     ].join("\n"),
     sitesDown ? "Dashboard" : "Ready",
   );

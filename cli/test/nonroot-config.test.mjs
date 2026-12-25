@@ -327,7 +327,7 @@ test("doctor checks the actual published dashboard port without needing the root
     const logs = [];
     const output = mock.method(console, "log", (line) => logs.push(line));
     const docker = mockDocker((command, args) => {
-      if (command === "claude") return { code: 127 };
+      if (command === "claude" || command === "codex") return { code: 127 };
       assert.equal(command, "docker");
       if (args[0] === "version") return { stdout: "27.0.0" };
       if (args[0] === "info") return { stdout: "active" };
@@ -340,6 +340,7 @@ test("doctor checks the actual published dashboard port without needing the root
       await doctorCommand();
       assert.deepEqual(requests, ["http://localhost:3800/api/trpc/settings.health", "http://[::1]:3801/api/health"]);
       assert.ok(logs.some((line) => line.includes("healthy on http://[::1]:3801")));
+      assert.ok(logs.some((line) => line.includes("OpenAI Codex") && line.includes("@openai/codex")));
       assert.doesNotMatch(logs.join("\n"), /created on first/);
       assert.ok(docker.calls.filter(([, args]) => args.includes("inspect"))
         .every(([, args]) => args.includes("--format") && !args.some((arg) => arg.includes(".Config.Env"))));

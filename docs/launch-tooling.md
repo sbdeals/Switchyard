@@ -21,7 +21,8 @@ This is the reference for the root [`Makefile`](../Makefile) and the [`scripts/`
 | `make down` | `sudo bash scripts/dokploy-down.sh` | Stop the stack, keep data |
 | `make down PURGE=1` | `sudo bash scripts/dokploy-down.sh --purge` | Stop the stack **and** wipe network, secrets, and data volumes |
 | `make claude` | `bash scripts/claude-up.sh` | Launch Claude Code in this repo (no root) |
-| `make doctor` | `bash scripts/doctor.sh` | Check prerequisites for both tools (no root) |
+| `make codex` | `bash scripts/codex-up.sh` | Launch OpenAI Codex in this repo (no root) |
+| `make doctor` | `bash scripts/doctor.sh` | Check prerequisites and optional agent CLIs (no root) |
 
 ## Shared helpers: `scripts/lib.sh`
 
@@ -128,12 +129,26 @@ scripts/doctor.sh    # or: make doctor
 
 Read-only diagnostics in four groups, printed as `ok` / `FAIL` / `info`:
 
-- **Claude Code**: `claude` CLI on PATH (with version), `node`.
+- **Coding agents** checks `codex` and `claude` versions on PATH and looks for `node`.
 - **Host commands the scripts rely on**: `curl` (**FAIL** if missing — required to fetch the installer), `ip` (info — falls back to `hostname -I`), `jq` (info — without it an existing `daemon.json` can't be merged).
 - **Dokploy / Docker**: `docker` binary, daemon running, registry mirror configured, Swarm state, whether the `dokploy` service is deployed.
 - **Kernel quirks**: reads `/proc/config.gz` for `CONFIG_IP_VS` and reports whether Swarm VIP routing would work — either way, the scripts' dnsrr handling keeps things safe.
 
 It diagnoses; it never changes anything.
+
+## `codex-up.sh` — launch OpenAI Codex
+
+```bash
+npm install -g @openai/codex
+make codex
+```
+
+`scripts/codex-up.sh` checks for `codex` on PATH, enters the repo root and
+forwards arguments to Codex. Run the script directly to supply flags.
+For MCP, install `switchyard-cli` globally, configure your
+[Dokploy account](../mcp/README.md#connect-with-the-switchyard-cli) and run
+`switchyard mcp --client codex` as your own user before launching.
+Codex reads `~/.codex/config.toml`. Check the result with `codex mcp list`.
 
 ## `claude-up.sh` — launch Claude Code
 
@@ -141,7 +156,12 @@ It diagnoses; it never changes anything.
 scripts/claude-up.sh [extra claude args…]    # or: make claude
 ```
 
-Verifies the `claude` CLI is on PATH (with an install hint if not), prints its version, `cd`s to the repo root, and `exec`s `claude` with any pass-through arguments. Claude Code is the agent that drives this project; [`CLAUDE.md`](../CLAUDE.md) gives it the project context, including the host quirks documented above.
+Verifies the `claude` CLI is on PATH (with an install hint if not), prints its version, `cd`s to the repo root, and `exec`s `claude` with any pass-through arguments. [`CLAUDE.md`](../CLAUDE.md) gives it the project context, including the host quirks documented above.
+
+Claude Code uses the repo's [`.mcp.json`](../.mcp.json) for the
+[standalone build](../mcp/README.md#build-and-run-from-source).
+For the bundled server in another project, use `switchyard mcp --client claude`.
+Cursor users can run `switchyard mcp --client cursor` to update `~/.cursor/mcp.json`.
 
 ## Idempotency guarantees
 

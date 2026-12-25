@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { Command } from "commander";
 
-import { claudeCommand } from "./commands/claude.js";
+import { agentCommand, agents } from "./commands/agent.js";
 import { configCommand } from "./commands/config.js";
 import { createDeployCommand } from "./commands/deploy.js";
 import { doctorCommand } from "./commands/doctor.js";
@@ -9,6 +9,7 @@ import { downCommand } from "./commands/down.js";
 import { localIngressCommand } from "./commands/local-ingress.js";
 import { createLinkCommand } from "./commands/link.js";
 import { logsCommand } from "./commands/logs.js";
+import { mcpCommand } from "./commands/mcp.js";
 import { openCommand } from "./commands/open.js";
 import { statusCommand } from "./commands/status.js";
 import { upCommand } from "./commands/up.js";
@@ -22,6 +23,7 @@ const program = new Command();
 
 program
   .name("switchyard")
+  .enablePositionalOptions()
   .description(
     "One-command install & management for the Dokploy + Switchyard stack.\n" +
       "Stands up Dokploy, registers the admin, and runs the Switchyard dashboard as a managed container.",
@@ -88,11 +90,24 @@ program
 
 program.command("open").description("Open the dashboard in your browser").action(openCommand);
 
+for (const agent of ["codex", "claude"] as const) {
+  program
+    .command(agent)
+    .description(`Launch ${agents[agent].name} here (offers to install the CLI if needed)`)
+    .argument("[args...]", `arguments passed through to ${agent}`)
+    .passThroughOptions()
+    .allowUnknownOption()
+    .action((args: string[]) => agentCommand(agent, args));
+}
+
 program
-  .command("claude")
-  .description("Launch Claude Code here (installs the CLI first if needed)")
-  .argument("[args...]", "arguments passed through to claude")
-  .action((args: string[]) => claudeCommand(args ?? []));
+  .command("mcp")
+  .description("Connect Codex, Claude Code or Cursor to the Switchyard MCP server")
+  .argument("[action]", "serve to run the stdio server for an MCP client")
+  .option("--client <client>", "update MCP settings for codex, claude or cursor")
+  .option("--dry-run", "preview the setup without changing files")
+  .option("--print", "alias for --dry-run")
+  .action(mcpCommand);
 
 program.parseAsync().catch((err: unknown) => {
   if (err instanceof UserError) {

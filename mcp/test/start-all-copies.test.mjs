@@ -4,6 +4,24 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import Docker from "dockerode";
+
+test("remote MCP mode never reads or scales a local service with the same name", async (t) => {
+  const previous = process.env.SWITCHYARD_MCP_DISABLE_DOCKER;
+  t.after(() => {
+    if (previous === undefined) delete process.env.SWITCHYARD_MCP_DISABLE_DOCKER;
+    else process.env.SWITCHYARD_MCP_DISABLE_DOCKER = previous;
+  });
+  process.env.SWITCHYARD_MCP_DISABLE_DOCKER = "1";
+  const inspect = t.mock.method(Docker.prototype, "listContainers", async () => []);
+  const scale = t.mock.method(Docker.prototype, "getService", () => ({}));
+  const { readLogs, readMetrics, scaleService } = await import("../dist/docker.js?remote");
+  await assert.rejects(readLogs("web"), /Local Docker access is disabled/);
+  await assert.rejects(readMetrics("web"), /Local Docker access is disabled/);
+  await assert.rejects(scaleService("web", 3), /Local Docker access is disabled/);
+  assert.equal(inspect.mock.callCount(), 0);
+  assert.equal(scale.mock.callCount(), 0);
+});
 
 test("starting an app starts all its copies, because Dokploy starts one", async (t) => {
   const folder = mkdtempSync(join(tmpdir(), "switchyard-docker-"));
@@ -24,7 +42,7 @@ test("starting an app starts all its copies, because Dokploy starts one", async 
   await new Promise((resolve) => docker.listen(join(folder, "docker.sock"), resolve));
   Object.assign(process.env, {
     DOKPLOY_URL: "http://dokploy.test", DOKPLOY_EMAIL: "test@example.com", DOKPLOY_PASSWORD: "test-password",
-    DOCKER_SOCKET: join(folder, "docker.sock"),
+    DOCKER_SOCKET: join(folder, "docker.sock"), SWITCHYARD_MCP_DISABLE_DOCKER: "0",
   });
   const app = { appName: "web-abc", replicas: 1 };
   t.mock.method(globalThis, "fetch", async (url) => (String(url).endsWith("/sign-in/email")

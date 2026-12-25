@@ -1,29 +1,33 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 
 import { createServer } from "../dist/server.js";
 import { TOOLS } from "../dist/tools.js";
 
-const EXPECTED = [
-  "list_projects",
-  "list_services",
-  "deploy_image",
-  "deploy_repo",
-  "deploy_compose",
-  "service_action",
-  "get_logs",
-  "get_metrics",
-  "manage_env",
-  "manage_domain",
-  "create_database",
-];
+const MINIMAL_ARGS = {
+  list_projects: {},
+  list_services: {},
+  deploy_image: { image: "nginx:alpine" },
+  deploy_repo: { repoUrl: "https://example.org/repo.git" },
+  deploy_compose: { composeYaml: "services: {}" },
+  service_action: { service: "web", action: "stop" },
+  get_logs: { service: "web" },
+  get_metrics: { service: "web" },
+  manage_env: { service: "web", mode: "read" },
+  manage_domain: { service: "web", host: "example.org" },
+  create_database: { engine: "postgres" },
+};
+const EXPECTED = Object.keys(MINIMAL_ARGS).sort();
 
 test("TOOLS covers exactly the expected tool set", () => {
   const names = TOOLS.map((t) => t.name).sort();
-  assert.deepEqual(names, [...EXPECTED].sort());
+  assert.deepEqual(names, EXPECTED);
 });
 
 test("every tool has a title, description, and object input schema", () => {
@@ -39,49 +43,82 @@ test("service_action is annotated destructive", () => {
   assert.ok(sa?.annotations?.destructiveHint, "service_action should be destructiveHint");
 });
 
-test("server constructs and exposes the tool list over MCP", async () => {
+test("Codex compatibility: MCP exposes closed JSON object schemas with flat, documented arguments", async (t) => {
   const server = createServer();
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await server.connect(serverTransport);
 
   const client = new Client({ name: "test-client", version: "0.0.0" });
+  t.after(async () => {
+    await client.close();
+    await server.close();
+  });
   await client.connect(clientTransport);
 
   const { tools } = await client.listTools();
+  const validator = new AjvJsonSchemaValidator();
   const names = tools.map((t) => t.name).sort();
-  assert.deepEqual(names, [...EXPECTED].sort());
+  assert.deepEqual(names, EXPECTED);
 
-  // Each tool should advertise an object JSON schema for its input.
-  for (const t of tools) {
-    assert.equal(t.inputSchema.type, "object", `${t.name} input schema not object`);
+  for (const { name, description, inputSchema } of tools) {
+    assert.ok(description?.trim().length > 10, name);
+    const { type, properties, required = [], additionalProperties, $schema, ...rest } = inputSchema;
+    assert.equal(type, "object", name);
+    assert.equal(additionalProperties, false, name);
+    assert.deepEqual(rest, {}, name);
+    const shape = TOOLS.find((tool) => tool.name === name).inputSchema;
+    assert.deepEqual(Object.keys(properties).sort(), Object.keys(shape).sort(), name);
+    const example = MINIMAL_ARGS[name];
+    assert.deepEqual([...required].sort(), Object.keys(example).sort(), name);
+    const validate = validator.getValidator(inputSchema);
+    assert.equal(validate(example).valid, true, name);
+    assert.equal(validate({ ...example, unexpected: true }).valid, false, name);
+    for (const [key, field] of Object.entries(properties)) {
+      const label = `${name}.${key}`;
+      assert.ok(["string", "integer", "boolean"].includes(field.type), label);
+      assert.ok(field.description?.trim(), label);
+      // Keep fields inline. No references, unions or nullable wrappers.
+      for (const keyword of Object.keys(field)) {
+        assert.ok(["type", "description", "enum", "minimum", "maximum", "minLength"].includes(keyword), label);
+      }
+      if (field.enum) {
+        assert.equal(field.type, "string", label);
+        assert.ok(field.enum.length && field.enum.every((value) => typeof value === "string"), label);
+        assert.equal(new Set(field.enum).size, field.enum.length, label);
+      }
+    }
   }
-
-  await client.close();
-  await server.close();
 });
 
-test("calling a tool without credentials returns a tool error, not a crash", async () => {
-  // No DOKPLOY_* env in the test process → the lazy sign-in must fail cleanly
-  // and surface as an MCP tool error (isError), proving the guard wrapper works.
-  const prevEmail = process.env.DOKPLOY_EMAIL;
-  const prevPassword = process.env.DOKPLOY_PASSWORD;
-  delete process.env.DOKPLOY_EMAIL;
-  delete process.env.DOKPLOY_PASSWORD;
-  try {
-    const server = createServer();
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    await server.connect(serverTransport);
-    const client = new Client({ name: "test-client", version: "0.0.0" });
-    await client.connect(clientTransport);
-
-    const res = await client.callTool({ name: "list_projects", arguments: {} });
-    assert.equal(res.isError, true, "expected an error result without credentials");
-    assert.match(res.content[0].text, /credential|sign-in|fetch|ECONN|DOKPLOY/i);
-
-    await client.close();
-    await server.close();
-  } finally {
-    if (prevEmail !== undefined) process.env.DOKPLOY_EMAIL = prevEmail;
-    if (prevPassword !== undefined) process.env.DOKPLOY_PASSWORD = prevPassword;
+test("stdio server rejects invalid arguments before sign-in and handles missing credentials", async (t) => {
+  // The standalone server reads its env at import time. Start a separate
+  // process with no email so even a developer's configured shell stays offline.
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [fileURLToPath(new URL("../dist/index.js", import.meta.url))],
+    env: { DOKPLOY_EMAIL: "", DOKPLOY_PASSWORD: "diagnostic-canary" },
+    stderr: "pipe",
+  });
+  let diagnostics = "";
+  transport.stderr.on("data", (chunk) => { diagnostics += chunk; });
+  const client = new Client({ name: "stdio-test", version: "0.0.0" });
+  t.after(() => client.close());
+  await client.connect(transport);
+  for (const [name, args] of [
+    ["list_projects", { unexpected: true }],
+    ["get_logs", { service: "web", unexpected: "diagnostic-canary" }],
+    ["get_logs", { service: "web", tail: 2001 }],
+    ["service_action", { service: " ", action: "remove" }],
+    ["service_action", { service: "web", action: "replace" }],
+    ["deploy_repo", {}],
+  ]) {
+    const result = await client.callTool({ name, arguments: args });
+    assert.equal(result.isError, true, name);
+    assert.match(result.content[0].text, /invalid arguments/i, name);
+    assert.doesNotMatch(JSON.stringify(result), /diagnostic-canary/);
   }
+  const result = await client.callTool({ name: "list_projects", arguments: {} });
+  assert.equal(result.isError, true);
+  assert.match(result.content[0].text, /DOKPLOY_EMAIL/);
+  assert.doesNotMatch(diagnostics + JSON.stringify(result), /diagnostic-canary/);
 });

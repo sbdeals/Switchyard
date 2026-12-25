@@ -30,6 +30,13 @@ source of truth for HOW the stack is provisioned.
    control-plane data (purge + reinstall), start-at-login toggle, update check, quit
    (the stack keeps running — containers are `restart unless-stopped`).
 
+To connect OpenAI Codex, Claude Code or Cursor, choose **Connect AI agent
+(MCP)** in the tray, select your client and click **Copy command**. Run it
+in a terminal with the [Switchyard CLI](../docs/cli.md) installed, then
+restart the client. Desktop and the CLI share the same local configuration.
+The copied command contains no credentials. See the [MCP guide](../mcp/README.md)
+for the tools this makes available.
+
 Stop keeps deployed workloads running and preserves all volumes; ingress
 stops, so app URLs may be unavailable. Reset deletes Dokploy metadata and
 control-plane data, leaving workloads and their volumes orphaned. Remove

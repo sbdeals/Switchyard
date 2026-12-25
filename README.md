@@ -7,8 +7,8 @@
 your own machine or server. The dashboard shows them on one canvas and draws
 connections based on each app's environment variables. The
 [MCP server](mcp/README.md) exposes Dokploy operations as Model Context Protocol
-tools so [Claude Code](https://claude.com/claude-code) can manage your services
-directly.
+tools for [OpenAI Codex](https://developers.openai.com/codex/mcp/),
+[Claude Code](https://claude.com/claude-code) and Cursor.
 
 **[Download for Windows](https://github.com/sbdeals/Switchyard/releases/latest/download/Switchyard-Setup-Windows.exe)**
 · **[Download for Mac (Apple Silicon)](https://github.com/sbdeals/Switchyard/releases/latest/download/Switchyard-Mac-AppleSilicon.dmg)**
@@ -210,8 +210,26 @@ or redeploy later. See [linking](docs/cli.md#link-a-directory) and
 
 **Manual / contributor path**: `make up` on Linux plus the dev-mode dashboard
 (`npm run dev`); see [docs/getting-started.md](docs/getting-started.md).
-Other targets: `make down` (`PURGE=1` wipes data), `make claude` (launch
-Claude Code here), `make doctor` (check prerequisites).
+Other targets include `make down` (`PURGE=1` wipes data), `make claude` (launch
+Claude Code here), `make codex` (launch OpenAI Codex) and `make doctor` (check prerequisites).
+
+### Connect an AI agent with MCP
+
+Choose **Connect AI agent** in the workspace or desktop tray. For Codex, run
+these commands as the user who runs the agent, with a
+[Dokploy account configured locally](mcp/README.md#connect-with-the-switchyard-cli).
+
+```sh
+npm install -g switchyard-cli @openai/codex
+switchyard mcp --client codex
+switchyard codex
+```
+
+Check the tools with `/mcp`. For Claude Code or Cursor, use
+`switchyard mcp --client claude` or `switchyard mcp --client cursor` and restart
+the client. Only connect agents you trust with your Dokploy account. They can
+read secrets and change or remove services. See the [MCP guide](mcp/README.md)
+for the native Codex command, TOML and standalone setup.
 
 ## Switchyard at a glance
 
@@ -254,7 +272,7 @@ Claude Code here), `make doctor` (check prerequisites).
 - **Login required**: users sign in at `/login` with their Dokploy account
   (sign-up supported); every route, Server Action, and log/metric stream is
   gated.
-- **MCP server** (`mcp/`) lets Claude Code drive the platform directly.
+- **MCP server** (`mcp/`) lets Codex, Claude Code and Cursor manage services.
   It can deploy Docker images, Git repos and Compose stacks, provision databases,
   manage environment variables and domains, and read logs and metrics.
   [`.mcp.json`](.mcp.json) registers the server for `make claude`.
@@ -281,17 +299,18 @@ Claude Code here), `make doctor` (check prerequisites).
 ```
 install.sh             # curl-able bootstrap: Docker + Node if missing, then `npx switchyard-cli up`
 cli/                   # the switchyard CLI (npm: switchyard-cli): up/status/down/config/doctor/...
-Makefile               # up / status / down / claude / doctor
+Makefile               # up / status / down / claude / codex / doctor
 scripts/               # bash launch tooling (Linux hosts; also bundled inside the npm package)
   lib.sh               #   shared helpers: dockerd, mirror, advertise addr, waits
   dokploy-up.sh        #   install + launch Dokploy (idempotent)
   dokploy-status.sh    #   stack status + dashboard URL
   dokploy-down.sh      #   stop the stack (--purge to wipe data)
   claude-up.sh         #   launch Claude Code in this repo
+  codex-up.sh          #   launch OpenAI Codex in this repo
   doctor.sh            #   prerequisite / environment check
   local-ingress.sh     #   opt-in Traefik ingress for Docker Desktop (HTTP-only demo)
 dashboard/             # Switchyard dashboard (Next.js 16 + TypeScript + Tailwind v4) + Dockerfile
-mcp/                   # MCP server: Dokploy ops as tools for Claude Code (.mcp.json registers it)
+mcp/                   # Dokploy tools for Codex, Claude Code (.mcp.json) and Cursor
 docs/                  # documentation (see table above) + screenshots
 ```
 

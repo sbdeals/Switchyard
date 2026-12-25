@@ -76,9 +76,22 @@ function assertConfigured(): void {
   }
 }
 
+// Never forward a login body, session cookie or deployment data to a redirect.
+// Fetch exceptions and error bodies can contain credentials or response data.
+async function fetchDokploy(path: string, init: RequestInit): Promise<Response> {
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}/api/${path}`, { ...init, redirect: "error" });
+  } catch {
+    throw new Error("Cannot reach Dokploy. Check that the configured URL works without redirects.");
+  }
+  if (!res.ok || path === "auth/sign-in/email") void res.body?.cancel().catch(() => {});
+  return res;
+}
+
 async function signIn(): Promise<string> {
   assertConfigured();
-  const ask = () => fetch(`${BASE}/api/auth/sign-in/email`, {
+  const ask = () => fetchDokploy("auth/sign-in/email", {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: ORIGIN },
     body: JSON.stringify({ email: EMAIL, password: PASSWORD }),
@@ -92,8 +105,7 @@ async function signIn(): Promise<string> {
     res = await ask();
   }
   if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`Dokploy sign-in failed (${res.status}): ${body.slice(0, 200)}`);
+    throw new Error(`Dokploy sign-in failed (${res.status}).`);
   }
   const setCookie = res.headers.get("set-cookie");
   if (!setCookie) throw new Error("Dokploy sign-in returned no session cookie");
@@ -105,7 +117,7 @@ async function signIn(): Promise<string> {
   return cookieCache;
 }
 
-/** Claude runs several tools at once. They share one sign-in. */
+/** Concurrent tool calls share one sign-in. */
 async function getCookie(refused?: string): Promise<string> {
   if (cookieCache && cookieCache !== refused) return cookieCache;
   signingIn ??= signIn().finally(() => { signingIn = null; });
@@ -116,7 +128,7 @@ type ReqInit = { method?: "GET" | "POST"; body?: unknown };
 
 async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
   const doFetch = async (cookie: string) =>
-    fetch(`${BASE}/api/${path}`, {
+    fetchDokploy(path, {
       method: init.method ?? "GET",
       headers: {
         "Content-Type": "application/json",
@@ -129,12 +141,15 @@ async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
   const cookie = await getCookie();
   let res = await doFetch(cookie);
   if (res.status === 401) res = await doFetch(await getCookie(cookie));
-  if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`Dokploy ${path} failed (${res.status}): ${body.slice(0, 300)}`);
+  const procedure = path.split("?")[0];
+  if (!res.ok) throw new Error(`Dokploy ${procedure} failed (${res.status}).`);
+  try {
+    const text = await res.text();
+    return (text ? JSON.parse(text) : null) as T;
+  } catch {
+    // JSON.parse errors can include an excerpt of the original response.
+    throw new Error(`Could not read the Dokploy ${procedure} response.`);
   }
-  const text = await res.text();
-  return (text ? JSON.parse(text) : null) as T;
 }
 
 /** Cheapest end-to-end probe: sign in (if needed) and list projects. */

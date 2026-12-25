@@ -133,6 +133,7 @@ describe("onboarding deployment entry points", () => {
     expect(empty).not.toContain("Service canvas");
     expect(empty).toContain("Logs</button>");
     expect(empty).toContain("Activity</button>");
+    expect(empty).toContain("Connect AI agent</button>");
     expect(empty).toContain('aria-label="Keyboard shortcuts"');
     const populated = renderToStaticMarkup(createElement(Workspace, { ...props, services: [service] }));
     expect(populated).toContain("Service canvas");
