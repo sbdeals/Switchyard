@@ -13,6 +13,7 @@
 # testing
 /coverage
 /data/pending-changes/
+/data/ai-nodes/
 
 # next.js
 /.next/

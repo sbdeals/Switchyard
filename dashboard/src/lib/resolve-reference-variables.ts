@@ -89,6 +89,12 @@ export function resolveReferenceVariables(source: string, context: ReferenceCont
       if (++replacements > 1000) throw new ReferenceVariableError("Too many variable references. Simplify the variables before deploying.");
       // Vaults are resolved by Dokploy with its own access controls.
       if (expression.startsWith("vault.")) return token;
+      // Only the destination service may materialize its sealed AI keys, in
+      // their original slots. Never expand them into other variables.
+      if (expression.startsWith("switchyard-ai-key:")) {
+        if (own !== local || active.size) throw new ReferenceVariableError("AI keys cannot be used in variable references.");
+        return token;
+      }
       for (const scope of ["project", "environment"] as const) {
         if (expression.startsWith(`${scope}.`)) {
           return lookup(shared[scope], expression.slice(scope.length + 1), scope, false, own);

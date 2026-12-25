@@ -856,7 +856,9 @@ export async function saveSharedVariables(
 }
 
 /** Check the current user's workspace before reading or editing secret fields. */
-export async function requireServiceOwnership(type: MountServiceType, id: string): Promise<void> {
+export async function requireServiceOwnership(
+  type: MountServiceType, id: string, scope?: Pick<Scope, "projectId" | "environmentId">,
+): Promise<void> {
   if (typeof type !== "string" || !["application", "compose", ...ENGINES].includes(type) ||
       typeof id !== "string" || !id.trim()) {
     throw new Error("Invalid service.");
@@ -867,7 +869,10 @@ export async function requireServiceOwnership(type: MountServiceType, id: string
     if (type === "compose") return (env.compose ?? []).map((c) => c.composeId);
     return ((env[type] ?? []) as Record<string, string>[]).map((item) => item[idKey(type)]);
   });
-  if (!refs.some((ref) => ref.id === id)) throw new Error("Service unavailable.");
+  if (!refs.some((ref) => ref.id === id && (!scope ||
+    (ref.projectId === scope.projectId && ref.environmentId === scope.environmentId)))) {
+    throw new Error("Service unavailable.");
+  }
 }
 
 /** Read env only after finding the service in the current user's workspace. */
@@ -1829,13 +1834,12 @@ async function readApplicationPortSettings(id: string): Promise<RawApplicationDe
   }
 }
 
-async function writeApplicationEnvironment(
+function applicationEnvironmentBody(
   id: string,
   env: string,
   current: RawApplicationDetail,
   settings: { buildArgs?: string; buildSecrets?: string; createEnvFile?: boolean } = {},
-  automatic = false,
-): Promise<void> {
+) {
   // Dokploy requires build fields even for a runtime-only environment change.
   const buildArgs = settings.buildArgs ?? current.buildArgs;
   const buildSecrets = settings.buildSecrets ?? current.buildSecrets;
@@ -1845,10 +1849,18 @@ async function writeApplicationEnvironment(
       (typeof createEnvFile !== "boolean" && createEnvFile !== null)) {
     throw new Error("Could not load application port settings.");
   }
+  return { applicationId: id, env, buildArgs: buildArgs ?? "", buildSecrets: buildSecrets ?? "", createEnvFile: createEnvFile ?? false };
+}
+
+async function writeApplicationEnvironment(
+  id: string,
+  env: string,
+  current: RawApplicationDetail,
+  settings: { buildArgs?: string; buildSecrets?: string; createEnvFile?: boolean } = {},
+  automatic = false,
+): Promise<void> {
+  const init: ReqInit = { method: "POST", body: applicationEnvironmentBody(id, env, current, settings) };
   try {
-    const init: ReqInit = { method: "POST", body: {
-      applicationId: id, env, buildArgs: buildArgs ?? "", buildSecrets: buildSecrets ?? "", createEnvFile: createEnvFile ?? false,
-    } };
     if (automatic) {
       init.body = { ...(init.body as object), env: await prepareReferenceEnvironment(requestDokploy, "application", id, env) };
       // v0.30.10 returns 401 for denied role permissions as well as expired
@@ -1888,6 +1900,35 @@ async function withApplicationPortLock<T>(id: string, operation: () => Promise<T
 
 const withVariablesLock = <T>(id: string, operation: () => Promise<T>) =>
   withApplicationPortLock(`variables:${id}`, operation);
+
+/**
+ * For a reviewed patch, use the same locks, reference handling and pending
+ * baseline as a full Variables save. Compute the patch INSIDE the pending lock
+ * so a concurrent save cannot be lost. Only patch the requested assignments.
+ */
+export async function patchServiceEnvironment<T>(
+  type: "application" | "compose", id: string, scope: Pick<Scope, "projectId" | "environmentId">,
+  apply: boolean, patch: (source: string) => { env?: string; result: T },
+): Promise<T> {
+  await requireServiceOwnership(type, id, scope);
+  const read = () => requestDokploy<Record<string, unknown>>(`${type}.one?${type}Id=${encodeURIComponent(id)}`);
+  const plan = (detail: Record<string, unknown>) => {
+    if (detail[`${type}Id`] !== id || detail.environmentId !== scope.environmentId ||
+        (typeof detail.env !== "string" && detail.env !== null)) throw new Error("Service unavailable.");
+    return patch(readReferenceEnvironment(detail.env ?? ""));
+  };
+  if (!apply) return plan(await read()).result;
+  return withApplicationPortLock(id, () => withVariablesLock(id, () =>
+    withPendingChangeTracking(type, id, read, async (detail) => {
+      const { env: source, result } = plan(detail);
+      if (source !== undefined) {
+        const env = await prepareReferenceEnvironment(requestDokploy, type, id, source);
+        const body = type === "application" ? applicationEnvironmentBody(id, env, detail) : { composeId: id, env };
+        await requestDokploy(`${type}.saveEnvironment`, { method: "POST", body });
+      }
+      return result;
+    })));
+}
 
 async function syncApplicationPort(id: string, current: RawApplicationDetail, port?: number): Promise<void> {
   if (!current.buildType && current.sourceType !== "docker" && current.sourceType !== "drop" && !isGitSource(current.sourceType)) return;
@@ -3337,6 +3378,12 @@ export async function verifySessionForRequest(request: Request) {
     throw new Error("Workspace unavailable.");
   }
   return { session, tree };
+}
+
+/** Same caller as project.all, including outside a Server Action context. */
+export async function roleForSession(session: { dokployCookie: string }): Promise<unknown> {
+  const member = await fetchDokploy<{ role?: unknown }>(session.dokployCookie, "user.get");
+  return member?.role;
 }
 
 // Cache name resolution, never authorization. At most 500 session/service pairs

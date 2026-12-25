@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Plus,
+  BrainCircuit,
   Database as DatabaseIcon,
   Box,
   Layers,
@@ -39,6 +40,7 @@ import { anchoredMenuPosition, type Point } from "@/lib/canvas-layout";
 export function QuickDeployMenu({
   projects,
   onDeployed,
+  onAddAi,
   anchor,
   onClose,
   variant = "menu",
@@ -47,6 +49,7 @@ export function QuickDeployMenu({
 }: {
   projects: ProjectNode[];
   onDeployed: (id: string) => void;
+  onAddAi?: () => void;
   anchor?: Point;
   onClose?: () => void;
   variant?: "menu" | "cards";
@@ -242,6 +245,16 @@ export function QuickDeployMenu({
                 <p className="mb-3 text-xs text-[var(--color-fg-muted)]">
                   Paste a public repository URL or choose a connected GitHub repository.
                 </p>
+              )}
+              {onAddAi && (
+                <button
+                  type="button"
+                  aria-haspopup="dialog"
+                  onClick={() => { close(); onAddAi(); }}
+                  className="mb-2 flex w-full items-center gap-2 rounded-lg bg-[var(--color-info-soft)] px-2.5 py-2 text-xs font-medium text-[var(--color-info)] hover:bg-[var(--color-surface-hover)]"
+                >
+                  <BrainCircuit className="size-4" aria-hidden="true" /> Add AI Node
+                </button>
               )}
               {envOptions.length > 1 && (
                 <select

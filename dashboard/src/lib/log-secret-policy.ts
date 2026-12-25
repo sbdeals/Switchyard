@@ -71,6 +71,8 @@ export function entryLogSecrets(entries: Iterable<readonly [string, unknown]>): 
   const values = new Set<string>();
   for (const [key, value] of entries) {
     if (typeof value !== "string") continue;
+    // Local model gateways also use short, numeric or URL-like credentials.
+    if (value && /^(SWITCHYARD_AI|OPENAI|ANTHROPIC)_API_KEY$/.test(key)) values.add(value);
     for (const credential of urlLogSecrets(value)) values.add(credential);
     // URL credential extraction is independent of the variable name (e.g.
     // DATABASE_URL). Do not feed a whole URL to a redactor that expands userinfo.

@@ -25,6 +25,8 @@ export function CanvasResizeFit() {
   const initialized = useNodesInitialized();
   const { fitView, getNodes, getViewport, viewportInitialized } = useReactFlow();
   const previousSize = useRef<CanvasSize | null>(null);
+  const modelCount = useStore((state) => state.nodes.filter((node) => node.type === "ai").length);
+  const previousModels = useRef(0);
 
   useOnViewportChange({
     onStart: () => {
@@ -40,6 +42,11 @@ export function CanvasResizeFit() {
   useEffect(() => {
     if (!viewportInitialized || !initialized || width <= 0 || height <= 0) return;
     const next = { width, height };
+    // AI nodes arrive after the first service layout. Include the new cards
+    // once measured, without resetting the viewport on every health refresh.
+    const added = modelCount > previousModels.current;
+    previousModels.current = modelCount;
+    if (added && !dragging && !moving) void fitView({ padding: 0.3, maxZoom: 1 });
     if (!previousSize.current) {
       previousSize.current = next;
       return;
@@ -65,7 +72,7 @@ export function CanvasResizeFit() {
       }
     }, 200);
     return () => window.clearTimeout(timer);
-  }, [width, height, moving, dragging, initialized, viewportInitialized, fitView, getNodes, getViewport, store]);
+  }, [width, height, modelCount, moving, dragging, initialized, viewportInitialized, fitView, getNodes, getViewport, store]);
 
   return null;
 }

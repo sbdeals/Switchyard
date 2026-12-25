@@ -1,8 +1,9 @@
 import { createElement, type KeyboardEvent, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { Node, NodeProps, ReactFlowProps } from "@xyflow/react";
+import type { Node, ReactFlowProps } from "@xyflow/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Service } from "./dokploy";
+import type { AiNode } from "./ai-node";
 
 const captured = vi.hoisted(() => ({
   flow: {} as ReactFlowProps,
@@ -24,6 +25,7 @@ vi.mock("@xyflow/react", () => ({
   },
   Background: () => null,
   BackgroundVariant: { Dots: "dots" },
+  MarkerType: { ArrowClosed: "arrowclosed" },
   Controls: (props: { "aria-label"?: string }) => createElement("div", {
     "data-testid": "canvas-controls",
     "aria-label": props["aria-label"],
@@ -53,6 +55,7 @@ vi.mock("@/lib/client-actions", () => ({
 }));
 
 import { FlowCanvas } from "../components/canvas/FlowCanvas";
+import { AI_ACCENT, AiModelNode, aiCanvasGraph } from "../components/canvas/AiModelNode";
 import { ServiceNode } from "../components/canvas/ServiceNode";
 
 const service = {
@@ -64,6 +67,12 @@ const service = {
   projectName: "Demo",
   environmentName: "test",
 } as Service;
+
+const baseNodeProps = {
+  id: service.id, type: "service", selected: false, zIndex: 0, selectable: true,
+  deletable: false, draggable: true, isConnectable: false, dragging: false,
+  positionAbsoluteX: 0, positionAbsoluteY: 0,
+};
 
 function keyboardEvent(key: string, id = service.id, node = true) {
   return {
@@ -85,7 +94,7 @@ describe("service canvas accessibility", () => {
     captured.nodes = null;
     captured.effects = [];
     const render = () => renderToStaticMarkup(createElement(FlowCanvas, {
-      services: [service], graph: { edges: [], warnings: {} }, matchingIds: new Set([service.id]), onSelect, projects: [], onDeployed: vi.fn(), selectedIds: [], onSelectionChange: vi.fn(),
+      services: [service], graph: { edges: [], warnings: {} }, matchingIds: new Set([service.id]), onSelect, onDuplicate: vi.fn(), projects: [], onDeployed: vi.fn(), selectedIds: [], onSelectionChange: vi.fn(),
     }));
     render();
     // Main initializes nodes after mount so hydration cannot overwrite saved
@@ -118,9 +127,8 @@ describe("service canvas accessibility", () => {
 
   it("does not add another button or tab stop inside the node", () => {
     const html = renderToStaticMarkup(createElement(ServiceNode, {
-      data: { service, logo: null },
-      selected: false,
-    } as NodeProps & { data: { service: Service; logo: null } }));
+      ...baseNodeProps, data: { service, logo: null, referenceWarnings: [], onSelect },
+    }));
     expect(html).not.toContain('role="button"');
     expect(html).not.toContain("tabindex=");
   });
@@ -141,8 +149,8 @@ describe("service canvas accessibility", () => {
     expect(node.ariaLabel).toContain("2 changes not deployed");
     expect(node.initialHeight).toBeGreaterThan(104);
     const html = renderToStaticMarkup(createElement(ServiceNode, {
-      data: { service: pendingService, logo: null, referenceWarnings: [], onSelect }, selected: false,
-    } as unknown as Parameters<typeof ServiceNode>[0]));
+      ...baseNodeProps, data: { service: pendingService, logo: null, referenceWarnings: [], onSelect },
+    }));
     expect(html).toContain(", open service details</span></button>");
     expect(html).toContain("Deploy changes");
     expect(html).toContain("Later");
@@ -181,5 +189,66 @@ describe("service canvas accessibility", () => {
       captured.flow.onNodeClick!({ shiftKey: false, ctrlKey: false, metaKey: false, [modifier]: true } as never, captured.flow.nodes![0]);
     }
     expect(onSelect).not.toHaveBeenCalled();
+  });
+});
+
+describe("AI model canvas", () => {
+  const project = { projectId: "p", name: "Demo", environments: [{ environmentId: "e", name: "test" }] };
+  const app = { ...service, projectId: "p", environmentId: "e" };
+  const model: AiNode = {
+    id: "model-1", projectId: "p", environmentId: "e", name: "Local mini",
+    providerType: "ollama", endpointUrl: "http://host.docker.internal:11434", defaultModel: "llama3.3:70b",
+    hasApiKey: true, position: { x: 450, y: 100 }, connectedServiceIds: [app.id, "gone", "other", "db"],
+    lastProbe: { status: "online", reachable: true, latencyMs: 42, checkedAt: "2026-01-01T00:00:00Z", models: ["llama3.3:70b"] },
+  };
+
+  it("renders only the selected scope and same-environment application or compose links", () => {
+    const graph = aiCanvasGraph([model, { ...model, projectId: "another" }, { ...model, environmentId: "missing" }],
+      [project], [app, { ...app, id: "other", environmentId: "staging" }, { ...app, id: "db", kind: "database" } as Service]);
+    expect(graph.cards).toHaveLength(1);
+    expect(graph.edges).toMatchObject([{ source: app.id, target: "ai:model-1", kind: "ai" }]);
+  });
+
+  it.each(["online", "degraded", "offline"] as const)("labels the %s badge, model, scope and latency", (status) => {
+    const html = renderToStaticMarkup(createElement(AiModelNode, {
+      ...baseNodeProps, id: model.id, type: "ai", selectable: false,
+      data: { model: { ...model, lastProbe: { ...model.lastProbe!, status } }, scope: "Demo / test" },
+    }));
+    expect(html).toContain("Demo / test");
+    expect(html).toContain("llama3.3:70b");
+    expect(html).toContain("Ollama");
+    expect(html).toContain("42ms");
+    expect(html.toLowerCase()).toContain(`>${status}</span>`);
+  });
+
+  it("opens AI details, draws a visible edge and persists drags without running service actions", () => {
+    const onSelectAi = vi.fn(), onSelect = vi.fn(), onMoveAi = vi.fn(), onSelectionChange = vi.fn();
+    const render = () => renderToStaticMarkup(createElement(FlowCanvas, {
+      services: [app], projects: [project], graph: { edges: [], warnings: {} }, matchingIds: new Set([app.id]),
+      onSelect, onSelectionChange, selectedIds: [], onDuplicate: vi.fn(), onDeployed: vi.fn(),
+      aiGraph: aiCanvasGraph([model], [project], [app]), allAiNodes: [model], onSelectAi, onMoveAi,
+    }));
+    captured.nodes = null;
+    captured.effects = [];
+    render();
+    for (const effect of captured.effects.splice(0)) effect();
+    render();
+    const node = captured.flow.nodes!.find((n) => n.type === "ai")!;
+    expect(node).toMatchObject({ ariaRole: "button", position: model.position, selectable: false });
+    expect(node.ariaLabel).toContain("AI model, Demo / test, Ollama, llama3.3:70b, Online, 42ms");
+    expect(captured.flow.edges).toMatchObject([{
+      source: app.id, target: node.id, style: { stroke: AI_ACCENT, opacity: 1 },
+      ariaLabel: "demo is wired to Local mini (llama3.3:70b)",
+    }]);
+    captured.flow.onNodeClick!({} as never, node);
+    captured.flow.onKeyDown!(keyboardEvent("Enter", node.id));
+    captured.flow.onNodeContextMenu!({ preventDefault: vi.fn() } as never, node);
+    expect(onSelectAi.mock.calls).toEqual([[model.id], [model.id], [model.id]]);
+    expect(onSelect).not.toHaveBeenCalled();
+    captured.flow.onNodesChange!([{ type: "select", id: node.id, selected: true }]);
+    expect(onSelectionChange).not.toHaveBeenCalled();
+    const position = { x: 1000, y: 200 };
+    captured.flow.onNodeDragStop!({} as never, node, [{ ...node, position }]);
+    expect(onMoveAi).toHaveBeenCalledExactlyOnceWith(model, position);
   });
 });

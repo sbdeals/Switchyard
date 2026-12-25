@@ -1,0 +1,93 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAiNodes } from "../components/use-ai-nodes";
+import type { AiNode } from "./ai-node";
+
+const ui = vi.hoisted(() => ({
+  state: [] as unknown[], index: 0, fetch: vi.fn(),
+  effect: () => undefined as void | (() => void),
+}));
+vi.mock("react", () => ({
+  useEffect: (fn: typeof ui.effect) => { ui.effect = fn; ui.index = 0; },
+  useRef: (initial: unknown) => (ui.state[ui.index++] ??= { current: initial }),
+  useState: (initial: unknown) => {
+    const i = ui.index++;
+    return [ui.state[i] ??= initial, (v: unknown) => { ui.state[i] = typeof v === "function" ? v(ui.state[i]) : v; }];
+  },
+}));
+
+const project = { projectId: "p", name: "Demo", environments: [{ environmentId: "e", name: "Test" }] };
+const model: AiNode = {
+  id: "model", projectId: "p", environmentId: "e", providerType: "ollama", endpointUrl: "http://localhost:11434",
+  name: "Ollama", defaultModel: "llama3", hasApiKey: true, connectedServiceIds: [],
+};
+function TestCanvas(active = true) {
+  return useAiNodes([project], project.projectId, active);
+}
+async function poll(active = true) {
+  TestCanvas(active);
+  ui.effect();
+  await vi.advanceTimersByTimeAsync(0);
+  return TestCanvas(active);
+}
+beforeEach(() => {
+  vi.useFakeTimers();
+  ui.state = [];
+  ui.fetch.mockReset();
+  vi.stubGlobal("fetch", ui.fetch);
+  vi.stubGlobal("document", { hidden: false });
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe("AI canvas requests", () => {
+  it("checks at most two stale visible models per workspace refresh without retrying them on every poll", async () => {
+    const probe = { checkedAt: new Date().toISOString(), status: "online", latencyMs: 30, reachable: true, models: ["llama3"] };
+    const nodes = [
+      { ...model, id: "hidden", projectId: "other" }, { ...model, id: "fresh", lastProbe: probe },
+      model, { ...model, id: "second" }, { ...model, id: "third" },
+    ];
+    ui.fetch.mockImplementation(async (url: string) => Response.json(url === "/api/ai-nodes" ? { nodes, canEdit: true } : probe));
+    const state = await poll();
+    expect(state.nodes.find((n) => n.id === model.id)?.lastProbe).toEqual(probe);
+    expect(ui.fetch.mock.calls.map(([url]) => url)).toEqual([
+      "/api/ai-nodes",
+      "/api/ai-nodes/model/probe?projectId=p&environmentId=e",
+      "/api/ai-nodes/second/probe?projectId=p&environmentId=e",
+    ]);
+    await poll();
+    expect(ui.fetch.mock.calls.slice(3).map(([url]) => url)).toEqual([
+      "/api/ai-nodes", "/api/ai-nodes/third/probe?projectId=p&environmentId=e",
+    ]);
+    await state.move(model, { x: 1, y: 2 });
+    expect(ui.fetch).toHaveBeenLastCalledWith("/api/ai-nodes/model?projectId=p&environmentId=e",
+      expect.objectContaining({ method: "PATCH", body: JSON.stringify({ position: { x: 1, y: 2 } }) }));
+  });
+
+  it("leaves hidden tabs, inactive canvases and read-only nodes alone", async () => {
+    await poll(false);
+    vi.stubGlobal("document", { hidden: true });
+    await poll();
+    expect(ui.fetch).not.toHaveBeenCalled();
+    vi.stubGlobal("document", { hidden: false });
+    ui.fetch.mockResolvedValueOnce(Response.json({ nodes: [model], canEdit: false }));
+    const state = await poll();
+    expect(state.nodes).toEqual([model]);
+    await state.move(model, { x: 1, y: 2 });
+    expect(ui.fetch).toHaveBeenCalledOnce();
+  });
+
+  it("never overwrites local creates, probes, or deletions with a late list response", async () => {
+    ui.fetch.mockResolvedValueOnce(Response.json({ nodes: [], canEdit: false }));
+    const state = TestCanvas();
+    const cancel = ui.effect();
+    cancel?.();
+    state.change(model.id, model);
+    state.change(model.id, { ...model, name: "Updated" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(TestCanvas(false).nodes).toEqual([{ ...model, name: "Updated" }]);
+    state.change(model.id, null);
+    expect(TestCanvas(false).nodes).toEqual([]);
+  });
+});
