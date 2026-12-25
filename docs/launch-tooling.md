@@ -65,7 +65,7 @@ Docker Swarm needs an `--advertise-addr`. `detect_advertise_addr` picks the firs
 ```bash
 sudo scripts/dokploy-up.sh
 # Env: ADVERTISE_ADDR=…    override the Swarm advertise IP (auto-detected)
-#      DOKPLOY_VERSION=…   pin a Dokploy version (default "latest")
+#      DOKPLOY_VERSION=…   override the Dokploy version (default "v0.32.0")
 #      FORCE=1             install even when leftover Dokploy data volumes exist
 ```
 
@@ -78,7 +78,7 @@ The flow, in order:
 5. **Failure trap 2 — `traefik.yml` created as a directory.** If a previous install started the Traefik container before the Dokploy app wrote its config file, Docker turned the `traefik.yml` bind-mount *source* into a directory, and Traefik crash-loops forever. The script deletes a bogus `/etc/dokploy/traefik/traefik.yml` directory so the app can write the real file.
 6. Download and run the **official installer** (`https://dokploy.com/install.sh`) with these tweaks:
    - `ADVERTISE_ADDR` from step 3;
-   - `DOKPLOY_VERSION` defaulting to `latest` — the installer's own version detection follows a `github.com` redirect, and behind proxies that block it the "version" silently becomes a URL, producing an invalid image tag;
+   - `DOKPLOY_VERSION` defaulting to `v0.32.0` to bypass the installer's version detection, which can produce an invalid image tag when a proxy blocks the `github.com` redirect.
    - `container=lxc` — see the next section.
 7. **Verify** the `dokploy` service actually exists — the installer prints "Congratulations" even when service creation failed.
 8. Wait for the container healthcheck (up to 80 tries) and then for real HTTP on `:3000` (up to 40 tries); warn (not die) if it isn't serving yet, then `exec` into `dokploy-status.sh`.
@@ -158,7 +158,7 @@ Verifies the `claude` CLI is on PATH (with an install hint if not), prints its v
 | Variable | Used by | Meaning |
 |---|---|---|
 | `ADVERTISE_ADDR` | `dokploy-up.sh` (via `lib.sh`) | Override the auto-detected Swarm advertise IP |
-| `DOKPLOY_VERSION` | `dokploy-up.sh` | Pin a Dokploy image version; defaults to `latest` |
+| `DOKPLOY_VERSION` | `dokploy-up.sh` | Override the Dokploy image tag (default `v0.32.0`) |
 | `FORCE=1` | `dokploy-up.sh` | Install even when a leftover `dokploy-postgres` volume exists |
 | `PURGE=1` | `Makefile` (`make down`) | Pass `--purge` to `dokploy-down.sh` |
 | `SWITCHYARD_CONFIRMED=1` | `dokploy-down.sh` | Stop without the warning and the question; the CLI sets it after asking itself |

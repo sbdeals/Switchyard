@@ -165,7 +165,7 @@ Work through these in order; each has a [troubleshooting](troubleshooting.md)
 entry if it fails.
 
 1. **Services converged.** `docker service ls` shows `dokploy`,
-   `dokploy-postgres`, `dokploy-redis`, and `switchyard-metrics` at `1/1`.
+   `dokploy-postgres`, and `switchyard-metrics` at `1/1`.
 2. **Dokploy answers.** Open http://localhost:3000 (or the `dokployPort` in
    your config): you get the Dokploy login (or `/register` on a manual first
    run) and can sign in as the admin.

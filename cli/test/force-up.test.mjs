@@ -55,7 +55,7 @@ function server(t) {
   "volume inspect "*) [ -d "${volumes}/$3" ]; exit ;;
   "volume rm "*) rm -r "${volumes}/$3" ;;
   "ps --quiet --filter volume=dokploy-postgres-database") echo ${database} ;;
-  "run --rm --network none --entrypoint sh -v dokploy-postgres-database:/from:ro -v dokploy-postgres:/to dokploy/dokploy:latest -c "*)
+  "run --rm --network none --entrypoint sh -v dokploy-postgres-database:/from:ro -v dokploy-postgres:/to dokploy/dokploy:v0.32.0 -c "*)
     shift $(($# - 1))
     to='${volumes}/dokploy-postgres'
     mkdir "$to"

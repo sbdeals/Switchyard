@@ -132,8 +132,11 @@ case "$1 $2" in
   "info "*) echo active ;;
   "volume inspect" | "secret inspect" | "service inspect") [ -e "$1-$3" ] ;;
   "secret create") cat > "secret-$3"; echo "secret $3" >> calls ;;
-  "service create") while [ "$1" != --name ]; do shift; done; echo "service $2" >> calls ;;
-  "service ls") for name in dokploy dokploy-postgres dokploy-redis; do echo "{\\"Name\\":\\"$name\\",\\"Replicas\\":\\"1/1\\"}"; done ;;
+  "service create")
+    while [ "$1" != --name ]; do shift; done
+    echo "service $2" >> calls
+    echo "\${!#}" > "$2.image" ;;
+  "service ls") for name in dokploy dokploy-postgres; do echo "{\\"Name\\":\\"$name\\",\\"Replicas\\":\\"1/1\\"}"; done ;;
   "ps -q") [ "$4" != label=com.docker.swarm.service.name=dokploy-postgres ] || printf 'database\\r\\n' ;;
   "exec "*)
     [ "$3" = database ] || exit 1 # docker exec -i must receive the ID without the Windows CR.
@@ -151,8 +154,10 @@ echo "$* < $(cat)" >> calls
   process.env.PATH = `${dir}${delimiter}${path}`;
   const read = (name) => existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8") : "";
   const log = [];
+  t.mock.method(globalThis, "setTimeout", () => assert.fail("Dokploy and Postgres are already running"));
   return {
     up: (force = false) => dockerDesktopPlatform.ensureDokploy({ ...defaultConfig("docker-desktop"), store: false }, { force }, (line) => log.push(line)),
+    image: () => read("dokploy.image").trim(),
     calls: () => read("calls").split("\n").filter(Boolean), password: () => read("secret-dokploy_postgres_password"), log,
   };
 }
@@ -189,8 +194,18 @@ test("on Windows and macOS, a password that can't be read isn't set, and the ins
   }
 });
 
-test("on Windows and macOS, a new install doesn't change the database's password", { skip: process.platform === "win32" }, async (t) => {
-  const { up, calls } = oldInstall(t, { have: [] });
-  await up();
-  assert.deepEqual(calls(), ["secret dokploy_postgres_password", "secret dokploy_auth_secret", "service dokploy-postgres", "service dokploy-redis", "service dokploy"]);
-});
+for (const version of [undefined, "v0.30.10"]) {
+  test(`Docker Desktop installs ${version ?? "the default Dokploy"} without resetting the password or waiting for missing Redis`, { skip: process.platform === "win32" }, async (t) => {
+    const previous = process.env.DOKPLOY_VERSION;
+    t.after(() => {
+      if (previous === undefined) delete process.env.DOKPLOY_VERSION;
+      else process.env.DOKPLOY_VERSION = previous;
+    });
+    if (version === undefined) delete process.env.DOKPLOY_VERSION;
+    else process.env.DOKPLOY_VERSION = version;
+    const { up, calls, image } = oldInstall(t, { have: [] });
+    await up();
+    assert.equal(image(), `dokploy/dokploy:${version ?? "v0.32.0"}`);
+    assert.deepEqual(calls(), ["secret dokploy_postgres_password", "secret dokploy_auth_secret", "service dokploy-postgres", "service dokploy-redis", "service dokploy"]);
+  });
+}

@@ -28,8 +28,8 @@ import type { PlatformModule } from "./types.js";
  *     Windows; assumed on macOS.
  */
 
+const DEFAULT_DOKPLOY_VERSION = "v0.32.0"; // Keep in sync with scripts/dokploy-up.sh.
 const SECRETS = ["dokploy_postgres_password", "dokploy_auth_secret"] as const;
-const SERVICES = ["dokploy-postgres", "dokploy-redis", "dokploy"] as const;
 
 async function ensureSwarm(): Promise<void> {
   const res = await docker(["info", "--format", "{{ .Swarm.LocalNodeState }}"]);
@@ -134,7 +134,7 @@ async function createServices(dokployPort: number, oldDatabase: boolean, log: (m
     const addrRes = await docker(["node", "inspect", "self", "--format", "{{ .Status.Addr }}"]);
     if (addrRes.code !== 0) throw new UserError(`docker node inspect self failed:\n${addrRes.stderr.trim()}`);
     const advertiseAddr = addrRes.stdout.trim();
-    const version = process.env.DOKPLOY_VERSION || "latest";
+    const version = process.env.DOKPLOY_VERSION || DEFAULT_DOKPLOY_VERSION;
     log(`Creating service dokploy (published on :${dokployPort}, ingress mode) ...`);
     const code = await dockerInherit([
       "service", "create", "--detach", "--name", "dokploy",
@@ -211,7 +211,8 @@ export const dockerDesktopPlatform: PlatformModule = {
     await createServices(cfg.dokployPort, oldDatabase, log);
 
     log("Waiting for services to converge (first image pulls take a while) ...");
-    const ok = await waitServicesConverged([...SERVICES], 600_000, (pending) =>
+    // We create Redis for older releases, but Dokploy v0.32.0+ removes it on startup.
+    const ok = await waitServicesConverged(["dokploy-postgres", "dokploy"], 600_000, (pending) =>
       log(`  still converging: ${pending.join(", ")}`),
     );
     if (!ok) {

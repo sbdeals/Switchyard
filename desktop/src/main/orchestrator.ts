@@ -85,7 +85,7 @@ export interface UiState {
 
 const STEP_DEFS: ReadonlyArray<readonly [string, string]> = [
   ["engine", "Container engine (Docker Desktop)"],
-  ["services", "Core services — Dokploy, Postgres, Redis"],
+  ["services", "Core services — Dokploy and Postgres"],
   ["dokploy", "Dokploy API"],
   ["admin", "Admin account"],
   ["dashboard", "Switchyard dashboard"],

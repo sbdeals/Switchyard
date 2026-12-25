@@ -8,7 +8,7 @@
 #
 # Usage:  sudo scripts/dokploy-up.sh [--no-http-logs]
 # Env:    ADVERTISE_ADDR   override the Swarm advertise IP (auto-detected by default)
-#         DOKPLOY_VERSION  pin a Dokploy version (defaults to "latest")
+#         DOKPLOY_VERSION  override the pinned Dokploy image tag
 #         FORCE=1          reinstall even when leftover Dokploy data volumes exist
 #         SWITCHYARD_HTTP_LOGS=0  skip HTTP logging convergence for this invocation
 #         SWITCHYARD_SKIP_TRAEFIK=1  don't start Traefik if it's missing
@@ -71,6 +71,10 @@ ADVERTISE_ADDR="$(detect_advertise_addr)"
 [ -n "$ADVERTISE_ADDR" ] || die "Could not detect an advertise address; set ADVERTISE_ADDR."
 log "Using Swarm advertise address: $ADVERTISE_ADDR"
 
+# Keep the default in sync with cli/src/platform/docker-desktop.ts.
+export DOKPLOY_VERSION="${DOKPLOY_VERSION:-v0.32.0}"
+DOKPLOY_IMAGE="dokploy/dokploy:$DOKPLOY_VERSION"
+
 # Dokploy signs people in with its auth secret, and encrypts the variables and
 # passwords it stores with a key made from it. The installer makes a new secret,
 # so fetch the old one for it. Swarm shows a secret only to a service: a
@@ -79,7 +83,7 @@ log "Using Swarm advertise address: $ADVERTISE_ADDR"
 # installer can't be given the secret one day.
 auth_secret=""
 keep_auth_secret() {
-  local image="dokploy/dokploy:${DOKPLOY_VERSION:-latest}" secrets="" secret dir state=""
+  local secrets="" secret dir state=""
   local lost="Without it, the variables and passwords Dokploy has stored can't be read, so nothing was changed.
 To go on without them, run 'docker swarm leave --force' first. That deletes the secret for good."
   if [ "$(docker info --format '{{.Swarm.LocalNodeState}}')" != inactive ]; then
@@ -98,7 +102,7 @@ If two-factor sign-in keeps you out: https://github.com/sbdeals/Switchyard/blob/
     return 0
   fi
   log "Keeping Dokploy's secret, for sign-ins and the variables and passwords it has stored..."
-  docker pull "$image" || docker image inspect "$image" >/dev/null 2>&1 \
+  docker pull "$DOKPLOY_IMAGE" || docker image inspect "$DOKPLOY_IMAGE" >/dev/null 2>&1 \
     || die "Couldn't download Dokploy, so nothing was changed. Try again later."
   mkdir -p /etc/dokploy
   dir="$(mktemp -d /etc/dokploy/.keep-XXXXXX)"
@@ -110,7 +114,7 @@ If two-factor sign-in keeps you out: https://github.com/sbdeals/Switchyard/blob/
     --constraint "node.id==$(docker info --format '{{.Swarm.NodeID}}')" \
     --secret "source=$secret,target=dokploy_auth_secret" \
     --mount type=bind,source=/etc/dokploy,target=/etc/dokploy \
-    "$image" node -e '
+    "$DOKPLOY_IMAGE" node -e '
       const { createHmac } = require("node:crypto");
       const { existsSync, readFileSync, writeFileSync } = require("node:fs");
       const secret = readFileSync("/run/secrets/dokploy_auth_secret", "utf8").trim();
@@ -164,7 +168,7 @@ To delete Dokploy's data and start fresh: scripts/dokploy-down.sh --purge"
       || die "It's still running, so nothing was changed. Stop it first: scripts/dokploy-down.sh"
     # shellcheck disable=SC2016 # The container's shell expands it.
     docker run --rm --network none --entrypoint sh \
-      -v dokploy-postgres-database:/from:ro -v dokploy-postgres:/to "dokploy/dokploy:${DOKPLOY_VERSION:-latest}" \
+      -v dokploy-postgres-database:/from:ro -v dokploy-postgres:/to "$DOKPLOY_IMAGE" \
       -c '[ -z "$(ls -A /to/)" ] || exit 1
         touch /to/.copying && cp -a /from/. /to/ && sync && rm /to/.copying && exit
         find /to/ -mindepth 1 ! -path /to/.copying -delete && rm /to/.copying
@@ -191,9 +195,8 @@ log "Running the official Dokploy installer (forcing --endpoint-mode dnsrr)..."
 # container. We set container=lxc so that code path is taken on this IPVS-less
 # kernel. The registry mirror is already applied at the daemon level.
 #
-# DOKPLOY_VERSION defaults to "latest": the installer's own version detection
-# follows a github.com redirect, and behind proxies that block it the "version"
-# silently becomes a URL, producing an invalid image tag.
+# Exporting DOKPLOY_VERSION also bypasses the installer's version detection.
+# A proxy blocking its github.com redirect can turn the image tag into a URL.
 tmp="$(mktemp)"
 curl -fsSL https://dokploy.com/install.sh -o "$tmp"
 if [ -n "$auth_secret" ]; then
@@ -206,7 +209,6 @@ if [ -n "$auth_secret" ]; then
 fi
 OLD_AUTH_SECRET="$auth_secret" \
 ADVERTISE_ADDR="$ADVERTISE_ADDR" \
-DOKPLOY_VERSION="${DOKPLOY_VERSION:-latest}" \
 container=lxc \
   bash "$tmp"
 rm -f "$tmp"
