@@ -142,6 +142,7 @@ import { validateMount } from "@/lib/mounts";
 import { preserveUrlCredentials } from "@/lib/url-credentials";
 import { redactErrorMessage } from "@/lib/error-redaction";
 import { ReferenceVariableError } from "@/lib/reference-environment";
+import { PendingChangesError } from "@/lib/pending-changes";
 import { validateRedirect, validateBasicAuth } from "@/lib/app-security";
 
 type ActionFailure = { ok: false; error: string; code?: "unauthenticated" };
@@ -181,7 +182,7 @@ async function wrapSensitive(
     const expired = sessionExpiredResult(e);
     if (expired) return expired;
     unstable_rethrow(e);
-    return { ok: false, error: e instanceof ReferenceVariableError ? e.message
+    return { ok: false, error: e instanceof ReferenceVariableError || e instanceof PendingChangesError ? e.message
       : secrets === null ? error : redactErrorMessage(e, error, secrets) };
   }
 }

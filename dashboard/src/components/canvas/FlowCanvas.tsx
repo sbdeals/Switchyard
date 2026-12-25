@@ -116,7 +116,7 @@ export function FlowCanvas({
     const blocks = [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, svcs]) => svcs);
     return { ordered: blocks.flat(), automatic: canvasGroupedLayout(
       // A card with undeployed changes is taller, so leave room for it.
-      blocks.map((svcs) => svcs.map((svc) => ({ id: svc.id, name: svc.name, kind: svc.kind, height: svc.pendingChanges?.count ? 192 : undefined }))),
+      blocks.map((svcs) => svcs.map((svc) => ({ id: svc.id, name: svc.name, kind: svc.kind, height: svc.pendingChanges?.count || svc.pendingChanges?.unavailable ? 192 : undefined }))),
       graph.edges
     ) };
   }, [services, graph.edges]);
@@ -127,14 +127,16 @@ export function FlowCanvas({
       const nodes = ordered.map((service): Node => {
         const status = resolveServiceDisplay(service.status, service.runtime, service);
         const pendingChanges = service.pendingChanges?.count ?? 0;
+        const pendingLabel = service.pendingChanges?.unavailable ? ", pending changes unavailable"
+          : pendingChanges > 0 ? `, ${pendingChanges} ${pendingChanges === 1 ? "change" : "changes"} not deployed` : "";
         return {
           id: service.id,
           type: "service",
           // Pending nodes contain independent deploy controls; their wrapper
           // must not turn those controls into descendants of a button.
           ariaRole: pendingChanges > 0 ? "group" : "button",
-          ariaLabel: `${service.name}, ${serviceSubtitle(service)}, ${status.label}${status.detail ? ` (${status.detail})` : ""}${(graph.warnings[service.id]?.length ?? 0) > 0 ? `, ${graph.warnings[service.id].length} broken ref${graph.warnings[service.id].length === 1 ? "" : "s"}` : ""}${pendingChanges > 0 ? `, ${pendingChanges} ${pendingChanges === 1 ? "change" : "changes"} not deployed` : ""}${selectedIds.includes(service.id) ? ", selected" : ""} — open details`,
-          initialHeight: pendingChanges > 0 ? 192 : undefined,
+          ariaLabel: `${service.name}, ${serviceSubtitle(service)}, ${status.label}${status.detail ? ` (${status.detail})` : ""}${(graph.warnings[service.id]?.length ?? 0) > 0 ? `, ${graph.warnings[service.id].length} broken ref${graph.warnings[service.id].length === 1 ? "" : "s"}` : ""}${pendingLabel}${selectedIds.includes(service.id) ? ", selected" : ""} — open details`,
+          initialHeight: pendingLabel ? 192 : undefined,
           className: "rounded-xl focus-visible:!outline-2 focus-visible:!outline-offset-2 focus-visible:!outline-[var(--color-brand)]",
           selected: selectedIds.includes(service.id),
           position: automatic[service.id],

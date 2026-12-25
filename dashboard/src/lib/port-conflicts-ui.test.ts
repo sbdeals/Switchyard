@@ -73,10 +73,10 @@ function appEditor(published: string, protocol = "tcp", target = "80") {
   return renderToStaticMarkup(shallow(ports));
 }
 
-function databaseEditor(externalPort: number | null, proposed: string) {
+function databaseEditor(externalPort: number | null, proposed: string, dockerImage = "redis:7") {
   const db = {
     kind: "database", id: "database", name: "Database", appName: "database",
-    engine: "redis", dockerImage: "redis:7", externalPort, cpuLimit: null,
+    engine: "redis", dockerImage, externalPort, cpuLimit: null,
     memoryLimit: null, databasePassword: null, createdAt: null,
   } as Database;
   draft(650);
@@ -184,6 +184,11 @@ describe("port editor confirmation labels", () => {
 
   it("offers a database no version that can't open its data", () => {
     expect(databaseEditor(null, "").match(/<option[^>]*>redis:.*?<\/option>/g)).toEqual(['<option value="7" selected="">redis:7</option>']);
+  });
+
+  it("keeps the restored tag selected when Swarm pins the image by digest", () => {
+    const pinned = `registry.test:5000/redis:7@sha256:${"a".repeat(64)}`;
+    expect(databaseEditor(null, "", pinned)).toContain(`<option value="7" selected="">${pinned}</option>`);
   });
 
   it("marks both compose save paths and restores their labels for a free port", () => {

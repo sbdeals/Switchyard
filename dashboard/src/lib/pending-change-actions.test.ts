@@ -136,6 +136,7 @@ beforeEach(async () => {
   vi.stubGlobal("fetch", mocks.fetch);
   directory = await mkdtemp(path.join(process.cwd(), ".pending-change-actions-test-"));
   vi.stubEnv("SWITCHYARD_PENDING_CHANGES_DIR", directory);
+  vi.stubEnv("SWITCHYARD_BUILDER_STATE_DIR", path.join(directory, "builders"));
   vi.stubEnv("DOKPLOY_URL", "http://dokploy.test");
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date("2026-01-02T00:00:00Z"));
@@ -189,19 +190,32 @@ describe("saved deployment changes", () => {
     expect(state.queuedEnvironments).toEqual([]);
   });
 
-  it("loads the workspace and saves variables although a record is damaged", async () => {
+  it("marks only the affected service unavailable and refuses saves without replacing a damaged record", async () => {
     const state = installApi();
     const { saveApplicationEnvAction } = await import("../app/actions");
     const { loadWorkspace } = await import("./dokploy");
-    const damage = async () => {
-      for (const file of await readdir(directory)) await writeFile(path.join(directory, file), "{");
-    };
+    const original = state.app.env;
     await loadWorkspace({ includeRuntime: false });
-    await damage();
-    expect((await loadWorkspace({ includeRuntime: false })).services.map(({ id }) => id).sort()).toEqual(["app-1", "db-1"]);
-    await damage();
-    expect(await saveApplicationEnvAction("app-1", "PORT=3000\nFIRST=changed")).toMatchObject({ ok: true });
-    expect(state.app.env).toBe("PORT=3000\nFIRST=changed");
+    const file = path.join(directory, (await readdir(directory))[0]);
+    const intact = await readFile(file, "utf8");
+    await writeFile(file, "private-corrupted-secret");
+
+    state.tree[0].environments[0].compose.push({ composeId: "stack-1" });
+    const { services } = await loadWorkspace({ includeRuntime: false });
+    expect(services.find(({ id }) => id === "app-1")?.pendingChanges).toEqual({ unavailable: true });
+    expect(services.find(({ id }) => id === "stack-1")?.pendingChanges).toMatchObject({ count: 0 });
+    expect(await saveApplicationEnvAction("app-1", "PORT=3000\nFIRST=changed")).toEqual({
+      ok: false, error: "Could not record deployment changes. Check dashboard data storage and try again.",
+    });
+    expect(state.mutations()).toEqual([]);
+    expect(state.app.env).toBe(original);
+    expect(await readFile(file, "utf8")).toBe("private-corrupted-secret");
+
+    await writeFile(file, intact);
+    vi.setSystemTime(new Date("2026-01-02T00:00:01Z"));
+    state.app.env += "\nEXTERNAL=added";
+    const restored = (await loadWorkspace({ includeRuntime: false })).services.find(({ id }) => id === "app-1");
+    expect(restored?.pendingChanges).toMatchObject({ count: 1 });
   });
 
   it("tracks build settings, command and published ports as saved changes, but not a domain, which works at once", async () => {

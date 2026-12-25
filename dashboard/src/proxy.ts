@@ -16,6 +16,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { OTHER_PAGE_MESSAGE, SESSION_EXPIRED_MESSAGE } from "@/lib/action-call";
+import { isDashboardMutation } from "@/lib/request-origin";
 
 import { safeNextPath } from "@/lib/deeplink";
 
@@ -35,23 +36,6 @@ function isPublic(pathname: string): boolean {
   return pathname === "/login" || pathname === "/api/health" || pathname === "/api/session/expired";
 }
 
-/**
- * Requests that change something are only accepted from the dashboard's own
- * pages. Browsers name the sender in Sec-Fetch-Site, or only in Origin if the
- * dashboard has a plain HTTP address. Command-line tools send neither.
- */
-function isOwnRequest({ method, headers }: NextRequest): boolean {
-  if (method === "GET" || method === "HEAD" || method === "OPTIONS") return true;
-  const site = headers.get("sec-fetch-site");
-  if (site !== null) return site === "same-origin" || site === "none";
-  const origin = headers.get("origin");
-  if (origin === null) return true;
-  if (!URL.canParse(origin)) return false; // Browsers also send the word "null".
-  const { host } = new URL(origin);
-  // A reverse proxy passes on the address that people open in one of these.
-  return host === headers.get("host") || host === headers.get("x-forwarded-host")?.split(",")[0].trim();
-}
-
 export function authDecision(
   pathname: string,
   method: string,
@@ -68,7 +52,7 @@ export function authDecision(
 
 export function proxy(request: NextRequest): NextResponse {
   const { pathname } = request.nextUrl;
-  if (!isOwnRequest(request)) {
+  if (!["GET", "HEAD", "OPTIONS"].includes(request.method) && !isDashboardMutation(request)) {
     return pathname.startsWith("/api/")
       ? NextResponse.json({ error: OTHER_PAGE_MESSAGE, code: "forbidden" }, { status: 403 })
       // As below, Next's action client only shows the text of a text/plain answer.
@@ -81,7 +65,21 @@ export function proxy(request: NextRequest): NextResponse {
     request.headers.has("next-action"),
   );
 
-  if (decision === "allow") return NextResponse.next();
+  if (decision === "allow") {
+    // Next also compares Origin with the first forwarded host on Server
+    // Actions. Pass the validated public host upstream if a proxy rewrote it.
+    const origin = request.headers.get("origin");
+    if (request.method === "POST" && !pathname.startsWith("/api/") && origin) {
+      const host = new URL(origin).host;
+      const forwarded = request.headers.get("x-forwarded-host")?.split(",")[0].trim();
+      if (host !== (forwarded || request.headers.get("host"))) {
+        const headers = new Headers(request.headers);
+        headers.set("x-forwarded-host", host);
+        return NextResponse.next({ request: { headers } });
+      }
+    }
+    return NextResponse.next();
+  }
 
   if (decision === "expired-action") {
     // Next's action client preserves a text/plain error body (with this exact

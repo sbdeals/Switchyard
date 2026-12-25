@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
-import { filledInLinks, linkedAppNames, readReferenceEnvironment, storeReferenceEnvironment } from "./reference-environment";
+import { linkedAppNames, readReferenceEnvironment, storeReferenceEnvironment } from "./reference-environment";
 import { variableValues } from "./shared-variables";
 
 const prefix = "# switchyard:reference-source:v1:";
@@ -33,10 +33,10 @@ describe("reference environment persistence", () => {
     expect(readReferenceEnvironment(stored)).toBe(source);
   });
 
-  it("stores only the user's source, checksums, app names and places in the manifest, without resolved secrets", () => {
+  it("stores only the user's source, checksums and app names in the manifest, without resolved secrets", () => {
     const source = "URL=${{Postgres.DATABASE_URL}}\nPASSWORD=${{Postgres.PGPASSWORD}}\nMODE=plain";
     const resolved = "URL=postgresql://db:resolved-only-password@internal/app\nPASSWORD=resolved-only-password\nMODE=plain";
-    const stored = storeReferenceEnvironment(source, resolved, new Map([["postgres", "postgres-zd9k"]]), new Map([["postgres-zd9k.PGPASSWORD", "resolved-only-password"]]));
+    const stored = storeReferenceEnvironment(source, resolved, new Map([["postgres", "postgres-zd9k"]]));
     const payload = stored.slice(stored.indexOf(prefix) + prefix.length).trim();
     const decoded = Buffer.from(payload, "base64url").toString("utf8");
     const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -46,7 +46,6 @@ describe("reference environment persistence", () => {
       sha256: sha256(resolved),
       values: { URL: sha256("postgresql://db:resolved-only-password@internal/app"), PASSWORD: sha256("resolved-only-password") },
       appNames: { postgres: "postgres-zd9k" },
-      links: [["postgres-zd9k.PGPASSWORD", "URL", 16, 22], ["postgres-zd9k.PGPASSWORD", "PASSWORD", 0, 22]],
       check: expect.stringMatching(/^[a-f0-9]{64}$/),
     });
     expect(decoded).not.toContain("resolved-only-password");
@@ -66,8 +65,10 @@ describe("reference environment persistence", () => {
     "!!!invalid!!!",
     "ab",
     "",
-  ])("takes the variables as they are when the comment cannot be used: %j", (payload) => {
-    expect(readReferenceEnvironment(`URL=runtime\n${prefix}${payload}\n`)).toBe("URL=runtime");
+  ])("never treats an unreadable comment as editable source: %j", (payload) => {
+    const stored = `URL=runtime\n${prefix}${payload}\n`;
+    expect(() => readReferenceEnvironment(stored)).toThrow("Cannot verify saved variable references");
+    expect(readReferenceEnvironment(stored, "observe")).toBe("URL=runtime");
   });
 
   it("remembers the app names behind the links, and ignores a comment it cannot use", () => {
@@ -118,9 +119,6 @@ describe("variables changed outside the dashboard", () => {
     ["the comment on top", `${comment}\nURL=${url}\nHOST=db\n`, links],
     ["the comment indented", stored.replace(prefix, `  ${prefix}`), { ...links, MODE: "old-mode" }],
     ["the comment twice", `${stored}${comment}\n`, { ...links, MODE: "old-mode" }],
-    ["the comment cut short", stored.slice(0, -40), { URL: url, HOST: "db", MODE: "old-mode" }],
-    ["only the start of the comment left", stored.replace(comment, prefix), { URL: url, HOST: "db", MODE: "old-mode" }],
-    ["a newer kind of comment", stored.replace(":v1:", ":v2:"), { URL: url, HOST: "db", MODE: "old-mode" }],
   ])("reads the current text after %s", (_change, text, expected) => {
     const read = readReferenceEnvironment(text);
     expect({ ...variableValues(read) }).toEqual(expected);
@@ -129,22 +127,29 @@ describe("variables changed outside the dashboard", () => {
     expect({ ...variableValues(readReferenceEnvironment(storeReferenceEnvironment(read, `${read}\nFILLED=1`))) }).toEqual(expected);
   });
 
-  it("takes the filled-in values when the comment was damaged, wherever that is", () => {
+  it.each([stored.slice(0, -40), stored.replace(comment, prefix), stored.replace(":v1:", ":v2:")])(
+    "blocks use of a truncated or unsupported comment outside the workspace", (text) => {
+      expect(() => readReferenceEnvironment(text)).toThrow("Cannot verify saved variable references");
+      expect({ ...variableValues(readReferenceEnvironment(text, "observe")) }).toEqual({ URL: url, HOST: "db", MODE: "old-mode" });
+    },
+  );
+
+  it("never uses runtime values as source when the comment was damaged, wherever that is", () => {
     const names = new Map([["postgres", "postgres-zd9k"]]);
-    const places = new Map([["postgres-zd9k.PGHOST", "db"]]);
-    const intact = storeReferenceEnvironment("URL=${{Postgres.DATABASE_URL}}\nHOST=${{Postgres.PGHOST}}\n", `URL=${url}\nHOST=db\n`, names, places);
+    const intact = storeReferenceEnvironment("URL=${{Postgres.DATABASE_URL}}\nHOST=${{Postgres.PGHOST}}\n", `URL=${url}\nHOST=db\n`, names);
     const code = intact.indexOf(prefix) + prefix.length;
     let ignored = 0;
     for (let at = code; at < intact.length - 1; at++) {
       for (const [removed, added] of [[1, intact[at] === "A" ? "B" : "A"], [1, ""], [4, ""], [40, ""]] as const) {
         const damaged = intact.slice(0, at) + added + intact.slice(at + removed).trimEnd();
-        const read = { ...variableValues(readReferenceEnvironment(damaged)) };
+        const read = { ...variableValues(readReferenceEnvironment(damaged, "observe")) };
         if (read.URL === links.URL) {
           // The part that matters is still there, for example only a spare bit has changed.
-          expect([read, linkedAppNames(damaged), filledInLinks(damaged)]).toEqual([links, names, places]);
+          expect([read, linkedAppNames(damaged)]).toEqual([links, names]);
         } else {
           ignored++;
-          expect([read, linkedAppNames(damaged), filledInLinks(damaged)]).toEqual([{ URL: url, HOST: "db" }, new Map(), new Map()]);
+          expect(() => readReferenceEnvironment(damaged)).toThrow("Cannot verify saved variable references");
+          expect([read, linkedAppNames(damaged)]).toEqual([{ URL: url, HOST: "db" }, new Map()]);
         }
       }
     }
@@ -189,27 +194,14 @@ describe("variables changed outside the dashboard", () => {
     expect(variableValues(readReferenceEnvironment("URL=filled-in\nURL=first\n" + text.slice(text.indexOf(prefix)))).URL).toBe("first");
   });
 
-  it("keeps the filled-in value of a link that uses a variable removed elsewhere", () => {
+  it("restores a link for validation even if a local dependency was removed elsewhere", () => {
     const chain = "HOST=${{db.PGHOST}}\nURL=http://${{HOST}}/${{db.PGUSER}}\nMODE=a\n";
     const text = storeReferenceEnvironment(chain, "HOST=db\nURL=http://db/app\nMODE=a\n");
     expect({ ...variableValues(readReferenceEnvironment(text.replace("MODE=a", "MODE=b"))) })
       .toEqual({ HOST: "${{db.PGHOST}}", URL: "http://${{HOST}}/${{db.PGUSER}}", MODE: "b" });
-    expect({ ...variableValues(readReferenceEnvironment(text.replace("HOST=db\n", ""))) }).toEqual({ URL: "http://db/app", MODE: "a" });
+    expect({ ...variableValues(readReferenceEnvironment(text.replace("HOST=db\n", ""))) }).toEqual({ URL: "http://${{HOST}}/${{db.PGUSER}}", MODE: "a" });
     // Changed is not removed: the link then uses the new value.
     expect({ ...variableValues(readReferenceEnvironment(text.replace("HOST=db\n", "HOST=mine\n"))) })
       .toEqual({ HOST: "mine", URL: "http://${{HOST}}/${{db.PGUSER}}", MODE: "a" });
-  });
-
-  it("tells what each link stood for, as long as a variable still has that value", () => {
-    const source = "URL=redis://${{Cache.USER}}:${{Cache.PASSWORD}}@cache\nPASSWORD='${{Cache.PASSWORD}}'\nMODE=plain\nOWN=${{MODE}}\nEMPTY=${{Cache.NOTHING}}";
-    const filled = "URL=redis://app:p@ss word@cache\nPASSWORD='p@ss word'\nMODE=plain\nOWN=${{MODE}}\nEMPTY=";
-    const links = new Map([["cache-1.USER", "app"], ["cache-1.PASSWORD", "p@ss word"], ["cache-1.NOTHING", ""]]);
-    const stored = storeReferenceEnvironment(source, filled, new Map(), links);
-    expect(filledInLinks(stored)).toEqual(links);
-    expect(filledInLinks(`# moved\n${stored}ADDED=1\n`)).toEqual(links);
-    // A value that somebody changed is no longer what the link stands for.
-    expect([...filledInLinks(stored.replace("//app:", "//changed:")).keys()]).toEqual(["cache-1.PASSWORD", "cache-1.NOTHING"]);
-    expect([...filledInLinks(stored.replaceAll("p@ss word", "changed")).keys()]).toEqual(["cache-1.NOTHING"]);
-    for (const text of ["", source, filled, stored.slice(0, -20), storeReferenceEnvironment(source, filled)]) expect(filledInLinks(text)).toEqual(new Map());
   });
 });

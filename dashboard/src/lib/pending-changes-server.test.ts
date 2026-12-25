@@ -1,9 +1,13 @@
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { readPendingChanges, withChangeTime, withPendingChangeTracking } from "./pending-changes-server";
+import { readPendingChanges, withPendingChangeTracking } from "./pending-changes-server";
 
 vi.mock("server-only", () => ({}));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const fs = await importOriginal<typeof import("node:fs/promises")>();
+  return { ...fs, rename: vi.fn(fs.rename) };
+});
 const mocks = vi.hoisted(() => ({ redirect: new Error("NEXT_REDIRECT") }));
 vi.mock("next/navigation", () => ({
   unstable_rethrow: (error: unknown) => { if (error === mocks.redirect) throw error; },
@@ -19,7 +23,6 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
-  Reflect.deleteProperty(globalThis, "__switchyardOtherChangeAt");
   await rm(directory, { recursive: true, force: true });
 });
 
@@ -113,62 +116,70 @@ describe("durable pending changes", () => {
 
   it.each([
     ["empty", () => ""],
+    ["invalid JSON", () => "private-corrupted-secret"],
     ["cut off", (text: string) => text.slice(0, 80)],
     ["not a record", () => "[]"],
+    ["missing its baseline fields", (text: string) => JSON.stringify({ ...JSON.parse(text), baseline: {} })],
     ["written by a newer version", (text: string) => JSON.stringify({ ...JSON.parse(text), version: 99 })],
-  ])("starts a new record when the file is %s", async (_, damage) => {
-    await readPendingChanges("application", "app", { env: "A=one" });
+  ] as const)("fails before mutation and preserves the file when it is %s", async (_, damage) => {
+    const detail = { env: "A=one" };
+    await readPendingChanges("application", "app", detail);
     const file = path.join(directory, (await readdir(directory))[0]);
-    await writeFile(file, damage(await readFile(file, "utf8")));
-    expect((await readPendingChanges("application", "app", { env: "A=two" })).count).toBe(0);
-
-    await writeFile(file, damage(await readFile(file, "utf8")));
-    let detail = { env: "A=two" };
-    vi.setSystemTime(200);
-    expect(await withPendingChangeTracking("application", "app", async () => detail, async () => {
-      detail = { env: "A=three" };
-      return "saved";
-    })).toBe("saved");
-    expect((await readPendingChanges("application", "app", detail)).count).toBe(1);
+    const damaged = damage(await readFile(file, "utf8"));
+    await writeFile(file, damaged);
+    const mutate = vi.fn(async () => undefined);
+    const message = "Could not record deployment changes. Check dashboard data storage and try again.";
+    await expect(withPendingChangeTracking("application", "app", async () => detail, mutate))
+      .rejects.toMatchObject({ message });
+    expect(mutate).not.toHaveBeenCalled();
+    await expect(readPendingChanges("application", "app", detail)).rejects.toMatchObject({ message });
+    expect(await readFile(file, "utf8")).toBe(damaged);
   });
 
-  it("keeps reading and saving when records cannot be written, and logs that once", async () => {
-    await writeFile(path.join(directory, "file"), "not a directory");
-    const blocked = path.join(directory, "file", "records");
-    vi.stubEnv("SWITCHYARD_PENDING_CHANGES_DIR", blocked);
-    const log = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const mutate = vi.fn(async () => "saved");
-    const detail = { env: "PRIVATE_NAME=secret-value" };
-
-    expect(await withPendingChangeTracking("application", "private-service-id", async () => detail, mutate)).toBe("saved");
-    expect(mutate).toHaveBeenCalledOnce();
-    expect((await readPendingChanges("application", "private-service-id", detail)).count).toBe(0);
-    expect(log.mock.calls).toEqual([["[pending changes] could not save a record:", "ENOTDIR"]]);
-
-    vi.stubEnv("SWITCHYARD_PENDING_CHANGES_DIR", directory);
-    await readPendingChanges("application", "private-service-id", detail);
-    vi.stubEnv("SWITCHYARD_PENDING_CHANGES_DIR", blocked);
-    await readPendingChanges("application", "private-service-id", detail);
-    expect(log).toHaveBeenCalledTimes(2);
-    log.mockRestore();
+  it("fails before mutation when the configured storage path cannot be written", async () => {
+    const file = path.join(directory, "private-path-sentinel");
+    await writeFile(file, "not a directory");
+    vi.stubEnv("SWITCHYARD_PENDING_CHANGES_DIR", file);
+    const mutate = vi.fn(async () => undefined);
+    await expect(withPendingChangeTracking("application", "app", async () => ({ env: "A=one" }), mutate))
+      .rejects.toThrow("Could not record deployment changes.");
+    expect(mutate).not.toHaveBeenCalled();
+    await expect(readPendingChanges("application", "app", { env: "A=two" })).rejects.not.toThrow("private-path-sentinel");
   });
 
-  it("counts a change made elsewhere as deployed when a deployment started since the last read", async () => {
+  it("checks storage before mutation even for an unchanged baseline and preserves it after a failed write", async () => {
+    const original = { env: "A=one" };
+    const changed = { env: "A=two" };
+    await readPendingChanges("application", "app", original);
+    const mutate = vi.fn(async () => undefined);
+    const full = new Error("private-path-sentinel");
+    vi.mocked(rename).mockRejectedValueOnce(full).mockRejectedValueOnce(full);
+    await expect(withPendingChangeTracking("application", "app", async () => original, mutate))
+      .rejects.toThrow("Could not record deployment changes.");
+    expect(mutate).not.toHaveBeenCalled();
+    await expect(readPendingChanges("application", "app", changed)).rejects.toThrow("Could not record deployment changes.");
+    expect(await readdir(directory)).toHaveLength(1);
+    expect(await readPendingChanges("application", "app", changed)).toMatchObject({ count: 1 });
+  });
+
+  it("keeps an external change first seen after deployment until a later successful deployment", async () => {
     await readPendingChanges("application", "app", { env: "A=one" }, 90);
     vi.setSystemTime(700);
     const deployments = [{ status: "done", createdAt: new Date(400).toISOString(), startedAt: new Date(400).toISOString() }];
-    expect((await readPendingChanges("application", "app", { env: "A=two", deployments }, 690)).count).toBe(0);
+    const changed = { env: "A=two", deployments };
+    expect((await readPendingChanges("application", "app", changed, 690)).count).toBe(1);
     vi.setSystemTime(1000);
-    expect((await readPendingChanges("application", "app", { env: "A=three", deployments }, 990)).count).toBe(1);
+    deployments.push({ status: "done", createdAt: new Date(800).toISOString(), startedAt: new Date(850).toISOString() });
+    expect((await readPendingChanges("application", "app", changed, 990)).count).toBe(0);
   });
 
-  it("counts a change as deployed when the deployment started while Dokploy's answer was on its way", async () => {
+  it("keeps an edit when the deployment started before the settings response arrived", async () => {
     await readPendingChanges("application", "app", { env: "A=one" }, 90);
     vi.setSystemTime(450);
     await readPendingChanges("application", "app", { env: "A=one\nPORT=3000" }, 390);
     vi.setSystemTime(700);
     const deployments = [{ status: "done", createdAt: new Date(400).toISOString(), startedAt: new Date(420).toISOString() }];
-    expect((await readPendingChanges("application", "app", { env: "A=one\nPORT=3000", deployments }, 690)).count).toBe(0);
+    expect((await readPendingChanges("application", "app", { env: "A=one\nPORT=3000", deployments }, 690)).count).toBe(1);
   });
 
   it.each([400, 705])("keeps an edit saved during a deployment that started at %i and that no workspace read had seen", async (started) => {
@@ -185,30 +196,30 @@ describe("durable pending changes", () => {
     expect((await readPendingChanges("application", "app", detail, 890)).count).toBe(1);
   });
 
-  it.each([
-    ["before it", 400, 720], ["while it was running", 705, 720], ["before it, read while it was running", 400, 706],
-  ])("keeps a removed port when a deployment had started %s", async (_, started, read) => {
+  it("keeps a removed port first observed during a running deployment", async () => {
     const at = (time: number, status: string) => ({ status, createdAt: new Date(time).toISOString(), startedAt: new Date(time).toISOString() });
-    const [earlier, deployment] = [at(10, "done"), at(started, "running")];
+    const [earlier, deployment] = [at(10, "done"), at(400, "running")];
     const ports = [{ portId: "p", publishedPort: 8080, targetPort: 80 }];
     await readPendingChanges("application", "app", { ports, deployments: [earlier] }, 90);
     const look = async () => (await readPendingChanges("application", "app", { ports: [], deployments: [earlier, deployment] }, Date.now())).count;
     vi.setSystemTime(700);
-    await withChangeTime(async () => {
-      vi.setSystemTime(706);
-      if (read === 706) expect(await look()).toBe(1);
-      vi.setSystemTime(710);
-    });
-    vi.setSystemTime(720);
     expect(await look()).toBe(1);
     vi.setSystemTime(900);
     deployment.status = "done";
     expect(await look()).toBe(1);
   });
 
-  it("reports a stored change as saved when the settings cannot be read afterwards", async () => {
-    const read = vi.fn().mockResolvedValueOnce({ env: "A=one" }).mockRejectedValueOnce(new Error("Dokploy is busy"));
-    expect(await withPendingChangeTracking("application", "app", read, async () => "saved")).toBe("saved");
+  it.each(["read", "write"])("reports when tracking fails on the %s after a successful save", async (failure) => {
+    const read = vi.fn().mockResolvedValueOnce({ env: "A=one" });
+    const error = new Error("private-backend-secret");
+    if (failure === "read") read.mockRejectedValueOnce(error);
+    else read.mockResolvedValueOnce({ env: "A=two" });
+    const mutate = vi.fn(async () => {
+      if (failure === "write") vi.mocked(rename).mockRejectedValueOnce(error);
+    });
+    await expect(withPendingChangeTracking("application", "app", read, mutate))
+      .rejects.toThrow("Settings were saved, but pending changes could not be verified.");
+    expect(mutate).toHaveBeenCalledOnce();
     vi.setSystemTime(200);
     expect((await readPendingChanges("application", "app", { env: "A=two" })).count).toBe(1);
   });

@@ -169,13 +169,18 @@ describe("Dokploy's limit of three sign-ins in ten seconds", () => {
     return actions.loginAction({}, form);
   };
 
-  it("is waited out", async () => {
+  it.each([
+    [null, 11], ["", 11], ["not-a-number", 11], ["Infinity", 11], ["-10", 1],
+    ["0", 1], ["4", 5], ["999999999", 30],
+  ] as const)("waits a bounded time for x-retry-after %j and retries once", async (header, seconds) => {
     vi.useFakeTimers();
-    fetchMock.mockImplementationOnce(async () => limited());
+    fetchMock.mockResolvedValueOnce(new Response("{}", {
+      status: 429, headers: header === null ? {} : { "x-retry-after": header },
+    }));
     const target = redirectedTo(login);
-    await vi.advanceTimersByTimeAsync(4_900);
+    await vi.advanceTimersByTimeAsync(seconds * 1000 - 1);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(100);
+    await vi.advanceTimersByTimeAsync(1);
     expect(await target).toBe("/");
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });

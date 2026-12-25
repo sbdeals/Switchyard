@@ -858,13 +858,19 @@ export async function scaleService(appName: string, replicas: number): Promise<v
 /** The image of a service once Docker has finished its update. If the new one didn't start, that's the old one again. */
 export async function imageAfterUpdate(appName: string): Promise<string | undefined> {
   const service = docker.getService(appName);
+  let started = false;
   for (const from = Date.now(); ; await new Promise((resolve) => setTimeout(resolve, 1000))) {
     const { Spec, UpdateStatus } = await withTimeout(service.inspect(), DOCKER_OP_TIMEOUT_MS, "Reading the service");
     const waited = Date.now() - from;
+    const state = UpdateStatus?.State;
+    // During rollback_started the spec can still point at the failed image.
+    // A paused or timed-out update provides no evidence of a completed rollback.
+    if (state === "updating" || state === "rollback_started") started = true;
     // Docker sets the state a moment after an update, and never for a service that was stopped.
-    if (UpdateStatus?.State ? UpdateStatus.State !== "updating" || waited > 60_000 : waited > 5_000) {
+    if (state === "completed" || state === "rollback_completed" || (!state && !started && waited > 5_000)) {
       return Spec?.TaskTemplate?.ContainerSpec?.Image;
     }
+    if (state === "paused" || state === "rollback_paused" || waited >= 60_000) return undefined;
   }
 }
 

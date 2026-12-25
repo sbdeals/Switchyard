@@ -43,10 +43,11 @@ import { readReferenceEnvironment, ReferenceVariableError } from "./reference-en
 import { keepOutsideChanges } from "./variable-merge";
 import { rememberFilledInVariables } from "./deployment-log-secrets";
 import { prepareReferenceDeployment, prepareReferenceEnvironment } from "./reference-variables-server";
-import { readPendingChanges, withChangeTime, withPendingChangeTracking } from "./pending-changes-server";
-import { hasDeploySetting, type PendingChanges } from "./pending-changes";
+import { readPendingChanges, withPendingChangeTracking } from "./pending-changes-server";
+import { hasDeploySetting, PendingChangesError, type PendingChanges } from "./pending-changes";
 import { formatBackupError, validateS3Endpoint } from "./backup-errors";
 import { newVersionDidNotStart } from "./engines";
+import { parseImageReference } from "./image-ref";
 import { redactErrorMessage } from "./error-redaction";
 import {
   newestDeployment,
@@ -412,12 +413,13 @@ async function authFetch(
 export async function signInToDokploy(email: string, password: string): Promise<string> {
   let res = await authFetch("/api/auth/sign-in/email", { email, password });
   if (res.status === 429) {
-    // Dokploy allows three sign-ins in ten seconds, for all people together.
-    const seconds = Number(res.headers.get("x-retry-after")) || 10;
-    if (seconds <= 15) {
-      await new Promise((resolve) => setTimeout(resolve, (seconds + 1) * 1000));
-      res = await authFetch("/api/auth/sign-in/email", { email, password });
-    }
+    // Allow one extra second for Dokploy's rate-limit window to expire.
+    // Bound the entire wait, even for an invalid or overflowing header.
+    const header = res.headers.get("x-retry-after")?.trim();
+    const seconds = header ? Number(header) : NaN;
+    const delay = Number.isFinite(seconds) ? Math.min(30, Math.max(1, Math.ceil(seconds) + 1)) : 11;
+    await new Promise((resolve) => setTimeout(resolve, delay * 1000));
+    res = await authFetch("/api/auth/sign-in/email", { email, password });
   }
   if (!res.ok) {
     const body = await res.text();
@@ -519,7 +521,7 @@ export async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
       return await requestDokploy<T>(path, init);
     } catch (error) {
       unstable_rethrow(error);
-      if (error instanceof ReferenceVariableError) throw error;
+      if (error instanceof ReferenceVariableError || error instanceof PendingChangesError) throw error;
       if (secrets) throw new Error(deployErrorMessage(error, secrets), timedOut(error) ? { cause: error.cause } : undefined);
       // Saved and generated env values can appear in upstream error bodies.
       throw new Error(variables[2] === "saveEnvironment"
@@ -544,9 +546,6 @@ export async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
       if (typeof id === "string" && id.trim()) {
         return trackServiceMutation(type, id, () => requestDokploy<T>(path, init));
       }
-    }
-    if (/^(domain|port|mounts)\.(create|update|delete|remove)$/.test(path)) {
-      return withChangeTime(() => requestDokploy<T>(path, init));
     }
   }
   if (!/^(destination|backup)\./.test(path)) return requestDokploy<T>(path, init);
@@ -581,9 +580,15 @@ function trackServiceMutation<T>(type: MountServiceType, id: string, mutate: () 
 
 async function workspacePendingChanges(
   type: MountServiceType, id: string, detail: Record<string, unknown>, observedAt: number,
-) {
+): Promise<PendingChanges | undefined> {
   // The background metrics collector needs no apply-flow metadata.
-  return systemSession.getStore() ? undefined : readPendingChanges(type, id, detail, observedAt);
+  if (systemSession.getStore()) return undefined;
+  try {
+    return await readPendingChanges(type, id, detail, observedAt);
+  } catch (error) {
+    if (!(error instanceof PendingChangesError)) throw error;
+    return { unavailable: true };
+  }
 }
 
 async function withBackupErrors<T>(
@@ -875,7 +880,7 @@ export async function getServiceEnvironment(type: MountServiceType, id: string):
 }
 
 function workspaceEnvironment(env: string | null | undefined): string | null {
-  return env == null ? null : readReferenceEnvironment(env);
+  return env == null ? null : readReferenceEnvironment(env, "observe");
 }
 
 export async function getServiceWebhook(id: string): Promise<string | null> {
@@ -931,10 +936,16 @@ export async function getApplicationSource(id: string): Promise<{
   };
 }
 
-export async function getDatabaseImage(engine: Engine, id: string): Promise<{ appName?: string; dockerImage: string | null }> {
+interface DatabaseImage {
+  appName?: string;
+  serverId?: string | null;
+  dockerImage: string | null;
+}
+
+export async function getDatabaseImage(engine: Engine, id: string): Promise<DatabaseImage> {
   await requireServiceOwnership(engine, id);
-  const { appName, dockerImage } = await getDetail(engine, id);
-  return { appName, dockerImage: dockerImage ?? null };
+  const { appName, serverId, dockerImage } = await getDetail(engine, id);
+  return { appName, serverId, dockerImage: dockerImage ?? null };
 }
 
 export async function createProject(name: string): Promise<void> {
@@ -1130,27 +1141,48 @@ export async function updateDatabase(
   }
 }
 
+/** Swarm can qualify a tag with a registry and digest. A configured pin must match exactly. */
+function matchesDatabaseImage(image: string, configured: string): boolean {
+  const running = parseImageReference(image);
+  const expected = parseImageReference(configured);
+  return !!running && !!expected && running.registry === expected.registry && running.repository === expected.repository
+    && (expected.digest ? running.digest === expected.digest : running.tag === expected.tag);
+}
+
 /**
  * Deploy a database's new image. If it doesn't start, for example because it can't open the
  * data, Docker goes back to the old one. So does Dokploy then: otherwise the next deployment
  * would try the new one again, and Docker would undo every other change together with it.
  */
 export async function deployDatabaseImage(
-  engine: Engine, id: string, dockerImage: string, before: { appName?: string; dockerImage: string | null },
+  engine: Engine, id: string, dockerImage: string, before: DatabaseImage,
 ): Promise<void> {
+  // Only the local Swarm can be inspected through this dashboard's socket.
+  if (before.serverId || !before.appName || !before.dockerImage || before.dockerImage === dockerImage) {
+    return databaseAction(engine, id, "deploy");
+  }
   let failure: unknown;
   try {
     await databaseAction(engine, id, "deploy");
   } catch (error) {
+    unstable_rethrow(error);
     if (timedOut(error)) throw error; // Dokploy still works on it.
     failure = error;
   }
-  if (before.appName && before.dockerImage && before.dockerImage !== dockerImage) {
-    const image = await imageAfterUpdate(before.appName).catch(() => undefined);
-    if (image?.split("@")[0] === before.dockerImage.split("@")[0]) {
-      await updateDatabase(engine, id, { dockerImage: before.dockerImage });
-      failure ??= new ReferenceVariableError(newVersionDidNotStart(engine));
-    }
+  let image;
+  try {
+    image = await imageAfterUpdate(before.appName);
+  } catch {
+    // Docker may be unavailable. Keep Dokploy's result in that case.
+    if (failure) throw failure;
+    return;
+  }
+  if (!image) {
+    failure ??= new ReferenceVariableError("Docker has not confirmed the database update. Check its status before retrying.");
+  } else if (matchesDatabaseImage(image, before.dockerImage) && !matchesDatabaseImage(image, dockerImage)) {
+    // Reuse the full reference Swarm restored, including any resolved digest.
+    await updateDatabase(engine, id, { dockerImage: image });
+    failure ??= new ReferenceVariableError(newVersionDidNotStart(engine));
   }
   if (failure) throw failure;
 }
@@ -1822,7 +1854,9 @@ async function writeApplicationEnvironment(
       // v0.30.10 returns 401 for denied role permissions as well as expired
       // sessions. An optional PORT write must not veto a separately authorized
       // deploy. Dokploy still authenticates each request with the user's cookie.
-      await fetchDokploy(await userCookie(), "application.saveEnvironment", init);
+      // Record the managed PORT before queuing, just like an explicit edit.
+      const cookie = await userCookie();
+      await trackServiceMutation("application", id, () => fetchDokploy(cookie, "application.saveEnvironment", init));
     } else {
       await request("application.saveEnvironment", init);
     }
@@ -1830,7 +1864,7 @@ async function writeApplicationEnvironment(
     unstable_rethrow(error);
     if (automatic && error && typeof error === "object" && "status" in error &&
         (error.status === 401 || error.status === 403)) return;
-    if (error instanceof ReferenceVariableError) throw error;
+    if (error instanceof ReferenceVariableError || error instanceof PendingChangesError) throw error;
     throw new Error("Could not save application variables.");
   }
 }

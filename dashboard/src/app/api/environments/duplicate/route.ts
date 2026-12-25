@@ -1,11 +1,16 @@
 import { verifySessionForRequest } from "@/lib/dokploy";
 import { authorizationFailure } from "@/lib/api-auth";
+import { OTHER_PAGE_MESSAGE } from "@/lib/action-call";
+import { isDashboardMutation } from "@/lib/request-origin";
 import { duplicateError, duplicateOptions, executeEnvironmentDuplicate } from "@/lib/environment-duplicate-server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
+  if (!isDashboardMutation(request)) {
+    return Response.json({ error: OTHER_PAGE_MESSAGE, code: "forbidden" }, { status: 403 });
+  }
   let options;
   let fingerprint: string;
   try {

@@ -240,11 +240,11 @@ describe("request isolation and API/action compatibility", () => {
 
   it("converts real authentication redirects at the API boundary but retains them for Server Actions", async () => {
     mocks.cookie = "x";
-    expect((await workspace()).status).toBe(401);
+    expect((await workspace(new Request("http://localhost/api/workspace"))).status).toBe(401);
     await expect(dokployRequest("project.all")).rejects.toMatchObject({ digest: expect.stringContaining(";/login;") });
     mocks.cookie = token();
     mocks.fetch.mockResolvedValue(new Response("expired", { status: 401 }));
-    expect((await workspace()).status).toBe(401);
+    expect((await workspace(new Request("http://localhost/api/workspace"))).status).toBe(401);
     await expect(dokployRequest("project.all")).rejects.toMatchObject({ digest: expect.stringContaining(";/api/session/expired;") });
     expectNoEffects();
   });

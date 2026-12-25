@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareReferenceDeployment, prepareReferenceEnvironment } from "./reference-variables-server";
 import { readReferenceEnvironment, ReferenceVariableError, storeReferenceEnvironment } from "./reference-environment";
@@ -178,27 +179,35 @@ describe("prepareReferenceDeployment", () => {
       state.calls.length = 0;
     }
 
-    it("deploys with the values of the last save for a member, who may not see it", async () => {
+    it.each(["member", "admin", "owner"])("refuses to reuse the last save for a %s", async (role) => {
       const state = fixture();
       await prepareReferenceDeployment(state.request, "application", "app-1");
       const saved = state.app.env;
-      hide(state, "member");
+      hide(state, role);
 
-      expect(await prepareReferenceDeployment(state.request, "application", "app-1")).toContain("fresh:@/# password");
+      await expect(prepareReferenceDeployment(state.request, "application", "app-1"))
+        .rejects.toThrow('Variable "URL": Unknown service "Postgres"');
+      await expect(prepareReferenceEnvironment(state.request, "application", "app-1", `${raw}ADDED=1\n`))
+        .rejects.toThrow('Variable "URL": Unknown service "Postgres"');
       expect(state.mutations()).toEqual([]);
       expect(state.app.env).toBe(saved);
+      expect(state.calls.some(({ path }) => path === "user.get")).toBe(false);
     });
 
-    it("lets a member change other variables, but not add a link to it", async () => {
-      const state = fixture();
-      await prepareReferenceDeployment(state.request, "application", "app-1");
+    it("ignores credential offsets written by earlier dashboards, including after an unrelated edit", async () => {
+      const hash = (text: string) => createHash("sha256").update(text).digest("hex");
+      const runtime = "PASSWORD=old-secret";
+      const content = {
+        source: "PASSWORD=${{Postgres.PGPASSWORD}}", sha256: hash(runtime),
+        values: { PASSWORD: hash("old-secret") }, appNames: { postgres: "postgres-zd9k" },
+        links: [["postgres-zd9k.PGPASSWORD", "PASSWORD", 0, "old-secret".length]],
+      };
+      const metadata = Buffer.from(JSON.stringify({ ...content, check: hash(JSON.stringify(content)) })).toString("base64url");
+      const stored = `${runtime}\n# switchyard:reference-source:v1:${metadata}\nMODE=production`;
+      const state = fixture(stored);
       hide(state, "member");
-
-      const saved = await prepareReferenceEnvironment(state.request, "application", "app-1", `${raw}ADDED=1\n`);
-      expect(variableValues(saved)).toEqual({ ...variableValues(state.app.env as string), ADDED: "1" });
-      expect(readReferenceEnvironment(saved)).toBe(`${raw}ADDED=1\n`);
-      await expect(prepareReferenceEnvironment(state.request, "application", "app-1", `${raw}ADDED=\${{Postgres.PGUSER}}\n`))
-        .rejects.toThrow('Variable "ADDED": Unknown service "Postgres"');
+      await expect(prepareReferenceDeployment(state.request, "application", "app-1")).rejects.toThrow('Unknown service "Postgres"');
+      expect(state.mutations()).toEqual([]);
     });
 
     it.each([
@@ -207,20 +216,18 @@ describe("prepareReferenceDeployment", () => {
       ["a link next to one of the app's own variables", "PORT=5\nURL=${{Postgres.PGHOST}}${{PORT}}"],
       ["links and a shared variable without anything in between", "URL=${{environment.APP_MODE}}${{Postgres.PGUSER}}${{Postgres.PGPASSWORD}}"],
       ["a link through one of the app's own variables", "USER=${{Postgres.PGUSER}}\nURL='${{USER}}:${{Postgres.PGPASSWORD}}'"],
-    ])("lets a member save and deploy a variable with %s", async (_, source) => {
+    ])("blocks a member from saving or deploying a variable with %s", async (_, source) => {
       const state = fixture(source);
       await prepareReferenceDeployment(state.request, "application", "app-1");
-      const saved = variableValues(state.app.env as string);
       hide(state, "member");
 
-      await prepareReferenceDeployment(state.request, "application", "app-1");
+      await expect(prepareReferenceDeployment(state.request, "application", "app-1")).rejects.toThrow('Unknown service "Postgres"');
+      await expect(prepareReferenceEnvironment(state.request, "application", "app-1", `${source}\nADDED=1`))
+        .rejects.toThrow('Unknown service "Postgres"');
       expect(state.mutations()).toEqual([]);
-      const added = await prepareReferenceEnvironment(state.request, "application", "app-1", `${source}\nADDED=1`);
-      expect(variableValues(added)).toEqual({ ...saved, ADDED: "1" });
-      expect(readReferenceEnvironment(added)).toBe(`${source}\nADDED=1`);
     });
 
-    it("lets a member deploy an app with a link to an app they see, which links to it", async () => {
+    it("checks nested database links even when the intermediate app is visible", async () => {
       const state = fixture("COPY=${{API.HOST}}/${{API.PASSWORD}}");
       state.tree[0].environments[0].applications.push({ applicationId: "app-2" });
       const saved = (env: string) => storeReferenceEnvironment(env, "HOST=filled-in", new Map([["postgres", "postgres-zd9k"]]));
@@ -231,37 +238,16 @@ describe("prepareReferenceDeployment", () => {
       hide(state, "member");
       api.env = saved("HOST=two\nPASSWORD=(${{Postgres.PGPASSWORD}})");
 
-      await prepareReferenceDeployment(state.request, "application", "app-1");
-      expect(variableValues(state.app.env as string).COPY).toBe("two/(fresh:@/# password)");
+      await expect(prepareReferenceDeployment(state.request, "application", "app-1"))
+        .rejects.toThrow('Variable "COPY": Unknown service "Postgres"');
+      expect(state.mutations()).toEqual([]);
     });
 
-    it("fills in the variables that a member sees and changes next to a link", async () => {
-      const state = fixture("PORT=5\nURL=${{Postgres.PGPASSWORD}}${{PORT}}-${{environment.APP_MODE}}", "x1");
-      await prepareReferenceDeployment(state.request, "application", "app-1");
-      expect(variableValues(state.app.env as string).URL).toBe("x15-production");
-      hide(state, "member");
-      state.responses.set("environment.one?environmentId=env-owned", { env: "APP_MODE=test" });
-
-      // The old value also ends in 15 and must not pass for the new one.
-      const saved = await prepareReferenceEnvironment(state.request, "application", "app-1", "PORT=15\nURL=${{Postgres.PGPASSWORD}}${{PORT}}-${{environment.APP_MODE}}");
-      expect(variableValues(saved)).toEqual({ PORT: "15", URL: "x115-test" });
-    });
-
-    it("keeps the message about the link when the person's role is not available", async () => {
+    it("allows a member to remove the inaccessible link", async () => {
       const state = fixture();
       await prepareReferenceDeployment(state.request, "application", "app-1");
       hide(state, "member");
-      state.failures.set("user.get", new Error("private-backend-detail"));
-      await expect(prepareReferenceDeployment(state.request, "application", "app-1")).rejects.toThrow('Variable "URL": Unknown service "Postgres"');
-      state.failures.set("user.get", mocks.redirect);
-      await expect(prepareReferenceDeployment(state.request, "application", "app-1")).rejects.toBe(mocks.redirect);
-    });
-
-    it.each(["owner", "admin"])("tells the %s, who sees every service", async (role) => {
-      const state = fixture();
-      await prepareReferenceDeployment(state.request, "application", "app-1");
-      hide(state, role);
-      await expect(prepareReferenceDeployment(state.request, "application", "app-1")).rejects.toThrow('Variable "URL": Unknown service "Postgres"');
+      expect(await prepareReferenceEnvironment(state.request, "application", "app-1", "MODE=test")).toBe("MODE=test");
     });
 
     it("tells a member about a link that has no value yet", async () => {
@@ -270,12 +256,6 @@ describe("prepareReferenceDeployment", () => {
       await expect(prepareReferenceDeployment(state.request, "application", "app-1")).rejects.toThrow('Variable "URL": Unknown service "Postgres"');
       expect(state.mutations()).toEqual([]);
     });
-  });
-
-  it("asks for the person's role only when a link cannot be filled in", async () => {
-    const state = fixture();
-    await prepareReferenceDeployment(state.request, "application", "app-1");
-    expect(state.calls.some(({ path }) => path === "user.get")).toBe(false);
   });
 
   it("does not rewrite an unchanged materialized snapshot", async () => {
@@ -403,15 +383,14 @@ describe("prepareReferenceEnvironment", () => {
     expect({ ...variableValues(saved) }).toEqual({ OWN: "fresh:@/# password", THEIRS: "second" });
   });
 
-  it.each(["after the linked service was renamed", "by a member who may not see the linked service"])("fills in the links of a copied app %s", async (when) => {
+  it("fills in the links of a copied app after the linked service was renamed", async () => {
     const state = fixture();
     await prepareReferenceDeployment(state.request, "application", "app-1");
     const original = state.app.env as string;
     state.tree[0].environments[0].applications.push({ applicationId: "app-2" });
     state.responses.set("application.one?applicationId=app-2", { name: "Copy", appName: "copy-5678", env: null });
     state.responses.set("user.get", { role: "member" });
-    if (when.includes("renamed")) state.database.name = "Main database";
-    else state.tree[0].environments[0].postgres = [];
+    state.database.name = "Main database";
 
     const copy = await prepareReferenceEnvironment(state.request, "application", "app-2", original);
 

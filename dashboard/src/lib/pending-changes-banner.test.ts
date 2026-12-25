@@ -30,6 +30,16 @@ describe("pending changes banner", () => {
     for (const action of Object.values(actions)) expect(action).not.toHaveBeenCalled();
   });
 
+  it("shows a storage warning without a count or deployment controls when tracking is unavailable", () => {
+    const html = renderToStaticMarkup(createElement(PendingChangesBanner, {
+      service: { ...service, pendingChanges: { unavailable: true } },
+    }));
+    expect(html).toContain("Pending changes unavailable");
+    expect(html).toContain("Check dashboard data storage");
+    expect(html).not.toContain("changes not deployed");
+    expect(html).not.toContain("Deploy changes");
+  });
+
   it("renders no banner once the server clears pending changes", () => {
     const html = renderToStaticMarkup(createElement(PendingChangesBanner, {
       service: { ...service, pendingChanges: undefined },

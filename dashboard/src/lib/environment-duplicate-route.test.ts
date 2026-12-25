@@ -16,10 +16,10 @@ vi.mock("@/lib/environment-duplicate-server", () => ({
 
 import { POST } from "../app/api/environments/duplicate/route";
 
-function request(fingerprint = "a".repeat(64)) {
+function request(fingerprint = "a".repeat(64), headers: Record<string, string> = { origin: "http://dashboard.test" }) {
   return new Request("http://dashboard.test/api/environments/duplicate", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", cookie: "switchyard_session=test", ...headers },
     body: JSON.stringify({ options: { projectId: "project", sourceEnvironmentId: "source", name: "staging" }, fingerprint }),
   });
 }
@@ -29,6 +29,29 @@ beforeEach(() => {
 });
 
 describe("duplicate environment stream", () => {
+  it.each<Record<string, string>>([
+    {}, { origin: "https://other.test" }, { origin: "null" }, { origin: "invalid" },
+    { "sec-fetch-site": "cross-site", origin: "http://dashboard.test" },
+    { "sec-fetch-site": "same-site" }, { "sec-fetch-site": "none" },
+  ])("refuses an unverified mutation before parsing the body even without the proxy: %j", async (headers) => {
+    const req = request(undefined, headers);
+    const response = await POST(req);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ code: "forbidden" });
+    expect(req.bodyUsed).toBe(false);
+    expect(mocks.execute).not.toHaveBeenCalled();
+  });
+
+  it.each<Record<string, string>>([
+    { origin: "https://dash.test", "x-forwarded-host": "dash.test, internal" },
+    { origin: "https://dash.test", host: "internal", "sec-fetch-site": "same-origin" },
+    { origin: "http://dashboard.test", host: "internal" },
+  ])("accepts a verified dashboard origin behind a reverse proxy: %j", async (headers) => {
+    const response = await POST(request(undefined, headers));
+    expect(response.status).toBe(200);
+    expect(mocks.execute).toHaveBeenCalledOnce();
+  });
+
   it("requires a valid preflight fingerprint", async () => {
     expect((await POST(request("invalid"))).status).toBe(400);
     expect(mocks.execute).not.toHaveBeenCalled();
