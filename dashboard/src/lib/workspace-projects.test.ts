@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Service } from "./dokploy";
 import { setSessionExpired } from "./session-expiry";
 import { Workspace } from "../components/Workspace";
+import { FlowCanvas } from "../components/canvas/FlowCanvas";
 import { ProjectsPanel } from "../components/ProjectsPanel";
 import { ServiceDrawer } from "../components/service/ServiceDrawer";
 
@@ -66,6 +67,7 @@ function mount() {
     const key = index++;
     if (!(key in states)) states[key] = typeof initial === "function" ? (initial as () => unknown)() : initial;
     return [states[key], (next: unknown) => {
+      if (typeof next === "function") next = next(states[key]);
       if (!Object.is(states[key], next)) changed = true;
       states[key] = next;
     }];
@@ -84,6 +86,7 @@ function mount() {
     } while (changed);
     const nodes = elements(tree);
     return {
+      canvas: nodes.find((node) => node.type === FlowCanvas)!.props as Parameters<typeof FlowCanvas>[0],
       projects: nodes.find((node) => node.type === ProjectsPanel)!.props,
       serviceDrawer: nodes.find((node) => node.type === ServiceDrawer)!.props,
       openProjects: nodes.find((node) => node.type === "button" &&
@@ -98,6 +101,17 @@ function mount() {
 beforeEach(() => vi.resetAllMocks());
 
 describe("project settings in the deep-linked workspace", () => {
+  it.each(["variables", "logs", "settings"] as const)("guards flow selection and jumps directly to %s", (tab) => {
+    const ui = mount();
+    ui.drawer.service = null;
+    ui.render().canvas.onSelect(service, tab);
+    expect(ui.drawer.open).not.toHaveBeenCalled();
+    expect(ui.render().canvas.selectedIds).toEqual([]);
+    mocks.navigate.mock.calls[0][0]();
+    expect(ui.drawer.open).toHaveBeenCalledExactlyOnceWith(service.id, tab);
+    expect(ui.render().canvas.selectedIds).toEqual([service.id]);
+  });
+
   it("retains the deep-linked service's project after closing and follows later service selection", () => {
     const ui = mount();
     expect(ui.render().projects.selectedProjectId).toBe("project");

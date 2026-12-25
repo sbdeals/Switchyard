@@ -148,3 +148,22 @@ textarea::placeholder {
 .react-flow__edge-path {
   stroke-linecap: round;
 }
+
+/* React Flow's selected stroke is overridden by the wire's health color. */
+.react-flow__edge-flow:focus-visible .react-flow__edge-textbg {
+  stroke: var(--color-brand) !important;
+  stroke-width: 2.5 !important;
+}
+.flow-highlight {
+  display: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .flow-highlight {
+    display: inline;
+    stroke-dasharray: 3 33;
+    animation: flow-highlight 1.8s linear infinite;
+  }
+}
+@keyframes flow-highlight {
+  to { stroke-dashoffset: -36; }
+}

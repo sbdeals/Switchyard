@@ -158,6 +158,7 @@ export const updateScheduleAction = guardAction(serverActions.updateScheduleActi
 export const deleteScheduleAction = guardAction(serverActions.deleteScheduleAction);
 export const runScheduleAction = guardAction(serverActions.runScheduleAction);
 export const saveServiceNotesAction = guardAction(serverActions.saveServiceNotesAction);
+export const saveServiceRoleAction = guardAction(serverActions.saveServiceRoleAction);
 export const listScheduleExecutionsAction = guardRead(serverActions.listScheduleExecutionsAction);
 export const createComposeAction = guardAction(serverActions.createComposeAction);
 export const composeLifecycleAction = guardLifecycleAction(serverActions.composeLifecycleAction, (serviceId, action) => ({

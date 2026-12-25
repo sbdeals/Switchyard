@@ -1,12 +1,13 @@
 import { createElement, type KeyboardEvent, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { Node, NodeProps, ReactFlowProps } from "@xyflow/react";
+import type { Edge, Node, NodeProps, ReactFlowProps } from "@xyflow/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Service } from "./dokploy";
 
 const captured = vi.hoisted(() => ({
   flow: {} as ReactFlowProps,
   nodes: null as Node[] | null,
+  edges: null as Edge[] | null,
   effects: [] as (() => void)[],
 }));
 
@@ -24,6 +25,7 @@ vi.mock("@xyflow/react", () => ({
   },
   Background: () => null,
   BackgroundVariant: { Dots: "dots" },
+  MarkerType: { ArrowClosed: "arrowclosed" },
   Controls: (props: { "aria-label"?: string }) => createElement("div", {
     "data-testid": "canvas-controls",
     "aria-label": props["aria-label"],
@@ -38,7 +40,12 @@ vi.mock("@xyflow/react", () => ({
       captured.nodes = typeof update === "function" ? update(captured.nodes!) : update;
     }, vi.fn()];
   },
-  useEdgesState: (edges: unknown) => [edges, vi.fn(), vi.fn()],
+  useEdgesState: (edges: Edge[]) => {
+    captured.edges ??= edges;
+    return [captured.edges, (update: (current: Edge[]) => Edge[]) => {
+      captured.edges = update(captured.edges!);
+    }, vi.fn()];
+  },
 }));
 vi.mock("@/lib/engines", () => import("./engines"));
 vi.mock("@/lib/service-meta", () => import("./service-meta"));
@@ -83,6 +90,7 @@ describe("service canvas accessibility", () => {
   beforeEach(() => {
     onSelect.mockClear();
     captured.nodes = null;
+    captured.edges = null;
     captured.effects = [];
     const render = () => renderToStaticMarkup(createElement(FlowCanvas, {
       services: [service], graph: { edges: [], warnings: {} }, matchingIds: new Set([service.id]), onSelect, projects: [], onDeployed: vi.fn(), selectedIds: [], onSelectionChange: vi.fn(),
@@ -98,6 +106,7 @@ describe("service canvas accessibility", () => {
   it("puts the button name and status detail on the focusable React Flow node", () => {
     const node = captured.flow.nodes![0];
     expect(node.ariaRole).toBe("button");
+    expect(node.domAttributes?.["aria-roledescription"]).toBe("Worker service node");
     expect(node.ariaLabel).toBe("demo, Compose, Degraded (1/2 containers running) — open details");
     expect(captured.flow.nodesFocusable).not.toBe(false);
     expect(captured.flow.disableKeyboardA11y).not.toBe(true);
@@ -114,6 +123,34 @@ describe("service canvas accessibility", () => {
   it("keeps the Tidy up action alongside the accessible canvas controls", () => {
     expect(html).toMatch(/<button[^>]*type="button"[^>]*>.*Tidy up<\/button>/);
     expect(captured.flow.nodesDraggable).toBe(true);
+  });
+
+  it("keeps a selected wire live across refreshes and clears its details when the wire disappears", () => {
+    const api = { ...service, name: "API", id: "api", runtime: { health: "running", running: 1, total: 1 } } as Service;
+    const render = (target: Service, connected = true) => {
+      const paint = () => renderToStaticMarkup(createElement(FlowCanvas, {
+        services: [api, target],
+        graph: {
+          edges: connected ? [{ source: api.id, target: target.id, kind: "reference", variables: ["QUEUE_URL"] }] : [],
+          warnings: {},
+        },
+        matchingIds: new Set([api.id, target.id]), projects: [], onDeployed: vi.fn(),
+        selectedIds: [], onSelectionChange: vi.fn(), onDuplicate: vi.fn(), onSelect,
+      }));
+      paint();
+      for (const effect of captured.effects.splice(0)) effect();
+      return paint();
+    };
+    render(service);
+    expect(captured.flow.edges![0].ariaLabel).toContain("Event, Degraded");
+    expect(captured.flow.nodes!.find((node) => node.id === api.id)?.ariaLabel).toContain("Downstream");
+    captured.edges![0].selected = true;
+    const recovered = render({ ...service, runtime: api.runtime });
+    expect(recovered).toContain('aria-label="Connection details"');
+    expect(recovered).toContain("QUEUE_URL");
+    expect(captured.flow.edges![0]).toMatchObject({ selected: true, ariaLabel: expect.stringContaining("Event, Healthy") });
+    expect(captured.flow.nodes!.find((node) => node.id === api.id)?.ariaLabel).not.toContain("Downstream");
+    expect(render(service, false)).not.toContain('aria-label="Connection details"');
   });
 
   it("does not add another button or tab stop inside the node", () => {

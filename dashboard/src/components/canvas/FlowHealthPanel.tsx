@@ -1,0 +1,194 @@
+"use client";
+
+import { memo, useId, useRef, useState } from "react";
+import { Activity, ArrowDown, ArrowUpRight, ChevronDown, CircleAlert, TriangleAlert } from "lucide-react";
+import type { CanvasFlow, FlowTab, FlowWire } from "@/lib/canvas-flow";
+import { CONNECTION_LABEL, HEALTH_META } from "@/lib/canvas-flow-display";
+import { NODE_ROLES } from "@/lib/canvas-node-roles";
+import type { Service } from "@/lib/dokploy";
+
+interface FlowHealthPanelProps {
+  flow: CanvasFlow;
+  onJump: (service: Service, tab: FlowTab) => void;
+  disabled?: boolean;
+}
+
+const issueLimit = 5;
+const rowClass = "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-[var(--color-surface-hover)] focus-visible:outline-2 focus-visible:outline-[var(--color-brand)] disabled:opacity-50";
+
+export function FlowHealthPanel({ flow, onJump, disabled }: FlowHealthPanelProps) {
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const panelId = useId();
+  const issues = flow.issues.length;
+  const severity = HEALTH_META[flow.counts.error ? "error" : "degraded"];
+  const label = `Flow & Health, ${issues} ${issues === 1 ? "issue" : "issues"}`;
+
+  return (
+    <div
+      title=""
+      className="pointer-events-none absolute inset-0 z-10 text-xs"
+      onKeyDown={(event) => {
+        if (open && event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          setOpen(false);
+          trigger.current?.focus();
+        }
+      }}
+    >
+      <button
+        ref={trigger}
+        type="button"
+        aria-label={label}
+        aria-controls={panelId}
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        className="pointer-events-auto absolute top-[15px] right-30 inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-2 py-2 font-medium text-[var(--color-fg-muted)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-fg)] focus-visible:outline-2 focus-visible:outline-[var(--color-brand)] aria-expanded:text-[var(--color-fg)] sm:px-3"
+      >
+        <Activity aria-hidden="true" className="size-3.5" />
+        <span className="max-[400px]:hidden">Flow &amp; Health</span>
+        <span className="min-[400px]:hidden">Flow</span>
+        {issues > 0 && (
+          <span className="rounded-md px-1.5 text-[11px] tabular-nums" style={{ backgroundColor: severity.soft, color: severity.color }}>
+            {issues}
+          </span>
+        )}
+        <ChevronDown aria-hidden="true" className={`size-3.5 max-sm:hidden ${open ? "rotate-180" : ""}`} />
+      </button>
+      <section
+        id={panelId}
+        aria-label="Flow & Health"
+        hidden={!open}
+        tabIndex={0}
+        className="pointer-events-auto absolute top-16 right-4 max-h-[min(36rem,calc(100%-5rem))] w-88 max-w-[calc(100%-2rem)] overflow-y-auto overscroll-contain rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] p-3 shadow-xl focus-visible:outline-2 focus-visible:outline-[var(--color-brand)]"
+      >
+        {open && <FlowDetails flow={flow} onJump={onJump} disabled={disabled} />}
+      </section>
+    </div>
+  );
+}
+
+// Keep path lists out of the render loop while dragging nodes or hovering edges.
+const FlowDetails = memo(function FlowDetails({ flow, onJump, disabled }: FlowHealthPanelProps) {
+  const [allIssues, setAllIssues] = useState(false);
+  const issues = allIssues ? flow.issues : flow.issues.slice(0, issueLimit);
+  const wires = new Map(flow.wires.map((wire) => [wireKey(wire.source, wire.target), wire]));
+  return (
+    <>
+      <h3 className="mb-2 font-semibold">Service health</h3>
+      <dl aria-live="polite" aria-atomic="true" className="grid grid-cols-4 rounded-lg bg-[var(--color-surface)] py-2 text-center">
+        {(["healthy", "degraded", "error", "idle"] as const).map((state) => (
+          <div key={state} className="flex flex-col-reverse">
+            <dt className="text-[11px] text-[var(--color-fg-muted)]">{HEALTH_META[state].label}</dt>
+            <dd className="text-sm font-semibold tabular-nums" style={{ color: HEALTH_META[state].color }}>{flow.counts[state]}</dd>
+          </div>
+        ))}
+      </dl>
+      {flow.counts.idle > 0 && (
+        <p className="mt-1.5 text-[11px] text-[var(--color-fg-muted)]">Idle can mean stopped, undeployed or missing runtime data.</p>
+      )}
+      {flow.nodes.size === 0 && <p className="mt-3 text-[var(--color-fg-muted)]">No services in this view.</p>}
+
+      {issues.length > 0 && (
+        <>
+          <h3 className="mt-4 mb-1 font-semibold">Needs attention</h3>
+          <ul>
+            {issues.map(({ serviceId, message, health, tab }, index) => {
+              const { service } = flow.nodes.get(serviceId)!;
+              const Icon = health === "error" ? CircleAlert : TriangleAlert;
+              return (
+                <li key={`${serviceId}-${index}`}>
+                  <button type="button" disabled={disabled} onClick={() => onJump(service, tab)} className={rowClass}>
+                    <Icon aria-hidden="true" className="size-3.5 shrink-0 self-start" color={HEALTH_META[health].color} />
+                    <span className="min-w-0 flex-1">
+                      <span className="sr-only">{HEALTH_META[health].label} · </span>
+                      <span className="block truncate font-medium">
+                        {service.name} <span className="font-normal text-[var(--color-fg-muted)]">· {service.projectName} / {service.environmentName}</span>
+                      </span>
+                      <span className="block text-[11px] wrap-anywhere text-[var(--color-fg-muted)]">{message}</span>
+                    </span>
+                    <span className="sr-only">Open</span>
+                    <span className="text-[11px] text-[var(--color-brand)] capitalize">{tab}</span>
+                    <ArrowUpRight aria-hidden="true" className="-ml-1 size-3 shrink-0 text-[var(--color-brand)]" />
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          {flow.issues.length > issueLimit && (
+            <button type="button" aria-expanded={allIssues} onClick={() => setAllIssues(!allIssues)} className="rounded px-2 py-1 text-[var(--color-brand)] hover:underline">
+              {allIssues ? "Show fewer issues" : `Show all ${flow.issues.length} issues`}
+            </button>
+          )}
+        </>
+      )}
+
+      {flow.paths.length > 0 && (
+        <>
+          <h3 className="mt-4 font-semibold">Service paths</h3>
+          <p className="mt-1 text-[11px] text-[var(--color-fg-muted)]">
+            Arrows point to dependencies. Motion marks references with running endpoints. Health includes configuration warnings.
+          </p>
+          {flow.truncated && <p className="mt-1 text-[var(--color-warn)]">Showing a subset of paths in this large graph.</p>}
+          {flow.paths.map((path) => (
+            <ServicePath key={JSON.stringify(path)} path={path} flow={flow} wires={wires} onJump={onJump} disabled={disabled} />
+          ))}
+        </>
+      )}
+    </>
+  );
+});
+
+function wireKey(source: string, target: string) {
+  return JSON.stringify([source, target]);
+}
+
+function ServicePath({ path, flow, wires, onJump, disabled }: FlowHealthPanelProps & {
+  path: string[];
+  wires: Map<string, FlowWire>;
+}) {
+  const { projectName, environmentName } = flow.nodes.get(path[0])!.service;
+  const cycle = path.length !== new Set(path).size;
+  return (
+    <div className="mt-2 rounded-lg border border-[var(--color-border-strong)] p-1">
+      <p className="truncate px-2 py-1 text-[11px] text-[var(--color-fg-muted)]">
+        {cycle ? "Cycle · " : path.length === 1 ? "Standalone · " : ""}{projectName} / {environmentName}
+      </p>
+      <ol>
+        {path.map((id, i) => {
+          const { service, role, health, reason, tab } = flow.nodes.get(id)!;
+          const wire = i > 0 ? wires.get(wireKey(path[i - 1], id)) : undefined;
+          const RoleIcon = NODE_ROLES[role].icon;
+          return (
+            <li key={i}>
+              {wire && (
+                <div className="flex items-center gap-2 px-2 text-[11px] text-[var(--color-fg-muted)]" title={wire.reason}>
+                  <ArrowDown aria-hidden="true" className="size-3.5" />
+                  <span>{wire.kind === "inferred" && "Inferred "}{CONNECTION_LABEL[wire.type]}</span>
+                  <span style={{ color: HEALTH_META[wire.health].color }}>{HEALTH_META[wire.health].label}</span>
+                  <span className="sr-only">{wire.reason}</span>
+                </div>
+              )}
+              <button
+                type="button"
+                className={rowClass}
+                disabled={disabled}
+                title={`${service.name} · ${reason} · Open ${tab}`}
+                aria-label={`${service.name}, ${NODE_ROLES[role].label}, ${HEALTH_META[health].label}, ${reason}. Open ${tab}`}
+                onClick={() => onJump(service, tab)}
+              >
+                <RoleIcon aria-hidden="true" className="size-3.5 shrink-0" color={NODE_ROLES[role].accent} />
+                <span className="flex-1 truncate font-medium">{service.name}</span>
+                <span className="rounded px-1.5 py-0.5 text-[11px]" style={{ color: HEALTH_META[health].color, backgroundColor: HEALTH_META[health].soft }}>
+                  {HEALTH_META[health].label}
+                </span>
+                <ArrowUpRight aria-hidden="true" className="size-3 shrink-0 text-[var(--color-fg-muted)]" />
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
+}

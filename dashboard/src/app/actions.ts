@@ -135,7 +135,13 @@ import { parseEnvironment, validateCron, validatePort, validateReplicas } from "
 import { keepOutsideChanges } from "@/lib/variable-merge";
 import { updateResourceSettings } from "@/lib/resource-settings";
 import type { ResourceInputs } from "@/lib/resource-limits";
-import { normalizeServiceNotes } from "@/lib/service-notes";
+import {
+  isCanvasNodeRole,
+  normalizeServiceNotes,
+  parseServiceDescription,
+  serializeServiceDescription,
+  type CanvasNodeRole,
+} from "@/lib/service-notes";
 import { validateComposeFile } from "@/lib/compose-validation";
 import { parseAppPort } from "@/lib/app-port";
 import { validateMount } from "@/lib/mounts";
@@ -237,21 +243,33 @@ async function resolveTargetEnv(environmentId?: string): Promise<string> {
   return after[0].environmentId;
 }
 
-/** Resolve ownership and the service type from the current user's workspace. */
-export async function saveServiceNotesAction(id: string, notes: string): Promise<ActionResult> {
+/** Merge just the edited field with the owned service's latest description. */
+async function saveServiceDescription(id: string, change: { notes: string } | { role: CanvasNodeRole | null }): Promise<ActionResult> {
   try {
-    if (typeof id !== "string" || !id.trim() || typeof notes !== "string") {
-      throw new Error("Invalid service notes.");
+    if (typeof id !== "string" || !id.trim()) throw new Error("Invalid service.");
+    if ("notes" in change ? typeof change.notes !== "string" : change.role !== null && !isCanvasNodeRole(change.role)) {
+      throw new Error("Invalid service description.");
     }
-    const { services } = await loadWorkspace();
+    const { services } = await loadWorkspace({ includeRuntime: false, serviceIds: [id] });
     const service = services.find((candidate) => candidate.id === id);
     if (!service) throw new Error("Service unavailable.");
-    await updateServiceNotes(service, normalizeServiceNotes(notes));
+    const description = parseServiceDescription(service.description);
+    if ("notes" in change) description.notes = normalizeServiceNotes(change.notes);
+    else description.role = change.role;
+    await updateServiceNotes(service, serializeServiceDescription(description));
     return { ok: true };
   } catch (e) {
     unstable_rethrow(e);
-    return { ok: false, error: "Could not save service notes. Please try again." };
+    return { ok: false, error: `Could not save service ${"notes" in change ? "notes" : "role"}. Please try again.` };
   }
+}
+
+export async function saveServiceNotesAction(id: string, notes: string): Promise<ActionResult> {
+  return saveServiceDescription(id, { notes });
+}
+
+export async function saveServiceRoleAction(id: string, role: CanvasNodeRole | null): Promise<ActionResult> {
+  return saveServiceDescription(id, { role });
 }
 
 // --- databases ----------------------------------------------------------------
