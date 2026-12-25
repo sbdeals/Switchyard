@@ -3,7 +3,7 @@ import { unstable_rethrow } from "next/navigation";
 import type { Engine, MountServiceType } from "./dokploy";
 import { buildDatabaseReferenceVariables } from "./database-reference-variables";
 import { entryLogSecrets } from "./log-secret-policy";
-import { filledInLinks, linkedAppNames, readReferenceEnvironment, storeReferenceEnvironment, ReferenceVariableError } from "./reference-environment";
+import { linkedAppNames, readReferenceEnvironment, storeReferenceEnvironment, ReferenceVariableError } from "./reference-environment";
 import { resolveReferenceVariables, type ReferenceTarget } from "./resolve-reference-variables";
 import { variableValues } from "./shared-variables";
 
@@ -113,23 +113,13 @@ export async function prepareReferenceEnvironment(
       };
     })) : [];
     const services = targets.filter((target): target is ReferenceTarget => target !== null);
-    // A new copy remembers nothing itself yet, but its text has what the original remembers.
-    const last = current || stored;
-    const appNames = linkedAppNames(last);
-    const fillIn = (filledIn = new Map<string, string>()) => storeReferenceEnvironment(source, resolveReferenceVariables(source, {
-      services, project: project.env ?? "", environment: shared.env ?? "", nativeSelfKeys: nativeSelfKeys[type], appNames, filledIn,
-    }), appNames, filledIn);
-    try {
-      return fillIn();
-    } catch (error) {
-      // Dokploy leaves out services that a member may not see. Links to them keep their values.
-      const person = await request<{ role?: string } | null>("user.get").catch((failure) => {
-        unstable_rethrow(failure);
-        return null;
-      });
-      if (!person?.role || person.role === "owner" || person.role === "admin") throw error;
-      return fillIn(filledInLinks(last));
-    }
+    // Copies can inherit names for renamed targets. Every value must come
+    // from a service the current Dokploy session can still read.
+    const appNames = linkedAppNames(current || stored);
+    const resolved = resolveReferenceVariables(source, {
+      services, project: project.env ?? "", environment: shared.env ?? "", nativeSelfKeys: nativeSelfKeys[type], appNames,
+    });
+    return storeReferenceEnvironment(source, resolved, appNames);
   } catch (error) {
     unstable_rethrow(error);
     if (error instanceof ReferenceVariableError) throw error;

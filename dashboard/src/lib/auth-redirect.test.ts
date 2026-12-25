@@ -58,7 +58,7 @@ describe("login request gate", () => {
     new NextRequest("http://localhost:3067/api/services"),
     new NextRequest("http://localhost:3067/", {
       method: "POST",
-      headers: { "next-action": "test-action" },
+      headers: { "next-action": "test-action", origin: "http://localhost:3067" },
     }),
   ])("keeps unauthenticated APIs and server actions as 401 responses", async (request) => {
     const response = proxy(request);
@@ -93,6 +93,18 @@ describe("requests that change something", () => {
     proxy(new NextRequest(`http://192.168.1.5:3001${path}`, { method, headers: { host: "192.168.1.5:3001", ...headers } }));
   const signedIn = { cookie: "switchyard_session=test-session" };
   const elsewhere: [string, Record<string, string>][] = [
+    ["a request without either origin signal", {}],
+    ["a navigation without an origin", { "sec-fetch-site": "none" }],
+    ["a foreign origin with no fetch initiator", { "sec-fetch-site": "none", origin: "https://other.test" }],
+    ["a cross-site request with a matching origin", { "sec-fetch-site": "cross-site", origin: "http://192.168.1.5:3001" }],
+    ["a same-site request without an origin", { "sec-fetch-site": "same-site" }],
+    ["an opaque origin despite fetch metadata", { "sec-fetch-site": "same-origin", origin: "null" }],
+    ["a non-HTTP scheme", { origin: "ftp://192.168.1.5:3001" }],
+    ["an origin with a path", { origin: "http://192.168.1.5:3001/untrusted" }],
+    ["plain HTTP on an HTTPS proxy", { origin: "http://dash.test", host: "dash.test", "x-forwarded-proto": "https" }],
+    ["HTTPS on an HTTP proxy", { origin: "https://dash.test", host: "dash.test", "x-forwarded-proto": "http" }],
+    ["a different public port", { origin: "https://dash.test", "x-forwarded-host": "dash.test:8443" }],
+    ["a later forwarded host", { origin: "https://other.test", "x-forwarded-host": "dash.test, other.test" }],
     ["another website", { "sec-fetch-site": "cross-site", origin: "https://other.test" }],
     ["another port of this server", { "sec-fetch-site": "same-site", origin: "http://192.168.1.5:3000" }],
     ["another website over plain HTTP", { origin: "http://other.test" }],
@@ -103,20 +115,36 @@ describe("requests that change something", () => {
 
   it.each<[string, Record<string, string>]>([
     ["its own page", { "sec-fetch-site": "same-origin", origin: "http://192.168.1.5:3001" }],
-    ["the browser itself", { "sec-fetch-site": "none" }],
+    ["a same-origin browser without Origin", { "sec-fetch-site": "same-origin" }],
+    ["the browser itself with a matching origin", { "sec-fetch-site": "none", origin: "http://192.168.1.5:3001" }],
     ["its own page over plain HTTP", { origin: "http://192.168.1.5:3001" }],
     ["its own page behind an HTTPS proxy that keeps the host", { origin: "https://dash.test", host: "dash.test" }],
     ["its own page behind an HTTPS proxy that forwards the host", { origin: "https://dash.test", "x-forwarded-host": "dash.test, inner.test" }],
+    ["a proxy spelling out the default port", { origin: "https://dash.test", "x-forwarded-host": "DASH.test:443, inner.test", "x-forwarded-proto": "https, http" }],
     ["its own page behind an HTTPS proxy that drops the host", { "sec-fetch-site": "same-origin", origin: "https://dash.test" }],
-    ["a command-line tool", {}],
+    ["the public request URL with rewritten headers", { origin: "http://192.168.1.5:3001", host: "internal", "x-forwarded-host": "internal" }],
   ])("accepts them from %s", (_from, headers) => {
     for (const [path, more] of [
       ["/api/services/exec", signedIn],
+      ["/api/environments/duplicate", signedIn],
       ["/", { ...signedIn, "next-action": "test-action" }],
       ["/login", { "next-action": "test-action" }],
     ] as const) {
       expect(send(path, { ...headers, ...more }).headers.get("x-middleware-next"), path).toBe("1");
     }
+  });
+
+  it("forwards the verified public host for Next's own Server Action check", () => {
+    const response = send("/", {
+      ...signedIn, "next-action": "test", origin: "https://dash.test", "sec-fetch-site": "same-origin",
+      host: "internal", "x-forwarded-host": "internal",
+    });
+    expect(response.headers.get("x-middleware-request-x-forwarded-host")).toBe("dash.test");
+    expect(response.headers.has("x-forwarded-host")).toBe(false);
+  });
+
+  it("blocks a cookie-authenticated POST with neither origin signal and no action header", () => {
+    expect(send("/api/services/exec", signedIn).status).toBe(403);
   });
 
   it.each(elsewhere)("refuses them from %s, signed in or not", async (_from, headers) => {
@@ -248,7 +276,7 @@ describe("auth gate cannot be bypassed with headers or public-path prefixes", ()
     async (pathname) => {
       const request = new NextRequest(`http://localhost:3067${pathname}`, {
         method: "POST",
-        headers: { authorization: "Bearer test-token", "next-action": "test-action" },
+        headers: { authorization: "Bearer test-token", "next-action": "test-action", origin: "http://localhost:3067" },
       });
       const response = proxy(request);
       expect(response.status).toBe(401);

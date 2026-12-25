@@ -26,6 +26,7 @@ import {
 } from "lucide-react";
 import type { Database, DatabasePatch, Service } from "@/lib/dokploy";
 import { ENGINE_META, newerVersions, POSTGRES_KEEPS_ITS_VERSION } from "@/lib/engines";
+import { parseImageReference } from "@/lib/image-ref";
 import { newestDeployment } from "@/lib/deployment-commit";
 import { isServiceTransitioning, resolveLastDeployLabel, serviceAccent, serviceLabel } from "@/lib/service-meta";
 import { resolveServiceLogo, useTemplateLogos } from "@/lib/service-logo";
@@ -579,7 +580,7 @@ function OverviewTab({ db }: { db: Database }) {
 
 function SettingsTab({ db, services, onSelectService, onClose }: PortConflictProps & { db: Database; onClose: () => void }) {
   const meta = ENGINE_META[db.engine];
-  const currentVersion = db.dockerImage?.split(":")[1] ?? meta.versions[0];
+  const currentVersion = parseImageReference(db.dockerImage ?? "")?.tag ?? meta.versions[0];
 
   const { values: { name, version, port }, stored, edit, keep } = useFormValues({
     name: db.name, version: currentVersion, port: db.externalPort != null ? String(db.externalPort) : "",

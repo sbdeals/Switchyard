@@ -44,6 +44,11 @@ export function navigationDecision(
   return isHttpUrl(dashboard) && target.origin === dashboard.origin ? "allow" : "external";
 }
 
+/** "Keep editing" cancels navigation to the update screen with ERR_ABORTED. */
+export function shouldShowStatusOnLoadFailure(view: "dashboard" | "status", code: number): boolean {
+  return view === "dashboard" && code !== -3;
+}
+
 /**
  * The dashboard's page to open after a new sign-in, if `url` is where it goes when its
  * session has ended. Null for all other pages, also for the sign-in page after "Sign out".

@@ -138,6 +138,8 @@ if [ "$PURGE" = "1" ]; then
     done
   done
   [ "$failed" = "0" ] || die "Purge incomplete. Release resources still in use, then retry with --purge."
+  # A surviving database may still need keys saved by an earlier up --force.
+  rm -f /etc/dokploy/encryption.key
 fi
 
 ok "Dokploy stack stopped."

@@ -50,10 +50,15 @@ test("existing accessLog settings, filters, headers and comments are retained", 
   assert.equal(result.sourcePath, LEGACY_LOG_PATH);
 });
 
-test("the settings of Dokploy's Requests page work as they are, so Traefik needs no restart", () => {
+test("Dokploy's Requests log drops headers by default and keeps its original path", () => {
   const source = `api: true\naccessLog:\n  filePath: ${LEGACY_LOG_PATH}\n  format: json\n  bufferingSize: 100\n`;
   const result = mergeAccessLog(source);
-  assert.deepEqual([result.enabled, result.changed, result.source], [true, false, source]);
+  assert.equal(result.enabled, true);
+  assert.equal(result.changed, true);
+  assert.deepEqual(load(result.source).accessLog, {
+    ...load(source).accessLog, fields: { headers: { defaultMode: "drop" } },
+  });
+  assert.equal(mergeAccessLog(result.source).changed, false);
 });
 
 test("partial existing maps receive only missing settings, preserving nested comments", () => {
@@ -295,6 +300,21 @@ test("standalone rotation worker fits Windows argv and matches the shell artifac
   await import(`data:text/javascript;base64,${Buffer.from(sandboxedSource).toString("base64")}`);
   assert.equal(statSync(path).size, 0);
   assert.equal(statSync(`${path}.1`).size, MAX_LOG_BYTES);
+});
+
+test("legacy rotation truncates in place only above 10 MiB and writes no archive", async (t) => {
+  const path = join(fixture(t, null), "access.log");
+  const limit = 10 * 1024 * 1024;
+  writeFileSync(path, Buffer.alloc(limit));
+  const inode = statSync(path).ino;
+  assert.deepEqual(rotateLog(path, { archive: false }), { rotated: false, size: limit });
+  fs.appendFileSync(path, "x");
+  const args = [process.execPath, "rotate", "--path", path, "--archive", "false", "--once"];
+  const worker = `const process = { pid: ${process.pid}, argv: ${JSON.stringify(args)} };\n${rotationOnlySource()}`;
+  await import(`data:text/javascript;base64,${Buffer.from(worker).toString("base64")}`);
+  assert.equal(statSync(path).ino, inode);
+  assert.equal(statSync(path).size, 0);
+  assert.ok(!existsSync(`${path}.1`));
 });
 
 test("a partial YAML write restores the latest operator config and preserves its inode", (t) => {

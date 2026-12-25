@@ -38,6 +38,13 @@ export function PendingChangesBanner({ service, compact = false, className }: {
     return () => clearTimeout(timer);
   }, [requested]);
 
+  if (changes?.unavailable) {
+    return (
+      <p role="status" className={cn("rounded-lg bg-amber-500/10 p-3 text-xs text-amber-500", className)}>
+        Pending changes unavailable. Check dashboard data storage.
+      </p>
+    );
+  }
   if (!changes || changes.count <= 0) return null;
   const collapsed = dismissed === scope;
   const error = failure?.scope === scope ? failure.message : null;

@@ -205,5 +205,6 @@ export async function logoutAction(): Promise<void> {
     if (error instanceof Error && error.message === OTHER_PAGE_MESSAGE) throw error;
     // An expired session, network failure or Next redirect must still leave.
   }
-  window.location.assign("/login");
+  // Discard in-memory workspace data and replace its entry in browser history.
+  window.location.replace("/login");
 }

@@ -117,31 +117,16 @@ describe("pending configuration changes", () => {
     expect(count(state)).toBe(0);
   });
 
-  describe("made outside the dashboard and first seen after a deployment started", () => {
-    const seen = (status: string, lastRead: number) => observePendingChanges(
-      observePendingChanges(null, detail(), 100),
-      detail("A=two", { deployments: [deployment(400, 500, { status })] }), 700, lastRead,
-    );
-    const later = (state: PendingChangesState, ...deployments: unknown[]) =>
-      observePendingChanges(state, detail("A=two", { deployments }), 1000, 700);
-
-    it("belong to a deployment that started since the last read", () => {
-      expect(count(seen("done", 300))).toBe(0);
-      expect(count(seen("running", 300))).toBe(1);
-      expect(count(later(seen("running", 300), deployment()))).toBe(0);
-    });
-
-    it("stay pending when that deployment fails, until another one succeeds", () => {
-      const failed = deployment(400, 500, { status: "error" });
-      expect(count(seen("error", 300))).toBe(1);
-      expect(count(later(seen("error", 300), failed))).toBe(1);
-      expect(count(later(seen("error", 300), failed, deployment(800, 900)))).toBe(0);
-    });
-
-    it("stay pending when the deployment had started before the last read", () => {
-      expect(count(seen("done", 600))).toBe(1);
-      expect(count(later(seen("running", 600), deployment()))).toBe(1);
-    });
+  it.each(["running", "done", "error"])("does not backdate external edits first observed when a deployment is %s", (status) => {
+    const initial = observePendingChanges(null, detail(), 100);
+    const saved = observePendingChanges(initial, detail("A=two"), 200);
+    const edited = (deployments: unknown[]) => detail("A=two\nB=concurrent", { deployments });
+    const seen = observePendingChanges(saved, edited([deployment(400, 500, { status })]), 700);
+    expect(seen.snapshots.at(-1)?.capturedAt).toBe(700);
+    expect(count(seen)).toBe(status === "done" ? 1 : 2);
+    const finished = observePendingChanges(seen, edited([deployment()]), 800);
+    expect(count(finished)).toBe(1);
+    expect(count(observePendingChanges(finished, edited([deployment(900, 950)]), 1000))).toBe(0);
   });
 
   it.each([null, "", "invalid"])("requires a valid start time rather than finish/creation time: %j", (startedAt) => {

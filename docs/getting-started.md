@@ -80,7 +80,7 @@ installs — is in [cli.md](cli.md).
 |--------------------|-------------------|-----------------|--------------------------|
 | `dokploy`          | `dokploy/dokploy` | Swarm service   | **3000** (web UI + API)  |
 | `dokploy-postgres` | `postgres:16`     | Swarm service   | internal only            |
-| `dokploy-redis`    | `redis:7`         | Swarm service   | internal only            |
+| `dokploy-redis` (older Dokploy versions) | `redis:7` | Swarm service | internal only |
 | `dokploy-traefik`  | `traefik:v3`      | plain container | **80/443** (reverse proxy) |
 | `switchyard-metrics` | `postgres:16`   | Swarm service   | internal only            |
 | Switchyard         | `ghcr.io/sbdeals/switchyard` (fast path) or Next.js dev server (manual) | container / node process | **3001** |
@@ -161,7 +161,7 @@ Configuration knobs (environment variables read by `dokploy-up.sh`):
 | Variable          | Effect                                                    |
 |-------------------|-----------------------------------------------------------|
 | `ADVERTISE_ADDR`  | Override the auto-detected Swarm advertise IP             |
-| `DOKPLOY_VERSION` | Pin a Dokploy image tag (default `latest`)                |
+| `DOKPLOY_VERSION` | Override the Dokploy image tag (default `v0.32.0`)        |
 | `FORCE=1`         | Install even when leftover Dokploy data volumes exist     |
 
 Pass them through `sudo`, for example
@@ -282,7 +282,7 @@ Create it with a throwaway container — the `-v` flag auto-creates the path:
 docker run --rm -v /etc/dokploy:/mnt/dokploy alpine sh -c "chmod 777 /mnt/dokploy"
 ```
 
-### 4. Create the three services
+### 4. Create the services
 
 These mirror what `scripts/dokploy-up.sh`'s installer creates on Linux, with
 one deliberate change: Dokploy is published in **ingress** mode on a free port
@@ -302,6 +302,9 @@ docker service create --name dokploy-postgres `
   --mount "type=volume,source=dokploy-postgres,target=/var/lib/postgresql/data" `
   postgres:16
 ```
+
+Only older versions need this Redis service. Dokploy v0.32.0 removes it on startup,
+so you can skip this command with the default image.
 
 ```powershell
 docker service create --name dokploy-redis `
@@ -326,7 +329,7 @@ docker service create --name dokploy `
   --mount "type=bind,source=/etc/dokploy,target=/etc/dokploy" `
   --mount "type=volume,source=dokploy,target=/root/.docker" `
   --publish "published=3300,target=3000" `
-  dokploy/dokploy:latest
+  dokploy/dokploy:v0.32.0
 ```
 
 Watch the services converge (the first image pulls take a while):
@@ -336,7 +339,7 @@ docker service ls
 docker service ps dokploy --no-trunc
 ```
 
-You want `1/1` replicas on all three. If a `dokploy` task shows *Rejected*
+You want `1/1` replicas for `dokploy-postgres` and `dokploy`. If a `dokploy` task shows *Rejected*
 with a bind-mount error, revisit step 3 — the fix is also in
 [troubleshooting](troubleshooting.md#swarm-rejects-the-dokploy-task-bind-source-path-does-not-exist).
 
@@ -438,9 +441,8 @@ Notes:
 Work through these in order; each has a
 [troubleshooting](troubleshooting.md) entry if it fails.
 
-1. **Services converged.** `docker service ls` shows `dokploy`,
-   `dokploy-postgres`, and `dokploy-redis` at `1/1`. On Linux, `make status`
-   prints "Dokploy is healthy."
+1. **Services converged.** `docker service ls` shows `dokploy` and
+   `dokploy-postgres` at `1/1`. On Linux, `make status` prints "Dokploy is healthy."
 2. **Dokploy answers.** Open http://localhost:3000 (Path A) or
    http://localhost:3300 (Path B): you get the Dokploy login (or `/register`
    on the first run) and can sign in as the admin.

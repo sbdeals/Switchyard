@@ -135,7 +135,7 @@ export async function configCommand(
         p.log.info("No running Switchyard container to update — the setting applies on the next `switchyard up`.");
         return;
       }
-      const result = await ensureSwitchyard(updated, CLI_VERSION, (m) => p.log.step(m), (m) => p.log.warn(m));
+      const result = await ensureSwitchyard(updated, CLI_VERSION, (m) => p.log.step(m));
       if (result === "unchanged") {
         p.log.info("Container spec unchanged — nothing to restart.");
         return;

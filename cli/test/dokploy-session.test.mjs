@@ -238,6 +238,26 @@ test("sign-in 429 honors both Retry-After forms and provides a fallback", async 
   }
 });
 
+test("Dokploy's x-retry-after bounds the retry and reported wait even for malformed headers", async (t) => {
+  const options = await fixture(t);
+  const waits = [];
+  t.mock.method(globalThis, "setTimeout", (done, ms) => { waits.push(ms); setImmediate(done); });
+  t.mock.method(console, "error", () => {});
+  for (const [header, seconds, delay] of [
+    ["NaN", 10, 11], ["", 10, 11], ["Infinity", 10, 11], ["1".repeat(320), 10, 11],
+    ["-10", 1, 1], ["0", 1, 1], ["4.2", 5, 6], ["999999999", 30, null],
+  ]) {
+    const fetch = t.mock.method(globalThis, "fetch", async () =>
+      new Response(null, { status: 429, headers: { "x-retry-after": header } }));
+    await assert.rejects(signInProbe(base, email, password, options.configPath), {
+      reason: "rate-limit", retryAfterSeconds: seconds,
+    });
+    assert.deepEqual(waits.splice(0), delay === null ? [] : [delay * 1000], header);
+    assert.equal(fetch.mock.callCount(), delay === null ? 1 : 2);
+    fetch.mock.restore();
+  }
+});
+
 test("a short sign-in limit is waited out once", async (t) => {
   const options = await fixture(t);
   // The header that Dokploy itself sends.
@@ -253,7 +273,7 @@ test("a short sign-in limit is waited out once", async (t) => {
 
   signins = 0;
   fetch.mock.mockImplementation(async () => { signins++; return limited(0); });
-  await assert.rejects(signInProbe(base, email, password, options.configPath), /rate limiting sign-ins; retry in 0 s/);
+  await assert.rejects(signInProbe(base, email, password, options.configPath), /rate limiting sign-ins; retry in 1 s/);
   assert.equal(signins, 2);
 
   signins = 0;

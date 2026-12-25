@@ -15,7 +15,7 @@ const DEMO_STATE = {
   phase: "starting",
   steps: [
     { id: "engine", label: "Container engine (Docker Desktop)", status: "done" },
-    { id: "services", label: "Core services — Dokploy, Postgres, Redis", status: "active", note: "pulling images ..." },
+    { id: "services", label: "Core services — Dokploy and Postgres", status: "active", note: "pulling images ..." },
     { id: "dokploy", label: "Dokploy API", status: "pending" },
     { id: "admin", label: "Admin account", status: "pending" },
     { id: "dashboard", label: "Switchyard dashboard", status: "pending" },

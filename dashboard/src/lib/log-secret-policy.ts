@@ -1,5 +1,4 @@
-/** Values used for literal log masking must be plausible credentials, rather
- * than ordinary configuration such as ports, runtimes or deployment modes. */
+/** Avoid inferring secrets from ordinary ports, runtimes and deployment modes. */
 const COMMON_VALUES = new Set([
   "true", "false", "null", "none", "undefined", "default", "enabled", "disabled",
   "production", "development", "staging", "testing", "localhost", "password", "secret",
@@ -102,10 +101,18 @@ export function storedLogSecrets(
     value.replace(/\$\{\{(project|environment)\.(.*?)\}\}/g, (link: string, scope: string, name: string) =>
       (scope === "project" ? project : environment).get(name) ?? link),
   ]);
-  return entryLogSecrets([
+  const secrets = new Set(entryLogSecrets([
     ...project, ...environment, ...filledIn(stored.env), ...filledIn(stored.buildArgs),
-    ...filledIn(stored.buildSecrets).map(([, value]): [string, string] => ["SECRET", value]),
-  ]);
+  ]));
+  // Build secrets are explicitly private, even a one-digit PIN or a common word.
+  // Include each line because the CLI emits build output one line at a time.
+  for (const [, value] of filledIn(stored.buildSecrets)) {
+    if (!value) continue;
+    secrets.add(value);
+    for (const line of value.split(/\r\n?|\n/)) if (line) secrets.add(line);
+    for (const credential of urlLogSecrets(value)) secrets.add(credential);
+  }
+  return [...secrets];
 }
 
 /** Docker's resolved Env preserves literal values, including embedded '='. */

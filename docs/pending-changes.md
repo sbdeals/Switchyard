@@ -28,17 +28,14 @@ that deployment. Failed deployments and edits saved during deployment remain
 pending. Missing timing data conservatively leaves the prompt visible. Tracking
 starts at the first observation or save; earlier untracked edits cannot be inferred.
 
-A change made elsewhere, for example with the command line, is noticed the next
-time the dashboard reads the service. If a deployment has started since the
-previous read, the change is taken to be part of it. If no dashboard was open in
-the meantime, this can be wrong in two cases: a change that was made after that
-deployment is not counted, although it still needs one, and a change that is
-already live is counted as long as a later deployment is running or has failed.
-The next successful deployment corrects both.
+Switchyard records external edits when the dashboard first sees them. An edit
+first seen after a deployment was queued stays pending, even if a command-line
+deploy already applied it. This protects edits made during deployment. A later
+successful deployment can clear the count.
 
 Metadata contains hashes of field identifiers and values, timestamps, and an
-opaque revision. It contains no plaintext configuration or variable names. Only
-the count and revision are sent to the browser. Files are atomically replaced
+opaque revision. It contains no plaintext configuration or variable names. The browser
+receives the count and revision or a flag that tracking is unavailable. Files are atomically replaced
 with mode `0600`, and mutations are serialized per service in the dashboard
 process. The standard single-dashboard installation persists them in
 `/app/data/pending-changes` on the existing `switchyard-data` volume. Custom
@@ -46,10 +43,11 @@ installations can set `SWITCHYARD_PENDING_CHANGES_DIR` to a writable persistent
 directory; development defaults to `dashboard/data/pending-changes`. Multiple
 dashboard processes writing the same directory are not supported.
 
-The count never blocks the dashboard or a save. A damaged file counts as no
-record yet, and tracking starts again from the current settings. If a file can't
-be written, for example because the disk is full, the dashboard logs that once
-and the count can be missing or out of date until writing works again.
+If a record is damaged or storage fails, the affected service shows a warning.
+Tracked saves check that the baseline can be recorded before changing Dokploy.
+A failure after a save reports that the change was saved but could not be
+verified. Check disk space and permissions, restore any damaged record from
+backup, then refresh the dashboard. Deleting a record loses its baseline.
 
 ## Verify on a test Dokploy host
 
@@ -69,7 +67,8 @@ and the count can be missing or out of date until writing works again.
    and retry works. During a longer deployment, save another variable and confirm
    that edit remains pending after the first deployment succeeds. Close the
    dashboard, run `switchyard variables set A=1 --service <name> --deploy`, and
-   open the dashboard after the deployment; confirm nothing counts as pending.
+   open the dashboard after the deployment. Confirm the newly observed change
+   stays pending until the next successful deployment.
 6. Repeat a save-only edit for build settings, a published port, and the domain
    of a Compose service. Confirm the same prompt and explicit deployment flow. Add
    a domain to an application; confirm it works right away and does not count. Check

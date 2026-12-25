@@ -102,8 +102,9 @@ function plainLog(text: string): string {
 }
 
 export function deployLogRedactor(app: StoredVariables) {
-  // The dashboard's rule. Values are cleaned like the lines, or they wouldn't be found there.
-  const secrets = storedLogSecrets(app, (block) => parseVariables(block).map(({ key, value }) => [key, plainLog(value)] as const));
+  // Normalize even short build secrets exactly like the output before matching.
+  const secrets = storedLogSecrets(app, (block) =>
+    parseVariables(block).map(({ key, value }) => [key, plainLog(value)] as const));
   const redact = createTextRedactor(secrets, "[redacted]");
   return (line: string) => line.length > 16_384 ? "[Long build output line omitted]" : redact(plainLog(line));
 }

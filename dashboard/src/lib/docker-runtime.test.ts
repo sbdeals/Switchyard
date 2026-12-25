@@ -36,9 +36,14 @@ describe("the image after an update", () => {
 
   it.each([
     ["runs", [["mongo:8"], ["mongo:8", "updating"], ["mongo:8", "updating"], ["mongo:8", "completed"]], "mongo:8", 3000],
-    ["didn't start", [["mongo:8", "updating"], ["mongo:6", "rollback_started"]], "mongo:6", 1000],
+    ["rolls back", [
+      ["mongo:8", "updating"], ["mongo:8", "rollback_started"], ["mongo:6", "rollback_started"],
+      ["mongo:6@sha256:abc", "rollback_completed"],
+    ], "mongo:6@sha256:abc", 3000],
+    ["pauses during rollback", [["mongo:6", "rollback_started"], ["mongo:6", "rollback_paused"]], undefined, 1000],
+    ["never finishes rolling back", [["mongo:6", "rollback_started"]], undefined, 60_000],
     ["was stopped before", [["mongo:8"]], "mongo:8", 6000],
-    ["takes too long", [["mongo:8", "updating"]], "mongo:8", 61_000],
+    ["takes too long", [["mongo:8", "updating"]], undefined, 60_000],
   ] as const)("is the one that runs if a database's new version %s", async (_what, states, expected, takes) => {
     vi.useFakeTimers();
     try {

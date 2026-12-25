@@ -10,10 +10,10 @@ import { withVolumeSizes } from "@/lib/volume-usage.server";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function GET(request?: Request) {
+export async function GET(request: Request) {
   const headers = { "Cache-Control": "private, no-store" };
   try {
-    const query = request ? new URL(request.url).searchParams : new URLSearchParams();
+    const query = new URL(request.url).searchParams;
     const requested = query.getAll("serviceId");
     if (requested.length > 100 || requested.some((id) => !id.trim() || id.length > 256 || /[\u0000-\u001f\u007f]/.test(id))) {
       return Response.json({ error: "Invalid service IDs." }, { status: 400, headers });

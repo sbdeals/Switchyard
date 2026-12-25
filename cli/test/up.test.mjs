@@ -238,6 +238,29 @@ test("--email and --password replace the stored ones once Dokploy has accepted t
   });
 });
 
+test("credential flags never replace the saved pair during rejected registration, even if the admin check is stale", async (t) => {
+  for (const flags of [{ email: "me@example.test" }, { password: "Other-1!" }, { email: "me@example.test", password: "Other-1!" }]) {
+    await t.test(Object.keys(flags).join(" and "), async (t) => {
+      // A legacy password also exercises the automatic strong-password retry.
+      const account = { adminEmail: "old@example.test", adminPassword: "old-password" };
+      const { up, stored } = setup(t, { ports: [host(3000)], account, newAccount: true });
+      const original = globalThis.fetch;
+      const observed = [];
+      t.mock.method(globalThis, "fetch", async (url, init) => {
+        if (url.endsWith("/sign-up/email")) {
+          observed.push([stored().adminEmail, stored().adminPassword]);
+          return new Response(null, { status: 403 });
+        }
+        return original(url, init);
+      });
+      await assert.rejects(up(flags), /didn't create an account/);
+      const expected = [account.adminEmail, account.adminPassword];
+      assert.deepEqual(observed, flags.password ? [expected] : [expected, expected]);
+      assert.deepEqual([stored().adminEmail, stored().adminPassword], expected);
+    });
+  }
+});
+
 test("an empty --email or --password counts as not given", async (t) => {
   const { up, stored } = setup(t, { ports: [host(3000)], busy: [3000], accepts: "Fixture-1" });
   await assert.rejects(up({ email: "", password: "" }), (error) => !/admin/.test(error.message));
@@ -440,34 +463,6 @@ test("`up` says when the settings keep the dashboard on an old version", async (
       const text = `The dashboard stays on version 0.2.0, because your settings name its image (imageTag: ${imageTag}). To get version ${current}: \`switchyard config set imageTag ""\`.`;
       assert.equal(shown().includes(text), said, shown());
       assert.equal(shown().includes("The dashboard stays"), said, shown());
-    });
-  }
-});
-
-test("`up` says once that the AI key of the old chat is deleted", async (t) => {
-  for (const [what, hash, key, version, said] of [
-    ["the old dashboard runs", "old", "volume", "0.3.0", 1],
-    ["the old dashboard was stopped, which removes its container", "", "volume", "0.3.0", 1],
-    ["before 0.2.0, the key was in the container", "old", "container", "0.3.0", 1],
-    ["no key was saved", "old", "", "0.3.0", 0],
-    ["it's a new install", "", "", "0.3.0", 0],
-    ["the settings keep the version with the chat", "old", "volume", "0.2.0", 0],
-  ]) {
-    await t.test(what, async (t) => {
-      const dashboard = { hash, key };
-      const { up } = setup(t, { ...working, version, docker: (args) => {
-        if (args[0] === "inspect" && args[1] === "switchyard") return dashboard.hash ? { stdout: `${dashboard.hash}|true|` } : { code: 1 };
-        if (args[0] === "image") return { stdout: `[NODE_VERSION=22.23.4 SWITCHYARD_VERSION=${version}]` };
-        if (args[0] === "exec") return { code: dashboard.hash && dashboard.key === "container" ? 0 : 1 };
-        if (args.includes("switchyard-data:/app/data:ro")) return { code: dashboard.key === "volume" ? 0 : 1 };
-        if (args.includes("--name")) Object.assign(dashboard, { hash: args.at(-2).split("=")[1], key: version === "0.2.0" ? key : "" });
-        return network(args);
-      } });
-      const shown = terminal(t, []);
-      await up({ httpLogs: false });
-      await up({ httpLogs: false });
-      assert.notEqual(dashboard.hash, hash);
-      assert.equal(shown().split("The built-in chat is gone, so Switchyard deletes the AI key or Claude sign-in that you saved for it. If nothing else uses it, cancel it at your AI provider too.").length - 1, said, shown());
     });
   }
 });

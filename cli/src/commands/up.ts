@@ -54,7 +54,9 @@ export async function upCommand(flags: UpFlags): Promise<void> {
   assertHostConfigWritable(hostConfigPath());
   const loaded = loadHostConfig();
   const cfg = loaded.config;
-  const stored = { ...cfg };
+  const { adminEmail, adminPassword } = cfg;
+  const previousAdmin = (flags.email || flags.password) && (adminEmail || adminPassword)
+    ? { adminEmail, adminPassword } : undefined;
   overlayFlags(cfg, flags);
 
   // Seed the dashboard's session-signing secret once (CSPRNG). Persisted so the
@@ -205,9 +207,8 @@ export async function upCommand(flags: UpFlags): Promise<void> {
     info("Generated a metrics-store password (stored in the config file).");
   }
 
-  // --email and --password don't replace stored ones before Dokploy has accepted them.
-  const { adminEmail, adminPassword } = cfg;
-  saveConfig({ ...cfg, adminEmail: stored.adminEmail || adminEmail, adminPassword: stored.adminPassword || adminPassword }, loaded.path);
+  // Keep the stored pair together until sign-in or registration succeeds.
+  saveConfig({ ...cfg, ...previousAdmin }, loaded.path);
   info(`Config: ${loaded.path}`);
 
   // ---- Dokploy ----------------------------------------------------------
@@ -231,7 +232,7 @@ export async function upCommand(flags: UpFlags): Promise<void> {
   }
 
   // ---- admin account -----------------------------------------------------
-  await ensureAdmin(cfg, base, interactive, loaded.path, !!flags.password);
+  await ensureAdmin(cfg, base, interactive, loaded.path, !!flags.password, !!previousAdmin);
   saveConfig(cfg, loaded.path);
 
   // ---- self-heal after Docker Desktop VM resets ---------------------------
@@ -274,7 +275,7 @@ export async function upCommand(flags: UpFlags): Promise<void> {
   saveConfig(cfg, loaded.path);
 
   // ---- Switchyard container ----------------------------------------------
-  const result = await ensureSwitchyard(cfg, CLI_VERSION, log, warn);
+  const result = await ensureSwitchyard(cfg, CLI_VERSION, log);
   ok(
     result === "unchanged"
       ? "Switchyard container already up to date."
@@ -431,6 +432,7 @@ async function resolveBusyPort(
  */
 export async function ensureAdmin(
   cfg: SwitchyardConfig, base: string, interactive: boolean, configFilePath: string, given: boolean,
+  preserveStored = false,
 ): Promise<void> {
   let lastRejection = "";
 
@@ -448,8 +450,11 @@ export async function ensureAdmin(
       ok(`Signed into Dokploy as ${email}.`);
       return true;
     }
-    // The account can exist even if Dokploy's answer gets lost. The next `up` must know it.
-    if (await hasNoAdmin(base)) saveConfig({ ...cfg, adminEmail: email, adminPassword: password }, configFilePath);
+    // Save a first account in case the response is lost. A public settings
+    // probe alone cannot authorize overwriting an existing account.
+    if (!preserveStored && await hasNoAdmin(base)) {
+      saveConfig({ ...cfg, adminEmail: email, adminPassword: password }, configFilePath);
+    }
     const su = await signUp(base, cfg.adminName, email, password);
     if (su.status === "created") {
       cfg.adminEmail = email;
@@ -466,8 +471,8 @@ export async function ensureAdmin(
 
   if (cfg.adminEmail && cfg.adminPassword) {
     if (await attempt(cfg.adminEmail, cfg.adminPassword)) return;
-    if (!given && (await replaceWeakPassword(cfg, base, configFilePath))) {
-      info(`Dokploy won't take the stored admin password for a new account. The new one: ${pc.bold(cfg.adminPassword)} (also stored in the config file)`);
+    if (!given && (await replaceWeakPassword(cfg, base, preserveStored ? undefined : configFilePath))) {
+      info(`Dokploy won't take the stored admin password for a new account. The new one: ${pc.bold(cfg.adminPassword)}`);
       if (await attempt(cfg.adminEmail, cfg.adminPassword)) return;
     }
     const isNew = await hasNoAdmin(base);

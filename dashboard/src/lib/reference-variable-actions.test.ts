@@ -57,6 +57,7 @@ function installApi(env = source) {
     const failure = failures.get(path);
     if (failure) return new Response(failure.body, { status: failure.status });
     if (path === "project.all") return Response.json(tree);
+    if (path === "user.get") return Response.json({ role: "member" });
     if (path === "application.one?applicationId=app-1") return Response.json(app);
     if (path === "postgres.one?postgresId=db-1") return Response.json(database);
     if (path.startsWith("environment.one?environmentId=env-")) return Response.json({ env: "" });
@@ -138,6 +139,22 @@ describe("reference variable actions and request interception", () => {
     for (const call of state.calls) expect(call.headers.get("Cookie")).toBe("current-user-cookie");
   });
 
+  it.each(["deploy", "redeploy"] as const)("blocks saving and %s after access to a saved database link is revoked", async (kind) => {
+    const state = installApi("");
+    expect(await saveApplicationEnvAction("app-1", source)).toMatchObject({ ok: true });
+    expect(state.app.env).toContain(password);
+    state.calls.length = 0;
+    state.failures.set("postgres.one?postgresId=db-1", { status: 403, body: "Access denied" });
+    const failed = { ok: false, error: expect.stringContaining('Unknown service "Postgres"') };
+    const save = await saveApplicationEnvAction("app-1", `${source}LOG_LEVEL=debug\n`);
+    const deploy = await deployOptionsAction("app-1", { kind });
+    expect(save).toMatchObject(failed);
+    expect(deploy).toMatchObject(failed);
+    expect(JSON.stringify([save, deploy])).not.toContain(password);
+    expect(state.mutations()).toEqual([]);
+    expect(state.queuedEnvironments).toEqual([]);
+  });
+
   it("also intercepts the lifecycle application deploy wrapper", async () => {
     const state = installApi();
 
@@ -145,6 +162,17 @@ describe("reference variable actions and request interception", () => {
 
     expect(state.mutations().map(({ path }) => path)).toEqual(["application.saveEnvironment", "application.deploy"]);
     expect(readReferenceEnvironment(state.queuedEnvironments[0])).toBe(source);
+  });
+
+  it("does not redeploy a cached database URL as plain text after reference metadata is damaged", async () => {
+    const stored = storeReferenceEnvironment(source, source.replace("${{Postgres.DATABASE_URL}}", password));
+    const state = installApi(stored.slice(0, -40));
+    state.failures.set("postgres.one?postgresId=db-1", { status: 403, body: "Access denied" });
+    const result = await deployOptionsAction("app-1", { kind: "redeploy" });
+    expect(result).toMatchObject({ ok: false, error: expect.stringContaining("Cannot verify saved variable references") });
+    expect(JSON.stringify(result)).not.toContain(password);
+    expect(state.mutations()).toEqual([]);
+    expect(state.queuedEnvironments).toEqual([]);
   });
 
   it("keeps the reference source readable when a managed PORT is added to an older reference app", async () => {
@@ -222,7 +250,7 @@ describe("reference variable actions and request interception", () => {
 
   it.each([
     ["after its database was renamed", "owner", "env-1", true],
-    ["by a member without access to its database", "member", "env-1", true],
+    ["by a member without access to its database", "member", "env-1", false],
     ["by a member into an environment without its database", "member", "env-2", false],
   ])("duplicates an app %s", async (_when, role, environmentId, works) => {
     const state = installApi("");

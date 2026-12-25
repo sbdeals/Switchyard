@@ -81,6 +81,38 @@ esac
   });
 }
 
+for (const disappears of [true, false]) {
+  test(`Docker Desktop re-run when Redis ${disappears ? "disappears during startup" : "stays at 0/1"}`, { skip: process.platform === "win32" }, async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-redis-"));
+    const path = process.env.PATH;
+    t.after(() => { process.env.PATH = path; rmSync(dir, { recursive: true, force: true }); });
+    writeFileSync(join(dir, "docker"), `#!/bin/sh
+case "$*" in
+  "info "*) echo active ;;
+  "service ls --format json")
+    echo '{"Name":"dokploy-postgres","Replicas":"1/1"}'
+    if [ -f "${dir}/polled" ]; then
+      echo '{"Name":"dokploy","Replicas":"1/1"}'
+      ${disappears} && exit 0
+    else
+      touch "${dir}/polled"
+      echo '{"Name":"dokploy","Replicas":"0/1"}'
+    fi
+    echo '{"Name":"dokploy-redis","Replicas":"0/1"}' ;;
+esac
+`, { mode: 0o755 });
+    process.env.PATH = `${dir}${delimiter}${path}`;
+    let waits = 0;
+    t.mock.method(globalThis, "setTimeout", (resume) => {
+      assert.equal(++waits, 1, "only Dokploy should delay startup");
+      return setImmediate(resume);
+    });
+    const logs = [];
+    await dockerDesktopPlatform.ensureDokploy({ ...defaultConfig("docker-desktop"), store: false }, { force: false }, (line) => logs.push(line));
+    assert.deepEqual(logs.filter((line) => line.includes("still converging")), ["  still converging: dokploy"]);
+  });
+}
+
 for (const [situation, failures] of [["is back within a minute", 15], ["has stopped", 1000]]) {
   test(`install during which Docker ${situation}`, { skip: process.platform === "win32" }, async (t) => {
     const dir = mkdtempSync(join(tmpdir(), "switchyard-stopped-"));

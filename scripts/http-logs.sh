@@ -78,15 +78,24 @@ if [[ "$result" != *'"enabled":true'* ]]; then
 fi
 rotation_source="$(cat "$script_dir/http-logs-rotate.mjs")"
 command=(node --input-type=module -e "$rotation_source" rotate --path /logs/access.log)
-mount="type=bind,source=$root/dynamic/switchyard-access,target=/logs"
-hash="$(printf '%s\n' "$image" "${isolation[@]}" "$mount" "${command[@]}" | sha256sum | cut -d ' ' -f 1)"
+file_id=""
+if [[ "$result" == *'"sourcePath":"/etc/dokploy/traefik/dynamic/switchyard-access/access.log"'* ]]; then
+  mount="type=bind,source=$root/dynamic/switchyard-access,target=/logs"
+  done_text='HTTP logs configured with bounded retention (10 MiB; checked every second).'
+elif [[ "$result" == *'"sourcePath":"/etc/dokploy/traefik/dynamic/access.log"'* ]]; then
+  mount="type=bind,source=$root/dynamic/access.log,target=/logs/access.log"
+  command+=(--archive false)
+  file_pattern='"fileId":"([0-9]+:[0-9]+)"'
+  [[ "$result" =~ $file_pattern ]] || { echo 'Missing legacy log identity.' >&2; exit 1; }
+  file_id="${BASH_REMATCH[1]}"
+  done_text="Switchyard truncates Dokploy's Requests log in place above 10 MiB without keeping an archive."
+else
+  echo 'Unsupported HTTP log helper result.' >&2
+  exit 1
+fi
+hash="$(printf '%s\n' "$image" "${isolation[@]}" "$mount" "${command[@]}" "$file_id" | sha256sum | cut -d ' ' -f 1)"
 existing="$(docker inspect "$name" --format '{{ index .Config.Labels "switchyard.config-hash" }}|{{ .State.Running }}' 2>/dev/null || true)"
-done_text='HTTP logs configured with bounded retention (10 MiB; checked every second).'
-if [[ "$result" == *'"sourcePath":"/etc/dokploy/traefik/dynamic/access.log"'* ]]; then
-  # It belongs to Dokploy's Requests page. Dokploy limits it itself, so nothing is cut there.
-  if [ -n "$existing" ]; then docker rm -f "$name" >/dev/null; fi
-  done_text="HTTP logs come from the log of Dokploy's Requests page, which stays as it is."
-elif [ "$existing" != "$hash|true" ]; then
+if [ "$existing" != "$hash|true" ]; then
   if [ -n "$existing" ]; then docker rm -f "$name" >/dev/null; fi
   docker run -d --name "$name" --restart unless-stopped "${isolation[@]}" \
     --mount "$mount" -l switchyard.managed=true -l "switchyard.config-hash=$hash" \
@@ -96,7 +105,7 @@ fi
 if [[ "$result" == *'"changed":true'* || "$result" == *'"restartRequired":true'* ]]; then
   restart_proxies || stop_recording "HTTP logs are off, because Traefik didn't keep running with them. Its old settings are back, and it runs again."
   helper acknowledge >/dev/null
-  if [[ "$result" == *'"sourcePath":"/etc/dokploy/traefik/dynamic/switchyard-access/access.log"'* ]]; then
+  if [ -z "$file_id" ]; then
     # The same words as in cli/src/core/http-logs.ts.
     visits="records each visit to your sites, with the time, the full address and the visitor's IP address."
     if [ -n "$proxies$service" ]; then

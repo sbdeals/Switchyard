@@ -56,7 +56,7 @@ curl -fsSL .../install.sh | bash -s -- --headless --email you@example.com
    - *Windows/macOS (Docker Desktop)*: replays the manual procedure
      from [getting-started.md](getting-started.md#path-b-windows-11-with-docker-desktop)
      programmatically — Swarm init, overlay network, secrets, `/etc/dokploy`
-     pre-creation inside the VM, and the three services (ingress publish).
+     pre-creation inside the VM, and service creation (ingress publish).
      Tested end-to-end on Windows 11; macOS shares this code path but is not
      yet verified end-to-end.
 4. **Creates the Dokploy admin from the terminal** — prompts for email and
@@ -119,11 +119,9 @@ the dashboard writes there (how each app's builder was chosen, what each app was
 last deployed with, and any dashboard backups) survive container replacements.
 The desktop app calls the same launcher and inherits this storage.
 
-The container's `SWITCHYARD_AGENT_KEY_FILE=/app/data/agent-key.json` tells the
-dashboard where that folder is. The name comes from the chat that was built into
-the dashboard up to 0.2.0. If that chat saved an AI provider key, the first
-dashboard after it deletes the file when it starts. The CLI and the desktop app
-say so once, so that you can cancel the key at the provider too.
+The dashboard uses the parent directory of
+`SWITCHYARD_AGENT_KEY_FILE=/app/data/agent-key.json` to locate its data.
+Starting the dashboard leaves any key saved by the former built-in chat untouched.
 
 ## Commands
 
@@ -183,8 +181,9 @@ You then have two ways on:
 | `--force` | Install over leftover Dokploy data volumes (the scripts' `FORCE=1`) |
 | `--yes` | Assume yes on confirmations |
 
-Environment passthrough: `ADVERTISE_ADDR` and `DOKPLOY_VERSION` are honored
-exactly as documented for `scripts/dokploy-up.sh`.
+New installs use `dokploy/dokploy:v0.32.0` by default. Set `DOKPLOY_VERSION`
+to override the tag. Re-running `up` keeps the existing Dokploy service's image.
+On Linux, `ADVERTISE_ADDR` overrides the Swarm advertise IP.
 
 If you closed Dokploy's port on Linux, for example because Dokploy has its own
 domain, `up` stops and says so. `switchyard up --dokploy-port 3000` opens it and

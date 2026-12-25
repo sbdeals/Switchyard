@@ -387,11 +387,14 @@ describe("secret-bearing settings saves", () => {
 
   describe("a new version of a database", () => {
     const timeout = new DOMException("deadline", "TimeoutError");
-    const change = async (engine: "mongo" | "redis", deploy: () => Response, image: string | Error) => {
+    const change = async (
+      engine: "mongo" | "redis", deploy: () => Response, image: string | Error | undefined,
+      { serverId, before = `${engine}:6`, requested = `${engine}:8` }: { serverId?: string; before?: string; requested?: string } = {},
+    ) => {
       mocks.fetch.mockImplementation(async (url: string) => url.endsWith(".deploy") ? deploy()
-        : Response.json(url.endsWith("project.all") ? projectsWith(engine) : { appName: "db-app", dockerImage: `${engine}:6` }));
+        : Response.json(url.endsWith("project.all") ? projectsWith(engine) : { appName: "db-app", serverId, dockerImage: before }));
       mocks.imageAfterUpdate.mockImplementation(async () => { if (image instanceof Error) throw image; return image; });
-      const result = await updateDatabaseAction(engine, "owned-id", { dockerImage: `${engine}:8`, externalPort: 9000 });
+      const result = await updateDatabaseAction(engine, "owned-id", { dockerImage: requested, externalPort: 9000 });
       const posts = mocks.fetch.mock.calls.filter(([, init]) => init?.method === "POST").map(([url, init]) => {
         const { dockerImage } = JSON.parse(init.body);
         return `${String(url).split("/api/")[1]}${dockerImage ? ` ${dockerImage}` : ""}`;
@@ -399,6 +402,35 @@ describe("secret-bearing settings saves", () => {
       return { result, posts };
     };
     const done = () => Response.json({});
+    const oldPin = `redis:6@sha256:${"a".repeat(64)}`;
+    const newPin = `redis:6@sha256:${"b".repeat(64)}`;
+
+    it.each([true, false])("never inspects or rolls back a remote database via the local socket (success: %s)", async (ok) => {
+      const deploy = ok ? done : () => Response.json({ message: "failed" }, { status: 500 });
+      const { result, posts } = await change("redis", deploy, "redis:6", { serverId: "remote" });
+      expect(mocks.imageAfterUpdate).not.toHaveBeenCalled();
+      expect(result.ok).toBe(ok);
+      expect(posts).toEqual(["redis.update redis:8", "redis.deploy", ...(ok ? ["redis.saveExternalPort"] : [])]);
+    });
+
+    it("does not rewrite the image on an unconfirmed rollback", async () => {
+      const { result, posts } = await change("redis", done, undefined);
+      expect(result).toEqual({ ok: false, error: expect.stringContaining("not confirmed") });
+      expect(posts).toEqual(["redis.update redis:8", "redis.deploy"]);
+    });
+
+    it("restores the exact digest Swarm resolved for the old tag", async () => {
+      const image = `docker.io/library/${oldPin}`;
+      const { result, posts } = await change("redis", done, image);
+      expect(result.ok).toBe(false);
+      expect(posts).toEqual(["redis.update redis:8", "redis.deploy", `redis.update ${image}`]);
+    });
+
+    it.each([oldPin, newPin])("distinguishes a rollback from a successful digest-only update to the same tag: %s", async (image) => {
+      const { result, posts } = await change("redis", done, image, { before: oldPin, requested: newPin });
+      expect(result.ok).toBe(image === newPin);
+      expect(posts).toEqual([`redis.update ${newPin}`, "redis.deploy", image === oldPin ? `redis.update ${oldPin}` : "redis.saveExternalPort"]);
+    });
 
     it("stays when it runs, or when Docker can't be asked", async () => {
       for (const image of ["redis:8", "redis:8@sha256:123", new Error("no Docker here")]) {

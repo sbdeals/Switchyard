@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 
 async function mockApplication(t, current, status = 200) {
@@ -86,11 +87,20 @@ test("saving runtime env does not write if current build settings cannot be read
   ]);
 });
 
-const links = "# switchyard:reference-source:v1:eyJzb3VyY2UiOiIifQ";
+// Match the dashboard's v1 comment for a linked URL and a literal password.
+const digest = (text) => createHash("sha256").update(text).digest("hex");
+const source = "URL=${{db.URL}}\nPASSWORD=deleted-literal-secret";
+const runtime = "URL=a\nPASSWORD=deleted-literal-secret";
+const content = { source, sha256: digest(runtime), values: { URL: digest("a") }, appNames: { db: "db-1" } };
+const encoded = Buffer.from(JSON.stringify({ ...content, check: digest(JSON.stringify(content)) })).toString("base64url");
+const links = `# switchyard:reference-source:v1:${encoded}`;
+const previous = `${runtime}\n${links}\n`;
 const port = "PORT=8080 # Switchyard-provided PORT (managed:8080)";
 for (const { name, database, current, env, expected, error, note = /^Env replaced\. / } of [
-  { name: "keeps the line that remembers the app's links", current: `URL=a\n\n${links}\n`, env: "URL=a\nNEW=1\n", expected: `URL=a\nNEW=1\n\n${links}\n` },
-  { name: "adds the line only once", current: `URL=a\n${links}\n`, env: `URL=b\n${links}`, expected: `URL=b\n${links}` },
+  { name: "drops encoded source containing a deleted credential", current: previous, env: "URL=a\nNEW=1\n", expected: "URL=a\nNEW=1\n" },
+  { name: "removes stale metadata copied from a raw read", current: previous, env: previous.replace("PASSWORD=deleted-literal-secret\n", ""), expected: "URL=a\n" },
+  { name: "strips repeated and indented source comments on database replace", database: true, current: previous,
+    env: `  ${links}\r\n# keep\r\nPASSWORD=new\r\n${links}`, expected: "# keep\r\nPASSWORD=new\r\n" },
   { name: "can remove everything", current: `URL=a\n${links}\n`, env: "", expected: "" },
   { name: "leaves other text alone", current: "URL=a\n# note", env: "URL=b", expected: "URL=b" },
   { name: "keeps the port that the app got from Switchyard", current: `A=1\n${port}\n`, env: "A=2", expected: `${port}\nA=2`, note: /except for PORT=8080/ },

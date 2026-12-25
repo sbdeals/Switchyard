@@ -7,9 +7,8 @@
 #
 # Both can be run again at any time.
 #
-# - The job is .github/workflows/google-server.yml of github.com/sbdeals/Switchyard.
-#   Google refuses every other file and repository, and every pull request. Anyone
-#   who can push to that repository can start the job.
+# - Only .github/workflows/google-server.yml on the main branch of
+#   github.com/sbdeals/Switchyard can sign in. Pull requests are excluded.
 # - It can only touch servers and disks named switchyard-test-..., in a network of
 #   their own. Other servers in the project stay out of its reach.
 # - No keys or passwords are made. GitHub tells Google which job is asking.
@@ -29,13 +28,14 @@ export CLOUDSDK_CORE_PROJECT=$PROJECT CLOUDSDK_CORE_DISABLE_PROMPTS=1
 
 REPOSITORY=1271961796 # the number that GitHub gave sbdeals/Switchyard,
 OWNER=198242477       # and the one of its owner
-JOB=/.github/workflows/google-server.yml@
+JOB=sbdeals/Switchyard/.github/workflows/google-server.yml@refs/heads/main
 REGION=us-east1
 NAME=switchyard-test # the network, the account, and the start of every server's name
 ACCOUNT=$NAME@$PROJECT.iam.gserviceaccount.com
 POOL=switchyard-github
 PROVIDER=switchyard-repo
 LOG=$(mktemp)
+trap 'rm -f "$LOG" "$LOG.look"' EXIT
 
 pools() { gcloud iam workload-identity-pools "$@" --location=global; }
 
@@ -87,6 +87,7 @@ only="(resource.type == 'compute.googleapis.com/Instance'"
 only+=" && resource.name.extract('/instances/{name}').startsWith('$NAME-'))"
 only+=" || (resource.type == 'compute.googleapis.com/Disk'"
 only+=" && resource.name.extract('/disks/{name}').startsWith('$NAME-'))"
+server_condition="title=$NAME-only,expression=$only"
 
 sign_in() {
   pools undelete "$POOL" || true
@@ -96,7 +97,7 @@ sign_in() {
 
 # Repository and owner go by number, so nobody can take over a name.
 who="assertion.repository_id == '$REPOSITORY' && assertion.repository_owner_id == '$OWNER'"
-who+=" && assertion.workflow_ref.contains('$JOB')"
+who+=" && assertion.workflow_ref == '$JOB'"
 who+=" && (assertion.event_name == 'push' || assertion.event_name == 'workflow_dispatch' || assertion.event_name == 'schedule')"
 
 only_that_job() {
@@ -117,9 +118,9 @@ job_uses_account() {
     --member="principalSet://iam.googleapis.com/projects/$number/locations/global/workloadIdentityPools/$POOL/attribute.repository_id/$REPOSITORY"
 }
 
-grant() { # ROLE CONDITION
-  gcloud projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:$ACCOUNT" \
-    --role="projects/$PROJECT/roles/$1" --condition="$2"
+project_binding() { # OPERATION ROLE CONDITION
+  gcloud projects "$1" "$PROJECT" --member="serviceAccount:$ACCOUNT" \
+    --role="projects/$PROJECT/roles/$2" --condition="$3" --format=none
 }
 
 grant_network() {
@@ -162,8 +163,8 @@ setup() {
   step "making a sign-in for GitHub" sign_in
   step "limiting it to that one job" only_that_job
   step "letting that job use the account" job_uses_account
-  step "letting the account use test servers" grant switchyardTestServer "title=$NAME-only,expression=$only"
-  step "letting it see when Google is done" grant switchyardTestWait None
+  step "letting the account use test servers" project_binding add-iam-policy-binding switchyardTestServer "$server_condition"
+  step "letting it see when Google is done" project_binding add-iam-policy-binding switchyardTestWait None
   step "letting it use the separate network" grant_network
   echo
   echo "IT WORKED. Send back this number: $number"
@@ -181,34 +182,34 @@ try() { # "Not found" means that it's already gone.
   esac
 }
 
-grants() { # every role in the project, and who has it
-  gcloud projects get-iam-policy "$PROJECT" --flatten="bindings[].members[]" \
-    --format="value(bindings.role,bindings.members)"
-}
-
-names() { # everything there is, to look through at the end
-  local kind
-  pools list --format="value(name)" && grants && gcloud iam service-accounts list --format="value(email)" || return
-  for kind in instances disks firewall-rules "networks subnets" networks; do
-    # shellcheck disable=SC2086 # Two words.
-    gcloud compute $kind list --format="value(name)" || return
-  done
+names() { # Only resources created for the test.
+  pools list --filter="name~'/workloadIdentityPools/$POOL\$'" --format="value(name)" || return
+  gcloud iam service-accounts list --filter="email=$ACCOUNT" --format="value(email)" || return
+  gcloud compute instances list --filter="name~'^$NAME-'" --format="value(name)" || return
+  gcloud compute disks list --filter="name~'^$NAME-'" --format="value(name)" || return
+  gcloud compute firewall-rules list --filter="name=$NAME" --format="value(name)" || return
+  gcloud compute networks subnets list --regions="$REGION" --filter="name=$NAME" --format="value(name)" || return
+  gcloud compute networks list --filter="name=$NAME" --format="value(name)"
 }
 
 undo() {
-  local kind item role member left wait
+  local kind item left wait
   echo "- 1 of 4: locking GitHub out"
   try pools update "$POOL" --disabled
-  { grants 2>> "$LOG" || true; } | while read -r role member; do
-    case $role in */roles/switchyardTest*)
-      try gcloud projects remove-iam-policy-binding "$PROJECT" --member="$member" --role="$role" --all ;;
-    esac
-  done
+  # Match the grants exactly, before deleting the account changes its identity.
+  try project_binding remove-iam-policy-binding switchyardTestServer "$server_condition"
+  try project_binding remove-iam-policy-binding switchyardTestWait None
+  if [ -s "$LOG" ]; then
+    echo "Could not revoke access. Retry undo before deleting the test account." >&2
+    cat "$LOG" >&2
+    exit 1
+  fi
   try gcloud iam service-accounts delete "$ACCOUNT"
   try pools delete "$POOL"
   echo "- 2 of 4: deleting test servers and their disks"
   for kind in instances disks; do
-    { gcloud compute "$kind" list --uri 2>> "$LOG" | grep "/projects/$PROJECT/.*/$kind/$NAME-" || true; } |
+    { gcloud compute "$kind" list --filter="name~'^$NAME-'" --uri 2>> "$LOG" |
+      grep -E "/projects/$PROJECT/(zones|regions)/[a-z0-9-]+/$kind/$NAME-[a-z0-9-]+$" || true; } |
       while read -r item; do try gcloud compute "$kind" delete "$item"; done
   done
   echo "- 3 of 4: deleting the separate network"
@@ -219,8 +220,7 @@ undo() {
   # A listing that Google refused still counts as a success for gcloud, so look for its warning too.
   local refused="did not succeed"
   for wait in 15 30 60 0; do
-    left=$({ names 2> "$LOG.look" || echo "$refused" >> "$LOG.look"; } |
-      grep -E "^$NAME|/switchyardTest|/$POOL\$" || true)
+    left=$(names 2> "$LOG.look" || echo "$refused" >> "$LOG.look")
     ! grep -q "$refused" "$LOG.look" || left+=" (could not look everywhere)"
     [ -n "$left" ] || break
     sleep "$wait"
@@ -228,7 +228,7 @@ undo() {
   echo
   if [ -z "$left" ]; then
     echo "ALL GONE. GitHub can no longer reach this project."
-    echo "The Google services stay on, and two lists of permissions that nobody has. Both are free."
+    echo "The Google services and the two custom role definitions stay in the project."
     return
   fi
   echo "NOT FINISHED. Paste the line again, or send a photo of this:"

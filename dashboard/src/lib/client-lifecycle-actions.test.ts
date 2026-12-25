@@ -157,10 +157,10 @@ describe("the current state after an action", () => {
 });
 
 describe("signing out", () => {
-  const assign = vi.fn();
+  const replace = vi.fn();
   beforeEach(() => {
-    assign.mockReset();
-    vi.stubGlobal("window", { location: { assign } });
+    replace.mockReset();
+    vi.stubGlobal("window", { location: { replace } });
   });
   afterEach(() => vi.unstubAllGlobals());
 
@@ -171,12 +171,12 @@ describe("signing out", () => {
   ])("leaves the workspace if %s", async (_result, error) => {
     if (error) vi.mocked(serverLogout).mockRejectedValueOnce(error);
     await client.logoutAction();
-    expect(assign).toHaveBeenCalledExactlyOnceWith("/login");
+    expect(replace).toHaveBeenCalledExactlyOnceWith("/login");
   });
 
   it("shows why if the dashboard refused it, because the session is still there", async () => {
     vi.mocked(serverLogout).mockRejectedValueOnce(new Error(OTHER_PAGE_MESSAGE));
     await expect(client.logoutAction()).rejects.toThrow(OTHER_PAGE_MESSAGE);
-    expect(assign).not.toHaveBeenCalled();
+    expect(replace).not.toHaveBeenCalled();
   });
 });

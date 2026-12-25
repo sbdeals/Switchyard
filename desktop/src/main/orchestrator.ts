@@ -85,7 +85,7 @@ export interface UiState {
 
 const STEP_DEFS: ReadonlyArray<readonly [string, string]> = [
   ["engine", "Container engine (Docker Desktop)"],
-  ["services", "Core services — Dokploy, Postgres, Redis"],
+  ["services", "Core services — Dokploy and Postgres"],
   ["dokploy", "Dokploy API"],
   ["admin", "Admin account"],
   ["dashboard", "Switchyard dashboard"],
@@ -284,10 +284,7 @@ export class Orchestrator extends EventEmitter {
       this.setStep("dashboard", "active");
       await ensureHttpLogs(cfg, (m) => log(m)).catch((e) => log(e instanceof Error ? e.message : String(e)));
       saveConfig(cfg, loaded.path);
-      const result = await ensureSwitchyard(cfg, CLI_VERSION, (m) => log(m), (m) => {
-        log(m);
-        this.emit("notice", m);
-      });
+      const result = await ensureSwitchyard(cfg, CLI_VERSION, (m) => log(m));
       log(
         result === "unchanged"
           ? "Switchyard container already up to date."

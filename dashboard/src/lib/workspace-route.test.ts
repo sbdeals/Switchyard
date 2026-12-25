@@ -21,6 +21,8 @@ vi.mock("next/navigation", () => ({
 
 import { GET } from "../app/api/workspace/route";
 
+const getWorkspace = (query = "") => GET(new Request(`http://localhost/api/workspace${query}`));
+
 const base = {
   projectId: "project", deployments: [], dockerImage: null, env: "TOKEN=ENV_POLL_SENTINEL",
 };
@@ -54,16 +56,25 @@ beforeEach(() => {
 
 describe("workspace polling endpoint", () => {
   it("returns the current user's services, projects and inferred edges without caching", async () => {
-    const response = await GET();
+    const response = await getWorkspace();
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ services: redactedServices, projects, edges, graph: expect.objectContaining({ edges: expect.any(Array), warnings: expect.any(Object) }) });
     expect(inferEdges).toHaveBeenCalledWith(services);
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
   });
 
+  it.each(["", "?serviceId=app"])("reports unavailable tracking without a misleading count on /workspace%s", async (query) => {
+    loadWorkspace.mockResolvedValue({ services: [{ ...services[0], pendingChanges: { unavailable: true } }], projects });
+    const response = await getWorkspace(query);
+    expect(response.status).toBe(200);
+    const data = await response.json();
+    expect(data.services[0].pendingChanges).toEqual({ unavailable: true });
+    expect(JSON.stringify(data)).not.toContain("POLL_SENTINEL");
+  });
+
   it("redacts polling data exactly like page props without changing server-side edge inputs", async () => {
     const original = structuredClone(services);
-    const response = await GET();
+    const response = await getWorkspace();
     const data = await response.json();
     expect(data.services).toEqual(redactedServices);
     expect(JSON.stringify(data)).not.toContain("POLL_SENTINEL");
@@ -79,16 +90,16 @@ describe("workspace polling endpoint", () => {
       rememberFilledInVariables({ ...services[0], ...scope, name: "web", appName: "web-1", env: readReferenceEnvironment(stored) } as Service, { env: stored }),
       { ...services[2], ...scope, name: "New name", appName: "postgres-1", env: null },
     ] });
-    const data = await (await GET()).json();
+    const data = await (await getWorkspace()).json();
     expect(data.graph).toEqual({ edges: [{ source: "app", target: "db", kind: "reference", variables: ["PGPASSWORD"] }], warnings: {} });
     expect(JSON.stringify(data)).not.toMatch(/old name|FILLED_IN_SENTINEL|switchyard:reference-source/i);
   });
 
   it("reloads the authenticated workspace on each request without sharing users' data", async () => {
-    expect(await (await GET()).json()).toEqual({ services: redactedServices, projects, edges, graph: expect.objectContaining({ edges: expect.any(Array), warnings: expect.any(Object) }) });
+    expect(await (await getWorkspace()).json()).toEqual({ services: redactedServices, projects, edges, graph: expect.objectContaining({ edges: expect.any(Array), warnings: expect.any(Object) }) });
     loadWorkspace.mockResolvedValue({ services: [], projects: [] });
     inferEdges.mockReturnValue([]);
-    const response = await GET();
+    const response = await getWorkspace();
     expect(await response.json()).toEqual({ services: [], projects: [], edges: [], graph: { edges: [], warnings: {} } });
     expect(loadWorkspace).toHaveBeenCalledTimes(2);
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
@@ -96,7 +107,7 @@ describe("workspace polling endpoint", () => {
 
   it("signals failed refreshes without exposing internal errors or caching failures", async () => {
     loadWorkspace.mockRejectedValue(new Error("private backend response details"));
-    const response = await GET();
+    const response = await getWorkspace();
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: "Workspace unavailable.", code: "unavailable" });
     expect(response.headers.get("Cache-Control")).toBe("private, no-store");
@@ -106,16 +117,16 @@ describe("workspace polling endpoint", () => {
   it("measures the volumes only if the page asks for it", async () => {
     const measured = [{ ...projects[0], volumeSizeBytes: 4096 }];
     withVolumeSizes.mockResolvedValue(measured);
-    expect((await (await GET(new Request("http://localhost/api/workspace"))).json()).projects).toEqual(projects);
+    expect((await (await getWorkspace()).json()).projects).toEqual(projects);
     expect(withVolumeSizes).not.toHaveBeenCalled();
-    expect((await (await GET(new Request("http://localhost/api/workspace?volumes=1"))).json()).projects).toEqual(measured);
+    expect((await (await getWorkspace("?volumes=1")).json()).projects).toEqual(measured);
     expect(withVolumeSizes).toHaveBeenCalledExactlyOnceWith(projects, services);
   });
 
   it("preserves login redirects from the user's authentication", async () => {
     const redirect = new Error("NEXT_REDIRECT");
     loadWorkspace.mockRejectedValue(redirect);
-    await expect(GET()).rejects.toBe(redirect);
+    await expect(getWorkspace()).rejects.toBe(redirect);
     expect(inferEdges).not.toHaveBeenCalled();
   });
 });

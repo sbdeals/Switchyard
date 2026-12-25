@@ -86,28 +86,30 @@ test("dokploy-up.sh --no-http-logs leaves HTTP logs as they are, and says so", {
   });
 });
 
-test("standalone Docker plan matches CLI", { skip: process.platform === "win32" }, async () => {
-  await fixture(async (env, calls) => {
-    env.HTTP_TEST_RESULT = JSON.stringify({ enabled: true, changed: true, sourcePath: dedicated });
-    const result = await run([], env);
-    assert.equal(result.code, 0, result.output);
-    const recorded = await calls();
-    const launch = recorded.find((args) => args.includes("--name"));
-    assert.deepEqual(launch, renderHttpLogsRotation().runArgs);
-    assert.deepEqual(recorded.filter((args) => args[0] === "restart").map((args) => args.at(-1)), ["dokploy-traefik", "switchyard-traefik"]);
-    assert.ok(recorded.at(-1).includes("acknowledge"));
-  });
-});
-
-test("the script never cuts Dokploy's own request log", { skip: process.platform === "win32" }, async () => {
-  for (const existing of ["", "another|true"]) {
+for (const sourcePath of [dedicated, legacy]) {
+  test(`standalone Docker plan matches CLI for ${sourcePath}`, { skip: process.platform === "win32" }, async () => {
     await fixture(async (env, calls) => {
-      Object.assign(env, { HTTP_TEST_RESULT: JSON.stringify({ enabled: true, changed: false, sourcePath: legacy, fileId: "1:22" }), HTTP_TEST_EXISTING: existing });
+      const fileId = sourcePath === legacy ? "1:22" : "";
+      env.HTTP_TEST_RESULT = JSON.stringify({ enabled: true, changed: true, sourcePath, fileId });
       const result = await run([], env);
       assert.equal(result.code, 0, result.output);
-      assert.deepEqual((await calls()).slice(1).map((args) => args.slice(0, 3).join(" ")), ["inspect switchyard-http-logs --format", ...(existing ? ["rm -f switchyard-http-logs"] : [])]);
+      const recorded = await calls();
+      const launch = recorded.find((args) => args.includes("--name"));
+      assert.deepEqual(launch, renderHttpLogsRotation(sourcePath, fileId).runArgs);
+      assert.deepEqual(recorded.filter((args) => args[0] === "restart").map((args) => args.at(-1)), ["dokploy-traefik", "switchyard-traefik"]);
+      assert.ok(recorded.at(-1).includes("acknowledge"));
     });
-  }
+  });
+}
+
+test("legacy rotation refuses a missing file identity", { skip: process.platform === "win32" }, async () => {
+  await fixture(async (env, calls) => {
+    env.HTTP_TEST_RESULT = JSON.stringify({ enabled: true, changed: false, sourcePath: legacy });
+    const result = await run([], env);
+    assert.equal(result.code, 1);
+    assert.match(result.output, /Missing legacy log identity/);
+    assert.equal((await calls()).length, 1);
+  });
 });
 
 test("standalone unchanged config keeps existing proxies and retention running", { skip: process.platform === "win32" }, async () => {

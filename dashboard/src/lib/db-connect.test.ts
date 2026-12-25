@@ -1,4 +1,5 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import type { Database, Engine } from "./dokploy";
 import { buildDatabaseConnection, databaseConnectionDetails } from "./db-connect";
@@ -13,13 +14,14 @@ const database = (engine: Engine) => ({
 
 // Replace clients with shell functions to verify argument boundaries without
 // requiring any database clients, network access, or real credentials.
-function cliArgs(cli: string): string[] {
+const runShell = promisify(execFile);
+async function cliArgs(cli: string): Promise<string[]> {
   const command = cli.split(" ")[0];
-  const output = execFileSync("sh", [
+  const { stdout } = await runShell("sh", [
     "-c",
     `capture() { printf '%s\\0' "$@"; }\ncapture${cli.slice(command.length)}`,
   ], { encoding: "utf8" });
-  return output.split("\0").slice(0, -1);
+  return stdout.split("\0").slice(0, -1);
 }
 
 describe("buildDatabaseConnection", () => {
@@ -59,20 +61,20 @@ describe("buildDatabaseConnection", () => {
 
   it.each(["postgres", "mongo", "redis"] as const)(
     "passes the exact %s URI to its CLI",
-    (engine) => {
+    async (engine) => {
       const { uri, cli } = buildDatabaseConnection(database(engine), "x'@:/?#% $(printf injected)");
       const commands = { postgres: "psql", mongo: "mongosh", redis: "redis-cli" };
       expect(cli.startsWith(`${commands[engine]} `)).toBe(true);
-      expect(cliArgs(cli)).toEqual(engine === "redis" ? ["-u", uri] : [uri]);
+      expect(await cliArgs(cli)).toEqual(engine === "redis" ? ["-u", uri] : [uri]);
     },
   );
 
-  it.each(["mysql", "mariadb"] as const)("shell-quotes %s CLI flags without changing values", (engine) => {
+  it.each(["mysql", "mariadb"] as const)("shell-quotes %s CLI flags without changing values", async (engine) => {
     const value = "-x' @:/?#% $(printf injected) `printf injected`\n";
     const { cli } = buildDatabaseConnection({
       ...database(engine), databaseUser: value, databaseName: value,
     }, value);
-    expect(cliArgs(cli)).toEqual([
+    expect(await cliArgs(cli)).toEqual([
       "--protocol=TCP", "--host=db-connect-internal", "--port=3306",
       `--user=${value}`, `--password=${value}`, `--database=${value}`,
     ]);
@@ -92,30 +94,30 @@ describe("buildDatabaseConnection", () => {
     expect(buildDatabaseConnection(db, "").uri).toBe("redis://db-connect-internal:6379/0");
   });
 
-  it("keeps an explicitly empty SQL password and omits absent optional fields", () => {
+  it("keeps an explicitly empty SQL password and omits absent optional fields", async () => {
     expect(buildDatabaseConnection(database("postgres"), "").uri).toBe(
       "postgresql://app_user:@db-connect-internal:5432/app_db",
     );
     const db = { ...database("mysql"), databaseUser: null, databaseName: null };
     const { uri, cli } = buildDatabaseConnection(db, "");
     expect(uri).toBe("mysql://db-connect-internal:3306/");
-    expect(cliArgs(cli)).toEqual([
+    expect(await cliArgs(cli)).toEqual([
       "--protocol=TCP", "--host=db-connect-internal", "--port=3306", "--password=",
     ]);
   });
 
-  it("uses an explicitly supplied external endpoint without changing credentials", () => {
+  it("uses an explicitly supplied external endpoint without changing credentials", async () => {
     const { uri, cli } = buildDatabaseConnection(database("postgres"), "p@ss", {
       host: "db.example.test", port: 15432,
     });
     expect(uri).toBe("postgresql://app_user:p%40ss@db.example.test:15432/app_db");
-    expect(cliArgs(cli)).toEqual([uri]);
+    expect(await cliArgs(cli)).toEqual([uri]);
   });
 
-  it.each(["2001:db8::1", "[2001:db8::1]"])("supports IPv6 endpoint %s", (host) => {
+  it.each(["2001:db8::1", "[2001:db8::1]"])("supports IPv6 endpoint %s", async (host) => {
     const { uri, cli } = buildDatabaseConnection(database("mysql"), "password", { host, port: 13306 });
     expect(uri).toBe("mysql://app_user:password@[2001:db8::1]:13306/app_db");
-    expect(cliArgs(cli)).toContain("--host=2001:db8::1");
+    expect(await cliArgs(cli)).toContain("--host=2001:db8::1");
   });
 
   it("rejects a missing appName rather than guessing a display name", () => {
