@@ -19,6 +19,33 @@ export function savePositions(positions: Positions) {
   }
 }
 
+interface ActiveCanvas {
+  getPositions: () => Positions;
+  place: (positions: Positions) => void;
+}
+let activeCanvas: ActiveCanvas | null = null;
+
+export function offerCanvasPlacement(canvas: ActiveCanvas) {
+  activeCanvas = canvas;
+  return () => { if (activeCanvas === canvas) activeCanvas = null; };
+}
+
+/** Move a new group as a unit if it would cover cards already on the canvas. */
+export function placeCanvasGroup(positions: Positions) {
+  const points = Object.values(positions);
+  if (!points.length) return;
+  const saved = loadPositions();
+  // Polling may have picked up some of this group while provisioning was running.
+  const occupied = Object.entries({ ...saved, ...activeCanvas?.getPositions() })
+    .filter(([id]) => !Object.hasOwn(positions, id)).map(([, point]) => point);
+  const collides = points.some((p) => occupied.some((q) =>
+    Math.abs(p.x - q.x) < 264 && Math.abs(p.y - q.y) < 216));
+  const offset = collides ? Math.max(...occupied.map((p) => p.y)) + 240 - Math.min(...points.map((p) => p.y)) : 0;
+  const placed = Object.fromEntries(Object.entries(positions).map(([id, { x, y }]) => [id, { x, y: y + offset }]));
+  savePositions({ ...saved, ...placed });
+  activeCanvas?.place(placed);
+}
+
 export function positionsForCanvasSync(
   current: { id: string; position: { x: number; y: number } }[],
   preserveCurrent: boolean

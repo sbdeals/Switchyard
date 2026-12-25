@@ -3,12 +3,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import type { ServiceReferenceGraph } from "@/lib/service-references";
-import { Activity, Boxes, RefreshCw, Network, LayoutGrid, FolderGit2, Search, ScrollText } from "lucide-react";
+import { Activity, Boxes, RefreshCw, Network, LayoutGrid, FolderGit2, Search, ScrollText, Workflow } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import type { Service, ProjectNode} from "@/lib/dokploy";
 import { ServiceCard } from "@/components/ServiceCard";
 import { BulkActionDialog } from "@/components/BulkActionDialog";
 import { QuickDeployMenu } from "@/components/QuickDeployMenu";
+import { BlueprintDialog } from "@/components/BlueprintDialog";
 import { ProjectsPanel } from "@/components/ProjectsPanel";
 import { ActivityPanel } from "@/components/ActivityPanel";
 import { FlowCanvas } from "@/components/canvas/FlowCanvas";
@@ -155,6 +156,7 @@ function WorkspaceContent({
   };
   const [bulkSelection, setBulkSelection] = useState(emptySelection);
   const [bulkRequest, setBulkRequest] = useState<{ action: BulkAction; services: Service[] } | null>(null);
+  const [blueprintOpen, setBlueprintOpen] = useState(false);
   const serviceIds = useMemo(() => visibleServices.map((service) => service.id), [visibleServices]);
   const selection = useMemo(() => reconcileSelection(bulkSelection, serviceIds), [bulkSelection, serviceIds]);
   if (selection.ids.length !== bulkSelection.ids.length || selection.anchor !== bulkSelection.anchor) {
@@ -241,6 +243,18 @@ function WorkspaceContent({
             <RefreshCw className="size-3.5" /> <span className="sr-only sm:not-sr-only">Refresh</span>
           </button>
           <KeyboardShortcuts />
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            aria-expanded={blueprintOpen}
+            onClick={() => navigate(() => {
+              drawer.close();
+              setBlueprintOpen(true);
+            })}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-strong)] px-3 py-2 text-xs font-medium text-[var(--color-fg-muted)] hover:bg-[var(--color-surface)] hover:text-[var(--color-fg)]"
+          >
+            <Workflow className="size-4" /> Blueprint
+          </button>
           <QuickDeployMenu key={scope.project?.projectId ?? "all"} projects={scope.projects} onDeployed={onDeployed} menuOpen={deployOpen} onMenuOpenChange={setDeployOpen} />
         </div>
         <div className="flex w-full flex-wrap items-center gap-3">
@@ -355,6 +369,7 @@ function WorkspaceContent({
       </div>
 
       <GettingStarted key={userId} projects={projects} services={services} userId={userId} onNavigate={navigateChecklist} />
+      {blueprintOpen && <BlueprintDialog projects={scope.projects} onClose={() => setBlueprintOpen(false)} />}
       {bulkRequest && <BulkActionDialog {...bulkRequest} onClose={() => setBulkRequest(null)} />}
       <ServiceDrawer deploymentId={deployment?.serviceId === drawer.service?.id ? deployment?.deploymentId : undefined} services={services} onSelectService={openService} service={drawer.service} tab={drawer.tab} sessionKey={drawer.scope} onTabChange={drawer.selectTab} onClose={drawer.close} onDuplicate={setDuplicateSource} />
       {duplicateSource && (

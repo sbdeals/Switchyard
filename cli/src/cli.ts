@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { Command } from "commander";
 
+import { createBlueprintCommand } from "./commands/blueprint.js";
 import { claudeCommand } from "./commands/claude.js";
 import { configCommand } from "./commands/config.js";
 import { createDeployCommand } from "./commands/deploy.js";
@@ -50,6 +51,7 @@ program
 
 program.command("status").description("Show stack status, container health, and URLs").action(statusCommand);
 
+program.addCommand(createBlueprintCommand());
 program.addCommand(createDeployCommand());
 program.addCommand(createLinkCommand());
 program.addCommand(createVariablesCommand());

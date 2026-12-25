@@ -8,6 +8,8 @@ import { createServer } from "../dist/server.js";
 import { TOOLS } from "../dist/tools.js";
 
 const EXPECTED = [
+  "plan_blueprint",
+  "apply_blueprint",
   "list_projects",
   "list_services",
   "deploy_image",

@@ -10,6 +10,7 @@ import { randomInt } from "node:crypto";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
+import { applyBlueprint, BlueprintError, defaultEnvironmentId, prepareBlueprint } from "./blueprint/index.js";
 import {
   ACTIONS,
   ENGINES,
@@ -23,11 +24,13 @@ import {
   findService,
   listProjects,
   listServices,
+  request,
   resolveTargetEnv,
   saveApplicationEnvironment,
   saveDatabaseEnvironment,
   serviceAction,
   type Engine,
+  type ProjectNode,
 } from "./dokploy.js";
 import { readLogs, readMetrics } from "./docker.js";
 
@@ -93,7 +96,75 @@ const serviceQuery = z
   .string()
   .describe("Service name, appName, or id (use list_services to discover values)");
 
+const blueprintSource = z.union([z.string(), z.record(z.unknown())])
+  .describe("Version 1 Switchyard blueprint as JSON, YAML, or a parsed object");
+const blueprintInputs = z.record(z.union([z.string(), z.number(), z.boolean()]))
+  .optional().describe("Input values keyed by blueprint input name");
+
+// Dokploy errors can include request bodies. Only expose validation diagnostics
+// and the engine's sanitized step results, even when project discovery fails.
+function blueprintFailure(error: unknown): ToolResult {
+  const details = error instanceof BlueprintError
+    ? { error: error.message, errors: error.errors }
+    : { error: "Blueprint operation failed. Check Dokploy access and try again." };
+  return { ...text({ ok: false, ...details }), isError: true };
+}
+
 export const TOOLS: ToolDef[] = [
+  {
+    name: "plan_blueprint",
+    title: "Preview a blueprint",
+    description:
+      "Supply exactly one of prompt or blueprint. Returns the validated blueprint, YAML, ordered dry run, masked secrets and missing inputs. Does not contact Dokploy.",
+    inputSchema: {
+      prompt: z.string().optional().describe("Plain-English description of the stack to create"),
+      blueprint: blueprintSource.optional(),
+      inputs: blueprintInputs,
+    },
+    annotations: { readOnlyHint: true },
+    handler: async ({ prompt, blueprint, inputs }) => {
+      try {
+        if ((prompt === undefined) === (blueprint === undefined)) {
+          return { ...text({ ok: false, error: "Supply exactly one of prompt or blueprint." }), isError: true };
+        }
+        return text(await prepareBlueprint({ prompt, blueprint, inputs }));
+      } catch (error) {
+        return blueprintFailure(error);
+      }
+    },
+  },
+  {
+    name: "apply_blueprint",
+    title: "Apply a reviewed blueprint",
+    description:
+      "Create new resources in one Dokploy project and optionally queue deployment. Run plan_blueprint first. Returns individual step results and recovery details on failure.",
+    inputSchema: {
+      projectId: z.string().min(1).describe("Target project ID from list_projects"),
+      environmentId: z.string().min(1).optional().describe("Environment ID in this project (defaults to its default environment)"),
+      blueprint: blueprintSource,
+      inputs: blueprintInputs,
+      autoDeploy: z.boolean().optional().describe("Queue deployments after provisioning (default false)"),
+    },
+    annotations: { readOnlyHint: false, idempotentHint: false },
+    handler: async ({ projectId, environmentId, blueprint, inputs, autoDeploy }) => {
+      try {
+        const { plan } = await prepareBlueprint({ blueprint, inputs });
+        if (!plan.readyToDeploy) {
+          return { ...text({ ok: false, error: "Supply missing inputs.", missingInputs: plan.missingInputs }), isError: true };
+        }
+        const projects = await request<ProjectNode[]>("project.all");
+        const matches = projects.filter((p) => p.projectId === projectId);
+        const target = matches.length === 1 && defaultEnvironmentId(matches[0]!.environments, environmentId);
+        if (!target) {
+          return { ...text({ ok: false, error: "Unknown or ambiguous project or environment. Check list_projects." }), isError: true };
+        }
+        const result = await applyBlueprint({ blueprint, inputs, environmentId: target, autoDeploy: autoDeploy ?? false }, request);
+        return result.ok ? text(result) : { ...text(result), isError: true };
+      } catch (error) {
+        return blueprintFailure(error);
+      }
+    },
+  },
   {
     name: "list_projects",
     title: "List projects",

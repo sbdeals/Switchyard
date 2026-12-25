@@ -20,6 +20,7 @@ http://127.0.0.1:3001.
 | `switchyard up` | Installs Switchyard, or updates it |
 | `switchyard status` | Shows what's running and where |
 | `switchyard deploy` | Builds and deploys the folder you're in |
+| [`switchyard blueprint`](https://github.com/sbdeals/switchyard/blob/main/docs/blueprints.md) | Previews and provisions a stack from a description, JSON or YAML |
 | `switchyard variables` | Lists, sets and removes an app's variables |
 | `switchyard logs` | Shows the dashboard's logs, or Dokploy's with `switchyard logs dokploy` |
 | `switchyard doctor` | Checks that your computer has what it needs |

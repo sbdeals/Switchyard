@@ -82,6 +82,7 @@ async function signIn(): Promise<string> {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: ORIGIN },
     body: JSON.stringify({ email: EMAIL, password: PASSWORD }),
+    redirect: "error",
     signal: AbortSignal.timeout(15_000), // All tools wait for this answer.
   });
   let res = await ask();
@@ -114,7 +115,7 @@ async function getCookie(refused?: string): Promise<string> {
 
 type ReqInit = { method?: "GET" | "POST"; body?: unknown };
 
-async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
+export async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
   const doFetch = async (cookie: string) =>
     fetch(`${BASE}/api/${path}`, {
       method: init.method ?? "GET",
@@ -124,6 +125,7 @@ async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
         Cookie: cookie,
       },
       body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+      redirect: init.body === undefined ? "follow" : "error",
     });
 
   const cookie = await getCookie();

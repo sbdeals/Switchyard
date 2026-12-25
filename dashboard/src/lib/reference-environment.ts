@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { setVariable, variableValues } from "./shared-variables";
+import { setVariable, variableValues } from "./shared-variables.ts";
 
 const MARKER_PREFIX = "# switchyard:reference-source:v1:";
 /** The comment with the line breaks that storing adds before and after it. */
@@ -42,8 +42,8 @@ export function readReferenceEnvironment(stored: string, mode: "source" | "obser
     /[^\r\n]$/.test(stored.slice(0, start)) && start + line.length < stored.length ? "\n" : "");
   for (const marker of markerLines(stored).reverse()) {
     try {
-      if (!marker[1].startsWith(MARKER_PREFIX)) throw new Error();
-      const { source, sha256, values } = decode(marker[1]);
+      if (!marker[1]!.startsWith(MARKER_PREFIX)) throw new Error();
+      const { source, sha256, values } = decode(marker[1]!);
       if (typeof source !== "string" || markerLines(source).length || typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256)) throw new Error();
       const start = marker.index!;
       if (digest(stored.slice(0, start)) === sha256 && !stored.slice(start + marker[0].length).trim()) return source;
@@ -65,7 +65,7 @@ function restoreLinks(text: string, original: Record<string, string>, checksums:
   const current = variableValues(text);
   for (const [key, checksum] of Object.entries(checksums)) {
     if (!Object.hasOwn(original, key) || typeof checksum !== "string" || !/^[a-f0-9]{64}$/.test(checksum)) throw new Error();
-    if (!Object.hasOwn(current, key) || digest(current[key]) !== checksum) continue;
+    if (!Object.hasOwn(current, key) || digest(current[key]!) !== checksum) continue;
     // Restore even a broken reference. A removed dependency must fail
     // resolution instead of turning its old credential into a literal.
     if (original[key]?.includes("${{")) text = setVariable(text, key, original[key]);
@@ -76,7 +76,7 @@ function restoreLinks(text: string, original: Record<string, string>, checksums:
 /** The app name behind each linked name at the last save. Renaming a service keeps its app name. */
 export function linkedAppNames(stored: string): Map<string, string> {
   try {
-    const names: [string, unknown][] = Object.entries(decode(markerLines(stored).at(-1)![1]).appNames);
+    const names: [string, unknown][] = Object.entries(decode(markerLines(stored).at(-1)![1]!).appNames);
     return new Map(names.filter((name): name is [string, string] => typeof name[1] === "string"));
   } catch {
     return new Map();
