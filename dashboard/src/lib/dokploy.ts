@@ -2805,7 +2805,8 @@ async function listCompose(tree: RawProject[], serviceIds?: ReadonlySet<string>)
 export async function createCompose(
   name: string,
   environmentId: string,
-  composeFile = STARTER_COMPOSE
+  composeFile = STARTER_COMPOSE,
+  options?: { description: string; isolatedDeployment: boolean },
 ): Promise<string> {
   const created = await request<{ composeId: string }>("compose.create", {
     method: "POST",
@@ -2813,7 +2814,7 @@ export async function createCompose(
   });
   await request("compose.update", {
     method: "POST",
-    body: { composeId: created.composeId, sourceType: "raw", composeFile },
+    body: { composeId: created.composeId, sourceType: "raw", composeFile, ...options },
   });
   return created.composeId;
 }

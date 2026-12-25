@@ -137,6 +137,8 @@ import { updateResourceSettings } from "@/lib/resource-settings";
 import type { ResourceInputs } from "@/lib/resource-limits";
 import { normalizeServiceNotes } from "@/lib/service-notes";
 import { validateComposeFile } from "@/lib/compose-validation";
+import { CURATED_TEMPLATES } from "@/lib/switchyard-templates";
+import { renderCuratedTemplateEnv } from "@/lib/templates/env.server";
 import { parseAppPort } from "@/lib/app-port";
 import { validateMount } from "@/lib/mounts";
 import { preserveUrlCredentials } from "@/lib/url-credentials";
@@ -1173,6 +1175,31 @@ export async function restoreBackupAction(input: RestoreBackupInput): Promise<Ac
 }
 
 // --- templates (one-click catalog) ------------------------------------------
+
+/** Clients select a known stack. Only the server supplies YAML and credentials. */
+export async function quickDeployCuratedTemplateAction(
+  templateId: string,
+  environmentId?: string
+): Promise<QuickDeployResult> {
+  return wrapId(async () => {
+    const template = CURATED_TEMPLATES.find((item) => item.id === templateId);
+    if (!template) throw new Error("Unknown Switchyard template.");
+    if (environmentId !== undefined && (typeof environmentId !== "string" || !environmentId.trim())) {
+      throw new Error("Invalid environment.");
+    }
+    const target = await resolveTargetEnv(environmentId);
+    const env = renderCuratedTemplateEnv(template);
+    const notes = template.setupChecklist.map((step, i) => `${i + 1}. ${step}`).join("\n");
+    const id = await createCompose(template.name, target, template.composeFile, {
+      description: normalizeServiceNotes(notes),
+      // As in deployTemplate, let Dokploy attach routed services to Traefik.
+      isolatedDeployment: false,
+    });
+    await saveComposeEnvironment(id, env);
+    await composeAction(id, "deploy");
+    return id;
+  });
+}
 
 export type TemplateListResult =
   | { ok: true; templates: DokployTemplate[] }

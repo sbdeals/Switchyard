@@ -13,20 +13,18 @@ import {
   Loader2,
   AlertCircle,
   LayoutTemplate,
-  Search,
-  ChevronDown,
+  ChevronRight,
   X,
 } from "lucide-react";
-import type { Engine, ProjectNode, DokployTemplate } from "@/lib/dokploy";
+import type { Engine, ProjectNode } from "@/lib/dokploy";
 import { ENGINE_LIST } from "@/lib/engines";
 import {
   quickDeployDatabaseAction,
   quickDeployImageAction,
   quickDeployRepoAction,
   createComposeAction,
-  listTemplatesAction,
-  quickDeployTemplateAction,
 } from "@/lib/client-actions";
+import { TemplateCatalogModal, useTemplateCatalog } from "@/components/TemplateCatalogModal";
 import { GithubDeployModal } from "@/components/GithubDeployModal";
 import { useDialogFocus } from "@/components/use-focus-trap";
 import { anchoredMenuPosition, type Point } from "@/lib/canvas-layout";
@@ -71,12 +69,7 @@ export function QuickDeployMenu({
   const [repo, setRepo] = useState("");
   const [, startTransition] = useTransition();
 
-  // Template catalog — lazily loaded from Dokploy the first time it's opened.
-  const [showTemplates, setShowTemplates] = useState(false);
-  const [templates, setTemplates] = useState<DokployTemplate[] | null>(null);
-  const [templatesError, setTemplatesError] = useState<string | null>(null);
-  const [loadingTemplates, setLoadingTemplates] = useState(false);
-  const [query, setQuery] = useState("");
+  const catalog = useTemplateCatalog();
 
   const envOptions = useMemo(
     () =>
@@ -106,6 +99,7 @@ export function QuickDeployMenu({
       const res = await fn();
       setBusy(null);
       if (res.ok) {
+        catalog.select(null);
         setOpen(false);
         setImage("");
         setName("");
@@ -122,31 +116,7 @@ export function QuickDeployMenu({
   const deployRepo = () => run("repo", () => quickDeployRepoAction(repo, undefined, targetEnv));
   const createComposeStack = () => run("compose", () => createComposeAction(undefined, targetEnv));
   const deployTemplate = (id: string) =>
-    run(`tpl:${id}`, () => quickDeployTemplateAction(id, targetEnv));
-
-  function toggleTemplates() {
-    const next = !showTemplates;
-    setShowTemplates(next);
-    if (next && templates === null && !loadingTemplates) {
-      setLoadingTemplates(true);
-      setTemplatesError(null);
-      startTransition(async () => {
-        const res = await listTemplatesAction();
-        setLoadingTemplates(false);
-        if (res.ok) setTemplates(res.templates);
-        else setTemplatesError(res.error);
-      });
-    }
-  }
-
-  const filteredTemplates = useMemo(() => {
-    if (!templates) return [];
-    const q = query.trim().toLowerCase();
-    if (!q) return templates;
-    return templates.filter((t) =>
-      [t.name, t.description, ...t.tags].some((s) => s.toLowerCase().includes(q))
-    );
-  }, [templates, query]);
+    run(`tpl:${catalog.source}:${id}`, () => catalog.deploy(id, targetEnv));
 
   const cards = variant === "cards";
   const title = !cards
@@ -376,9 +346,15 @@ export function QuickDeployMenu({
 
               <SectionLabel>Templates</SectionLabel>
               <button
-                onClick={toggleTemplates}
-                aria-expanded={showTemplates}
-                aria-controls={showTemplates ? catalogId : undefined}
+                disabled={busy !== null}
+                onClick={() => {
+                  setError(null);
+                  catalog.select("switchyard");
+                }}
+                aria-label="App catalog"
+                aria-haspopup="dialog"
+                aria-expanded={catalog.source !== null}
+                aria-controls={catalog.source ? catalogId : undefined}
                 className="mb-1 flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition-colors hover:bg-[var(--color-surface)]"
               >
                 <span
@@ -388,69 +364,8 @@ export function QuickDeployMenu({
                   <LayoutTemplate className="size-4" />
                 </span>
                 <span className="flex-1">App catalog</span>
-                <ChevronDown
-                  className={`size-4 text-[var(--color-fg-subtle)] transition-transform ${
-                    showTemplates ? "rotate-180" : ""
-                  }`}
-                />
+                <ChevronRight className="size-4 text-[var(--color-fg-subtle)]" aria-hidden="true" />
               </button>
-
-              {showTemplates && (
-                <div id={catalogId} className="mb-1">
-                  <div className="mb-1 flex items-center gap-1.5 rounded-md border border-[var(--color-border-control)] bg-[var(--color-surface)] px-2 py-1.5 focus-within:border-[var(--color-brand)]">
-                    <Search className="size-3.5 shrink-0 text-[var(--color-fg-subtle)]" />
-                    <input
-                      value={query}
-                      onChange={(e) => setQuery(e.target.value)}
-                      placeholder="Search templates (n8n, plausible, ...)"
-                      aria-label="Search app catalog"
-                      className="min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-[var(--color-fg-subtle)]"
-                    />
-                  </div>
-
-                  {loadingTemplates ? (
-                    <div role="status" className="flex items-center gap-1.5 px-2 py-3 text-xs text-[var(--color-fg-subtle)]">
-                      <Loader2 className="size-3.5 animate-spin" /> Loading catalog…
-                    </div>
-                  ) : templatesError ? (
-                    <div role="alert" className="flex items-start gap-1.5 px-2 py-2 text-xs text-[var(--color-danger)]">
-                      <AlertCircle className="mt-0.5 size-3.5 shrink-0" /> {templatesError}
-                    </div>
-                  ) : templates && filteredTemplates.length === 0 ? (
-                    <div role="status" className="px-2 py-3 text-xs text-[var(--color-fg-subtle)]">
-                      {templates.length === 0
-                        ? "No templates available (Dokploy could not reach its template source)."
-                        : "No templates match your search."}
-                    </div>
-                  ) : (
-                    <div className="max-h-64 overflow-y-auto">
-                      {filteredTemplates.map((t) => (
-                        <button
-                          key={t.id}
-                          onClick={() => deployTemplate(t.id)}
-                          disabled={busy !== null || missingEnvironment}
-                          title={t.description}
-                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--color-surface)] disabled:opacity-50"
-                        >
-                          <span className="flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-md bg-[var(--color-surface)]">
-                            {busy === `tpl:${t.id}` ? (
-                              <Loader2 className="size-4 animate-spin" />
-                            ) : (
-                              <TemplateLogo logo={t.logo} />
-                            )}
-                          </span>
-                          <span className="min-w-0 flex-1">
-                            <span className="block truncate text-sm">{t.name}</span>
-                            <span className="block truncate text-[11px] text-[var(--color-fg-subtle)]">
-                              {t.description}
-                            </span>
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
               </>}
 
               {(!cards || source === "database") && <>
@@ -482,7 +397,7 @@ export function QuickDeployMenu({
               </div>
               </>}
 
-              {(error || missingEnvironment) && (
+              {catalog.source === null && (error || missingEnvironment) && (
                 <div role="alert" className="mt-1 flex items-start gap-1.5 px-2 py-1.5 text-xs text-[var(--color-danger)]">
                   <AlertCircle className="mt-0.5 size-3.5 shrink-0" /> {error || environmentError}
                 </div>
@@ -491,6 +406,24 @@ export function QuickDeployMenu({
           </>
         )}
       </AnimatePresence>
+
+      {open && catalog.source && (
+        <TemplateCatalogModal
+          id={catalogId}
+          catalog={catalog}
+          environments={envOptions}
+          target={targetEnv}
+          onTargetChange={setTarget}
+          missingEnvironment={missingEnvironment}
+          error={missingEnvironment ? environmentError : error}
+          busy={busy}
+          onDeploy={deployTemplate}
+          onClose={() => {
+            catalog.select(null);
+            setError(null);
+          }}
+        />
+      )}
 
       <GithubDeployModal
         open={githubOpen && !missingEnvironment}
@@ -526,7 +459,7 @@ function FocusTrapPanel({
   useLayoutEffect(() => {
     const panel = panelRef.current;
     if (!anchor || !panel) return;
-    // Measure again when the catalog expands or the viewport changes.
+    // Measure again when the menu or viewport changes size.
     const position = () => {
       const point = anchoredMenuPosition(anchor,
         { width: window.innerWidth, height: window.innerHeight },
@@ -545,23 +478,6 @@ function FocusTrapPanel({
   }, [anchor]);
 
   return <motion.div {...props} ref={ref} />;
-}
-
-/**
- * A template's logo, falling back to a generic icon. Template logos are remote
- * CDN assets and many are missing — the CDN soft-404s to an HTML page, which a
- * plain <img> renders as a broken-image glyph. onError swaps in the icon so a
- * missing logo shows a clean placeholder instead of a broken image.
- */
-function TemplateLogo({ logo }: { logo: string }) {
-  const [failed, setFailed] = useState(false);
-  if (!logo || failed) {
-    return <LayoutTemplate className="size-4 text-[var(--color-fg-subtle)]" />;
-  }
-  return (
-    // eslint-disable-next-line @next/next/no-img-element -- remote template logos from arbitrary hosts; next/image would need per-host remotePatterns
-    <img src={logo} alt="" className="size-5 object-contain" onError={() => setFailed(true)} />
-  );
 }
 
 function SectionLabel({ children }: { children: React.ReactNode }) {
