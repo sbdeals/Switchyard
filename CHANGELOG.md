@@ -23,9 +23,8 @@ stopped at "registration was rejected".
 - On Linux, Switchyard now records the visits to your apps, so that the dashboard
   can show them: the time, the full address and the visitor's IP address. It keeps
   about 20 MB. `sudo npx switchyard-cli@latest up --no-http-logs` stops that.
-- The chat in the dashboard is gone, and the update deletes the AI key you saved
-  for it. If you don't use this key anywhere else, cancel it at the provider too.
-  Claude Code still works with Switchyard.
+- The dashboard's built-in chat has been removed. The update leaves any saved
+  key in place. Claude Code still works with Switchyard.
 - An app that answers "Bad Gateway" may have a link to the wrong port: open it in
   the dashboard and click "Use port …".
 - If you changed a PostgreSQL database from version 18 to an older one in the

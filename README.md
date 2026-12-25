@@ -2,15 +2,13 @@
 
 **Run your apps on your own server. See how they connect.**
 
-Switchyard is a free, open-source dashboard for your own server or the PC you
-already have. You deploy Docker images, Git repos and databases, and each one
-becomes a box on one canvas. Switchyard reads each app's variables and draws an
-arrow to the databases and services they mention. It's for people who like
-Railway but want to own the machine.
-
-It runs on top of [Dokploy](https://dokploy.com). Everything you deploy is an
-ordinary Dokploy service, and Dokploy's own dashboard stays available on port
-3000, so you can stop using Switchyard without moving anything.
+**Switchyard** is an open-source, Railway-style PaaS built on
+[Dokploy](https://dokploy.com). Deploy apps, databases and Compose stacks on
+your own machine or server. The dashboard shows them on one canvas and draws
+connections based on each app's environment variables. The
+[MCP server](mcp/README.md) exposes Dokploy operations as Model Context Protocol
+tools so [Claude Code](https://claude.com/claude-code) can manage your services
+directly.
 
 **[Download for Windows](https://github.com/sbdeals/Switchyard/releases/latest/download/Switchyard-Setup-Windows.exe)**
 · **[Download for Mac (Apple Silicon)](https://github.com/sbdeals/Switchyard/releases/latest/download/Switchyard-Mac-AppleSilicon.dmg)**
@@ -24,34 +22,20 @@ https://github.com/user-attachments/assets/60ac31d6-b5f5-452b-a597-b0219133c061
 
 ## What to expect
 
-- **There's plenty to run.** The catalog has more than 850 ready-made apps,
-  including Immich, Paperless-ngx, n8n and Plex.
-- **A Linux server is where it works best.** On a computer at home, web apps
-  you deploy don't get a link that opens properly yet
-  ([#170](https://github.com/sbdeals/Switchyard/issues/170)).
-- **Windows and Mac need Docker Desktop.** The app can install it for you. The
-  installers aren't signed, so your computer will warn you
-  ([how to get past it](#windows--macos-the-desktop-app-easiest-no-terminal)).
-  Nobody has tried the Mac version on a real Mac yet.
-- **It's young.** One developer makes it, mostly with Claude Code. Keep your own
-  backups of anything you'd miss.
-- **It isn't NVIDIA's Switchyard.** Theirs routes requests between AI models.
-  This one runs your apps.
-
-## Switchyard, Dokploy or Coolify?
-
-- **Switchyard** if you want to see your whole setup and how it fits together.
-- **[Dokploy](https://dokploy.com)** on its own if you don't need the arrows.
-  It's the same engine with fewer moving parts.
-- **[Coolify](https://coolify.io)** if you want the one with the largest
-  community.
+- The catalog has more than 850 ready-made apps, including Immich,
+  Paperless-ngx, n8n and Plex.
+- On **Linux**, Traefik routes traffic to your apps. You can also manage your
+  services in Dokploy's own dashboard on port 3000 by default.
+- On **Windows and macOS**, the
+  [desktop app](#windows--macos-the-desktop-app-easiest-no-terminal) can
+  install Docker Desktop for you. Automatically generated app links may fail
+  to open ([#170](https://github.com/sbdeals/Switchyard/issues/170)).
 
 ## Quick setup
 
 ### Windows & macOS: the desktop app (easiest, no terminal)
 
-You don't need Docker, Node.js, or any command line. The app handles
-everything.
+The desktop app handles setup, including Docker Desktop if you need it.
 
 1. **Download the installer** — these links always fetch the newest version:
 
@@ -61,20 +45,24 @@ everything.
    Prefer browsing the [release page](https://github.com/sbdeals/Switchyard/releases/latest)?
    Its notes open with a "which file do I download" table — everything else
    under Assets is auto-updater plumbing you can ignore.
-2. **Run it.** The build isn't code-signed yet, so both OSes will warn you the
-   first time:
-   - **Windows:** SmartScreen may warn; click **More info → Run anyway**.
+
+   On Windows, you can also install Switchyard from PowerShell with WinGet.
+
+   ```powershell
+   winget install sbdeals.Switchyard
+   ```
+
+   If WinGet can't find the package, use the Windows installer above.
+2. **Run it.** You may see a warning on first launch.
+   - **Windows:** If SmartScreen appears, click **More info → Run anyway**.
    - **macOS 15 (Sequoia) and later:** the old right-click → Open bypass no
      longer works. Try to open the app once (it will be blocked), then go to
      **System Settings → Privacy & Security**, scroll down, and click
      **Open Anyway**.
    - **macOS 14 and earlier:** right-click the app → **Open** → **Open**.
 
-   These warnings disappear once the builds are signed — the release pipeline
-   is already wired for it on both OSes and activates the moment the signing
-   secrets exist (Windows: SignPath's free open-source signing, Azure Trusted
-   Signing, or a PFX cert; macOS: Developer ID + notarization). See
-   [`desktop/README.md`](desktop/README.md) for the one-time setup.
+   See the [desktop release guide](desktop/README.md#releasing) for details
+   on code signing and notarization.
 3. **First run only:** if Docker Desktop isn't installed, a setup wizard offers
    to download and install it for you. Click **Install Docker Desktop for
    me**, approve the administrator prompt, and wait. (Docker is the engine
@@ -266,10 +254,10 @@ Claude Code here), `make doctor` (check prerequisites).
 - **Login required**: users sign in at `/login` with their Dokploy account
   (sign-up supported); every route, Server Action, and log/metric stream is
   gated.
-- **MCP server** (`mcp/`), for developers working in this repo: lets Claude
-  Code drive the platform directly. It deploys images/repos/compose, provisions
-  databases, manages env/domains and reads logs/metrics. Registered in
-  `.mcp.json`, so `make claude` picks it up.
+- **MCP server** (`mcp/`) lets Claude Code drive the platform directly.
+  It can deploy Docker images, Git repos and Compose stacks, provision databases,
+  manage environment variables and domains, and read logs and metrics.
+  [`.mcp.json`](.mcp.json) registers the server for `make claude`.
 
 > **Security note:** the dashboard requires a Dokploy login, but a login gate
 > is not TLS. What a login can do depends on the role that person has in
@@ -348,6 +336,9 @@ can't route service VIPs). Details and symptoms live in
 ## License
 
 [MIT](LICENSE) — free for any use.
+
+SignPath Foundation signs the Windows builds under their free open-source
+program.
 
 ## Disclosure
 

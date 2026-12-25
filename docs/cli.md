@@ -119,11 +119,9 @@ the dashboard writes there (how each app's builder was chosen, what each app was
 last deployed with, and any dashboard backups) survive container replacements.
 The desktop app calls the same launcher and inherits this storage.
 
-The container's `SWITCHYARD_AGENT_KEY_FILE=/app/data/agent-key.json` tells the
-dashboard where that folder is. The name comes from the chat that was built into
-the dashboard up to 0.2.0. If that chat saved an AI provider key, the first
-dashboard after it deletes the file when it starts. The CLI and the desktop app
-say so once, so that you can cancel the key at the provider too.
+The dashboard uses the parent directory of
+`SWITCHYARD_AGENT_KEY_FILE=/app/data/agent-key.json` to locate its data.
+Starting the dashboard leaves any key saved by the former built-in chat untouched.
 
 ## Commands
 

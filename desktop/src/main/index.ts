@@ -307,10 +307,6 @@ function wireOrchestrator(): void {
       await loadDashboard(info.dashboardUrl);
     })();
   });
-  // The log isn't visible any more once the dashboard is open.
-  orchestrator.on("notice", (detail: string) => {
-    void dialog.showMessageBox({ type: "info", title: "Switchyard", message: "The dashboard was updated.", detail });
-  });
 }
 
 // ---- IPC (status view → main) -----------------------------------------------------
