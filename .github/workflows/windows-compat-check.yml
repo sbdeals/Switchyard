@@ -134,19 +134,26 @@ jobs:
           Write-Host "v0.2.0 installer exit code: $($p1.ExitCode)"
           if ($p1.ExitCode -ne 0) { throw "v0.2.0 silent install failed" }
 
-          $installedExe = "$env:LOCALAPPDATA\Programs\Switchyard\Switchyard.exe"
-          if (-not (Test-Path $installedExe)) { throw "v0.2.0 did not install to $installedExe" }
+          $v020Uninstall = @(Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall" |
+            ForEach-Object { $props = Get-ItemProperty $_.PSPath; if ($props.DisplayName -like "*Switchyard*") { [PSCustomObject]@{ Key = $_.PSChildName; DisplayName = $props.DisplayName; DisplayVersion = $props.DisplayVersion; InstallLocation = $props.InstallLocation; UninstallString = $props.UninstallString } } })
+          Write-Host "=== v0.2.0 Uninstall registry entries ==="
+          $v020Uninstall | Format-List
+          Write-Host "=== %LOCALAPPDATA%\Programs contents ==="
+          Get-ChildItem "$env:LOCALAPPDATA\Programs" -ErrorAction SilentlyContinue | Format-Table Name, FullName
+          if ($v020Uninstall.Count -ne 1) { throw "Expected 1 v0.2.0 uninstall entry, found $($v020Uninstall.Count)" }
+          $installDir = $v020Uninstall[0].InstallLocation
+          if (-not $installDir) {
+            $installDir = Split-Path -Parent ($v020Uninstall[0].UninstallString.Trim('"') -replace ' /.*$', '')
+          }
+          $installedExe = Join-Path $installDir "Switchyard.exe"
+          Write-Host "Resolved v0.2.0 install dir: $installDir"
+          if (-not (Test-Path $installedExe)) { throw "v0.2.0 did not install Switchyard.exe at $installedExe" }
           $v020Info = (Get-Item $installedExe).VersionInfo
           Write-Host "v0.2.0 installed FileVersion=$($v020Info.FileVersion) ProductVersion=$($v020Info.ProductVersion)"
 
-          $v020UpdateYml = "$env:LOCALAPPDATA\Programs\Switchyard\resources\app-update.yml"
+          $v020UpdateYml = Join-Path $installDir "resources\app-update.yml"
           Write-Host "=== v0.2.0 installed app-update.yml ==="
           Get-Content $v020UpdateYml
-
-          $v020Uninstall = Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall" |
-            ForEach-Object { $props = Get-ItemProperty $_.PSPath; if ($props.DisplayName -like "*Switchyard*") { [PSCustomObject]@{ Key = $_.PSChildName; DisplayName = $props.DisplayName; DisplayVersion = $props.DisplayVersion; InstallLocation = $props.InstallLocation } } }
-          Write-Host "=== v0.2.0 Uninstall registry entries ==="
-          $v020Uninstall | Format-Table -AutoSize
 
           # Seed user config and desktop settings before upgrade
           $cfgDir = "$env:APPDATA\switchyard"
@@ -165,25 +172,25 @@ jobs:
           if ($p2.ExitCode -ne 0) { throw "1.1.0 silent upgrade failed" }
           Get-Process -Name "Switchyard" -ErrorAction SilentlyContinue | Stop-Process -Force
 
+          $v110Uninstall = @(Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall" |
+            ForEach-Object { $props = Get-ItemProperty $_.PSPath; if ($props.DisplayName -like "*Switchyard*") { [PSCustomObject]@{ Key = $_.PSChildName; DisplayName = $props.DisplayName; DisplayVersion = $props.DisplayVersion; InstallLocation = $props.InstallLocation; UninstallString = $props.UninstallString } } })
+          Write-Host "=== 1.1.0 Uninstall registry entries ==="
+          $v110Uninstall | Format-List
+          if ($v110Uninstall.Count -ne 1) { throw "Expected exactly 1 uninstall entry after upgrade, found $($v110Uninstall.Count)" }
+          if ($v110Uninstall[0].Key -ne $v020Uninstall[0].Key) { throw "Uninstall registry key changed across upgrade!" }
+
           $v110Info = (Get-Item $installedExe).VersionInfo
           Write-Host "1.1.0 installed FileVersion=$($v110Info.FileVersion) ProductVersion=$($v110Info.ProductVersion)"
           if ($v110Info.ProductVersion -ne "1.1.0") { throw "Expected ProductVersion 1.1.0, got $($v110Info.ProductVersion)" }
 
           Write-Host "=== 1.1.0 installed app-update.yml ==="
-          Get-Content "$env:LOCALAPPDATA\Programs\Switchyard\resources\app-update.yml"
-
-          $v110Uninstall = Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall" |
-            ForEach-Object { $props = Get-ItemProperty $_.PSPath; if ($props.DisplayName -like "*Switchyard*") { [PSCustomObject]@{ Key = $_.PSChildName; DisplayName = $props.DisplayName; DisplayVersion = $props.DisplayVersion; InstallLocation = $props.InstallLocation } } }
-          Write-Host "=== 1.1.0 Uninstall registry entries ==="
-          $v110Uninstall | Format-Table -AutoSize
-          if (($v110Uninstall | Measure-Object).Count -ne 1) { throw "Expected exactly 1 uninstall entry after upgrade" }
-          if ($v110Uninstall[0].Key -ne $v020Uninstall[0].Key) { throw "Uninstall registry key changed across upgrade!" }
+          Get-Content (Join-Path $installDir "resources\app-update.yml")
 
           $afterConfig = [System.IO.File]::ReadAllText("$cfgDir\config.json")
           $afterDesktop = [System.IO.File]::ReadAllText("$cfgDir\desktop.json")
           if ($afterConfig -ne $seedConfig) { throw "config.json modified by NSIS upgrade!" }
           if ($afterDesktop -ne $seedDesktop) { throw "desktop.json modified by NSIS upgrade!" }
-          Write-Host "PASS: NSIS in-place upgrade preserved install path, registry GUID, config.json, and desktop.json."
+          Write-Host "PASS: NSIS in-place upgrade preserved install path ($installDir), registry GUID ($($v110Uninstall[0].Key)), config.json, and desktop.json."
 
       - name: Verify url-policy.ts with Windows paths (spaces and drive letter case)
         working-directory: desktop
@@ -229,17 +236,31 @@ jobs:
           npm run typecheck
           npm test
 
+      - name: Stage artifacts in flat directory
+        if: always()
+        shell: pwsh
+        run: |
+          $stage = "$env:RUNNER_TEMP\win-nsis-stage"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          foreach ($f in @(
+            "desktop\release\Switchyard-Setup-1.1.0.exe",
+            "desktop\release\Switchyard-Setup-1.1.0.exe.blockmap",
+            "desktop\release\latest.yml",
+            "desktop\release\win-unpacked\resources\app-update.yml"
+          )) {
+            if (Test-Path $f) { Copy-Item $f -Destination $stage -Force }
+          }
+          if (Test-Path "$env:RUNNER_TEMP\ui-shots") {
+            Copy-Item -Recurse -Force "$env:RUNNER_TEMP\ui-shots" "$stage\ui-shots"
+          }
+          Get-ChildItem -Recurse $stage | Format-Table FullName, Length
+
       - name: Upload built NSIS installer, metadata, and screenshots
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: win-nsis-1.1.0
-          path: |
-            desktop/release/Switchyard-Setup-1.1.0.exe
-            desktop/release/Switchyard-Setup-1.1.0.exe.blockmap
-            desktop/release/latest.yml
-            desktop/release/win-unpacked/resources/app-update.yml
-            ${{ runner.temp }}/ui-shots/**
+          path: ${{ runner.temp }}/win-nsis-stage
           retention-days: 7
 
   e2e-upgrade-restart-urls:
@@ -312,8 +333,10 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "v0.2.0 install failed: $($p.ExitCode)" }
           Get-Process -Name "Switchyard" -ErrorAction SilentlyContinue | Stop-Process -Force
 
-          $exe = "$env:LOCALAPPDATA\Programs\Switchyard\Switchyard.exe"
-          Write-Host "Running installed v0.2.0 Switchyard.exe in smoke mode (DOKPLOY_VERSION=v0.31.4, default %APPDATA%\switchyard\config.json)..."
+          $exe = (Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Filter "Switchyard.exe" -Depth 2 | Select-Object -First 1).FullName
+          if (-not $exe) { throw "Could not locate installed Switchyard.exe under $env:LOCALAPPDATA\Programs" }
+          $exe | Set-Content "$env:RUNNER_TEMP\installed-exe.txt"
+          Write-Host "Running installed v0.2.0 $exe in smoke mode (DOKPLOY_VERSION=v0.31.4, default %APPDATA%\switchyard\config.json)..."
           $env:DOKPLOY_VERSION = "v0.31.4"
           node -e '
             const { spawnSync } = require("node:child_process");
@@ -390,9 +413,9 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "1.1.0 silent upgrade failed: $($p.ExitCode)" }
           Get-Process -Name "Switchyard" -ErrorAction SilentlyContinue | Stop-Process -Force
 
-          $exe = "$env:LOCALAPPDATA\Programs\Switchyard\Switchyard.exe"
+          $exe = (Get-Content "$env:RUNNER_TEMP\installed-exe.txt").Trim()
           $ver = (Get-Item $exe).VersionInfo.ProductVersion
-          Write-Host "Upgraded Switchyard.exe ProductVersion=$ver"
+          Write-Host "Upgraded $exe ProductVersion=$ver"
           if ($ver -ne "1.1.0") { throw "Expected 1.1.0 after upgrade, got $ver" }
 
           Write-Host "Running upgraded 1.1.0 Switchyard.exe in smoke mode..."
@@ -558,8 +581,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $exe = "$env:LOCALAPPDATA\Programs\Switchyard\Switchyard.exe"
-          Write-Host "Relaunching installed 1.1.0 Switchyard.exe after Docker restart..."
+          $exe = (Get-Content "$env:RUNNER_TEMP\installed-exe.txt").Trim()
+          Write-Host "Relaunching installed 1.1.0 $exe after Docker restart..."
           node -e '
             const { spawnSync } = require("node:child_process");
             const r = spawnSync(process.argv[1], [], {
