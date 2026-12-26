@@ -100,7 +100,12 @@ function WorkspaceContent({
   const scope = useMemo(() => getWorkspaceScope(projects, services, graph.edges, currentProject), [projects, services, graph.edges, currentProject]);
   const visibleServices = scope.services;
   const [aiDialog, setAiDialog] = useState<{ id?: string; position?: Point } | null>(null);
-  const ai = useAiNodes(projects, currentProject, view === "canvas" && !aiDialog);
+  const [blueprint, setBlueprint] = useState<{ environmentId?: string } | null>(null);
+  const openBlueprint = (environmentId?: string) => navigate(() => {
+    drawer.close();
+    setBlueprint({ environmentId });
+  });
+  const ai = useAiNodes(projects, currentProject, (view === "canvas" || !!blueprint) && !aiDialog);
   const aiGraph = useMemo(() => aiCanvasGraph(ai.nodes, scope.projects, visibleServices),
     [ai.nodes, scope.projects, visibleServices]);
   const inspected = aiGraph.cards.find((card) => card.model.id === aiDialog?.id)?.model;
@@ -169,7 +174,6 @@ function WorkspaceContent({
   };
   const [bulkSelection, setBulkSelection] = useState(emptySelection);
   const [bulkRequest, setBulkRequest] = useState<{ action: BulkAction; services: Service[] } | null>(null);
-  const [blueprintOpen, setBlueprintOpen] = useState(false);
   const serviceIds = useMemo(() => visibleServices.map((service) => service.id), [visibleServices]);
   const selection = useMemo(() => reconcileSelection(bulkSelection, serviceIds), [bulkSelection, serviceIds]);
   if (selection.ids.length !== bulkSelection.ids.length || selection.anchor !== bulkSelection.anchor) {
@@ -276,16 +280,13 @@ function WorkspaceContent({
           <button
             type="button"
             aria-haspopup="dialog"
-            aria-expanded={blueprintOpen}
-            onClick={() => navigate(() => {
-              drawer.close();
-              setBlueprintOpen(true);
-            })}
+            aria-expanded={!!blueprint}
+            onClick={() => openBlueprint()}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-strong)] px-3 py-2 text-xs font-medium text-[var(--color-fg-muted)] hover:bg-[var(--color-surface)] hover:text-[var(--color-fg)]"
           >
             <Workflow className="size-4" /> Blueprint
           </button>
-          <QuickDeployMenu key={scope.project?.projectId ?? "all"} projects={scope.projects} onDeployed={onDeployed} menuOpen={deployOpen} onMenuOpenChange={setDeployOpen} />
+          <QuickDeployMenu key={scope.project?.projectId ?? "all"} projects={scope.projects} onDeployed={onDeployed} onBlueprint={openBlueprint} menuOpen={deployOpen} onMenuOpenChange={setDeployOpen} />
         </div>
         <div className="flex w-full flex-wrap items-center gap-3">
           <div className="relative w-full sm:w-72">
@@ -386,6 +387,7 @@ function WorkspaceContent({
               selectedIds={selection.ids} onSelectionChange={onCanvasSelection}
               selectionDisabled={bulkRequest !== null} onDuplicate={setDuplicateSource}
               aiGraph={aiGraph} allAiNodes={ai.nodes} onSelectAi={openAi}
+              onBlueprint={openBlueprint}
               onAddAi={canAddAi ? (position) => openAi(undefined, position) : undefined}
               onMoveAi={ai.canEdit ? ai.move : undefined}
             />
@@ -428,7 +430,12 @@ function WorkspaceContent({
           onWired={() => void refreshWorkspace()}
         />
       )}
-      {blueprintOpen && <BlueprintDialog projects={scope.projects} onClose={() => setBlueprintOpen(false)} />}
+      {blueprint && (
+        <BlueprintDialog
+          projects={scope.projects} initialEnvironmentId={blueprint.environmentId}
+          aiNodes={ai.canEdit ? ai.nodes : []} onClose={() => setBlueprint(null)}
+        />
+      )}
       {bulkRequest && <BulkActionDialog {...bulkRequest} onClose={() => setBulkRequest(null)} />}
       <ServiceDrawer deploymentId={deployment?.serviceId === drawer.service?.id ? deployment?.deploymentId : undefined} services={services} onSelectService={openService} service={drawer.service} tab={drawer.tab} sessionKey={drawer.scope} onTabChange={drawer.selectTab} onClose={drawer.close} onDuplicate={setDuplicateSource} />
       {duplicateSource && (

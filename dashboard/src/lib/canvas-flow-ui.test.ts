@@ -4,8 +4,8 @@ import { type EdgeProps, type NodeProps, Position } from "@xyflow/react";
 import { describe, expect, it, vi } from "vitest";
 import { ServiceNode, type ServiceNodeData } from "@/components/canvas/ServiceNode";
 import { canvasEdge, FlowEdge, FlowEdgeDetails, type WireEdge } from "@/components/canvas/FlowEdge";
-import { buildCanvasFlow, type CanvasFlow } from "./canvas-flow";
-import { nodeAlerts } from "./canvas-flow-display";
+import { aiCanvasGraph, buildCanvasFlow, type CanvasFlow } from "./canvas-flow";
+import { HEALTH_META, nodeAlerts } from "./canvas-flow-display";
 import type { Service } from "./dokploy";
 import { serializeServiceDescription } from "./service-notes";
 import type { ServiceReferenceGraph } from "./service-references";
@@ -39,6 +39,7 @@ const graph: ServiceReferenceGraph = {
 
 function renderNode(flow: CanvasFlow, id: string) {
   const node = flow.nodes.get(id)!;
+  if ("card" in node) throw new Error("Expected a service node");
   return renderToStaticMarkup(createElement(ServiceNode, {
     data: { service: node.service, role: node.role, alerts: nodeAlerts(node), logo: null, onSelect: vi.fn() },
   } as NodeProps & { data: ServiceNodeData }));
@@ -81,6 +82,28 @@ describe("typed service cards", () => {
 });
 
 describe("wire display", () => {
+  it.each([
+    ["online", "healthy"], ["degraded", "degraded"], ["offline", "error"], [undefined, "idle"],
+  ] as const)("labels an explicit model wire using its %s probe", (status, health) => {
+    const project = { projectId: "p", name: "Demo", environments: [{ environmentId: "e", name: "Test" }] };
+    const app = { ...worker, projectId: "p", environmentId: "e" };
+    const ai = aiCanvasGraph([{
+      id: "mini", name: "Local mini", projectId: "p", environmentId: "e", providerType: "ollama",
+      endpointUrl: "http://private-host:11434", defaultModel: "llama3", connectedServiceIds: [app.id], hasApiKey: true,
+      lastProbe: status && {
+        status, latencyMs: 42, reachable: status !== "offline", checkedAt: "2026-12-20T09:00:00Z", models: [],
+      },
+    }], [project], [app]);
+    const flow = buildCanvasFlow([app], { edges: [], warnings: {} }, ai);
+    const edge = canvasEdge(flow.wires[0], flow.nodes);
+    const wire = renderEdge(edge);
+    expect(wire).toContain(`AI · ${HEALTH_META[health].label}`);
+    expect(wire).toContain(`stroke:${HEALTH_META[health].color}`);
+    expect(wire).not.toContain('class="flow-highlight"');
+    expect(edge.ariaLabel).toContain("worker is wired to Local mini (llama3)");
+    expect(edge.ariaLabel).not.toContain("Inferred");
+  });
+
   it("names the type, keys and reason on focus and selection, without exposing values", () => {
     const flow = buildCanvasFlow([intake, worker, db], graph);
     const edge = canvasEdge(flow.wires[1], flow.nodes);

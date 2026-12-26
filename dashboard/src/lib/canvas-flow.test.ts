@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { buildCanvasFlow, classifyConnection } from "./canvas-flow";
+import type { AiNode, AiProbe } from "./ai-node";
+import { aiCanvasGraph, buildCanvasFlow, classifyConnection } from "./canvas-flow";
 import type { AppDeployment, ComposeService } from "./dokploy";
 import { serializeServiceDescription } from "./service-notes";
 import { buildServiceReferenceGraph, type ServiceReferenceGraph } from "./service-references";
@@ -157,6 +158,65 @@ describe("wire health from endpoint evidence", () => {
       health: "degraded", tab: "settings",
       issues: [{ kind: "pending" }, { kind: "downstream", message: expect.stringContaining("(inferred)") }],
     });
+  });
+});
+
+describe("AI node probes", () => {
+  const project = { projectId: "p", name: "Demo", environments: [{ environmentId: "prod", name: "Production" }] };
+  function snapshot(status?: AiProbe["status"], fields?: Partial<ComposeService>) {
+    const model: AiNode = {
+      id: "mini", name: "Local mini", providerType: "ollama", defaultModel: "llama3",
+      endpointUrl: "http://private-host:11434", hasApiKey: true, projectId: "p", environmentId: "prod",
+      connectedServiceIds: ["worker", "missing", "staging"],
+      lastProbe: status && {
+        status, checkedAt: "2026-12-20T09:00:00Z", reachable: status !== "offline", latencyMs: 100,
+        models: ["unrelated-model"], error: "private-error",
+      },
+    };
+    const services = [service("web"), service("worker", fields), service("staging", { environmentId: "staging" })];
+    return buildCanvasFlow(services, graph(["web", "worker"]), aiCanvasGraph([model], [project], services));
+  }
+
+  it.each([
+    ["online", "healthy"], ["offline", "error"], ["degraded", "degraded"], [undefined, "idle"],
+  ] as const)("maps %s to %s on both model and wire without cascading to upstream wires", (status, health) => {
+    const flow = snapshot(status);
+    expect(flow.nodes.get("ai:mini")).toMatchObject({ health, role: "ai" });
+    expect(flow.wires).toMatchObject([
+      { source: "web", target: "worker", health: "healthy" },
+      { source: "worker", target: "ai:mini", type: "ai", kind: "ai", variables: [], health },
+    ]);
+    expect(flow.paths).toEqual([["web", "worker", "ai:mini"], ["staging"]]);
+    expect(JSON.stringify([flow.wires, flow.issues])).not.toMatch(/private-host|private-error|unrelated-model/);
+    if (health === "error" || health === "degraded") {
+      expect(flow.issues).toMatchObject([
+        { kind: "probe", nodeId: "ai:mini", health },
+        { kind: "downstream", serviceId: "worker", tab: "variables", health: "degraded" },
+      ]);
+    } else {
+      expect(flow.issues).toEqual([]);
+    }
+  });
+
+  it("keeps a failed consumer visible when its provider is online", () => {
+    const flow = snapshot("online", { runtime: undefined, status: "error" });
+    expect(flow.wires.map((wire) => wire.health)).toEqual(["error", "healthy"]);
+    expect(flow.nodes.get("worker")).toMatchObject({ health: "error", tab: "logs" });
+  });
+
+  it("counts shared providers once and retains unconnected AI nodes", () => {
+    const services = [service("api"), service("worker")];
+    const model: AiNode = {
+      id: "cluster", name: "Cluster", providerType: "vllm", defaultModel: "llama3",
+      endpointUrl: "http://cluster:8000", hasApiKey: false, projectId: "p", environmentId: "prod",
+      connectedServiceIds: ["api", "worker"],
+      lastProbe: { status: "offline", checkedAt: "2026-12-20T09:00:00Z", reachable: false, latencyMs: 3, models: [] },
+    };
+    const other = { ...model, id: "other", name: "Other", connectedServiceIds: [], lastProbe: undefined };
+    const flow = buildCanvasFlow(services, graph(), aiCanvasGraph([model, other], [project], services));
+    expect(flow.counts).toEqual({ healthy: 0, degraded: 2, idle: 1, error: 1 });
+    expect(flow.issues.map((issue) => issue.kind)).toEqual(["probe", "downstream", "downstream"]);
+    expect(flow.paths).toEqual([["api", "ai:cluster"], ["worker", "ai:cluster"], ["ai:other"]]);
   });
 });
 

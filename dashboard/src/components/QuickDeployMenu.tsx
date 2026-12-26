@@ -14,6 +14,7 @@ import {
   Loader2,
   AlertCircle,
   LayoutTemplate,
+  Workflow,
   ChevronRight,
   X,
 } from "lucide-react";
@@ -38,6 +39,7 @@ import { anchoredMenuPosition, type Point } from "@/lib/canvas-layout";
 export function QuickDeployMenu({
   projects,
   onDeployed,
+  onBlueprint,
   onAddAi,
   anchor,
   onClose,
@@ -47,6 +49,7 @@ export function QuickDeployMenu({
 }: {
   projects: ProjectNode[];
   onDeployed: (id: string) => void;
+  onBlueprint?: (environmentId?: string) => void;
   onAddAi?: () => void;
   anchor?: Point;
   onClose?: () => void;
@@ -89,6 +92,13 @@ export function QuickDeployMenu({
   function close() {
     setOpen(false);
     onClose?.();
+  }
+
+  function openBlueprint() {
+    catalog.select(null);
+    setError(null);
+    close();
+    onBlueprint?.(targetEnv);
   }
 
   function run(key: string, fn: () => Promise<{ ok: true; id: string } | { ok: false; error: string }>) {
@@ -358,6 +368,22 @@ export function QuickDeployMenu({
               </button>
 
               <SectionLabel>Templates</SectionLabel>
+              {onBlueprint && (
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={openBlueprint}
+                  aria-label="Describe a stack (Blueprint)"
+                  aria-haspopup="dialog"
+                  className="mb-1 flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition-colors hover:bg-[var(--color-surface)] disabled:opacity-50"
+                >
+                  <span className="flex size-7 items-center justify-center rounded-md bg-[var(--color-brand-soft)] text-[var(--color-brand)]">
+                    <Workflow className="size-4" aria-hidden="true" />
+                  </span>
+                  <span className="flex-1">Describe a stack (Blueprint)</span>
+                  <ChevronRight className="size-4 text-[var(--color-fg-subtle)]" aria-hidden="true" />
+                </button>
+              )}
               <button
                 disabled={busy !== null}
                 onClick={() => {
@@ -431,6 +457,7 @@ export function QuickDeployMenu({
           error={missingEnvironment ? environmentError : error}
           busy={busy}
           onDeploy={deployTemplate}
+          onBlueprint={onBlueprint && openBlueprint}
           onClose={() => {
             catalog.select(null);
             setError(null);

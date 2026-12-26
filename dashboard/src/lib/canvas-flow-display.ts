@@ -1,4 +1,4 @@
-import type { ConnectionType, FlowHealth, FlowNode } from "./canvas-flow";
+import type { ConnectionType, FlowHealth, ServiceFlowNode } from "./canvas-flow";
 
 export const CONNECTION_LABEL: Record<ConnectionType, string> = {
   data: "Data",
@@ -24,7 +24,7 @@ export interface NodeAlert {
 }
 
 /** The runtime badge and pending banner already cover service and pending issues. */
-export function nodeAlerts(node: FlowNode): NodeAlert[] {
+export function nodeAlerts(node: ServiceFlowNode): NodeAlert[] {
   const alerts: NodeAlert[] = [];
   for (const kind of ["deployment", "reference", "upstream", "downstream"] as const) {
     const issues = node.issues.filter((issue) => issue.kind === kind);

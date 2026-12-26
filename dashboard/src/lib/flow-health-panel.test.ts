@@ -2,7 +2,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FlowHealthPanel } from "../components/canvas/FlowHealthPanel";
-import { buildCanvasFlow, type CanvasFlow } from "./canvas-flow";
+import { aiCanvasGraph, buildCanvasFlow, type CanvasFlow } from "./canvas-flow";
+import type { AiNode, AiProbe } from "./ai-node";
 import type { Service } from "./dokploy";
 
 // Retain state and exercise the rendered buttons with the dashboard's DOM-free
@@ -15,6 +16,7 @@ const ui = vi.hoisted(() => ({
   keyDown: vi.fn(),
   focus: vi.fn(),
   onJump: vi.fn(),
+  onSelectAi: vi.fn(),
   capture(type: unknown, props: unknown) {
     if (type === "button") this.buttons.push(props as Button);
     if (type === "div" && props && typeof props === "object" && "onKeyDown" in props) {
@@ -67,7 +69,7 @@ const flow = buildCanvasFlow([inbox, worker, db, standalone, remote], {
 function render(snapshot: CanvasFlow = flow, disabled = false) {
   ui.index = 0;
   ui.buttons = [];
-  return renderToStaticMarkup(createElement(FlowHealthPanel, { flow: snapshot, onJump: ui.onJump, disabled }));
+  return renderToStaticMarkup(createElement(FlowHealthPanel, { flow: snapshot, onJump: ui.onJump, onSelectAi: ui.onSelectAi, disabled }));
 }
 function click(text: string) {
   const button = ui.buttons.find((props) => renderToStaticMarkup(createElement("button", props)).includes(text));
@@ -80,6 +82,7 @@ describe("Flow & Health", () => {
     ui.state = [];
     ui.focus.mockClear();
     ui.onJump.mockClear();
+    ui.onSelectAi.mockClear();
   });
 
   it("links the collapsed issue count to a keyboard-scrollable region and restores focus on Escape", () => {
@@ -147,5 +150,48 @@ describe("Flow & Health", () => {
     expect(empty).toContain("No services in this view.");
     expect(empty).not.toContain("Needs attention");
     expect(empty).not.toContain("Service paths");
+  });
+
+  it("tracks live model probes in counts, flags and paths, with separate model and service jump targets", () => {
+    const project = { projectId: "p", name: "Demo", environments: [{ environmentId: "e", name: "Test" }] };
+    const app = { ...worker, projectId: "p", environmentId: "e" };
+    const snapshot = (status?: AiProbe["status"]) => {
+      const model: AiNode = {
+        id: "mini", name: "Local mini", projectId: "p", environmentId: "e", providerType: "ollama",
+        endpointUrl: "http://private-host:11434", defaultModel: "llama3", connectedServiceIds: [app.id], hasApiKey: true,
+        lastProbe: status && {
+          status, latencyMs: 42, reachable: status !== "offline", checkedAt: "2026-12-20T09:00:00Z", models: [],
+        },
+      };
+      return buildCanvasFlow([app], { edges: [], warnings: {} }, aiCanvasGraph([model], [project], [app]));
+    };
+    render(snapshot("offline"));
+    click("Flow &amp; Health");
+    const failed = render(snapshot("offline"));
+    expect(failed).toContain("Flow &amp; Health, 2 issues");
+    expect(failed.match(/<dl.*?<\/dl>/)?.[0].replace(/<[^>]+>/g, "")).toBe("Healthy0Degraded1Error1Idle0");
+    expect(failed).toMatch(/AI<\/span><span[^>]*>Error/);
+    expect(failed).toContain("AI probe · Offline (42ms)");
+    expect(failed).not.toContain("private-host");
+    click("Check the endpoint and credentials");
+    click("Downstream dependency Local mini");
+    expect(ui.onSelectAi).toHaveBeenCalledExactlyOnceWith("mini");
+    expect(ui.onJump).toHaveBeenCalledExactlyOnceWith(app, "variables");
+    render(snapshot("offline"), true);
+    expect(ui.buttons.slice(1).every((button) => button.disabled)).toBe(true);
+
+    expect(render(snapshot("degraded"))).toMatch(/AI<\/span><span[^>]*>Degraded/);
+    const unknown = render(snapshot());
+    expect(unknown).toMatch(/AI<\/span><span[^>]*>Idle/);
+    expect(unknown).toContain("AI probe · Not checked");
+    const recovered = render(snapshot("online"));
+    expect(recovered).toMatch(/AI<\/span><span[^>]*>Healthy/);
+    expect(recovered).not.toContain("Needs attention");
+    click('aria-label="Local mini,');
+    click('aria-label="AI worker,');
+    expect(ui.onSelectAi).toHaveBeenLastCalledWith("mini");
+    expect(ui.onJump).toHaveBeenLastCalledWith(app, "variables");
+    expect(ui.onSelectAi).toHaveBeenCalledTimes(2);
+    expect(ui.onJump).toHaveBeenCalledTimes(2);
   });
 });

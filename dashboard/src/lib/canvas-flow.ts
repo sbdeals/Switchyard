@@ -1,5 +1,6 @@
+import type { AiNode, AiProbe } from "./ai-node";
 import { resolveNodeRole, type CanvasNodeRole } from "./canvas-node-roles";
-import type { Service } from "./dokploy";
+import type { ProjectNode, Service } from "./dokploy";
 import { latestDeploymentStatus, resolveServiceDisplay, resolveServiceState } from "./service-meta";
 import type { ReferenceWarning, ServiceReferenceGraph } from "./service-references";
 
@@ -7,7 +8,43 @@ export type ConnectionType = "data" | "ai" | "event" | "http" | "database" | "en
 export type FlowHealth = "healthy" | "degraded" | "error" | "idle";
 export type FlowTab = "logs" | "variables" | "settings";
 
-export interface FlowIssue {
+export const aiCanvasId = (node: AiNode) => `ai:${node.id}`;
+
+/** Filter by both IDs even on the all-projects canvas. Ignore orphaned links. */
+export function aiCanvasGraph(nodes: readonly AiNode[], projects: readonly ProjectNode[], services: readonly Service[]) {
+  const cards = nodes.flatMap((model) => {
+    const project = projects.find((p) => p.projectId === model.projectId);
+    const env = project?.environments.find((e) => e.environmentId === model.environmentId);
+    return project && env ? [{
+      id: aiCanvasId(model), name: model.name, kind: "ai" as const, model,
+      projectName: project.name, environmentName: env.name,
+    }] : [];
+  });
+  const sources = new Map(services.map((s) => [s.id, s]));
+  const edges = cards.flatMap(({ id, model }) => model.connectedServiceIds.flatMap((source) => {
+    const service = sources.get(source);
+    return service && service.kind !== "database" && service.projectId === model.projectId &&
+      service.environmentId === model.environmentId
+      ? [{ source, target: id, kind: "ai" as const }]
+      : [];
+  }));
+  return { cards, edges };
+}
+
+export type AiCanvasGraph = ReturnType<typeof aiCanvasGraph>;
+
+const probeStates = {
+  online: { label: "Online", health: "healthy" },
+  degraded: { label: "Degraded", health: "degraded" },
+  offline: { label: "Offline", health: "error" },
+  unknown: { label: "Not checked", health: "idle" },
+} as const;
+
+export function aiProbeState(probe?: AiProbe) {
+  return probeStates[probe?.status ?? "unknown"];
+}
+
+interface ServiceIssue {
   serviceId: string;
   kind: "service" | "reference" | "deployment" | "pending" | "upstream" | "downstream";
   health: "degraded" | "error";
@@ -15,19 +52,37 @@ export interface FlowIssue {
   tab: FlowTab;
 }
 
-export interface FlowNode {
+export type FlowIssue = ServiceIssue | {
+  kind: "probe";
+  nodeId: string;
+  health: "degraded" | "error";
+  message: string;
+};
+
+export interface ServiceFlowNode {
   service: Service;
   role: CanvasNodeRole;
   health: FlowHealth;
   reason: string;
-  issues: FlowIssue[];
+  issues: ServiceIssue[];
   tab: FlowTab;
+}
+
+export type FlowNode = ServiceFlowNode | {
+  card: AiCanvasGraph["cards"][number];
+  role: "ai";
+  health: FlowHealth;
+  reason: string;
+};
+
+export function canvasItem(node: FlowNode) {
+  return "card" in node ? node.card : node.service;
 }
 
 export interface FlowWire {
   source: string;
   target: string;
-  kind: "reference" | "inferred";
+  kind: "reference" | "inferred" | "ai";
   variables: string[];
   type: ConnectionType;
   health: FlowHealth;
@@ -68,14 +123,14 @@ export function classifyConnection(
   return "env-ref";
 }
 
-function serviceNode(service: Service, warnings: readonly ReferenceWarning[]): FlowNode {
+function serviceNode(service: Service, warnings: readonly ReferenceWarning[]): ServiceFlowNode {
   const { status, runtime, id: serviceId } = service;
   const state = resolveServiceState(status, runtime, service);
   const display = resolveServiceDisplay(status, runtime, service);
   const label = display.detail ? `${display.label} (${display.detail})` : display.label;
   const latest = latestDeploymentStatus(status, service);
   const failed = latest === "error" || latest === "failed";
-  const issues: FlowIssue[] = [];
+  const issues: ServiceIssue[] = [];
 
   if (state === "not-running") {
     issues.push({ serviceId, kind: "service", health: "error", message: label, tab: "logs" });
@@ -122,12 +177,12 @@ function wireHealth(a: FlowHealth, b: FlowHealth): FlowHealth {
   return a === "healthy" && b === "healthy" ? "healthy" : "idle";
 }
 
-function flagNeighbor(node: FlowNode, neighbor: FlowNode, kind: "upstream" | "downstream", inferred: boolean) {
+function flagNeighbor(node: ServiceFlowNode, neighbor: FlowNode, kind: "upstream" | "downstream", inferred: boolean) {
   if (node === neighbor || (neighbor.health !== "degraded" && neighbor.health !== "error")) return;
   const direction = kind === "upstream" ? "Upstream consumer" : "Downstream dependency";
   node.issues.push({
-    serviceId: node.service.id, kind, health: "degraded", tab: "logs",
-    message: `${direction} ${neighbor.service.name}${inferred ? " (inferred)" : ""} · ${neighbor.reason}`,
+    serviceId: node.service.id, kind, health: "degraded", tab: "card" in neighbor ? "variables" : "logs",
+    message: `${direction} ${canvasItem(neighbor).name}${inferred ? " (inferred)" : ""} · ${neighbor.reason}`,
   });
 }
 
@@ -190,16 +245,18 @@ function priority(issue: FlowIssue) {
   return issue.kind === "pending" ? 2 : 1;
 }
 
-/** Arrows follow ServiceReferenceGraph, from a consumer to what it references. */
-export function buildCanvasFlow(services: readonly Service[], graph: ServiceReferenceGraph): CanvasFlow {
-  const nodes = new Map(services.map((service) => [
+/** Arrows point from a consumer to its service or model dependency. */
+export function buildCanvasFlow(
+  services: readonly Service[], graph: ServiceReferenceGraph, aiGraph: AiCanvasGraph = { cards: [], edges: [] },
+): CanvasFlow {
+  const nodes = new Map<string, FlowNode>(services.map((service) => [
     service.id, serviceNode(service, Object.hasOwn(graph.warnings, service.id) ? graph.warnings[service.id] : []),
   ]));
   const wires: FlowWire[] = [];
   for (const edge of graph.edges) {
     const source = nodes.get(edge.source);
     const target = nodes.get(edge.target);
-    if (!source || !target) continue;
+    if (!source || !target || "card" in source || "card" in target) continue;
     const variables = edge.kind === "reference" ? edge.variables : [];
     wires.push({
       ...edge, variables,
@@ -211,13 +268,33 @@ export function buildCanvasFlow(services: readonly Service[], graph: ServiceRefe
     flagNeighbor(target, source, "upstream", edge.kind === "inferred");
   }
 
+  // An explicit model link reports the dashboard's latest discovery probe.
+  // The consumer's runtime and deployment state stay independent of that probe.
+  const issues: FlowIssue[] = [];
+  for (const card of aiGraph.cards) {
+    const probe = card.model.lastProbe;
+    const { label, health } = aiProbeState(probe);
+    const reason = `AI probe · ${label}${probe ? ` (${probe.latencyMs}ms)` : ""}`;
+    nodes.set(card.id, { card, role: "ai", health, reason });
+    if (health === "error" || health === "degraded") {
+      const hint = health === "error" ? "Check the endpoint and credentials." : "Load or select the default model.";
+      issues.push({ kind: "probe", nodeId: card.id, health, message: `${reason} · ${hint}` });
+    }
+  }
+  for (const { source, target } of aiGraph.edges) {
+    const consumer = nodes.get(source);
+    const model = nodes.get(target);
+    if (!consumer || "card" in consumer || !model || !("card" in model)) continue;
+    wires.push({ source, target, kind: "ai", type: "ai", variables: [], health: model.health, reason: model.reason });
+    flagNeighbor(consumer, model, "downstream", false);
+  }
+
   // Apply impact only after deriving all wires from direct evidence. A warning
   // on one neighbor cannot change an unrelated hop or echo around a cycle.
   const counts: CanvasFlow["counts"] = { healthy: 0, degraded: 0, error: 0, idle: 0 };
-  const issues: FlowIssue[] = [];
   for (const node of nodes.values()) {
-    const first = node.issues[0];
-    if (first) {
+    if ("service" in node && node.issues.length) {
+      const first = node.issues[0];
       node.health = first.health;
       node.reason = first.message;
       node.tab = first.tab;

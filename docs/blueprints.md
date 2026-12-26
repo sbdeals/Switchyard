@@ -6,8 +6,10 @@ YAML file. The built-in composer works without an API key.
 
 ## Dashboard
 
-1. Open **Blueprint** in the workspace. Choose a starter, describe your stack,
-   or select **Import JSON or YAML** and paste a file.
+1. Open **Blueprint** in the workspace, **Describe a stack (Blueprint)** in
+   **New service**, or **Build with Blueprint** in the **App catalog**. The
+   latter two carry over your deployment destination. Choose a starter,
+   describe your stack or select **Import JSON or YAML** and paste a file.
 2. Select **Preview blueprint**. Inspect the graph and expand each resource.
    Review image sources, Compose commands, mounts, public domains and variables.
    Choose the project and environment, then fill in the required inputs.
@@ -19,6 +21,25 @@ YAML file. The built-in composer works without an API key.
    clear **Deploy after creation** and select **Create resources**.
    Follow the progress and finish the checklist, including any account setup,
    device pairing or workflow configuration.
+
+### Use a saved AI node
+
+Owners, admins and editors can select a [local AI node](ai-nodes.md) before
+previewing. The node fixes the destination to its project and environment.
+The composer uses the Ollama root URL or the OpenAI-compatible base URL
+including `/v1`, and fills in the default model. Review these values under
+**Inputs**. Go back to select another node. The separate model endpoint under
+the description controls which model generates the blueprint.
+
+For an import, declare a URL input named `SWITCHYARD_AI_BASE_URL` or a
+provider-specific input such as `OLLAMA_BASE_URL`, `OPENAI_API_BASE_URL`
+or `ANTHROPIC_BASE_URL`. Reference it directly in a service variable, for
+example `OLLAMA_BASE_URL: "${{input.OLLAMA_BASE_URL}}"`. Use a string input
+named `AI_MODEL` for the model. Anthropic-compatible nodes require an import
+with a compatible client. Exports keep these placeholders. Blueprint never
+copies the saved key. Supply a separate secret input if the client requires
+credentials. After creation, **Flow & Health** shows the connection to each
+service that references the endpoint input directly.
 
 ## Example
 
@@ -95,7 +116,8 @@ To generate a file from a prompt, run
 ## MCP
 
 Call `plan_blueprint` with exactly one of `prompt` or `blueprint` and optional
-`inputs`. The blueprint may be an object, JSON string or YAML string. Review
+`inputs`. For Codex, send `blueprint` as JSON or YAML text and `inputs` as a
+JSON object encoded as text. Clients can also pass parsed objects. Review
 the returned `blueprint`, `yaml` and `plan` with the user. Use `list_projects`
 to confirm the destination IDs. Pass the reviewed `blueprint`, the same
 `inputs`, `projectId` and optional `environmentId` to `apply_blueprint`.
@@ -155,6 +177,10 @@ following JSON bodies use the same template and inputs as the CLI and MCP.
 | `/api/blueprints/generate` | `prompt` and optional `llm` and `inputs` | `blueprint`, `yaml` and `plan` |
 | `/api/blueprints/plan` | `blueprint` and optional `inputs` | `blueprint`, `yaml` and `plan` |
 | `/api/blueprints/apply` | `projectId`, `blueprint` and optional `environmentId`, `inputs` and `autoDeploy` | `ok`, `steps`, `created`, `positions`, `postDeployNotes` and failure details |
+
+To bind a saved node, include `aiNodeId`, `projectId` and `environmentId`
+in all three requests. Merge the preview's `aiInputs` into `inputs` for
+subsequent plans and apply. If the endpoint or model changes, preview again.
 
 Set `Accept: application/x-ndjson` on apply for streaming `step` and `done`
 events. Check the final result for success. The workspace saves positions

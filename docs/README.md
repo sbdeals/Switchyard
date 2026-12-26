@@ -1,12 +1,15 @@
 # Documentation
 
-Docs for **Switchyard** — an open-source, Railway-style PaaS built on [Dokploy](https://dokploy.com) and driven by Claude Code: the dashboard, the `switchyard-cli` installer, the launch tooling, and the MCP server. (Repo slug: `sbdeals/switchyard`.)
+**Switchyard** is an open-source, Railway-style PaaS built on [Dokploy](https://dokploy.com). These guides cover the dashboard, the `switchyard-cli` installer, the launch tooling and the MCP server in `sbdeals/switchyard`.
 
 | Doc | Read it when you want to… |
 |---|---|
 | [CLI reference](cli.md) | Use the one-command installer (`npx switchyard-cli up` / `install.sh`): commands, flags, the config file, security notes, migrations |
 | [Getting started](getting-started.md) | Install and run the stack — the fast path on any platform, or manually (Linux `make up`, Windows 11 Docker Desktop) — and connect the dashboard |
 | [Dashboard guide](dashboard-guide.md) | Tour every Switchyard feature: canvas, databases, applications, compose stacks, logs, metrics, projects |
+| [AI model nodes](ai-nodes.md) | Connect a service to a model server and check discovery and latency |
+| [Blueprints](blueprints.md) | Describe, preview and deploy a stack from the dashboard, CLI or MCP |
+| [MCP server](../mcp/README.md) | Connect OpenAI Codex, Claude Code or Cursor to Dokploy |
 | [Undeployed changes](pending-changes.md) | See what the "changes not deployed" bar counts, and when it clears |
 | [How an app is built](builder-detection.md) | Know when Switchyard uses a Dockerfile, and how to choose another way to build |
 | [HTTP logs](network-logs.md) | See what is recorded about the visits to your apps, for how long, and how to switch it off |

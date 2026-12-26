@@ -53,6 +53,18 @@ describe("Switchyard templates", () => {
     expect(new Set(CURATED_TEMPLATES.map((t) => t.category))).toEqual(new Set(TEMPLATE_CATEGORIES.map((c) => c.id)));
   });
 
+  it("keeps every n8n image at or above 1.121.0 (GHSA-v4pr-fm98-w9pg)", () => {
+    const images = CURATED_TEMPLATES.flatMap((template) =>
+      Object.values((load(template.composeFile) as Compose).services).map((service) => service.image)
+    ).filter((image) => image.startsWith("n8nio/n8n:"));
+    expect(images).toContain("n8nio/n8n:1.123.112");
+    for (const image of images) {
+      expect(image).toMatch(/^n8nio\/n8n:\d+\.\d+\.\d+$/);
+      const [major, minor] = image.split(":")[1].split(".").map(Number);
+      expect(major > 1 || (major === 1 && minor >= 121), image).toBe(true);
+    }
+  });
+
   describe.each(CURATED_TEMPLATES)("$id", (template) => {
     const { services, volumes } = load(template.composeFile) as Compose;
 

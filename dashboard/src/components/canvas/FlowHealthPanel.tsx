@@ -2,7 +2,7 @@
 
 import { memo, useId, useRef, useState } from "react";
 import { Activity, ArrowDown, ArrowUpRight, ChevronDown, CircleAlert, TriangleAlert } from "lucide-react";
-import type { CanvasFlow, FlowTab, FlowWire } from "@/lib/canvas-flow";
+import { canvasItem, type CanvasFlow, type FlowNode, type FlowTab, type FlowWire } from "@/lib/canvas-flow";
 import { CONNECTION_LABEL, HEALTH_META } from "@/lib/canvas-flow-display";
 import { NODE_ROLES } from "@/lib/canvas-node-roles";
 import type { Service } from "@/lib/dokploy";
@@ -10,13 +10,23 @@ import type { Service } from "@/lib/dokploy";
 interface FlowHealthPanelProps {
   flow: CanvasFlow;
   onJump: (service: Service, tab: FlowTab) => void;
+  onSelectAi?: (id: string) => void;
   disabled?: boolean;
 }
 
 const issueLimit = 5;
 const rowClass = "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-[var(--color-surface-hover)] focus-visible:outline-2 focus-visible:outline-[var(--color-brand)] disabled:opacity-50";
 
-export function FlowHealthPanel({ flow, onJump, disabled }: FlowHealthPanelProps) {
+function jumpTarget(node: FlowNode, { onJump, onSelectAi }: FlowHealthPanelProps, tab?: FlowTab) {
+  if ("card" in node) {
+    return { label: "AI node", open: onSelectAi && (() => onSelectAi(node.card.model.id)) };
+  }
+  const target = tab ?? node.tab;
+  return { label: target, open: () => onJump(node.service, target) };
+}
+
+export function FlowHealthPanel(props: FlowHealthPanelProps) {
+  const { flow } = props;
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const panelId = useId();
@@ -63,20 +73,22 @@ export function FlowHealthPanel({ flow, onJump, disabled }: FlowHealthPanelProps
         tabIndex={0}
         className="pointer-events-auto absolute top-16 right-4 max-h-[min(36rem,calc(100%-5rem))] w-88 max-w-[calc(100%-2rem)] overflow-y-auto overscroll-contain rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] p-3 shadow-xl focus-visible:outline-2 focus-visible:outline-[var(--color-brand)]"
       >
-        {open && <FlowDetails flow={flow} onJump={onJump} disabled={disabled} />}
+        {open && <FlowDetails {...props} />}
       </section>
     </div>
   );
 }
 
 // Keep path lists out of the render loop while dragging nodes or hovering edges.
-const FlowDetails = memo(function FlowDetails({ flow, onJump, disabled }: FlowHealthPanelProps) {
+const FlowDetails = memo(function FlowDetails(props: FlowHealthPanelProps) {
+  const { flow, disabled } = props;
   const [allIssues, setAllIssues] = useState(false);
   const issues = allIssues ? flow.issues : flow.issues.slice(0, issueLimit);
   const wires = new Map(flow.wires.map((wire) => [wireKey(wire.source, wire.target), wire]));
+  const hasModels = [...flow.nodes.values()].some((node) => "card" in node);
   return (
     <>
-      <h3 className="mb-2 font-semibold">Service health</h3>
+      <h3 className="mb-2 font-semibold">{hasModels ? "Service and AI node health" : "Service health"}</h3>
       <dl aria-live="polite" aria-atomic="true" className="grid grid-cols-4 rounded-lg bg-[var(--color-surface)] py-2 text-center">
         {(["healthy", "degraded", "error", "idle"] as const).map((state) => (
           <div key={state} className="flex flex-col-reverse">
@@ -86,7 +98,12 @@ const FlowDetails = memo(function FlowDetails({ flow, onJump, disabled }: FlowHe
         ))}
       </dl>
       {flow.counts.idle > 0 && (
-        <p className="mt-1.5 text-[11px] text-[var(--color-fg-muted)]">Idle can mean stopped, undeployed or missing runtime data.</p>
+        <p className="mt-1.5 text-[11px] text-[var(--color-fg-muted)]">Idle services can be stopped, undeployed or missing runtime data.</p>
+      )}
+      {hasModels && (
+        <p className="mt-1.5 text-[11px] text-[var(--color-fg-muted)]">
+          AI model wires show the latest dashboard probe. Idle models are unchecked. Open an AI node to review or retry its probe.
+        </p>
       )}
       {flow.nodes.size === 0 && <p className="mt-3 text-[var(--color-fg-muted)]">No services in this view.</p>}
 
@@ -94,22 +111,26 @@ const FlowDetails = memo(function FlowDetails({ flow, onJump, disabled }: FlowHe
         <>
           <h3 className="mt-4 mb-1 font-semibold">Needs attention</h3>
           <ul>
-            {issues.map(({ serviceId, message, health, tab }, index) => {
-              const { service } = flow.nodes.get(serviceId)!;
+            {issues.map((issue, index) => {
+              const { message, health } = issue;
+              const id = issue.kind === "probe" ? issue.nodeId : issue.serviceId;
+              const node = flow.nodes.get(id)!;
+              const item = canvasItem(node);
+              const jump = jumpTarget(node, props, issue.kind === "probe" ? undefined : issue.tab);
               const Icon = health === "error" ? CircleAlert : TriangleAlert;
               return (
-                <li key={`${serviceId}-${index}`}>
-                  <button type="button" disabled={disabled} onClick={() => onJump(service, tab)} className={rowClass}>
+                <li key={`${id}-${index}`}>
+                  <button type="button" disabled={disabled || !jump.open} onClick={jump.open} className={rowClass}>
                     <Icon aria-hidden="true" className="size-3.5 shrink-0 self-start" color={HEALTH_META[health].color} />
                     <span className="min-w-0 flex-1">
                       <span className="sr-only">{HEALTH_META[health].label} · </span>
                       <span className="block truncate font-medium">
-                        {service.name} <span className="font-normal text-[var(--color-fg-muted)]">· {service.projectName} / {service.environmentName}</span>
+                        {item.name} <span className="font-normal text-[var(--color-fg-muted)]">· {item.projectName} / {item.environmentName}</span>
                       </span>
                       <span className="block text-[11px] wrap-anywhere text-[var(--color-fg-muted)]">{message}</span>
                     </span>
                     <span className="sr-only">Open</span>
-                    <span className="text-[11px] text-[var(--color-brand)] capitalize">{tab}</span>
+                    <span className="text-[11px] text-[var(--color-brand)] capitalize">{jump.label}</span>
                     <ArrowUpRight aria-hidden="true" className="-ml-1 size-3 shrink-0 text-[var(--color-brand)]" />
                   </button>
                 </li>
@@ -126,13 +147,13 @@ const FlowDetails = memo(function FlowDetails({ flow, onJump, disabled }: FlowHe
 
       {flow.paths.length > 0 && (
         <>
-          <h3 className="mt-4 font-semibold">Service paths</h3>
+          <h3 className="mt-4 font-semibold">{hasModels ? "Service and AI paths" : "Service paths"}</h3>
           <p className="mt-1 text-[11px] text-[var(--color-fg-muted)]">
             Arrows point to dependencies. Motion marks references with running endpoints. Health includes configuration warnings.
           </p>
           {flow.truncated && <p className="mt-1 text-[var(--color-warn)]">Showing a subset of paths in this large graph.</p>}
           {flow.paths.map((path) => (
-            <ServicePath key={JSON.stringify(path)} path={path} flow={flow} wires={wires} onJump={onJump} disabled={disabled} />
+            <ServicePath key={JSON.stringify(path)} path={path} wires={wires} {...props} />
           ))}
         </>
       )}
@@ -144,11 +165,12 @@ function wireKey(source: string, target: string) {
   return JSON.stringify([source, target]);
 }
 
-function ServicePath({ path, flow, wires, onJump, disabled }: FlowHealthPanelProps & {
+function ServicePath(props: FlowHealthPanelProps & {
   path: string[];
   wires: Map<string, FlowWire>;
 }) {
-  const { projectName, environmentName } = flow.nodes.get(path[0])!.service;
+  const { path, flow, wires, disabled } = props;
+  const { projectName, environmentName } = canvasItem(flow.nodes.get(path[0])!);
   const cycle = path.length !== new Set(path).size;
   return (
     <div className="mt-2 rounded-lg border border-[var(--color-border-strong)] p-1">
@@ -157,8 +179,13 @@ function ServicePath({ path, flow, wires, onJump, disabled }: FlowHealthPanelPro
       </p>
       <ol>
         {path.map((id, i) => {
-          const { service, role, health, reason, tab } = flow.nodes.get(id)!;
+          const node = flow.nodes.get(id)!;
+          const { role, health, reason } = node;
+          const item = canvasItem(node);
           const wire = i > 0 ? wires.get(wireKey(path[i - 1], id)) : undefined;
+          const wiredToModel = i + 1 < path.length && wires.get(wireKey(id, path[i + 1]))?.kind === "ai";
+          const reviewWiring = wiredToModel && "service" in node && !node.issues.length;
+          const jump = jumpTarget(node, props, reviewWiring ? "variables" : undefined);
           const RoleIcon = NODE_ROLES[role].icon;
           return (
             <li key={i}>
@@ -173,13 +200,16 @@ function ServicePath({ path, flow, wires, onJump, disabled }: FlowHealthPanelPro
               <button
                 type="button"
                 className={rowClass}
-                disabled={disabled}
-                title={`${service.name} · ${reason} · Open ${tab}`}
-                aria-label={`${service.name}, ${NODE_ROLES[role].label}, ${HEALTH_META[health].label}, ${reason}. Open ${tab}`}
-                onClick={() => onJump(service, tab)}
+                disabled={disabled || !jump.open}
+                title={`${item.name} · ${reason} · Open ${jump.label}`}
+                aria-label={`${item.name}, ${NODE_ROLES[role].label}, ${HEALTH_META[health].label}, ${reason}. Open ${jump.label}`}
+                onClick={jump.open}
               >
                 <RoleIcon aria-hidden="true" className="size-3.5 shrink-0" color={NODE_ROLES[role].accent} />
-                <span className="flex-1 truncate font-medium">{service.name}</span>
+                <span className="flex-1 truncate font-medium">{item.name}</span>
+                {(wiredToModel || item.kind === "ai") && (
+                  <span className="text-[11px] text-[var(--color-brand)] capitalize">{jump.label}</span>
+                )}
                 <span className="rounded px-1.5 py-0.5 text-[11px]" style={{ color: HEALTH_META[health].color, backgroundColor: HEALTH_META[health].soft }}>
                   {HEALTH_META[health].label}
                 </span>

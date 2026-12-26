@@ -62,15 +62,15 @@ function routineTime(text: string) {
 }
 
 /** Pick a primary application, then attach independent modules only once. */
-export function composeBlueprint(prompt: string): Blueprint {
+export function composeBlueprint(prompt: string, aiEndpoint?: "OLLAMA_BASE_URL" | "OPENAI_API_BASE_URL"): Blueprint {
   const text = prompt.toLowerCase().replace(/[‑–—]/g, "-");
   const kind = archetype(text);
   const home = kind === "home-jarvis";
   const documents = kind === "document-pipeline";
   const api = kind === "api-worker";
   const admin = kind === "internal-dashboard";
-  const ai = home || documents || /\b(ai|ollama|vllm|llm|mac mini|openai)\b/.test(text);
-  const compatible = /\b(vllm|openai)\b/.test(text);
+  const ai = !!aiEndpoint || home || documents || /\b(ai|ollama|vllm|llm|mac mini|openai)\b/.test(text);
+  const compatible = aiEndpoint ? aiEndpoint === "OPENAI_API_BASE_URL" : /\b(vllm|openai)\b/.test(text);
   const endpoint = compatible ? "OPENAI_API_BASE_URL" : "OLLAMA_BASE_URL";
   const cache = api || documents || /\b(redis|cache|caching)\b/.test(text);
   const alerts = documents || /\b(alerts?|alerting|slack|notify|notifications?)\b/.test(text);
@@ -100,11 +100,17 @@ export function composeBlueprint(prompt: string): Blueprint {
       description: "Use a trusted endpoint reachable from the containers. Keep credentials out of the URL.",
     });
     if (compatible) inputs.push({ key: "AI_API_KEY", label: "Model API key (if required)", type: "secret" });
+    if (aiEndpoint && !documents) inputs.push({ key: "AI_MODEL", label: "Default model", type: "string", required: true });
     services.push({
       id: "local-ai", name: "AI connector", role: "ai", port: 8080,
       source: docker("ghcr.io/open-webui/open-webui:main"), healthCheck: check("/health"),
       env: {
         WEBUI_SECRET_KEY: secret,
+        ...(aiEndpoint && {
+          DEFAULT_MODELS: "${{input.AI_MODEL}}",
+          SWITCHYARD_AI_MODEL: "${{input.AI_MODEL}}",
+          SWITCHYARD_AI_BASE_URL: `\${{input.${endpoint}}}`,
+        }),
         ...(compatible
           ? { OPENAI_API_BASE_URL: "${{input.OPENAI_API_BASE_URL}}", OPENAI_API_KEY: "${{input.AI_API_KEY}}", ENABLE_OLLAMA_API: "false" }
           : { OLLAMA_BASE_URL: "${{input.OLLAMA_BASE_URL}}", ENABLE_OPENAI_API: "false" }),

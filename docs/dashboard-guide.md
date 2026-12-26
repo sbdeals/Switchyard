@@ -18,9 +18,10 @@ Open http://localhost:3001. The header has, from left to right:
 - a **bell** with recent deployments,
 - the views **Canvas**, **Grid** and **Logs** (the logs of all services of a project),
 - **Projects**, **Activity** (all deployments, with filters), **Refresh**, and **?** for keyboard shortcuts,
+- **Add AI Node** on the canvas when you can edit a project with an environment, and **Blueprint** to plan a stack,
 - the purple **New service** button.
 
-Below it you can search for services and filter them by status. On a fresh install the workspace says "Bring your first project to life" and shows a New service button; once you have services, the canvas is the default view.
+Below it you can search for services, filter them by status and choose **Connect AI agent** for [MCP setup](../mcp/README.md). On a fresh install the workspace says "Bring your first project to life" and shows a New service button. Once you have services, the canvas is the default view.
 
 ![Canvas with the seven services of the shop project. Solid, labeled arrows lead from api to orders-db and cache, dashed arrows show guessed connections, and api shows "1 change not deployed" with a Deploy changes button](images/canvas-overview.png)
 
@@ -28,10 +29,10 @@ Below it you can search for services and filter them by status. On a fresh insta
 
 Each service is a draggable card: an icon and accent color per kind (purple box for applications, engine-colored database icon for databases, teal layers for compose stacks), the service name, a subtitle with its Docker image or kind, and a status dot on the right. Each card also shows its project and environment, such as `shop / production` above. Once an app or a stack has been deployed successfully, its card shows how many saved changes are not in effect yet, and **Deploy changes** ([details](pending-changes.md)).
 
-The solid, labeled arrows from `api` come from variables that name another service, such as `${{orders-db.DATABASE_URL}}`. The dashed arrows are guesses: a variable mentions the name of another service. [How canvas connections work](#how-canvas-connections-work) explains both types and their hover tooltips.
+Each service card shows a role such as **Worker** or **Database**. The arrows from `api` point to its dependencies. Open **Flow & Health** to follow these paths and jump from an issue to **Logs**, **Variables**, **Settings** or an AI node. See [How canvas connections work](#how-canvas-connections-work) for details.
 
-- Click a node to open its drawer.
-- Drag nodes to arrange them, or let **Tidy up** do it; positions are remembered in your browser's localStorage (not on the server), so the layout is per-browser.
+- Click a service to open its drawer or an [AI model node](ai-nodes.md) to inspect its endpoint and latest check.
+- Drag nodes to arrange them, or let **Tidy up** do it. Your browser remembers your layout.
 - Zoom controls sit bottom-left; the minimap bottom-right pans and zooms the viewport.
 
 ### Grid view
@@ -59,7 +60,7 @@ You don't have to set this up before deploying: if no project exists, the first 
 
 ### Statuses and refresh
 
-Every badge and canvas dot uses the same states:
+Service badges and status dots use the following states.
 
 | Badge | Meaning |
 |---|---|
@@ -79,12 +80,13 @@ Badges refresh by themselves while the page is visible: every 20 seconds, and ev
 
 ## Creating services
 
-Click **New service** to open the creation menu. Everything here is one click (or one field) away from a deployed service; all details are editable afterward in the drawer.
+Click **New service** to deploy a service or plan a stack. You can edit deployed services afterward in the drawer.
 
 <img src="images/new-service-menu.png" width="560" alt="New service menu for shop / production: a Docker image with an optional port, a Git URL, From GitHub, Compose stack, App catalog, and the five databases">
 
 - **Application** — from a Docker image, from a public Git URL, from GitHub (including private repositories), or as a Compose stack.
-- **Templates** — the **App catalog** lists Dokploy's templates of ready-made apps.
+- **App catalog** opens **Switchyard Templates** for curated business and home stacks. Check **Setup details** before deploying. Choose **Community (Dokploy)** to browse Dokploy's ready-made apps.
+- **Describe a stack (Blueprint)** opens the [blueprint dialog](blueprints.md). You can also choose **Build with Blueprint** in the App catalog. Both entry points carry over your selected environment.
 - **Database** — the five managed engines with the exact image each would deploy: `postgres:18`, `mysql:8.4`, `mariadb:11`, `mongo:8`, `redis:7`.
 
 ### One-click databases
@@ -314,10 +316,11 @@ Every Settings tab ends in the red **Danger zone**: a **Destroy** button that re
 
 ## How canvas connections work
 
-Switchyard shows two types of connections from the consumer to its dependency. A small legend appears whenever the canvas has edges:
+Arrows point from a consumer to its dependency. Each label identifies the connection type, such as **Database**, **HTTP** or **AI**. Color shows health. Hover over or select an arrow to see the reason and any referenced variable names. Values stay hidden. On larger screens a legend appears when there are connections.
 
-- **Reference — solid arrow.** An explicit `${{ServiceName.VAR}}` in saved env values creates an edge in the target's accent color. For example, `DATABASE_URL=${{orders-db.DATABASE_URL}}` on `api` draws **api → orders-db**, labeled `DATABASE_URL`. Multiple variables for the same target share one edge; the hover tooltip says "references" and lists their names.
-- **Inferred — muted dashed arrow.** Existing connection strings still produce hints through case-insensitive substring matches against another service's name or internal app name (longer than two characters). For example, a `DATABASE_URL` containing `postgres-xyz` can connect to that service. Inferred edges have no variable label; their tooltip says "inferred" and identifies the heuristic. Tooltips never display env values.
+- **Reference** uses a solid arrow for an explicit `${{ServiceName.VAR}}` in saved variables. For example, `DATABASE_URL=${{orders-db.DATABASE_URL}}` on `api` draws **api → orders-db**. Multiple references to the same target share one arrow. A moving highlight indicates healthy endpoints.
+- **Inferred** uses a dashed arrow when a connection string mentions another service's name or internal app name (longer than two characters). The match ignores case. For example, a `DATABASE_URL` containing `postgres-xyz` can connect to that service.
+- **AI model probe** uses a solid arrow for an explicit connection to a model node. The latest discovery result sets the wire's health. Online maps to Healthy, Degraded to Degraded, Offline to Error and Not checked to Idle. Select the arrow and choose **Open AI node** to inspect the model or **Service variables** to check the consumer's configuration. Discovery checks the dashboard's access to the model list. Test inference from the service separately.
 
 Practical consequences:
 
@@ -358,7 +361,7 @@ By status: **Idle** shows Deploy; **Running**, **Degraded** and **Starting... ·
 
 - **A login, but no encryption.** You sign in with your Dokploy account, and the dashboard speaks plain HTTP. Keep it local (the default) or put an HTTPS proxy in front ([details](getting-started.md#set-up-switchyard-both-platforms)).
 - **No two-factor sign-in yet.** Switchyard can't sign in to a Dokploy account that uses it. Turn it off in Dokploy under **Profile**, or use another account.
-- **Canvas layout is per-browser.** Node positions live in your browser's localStorage — another browser or machine sees the default layout, and clearing site data resets yours.
-- **Edges show references and inferred hints.** Solid labeled arrows describe explicit env references; muted dashed arrows come from substring matches and may be false positives. Neither proves runtime connectivity.
+- **Canvas layout is per-browser.** Clearing site data resets your saved positions. Dragging an AI node with edit access also updates its default position for browsers without a saved layout.
+- **Connection health** reflects service status, configuration warnings or model discovery. Dashed arrows are only hints. Verify connectivity from the service itself.
 - **Source access.** The New service image and clone-URL fields take public sources; **From GitHub** supports private repositories through an installed GitHub App. The quick-deploy fields have no registry-credential or deploy-key inputs.
 - **Not there yet** (per the [dashboard roadmap](../dashboard/README.md#status)): database password rotation. (Backups and dashboard auth shipped — see the Backups tab and `/login`.)

@@ -3,7 +3,7 @@ import { generated, nocodb, ollamaUrl, postgres, timezone, valkey } from "./serv
 import type { CuratedTemplate, TemplateEnv, TemplateService } from "./types";
 
 const n8n: TemplateService = {
-  name: "n8n", role: "Workflow editor and scheduled jobs", image: "n8nio/n8n:1.82.3", port: 5678,
+  name: "n8n", role: "Workflow editor and scheduled jobs", image: "n8nio/n8n:1.123.112", port: 5678,
 };
 const n8nEnv: TemplateEnv[] = [
   generated("N8N_ENCRYPTION_KEY", "n8n encryption key", "Protects saved credentials. Keep this key with your backups."),

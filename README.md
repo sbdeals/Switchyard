@@ -4,8 +4,8 @@
 
 **Switchyard** is an open-source, Railway-style PaaS built on
 [Dokploy](https://dokploy.com). Deploy apps, databases and Compose stacks on
-your own machine or server. The dashboard shows them on one canvas and draws
-connections based on each app's environment variables. The
+your own machine or server. The dashboard shows them on one canvas alongside
+their environment variable references and AI model connections. The
 [MCP server](mcp/README.md) exposes Dokploy operations as Model Context Protocol
 tools for [OpenAI Codex](https://developers.openai.com/codex/mcp/),
 [Claude Code](https://claude.com/claude-code) and Cursor.
@@ -233,13 +233,17 @@ for the native Codex command, TOML and standalone setup.
 
 ## Switchyard at a glance
 
-- **Unified canvas**: databases, applications, and compose stacks as draggable
-  nodes (React Flow), laid out from left to right, with connection arrows inferred from
-  env vars, a minimap, and per-browser persisted layout. Grid and per-project
-  views included.
+- **Unified canvas** shows databases, applications and Compose stacks as
+  draggable React Flow nodes. See service roles, references and inferred
+  connections. Use **Flow & Health** to trace dependencies and investigate
+  warnings. The canvas includes a left-to-right layout, a minimap and saved
+  positions per browser. Grid and per-project views are also available.
 - **[AI model nodes](docs/ai-nodes.md)** connect applications and Compose
   services to local, tailnet, or hosted models. Check latency, pick a discovered
   model, and review the variables before saving them for deployment.
+- **App catalog** includes curated Switchyard templates for business and home
+  alongside the Dokploy community catalog. To design your own stack, open
+  **[Build with Blueprint](docs/blueprints.md)** and review the plan before deploying.
 - **Databases** (Postgres, MySQL, MariaDB, MongoDB, Redis): one-click deploy,
   connection strings, env editor, resource/version/port settings, and
   **backups** (S3 destinations, cron schedules, back-up-now, restore).
@@ -278,6 +282,7 @@ for the native Codex command, TOML and standalone setup.
 - **MCP server** (`mcp/`) lets Codex, Claude Code and Cursor manage services.
   It can deploy Docker images, Git repos and Compose stacks, provision databases,
   manage environment variables and domains, and read logs and metrics.
+  Use `plan_blueprint` to preview a stack and `apply_blueprint` to create it.
   [`.mcp.json`](.mcp.json) registers the server for `make claude`.
 
 > **Security note:** the dashboard requires a Dokploy login, but a login gate

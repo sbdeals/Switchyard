@@ -50,6 +50,10 @@ export function visibleAiNode({ node }: AiRecord, access: Access): AiNode {
   return { ...node, connectedServiceIds: node.connectedServiceIds.filter((id) => access.services.has(id)) };
 }
 
+export function canEditAiNodes(role: unknown) {
+  return role === "owner" || role === "admin" || role === "editor";
+}
+
 export async function aiRequest(
   request: Request, mode: "list" | "read" | "write",
   handle: (access: Access[], canEdit: boolean) => Promise<Response>,
@@ -60,7 +64,7 @@ export async function aiRequest(
   try {
     const { tree, session } = await verifySessionForRequest(request);
     const role = await roleForSession(session);
-    const canEdit = role === "owner" || role === "admin" || role === "editor";
+    const canEdit = canEditAiNodes(role);
     if (!canEdit && (mode === "write" || (role !== "member" && role !== "viewer"))) {
       return json({ error: "Access denied.", code: "forbidden" }, 403);
     }

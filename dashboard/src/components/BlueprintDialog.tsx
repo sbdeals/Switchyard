@@ -3,8 +3,9 @@
 import { useId, useRef, useState } from "react";
 import { Check, CircleAlert, Files, House, Loader2, Workflow, X } from "lucide-react";
 import type { ProjectNode } from "@/lib/dokploy";
-import type { ApplyResult, BlueprintPreview, StepResult } from "@/lib/blueprint/types";
-import { deployBlueprint, previewBlueprint, type DeploymentOptions } from "@/lib/blueprint-client";
+import { aiProviderLabels, type AiNode } from "@/lib/ai-node";
+import type { ApplyResult, StepResult } from "@/lib/blueprint/types";
+import { deployBlueprint, previewBlueprint, type BlueprintAiTarget, type DashboardBlueprintPreview, type DeploymentOptions } from "@/lib/blueprint-client";
 import { ApiError } from "@/lib/api-client";
 import { cn } from "@/lib/utils";
 import { useDialogFocus } from "@/components/use-focus-trap";
@@ -81,7 +82,12 @@ function DeploymentProgress({ steps, autoDeploy, result, error }: Operation) {
   );
 }
 
-export function BlueprintDialog({ projects, onClose }: { projects: ProjectNode[]; onClose: () => void }) {
+export function BlueprintDialog({ projects, aiNodes = [], initialEnvironmentId, onClose }: {
+  projects: ProjectNode[];
+  aiNodes?: AiNode[];
+  initialEnvironmentId?: string;
+  onClose: () => void;
+}) {
   const [describe, setDescribe] = useState(true);
   const [prompt, setPrompt] = useState("");
   const [endpoint, setEndpoint] = useState("");
@@ -89,7 +95,15 @@ export function BlueprintDialog({ projects, onClose }: { projects: ProjectNode[]
   const [source, setSource] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [preview, setPreview] = useState<BlueprintPreview | null>(null);
+  const [aiNodeId, setAiNodeId] = useState("");
+  const [preview, setPreview] = useState<(DashboardBlueprintPreview & { target?: BlueprintAiTarget }) | null>(null);
+  const choices = aiNodes.flatMap((node) => {
+    const project = projects.find((p) => p.projectId === node.projectId);
+    const env = project?.environments.find((e) => e.environmentId === node.environmentId);
+    return project && env ? [{ node, label: `${project.name} / ${env.name} · ${node.name}` }] : [];
+  });
+  const selected = choices.find(({ node }) => node.id === aiNodeId)?.node;
+  const needsImport = describe && selected?.providerType === "anthropic-compatible";
   const [operation, setOperation] = useState<Operation | null>(null);
   const titleId = useId();
   const title = useRef<HTMLHeadingElement>(null);
@@ -98,12 +112,14 @@ export function BlueprintDialog({ projects, onClose }: { projects: ProjectNode[]
   const dialogRef = useDialogFocus<HTMLDivElement>(close);
 
   async function generate() {
+    if (needsImport || (aiNodeId && !selected)) return;
     setLoading(true);
     setError("");
     try {
       const llm = endpoint.trim() ? { url: endpoint.trim(), model: model.trim() || undefined } : undefined;
-      const next = await previewBlueprint(describe ? { prompt, llm } : { blueprint: source });
-      setPreview(next);
+      const target = selected && { projectId: selected.projectId, environmentId: selected.environmentId, aiNodeId: selected.id };
+      const next = await previewBlueprint(describe ? { prompt, llm, ...target } : { blueprint: source, ...target });
+      setPreview({ ...next, target });
       title.current?.focus();
     } catch (failure) {
       setError(failure instanceof ApiError ? failure.message : "Could not load the preview. Check your connection and try again.");
@@ -160,7 +176,7 @@ export function BlueprintDialog({ projects, onClose }: { projects: ProjectNode[]
         </div>
         {operation ? <DeploymentProgress {...operation} /> : preview ? (
           <BlueprintReview
-            preview={preview} projects={projects}
+            preview={preview} projects={projects} initialEnvironmentId={initialEnvironmentId} aiTarget={preview.target}
             onEdit={() => { setPreview(null); title.current?.focus(); }} onDeploy={apply}
           />
         ) : (
@@ -199,9 +215,36 @@ export function BlueprintDialog({ projects, onClose }: { projects: ProjectNode[]
                 placeholder={describe ? "An API with Postgres, Redis and a background worker…" : "version: 1\nname: My site\n…"}
               />
             </label>
+            {(choices.length > 0 || aiNodeId) && (
+              <div className="space-y-1.5">
+                <label className="block space-y-1.5">
+                  <span className="font-medium">Local AI node for this stack</span>
+                  <select
+                    value={aiNodeId} disabled={loading} className={inputCls}
+                    onChange={(event) => { setAiNodeId(event.target.value); setError(""); }}
+                  >
+                    <option value="">Use blueprint inputs</option>
+                    {aiNodeId && !selected && <option value={aiNodeId} disabled>Node unavailable · choose another</option>}
+                    {choices.map(({ node, label }) => (
+                      <option key={node.id} value={node.id}>{label} · {aiProviderLabels[node.providerType]} · {node.defaultModel}</option>
+                    ))}
+                  </select>
+                </label>
+                {needsImport ? (
+                  <p role="status" className="text-[var(--color-warn)]">
+                    Choose Import JSON or YAML for an Anthropic-compatible client with an ANTHROPIC_BASE_URL input.
+                  </p>
+                ) : selected && (
+                  <p className="break-words text-[var(--color-fg-muted)]">
+                    Use <code>{selected.endpointUrl}</code> and <code>{selected.defaultModel}</code> in this node’s environment.
+                    The saved key stays private. Supply credentials separately if required.
+                  </p>
+                )}
+              </div>
+            )}
             {describe && (
               <details className="space-y-2">
-                <summary className="cursor-pointer font-medium">Use a different model endpoint</summary>
+                <summary className="cursor-pointer font-medium">Use a different model endpoint for blueprint generation</summary>
                 <p className="text-[var(--color-fg-muted)]">
                   Choose a trusted OpenAI-compatible server reachable from the dashboard. Only the description is sent. Server credentials stay private.
                 </p>
@@ -225,7 +268,7 @@ export function BlueprintDialog({ projects, onClose }: { projects: ProjectNode[]
             <div className="flex flex-wrap items-center justify-between gap-3">
               <span className="text-[var(--color-fg-muted)]">Previewing makes no changes.</span>
               <button
-                type="button" onClick={() => void generate()} disabled={loading || !(describe ? prompt : source).trim()}
+                type="button" onClick={() => void generate()} disabled={loading || needsImport || (!!aiNodeId && !selected) || !(describe ? prompt : source).trim()}
                 className="inline-flex items-center gap-2 rounded-lg bg-[var(--color-brand-strong)] px-3 py-2 font-semibold text-white hover:bg-[var(--color-brand-deep)] disabled:opacity-40"
               >
                 {loading && <Loader2 className="size-4 animate-spin" />} {loading ? "Building preview…" : "Preview blueprint"}

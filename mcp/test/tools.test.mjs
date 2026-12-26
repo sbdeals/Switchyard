@@ -6,13 +6,23 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
+import { z } from "zod";
 
 import { createServer } from "../dist/server.js";
-import { TOOLS } from "../dist/tools.js";
+import { registerTools, TOOLS } from "../dist/tools.js";
+
+const BLUEPRINT = JSON.stringify({
+  version: 1, name: "Gateway", description: "A web service",
+  inputs: [{ key: "AUTH", label: "Access key", type: "secret", required: true }],
+  services: [{
+    id: "web", name: "web", source: { type: "docker", image: "nginx:alpine" },
+    env: { AUTH: "${{input.AUTH}}" },
+  }],
+});
 
 const MINIMAL_ARGS = {
   plan_blueprint: {}, // Exactly one of prompt or blueprint is checked by the handler.
-  apply_blueprint: { projectId: "project-1", blueprint: "version: 1" },
+  apply_blueprint: { projectId: "project-1", blueprint: BLUEPRINT },
   list_projects: {},
   list_services: {},
   deploy_image: { image: "nginx:alpine" },
@@ -45,6 +55,20 @@ test("service_action is annotated destructive", () => {
   assert.ok(sa?.annotations?.destructiveHint, "service_action should be destructiveHint");
 });
 
+test("all 13 registrations use strict Zod objects, including tools without arguments", () => {
+  const registered = [];
+  registerTools({
+    registerTool(name, { inputSchema }) {
+      registered.push(name);
+      assert.ok(inputSchema instanceof z.ZodObject, name);
+      const args = MINIMAL_ARGS[name];
+      assert.equal(inputSchema.safeParse(args).success, true, name);
+      assert.equal(inputSchema.safeParse({ ...args, unexpected: true }).success, false, name);
+    },
+  });
+  assert.deepEqual(registered.sort(), EXPECTED);
+});
+
 test("Codex compatibility: MCP exposes closed JSON object schemas with flat, documented arguments", async (t) => {
   const server = createServer();
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -75,8 +99,14 @@ test("Codex compatibility: MCP exposes closed JSON object schemas with flat, doc
     const validate = validator.getValidator(inputSchema);
     assert.equal(validate(example).valid, true, name);
     assert.equal(validate({ ...example, unexpected: true }).valid, false, name);
+    for (const key of required) {
+      const partial = { ...example };
+      delete partial[key];
+      assert.equal(validate(partial).valid, false, `${name} requires ${key}`);
+    }
     for (const [key, field] of Object.entries(properties)) {
       const label = `${name}.${key}`;
+      assert.equal(validate({ ...example, [key]: null }).valid, false, label);
       assert.ok(["string", "integer", "boolean"].includes(field.type), label);
       assert.ok(field.description?.trim(), label);
       // Keep fields inline. No references, unions or nullable wrappers.
@@ -92,27 +122,64 @@ test("Codex compatibility: MCP exposes closed JSON object schemas with flat, doc
   }
 });
 
-test("stdio server rejects invalid arguments before sign-in and handles missing credentials", async (t) => {
+async function stdioClient(t) {
   // The standalone server reads its env at import time. Start a separate
   // process with no email so even a developer's configured shell stays offline.
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [fileURLToPath(new URL("../dist/index.js", import.meta.url))],
-    env: { DOKPLOY_EMAIL: "", DOKPLOY_PASSWORD: "diagnostic-canary" },
+    env: { DOKPLOY_EMAIL: "", DOKPLOY_PASSWORD: "diagnostic-canary", SWITCHYARD_BLUEPRINT_LLM_URL: "" },
     stderr: "pipe",
   });
   let diagnostics = "";
   transport.stderr.on("data", (chunk) => { diagnostics += chunk; });
   const client = new Client({ name: "stdio-test", version: "0.0.0" });
-  t.after(() => client.close());
+  t.after(async () => {
+    await client.close();
+    assert.doesNotMatch(diagnostics, /diagnostic-canary/);
+  });
   await client.connect(transport);
+  return client;
+}
+
+test("server constructs and exposes the tool list over MCP", async (t) => {
+  const client = await stdioClient(t);
+  const { tools } = await client.listTools();
+  assert.deepEqual(tools.map(({ name }) => name).sort(), EXPECTED);
+  for (const { name, inputSchema } of tools) {
+    assert.equal(inputSchema.type, "object", name);
+    assert.equal(inputSchema.additionalProperties, false, name);
+  }
+});
+
+test("calling a tool without credentials returns a tool error, not a crash", async (t) => {
+  const client = await stdioClient(t);
+  const failure = await client.callTool({ name: "list_projects", arguments: {} });
+  assert.equal(failure.isError, true);
+  assert.match(failure.content[0].text, /DOKPLOY_EMAIL/);
+  assert.doesNotMatch(JSON.stringify(failure), /diagnostic-canary/);
+  // The same server must still be able to plan offline after a failed sign-in.
+  const offline = await client.callTool({ name: "plan_blueprint", arguments: { blueprint: BLUEPRINT } });
+  assert.deepEqual(JSON.parse(offline.content[0].text).plan.missingInputs, ["AUTH"]);
+});
+
+test("stdio server rejects invalid arguments before sign-in and handles missing credentials", async (t) => {
+  const client = await stdioClient(t);
   for (const [name, args] of [
+    ...Object.entries(MINIMAL_ARGS).map(([name, args]) => [name, { ...args, unexpected: "diagnostic-canary" }]),
     ["list_projects", { unexpected: true }],
     ["get_logs", { service: "web", unexpected: "diagnostic-canary" }],
     ["get_logs", { service: "web", tail: 2001 }],
     ["service_action", { service: " ", action: "remove" }],
     ["service_action", { service: "web", action: "replace" }],
     ["deploy_repo", {}],
+    ["plan_blueprint", { blueprint: BLUEPRINT, inputs: '{"AUTH":"diagnostic-canary"' }],
+    ["plan_blueprint", { blueprint: BLUEPRINT, inputs: { AUTH: ["diagnostic-canary"] } }],
+    ["apply_blueprint", { ...MINIMAL_ARGS.apply_blueprint, inputs: '{"AUTH":{"secret":"diagnostic-canary"}}' }],
+    ["apply_blueprint", { ...MINIMAL_ARGS.apply_blueprint, autoDeploy: "false" }],
+    ["apply_blueprint", { ...MINIMAL_ARGS.apply_blueprint, environmentId: " " }],
+    ["apply_blueprint", { projectId: "project-1" }],
+    ["apply_blueprint", { blueprint: BLUEPRINT }],
   ]) {
     const result = await client.callTool({ name, arguments: args });
     assert.equal(result.isError, true, name);
@@ -122,5 +189,30 @@ test("stdio server rejects invalid arguments before sign-in and handles missing 
   const result = await client.callTool({ name: "list_projects", arguments: {} });
   assert.equal(result.isError, true);
   assert.match(result.content[0].text, /DOKPLOY_EMAIL/);
-  assert.doesNotMatch(diagnostics + JSON.stringify(result), /diagnostic-canary/);
+  assert.doesNotMatch(JSON.stringify(result), /diagnostic-canary/);
+});
+
+test("Codex can plan and submit the reviewed YAML with JSON inputs without exposing secret values", async (t) => {
+  const client = await stdioClient(t);
+  const inputs = JSON.stringify({ AUTH: "diagnostic-canary" });
+  const preview = await client.callTool({ name: "plan_blueprint", arguments: { blueprint: BLUEPRINT, inputs } });
+  assert.doesNotMatch(JSON.stringify(preview), /diagnostic-canary/);
+  const { plan, yaml } = JSON.parse(preview.content[0].text);
+  assert.equal(plan.readyToDeploy, true);
+  assert.ok(plan.resources[0].env.some(({ key, secret }) => key === "AUTH" && secret));
+
+  for (const args of [{}, { prompt: "Create a web app", blueprint: yaml }]) {
+    const invalid = await client.callTool({ name: "plan_blueprint", arguments: args });
+    assert.equal(invalid.isError, true);
+    assert.match(invalid.content[0].text, /exactly one/i);
+  }
+
+  // With the correct inputs, apply clears validation and reaches the offline
+  // server's credential check. No resources can be created in this test.
+  const apply = await client.callTool({
+    name: "apply_blueprint", arguments: { projectId: "project-1", blueprint: yaml, inputs, autoDeploy: false },
+  });
+  assert.equal(apply.isError, true);
+  assert.match(apply.content[0].text, /Check Dokploy/);
+  assert.doesNotMatch(JSON.stringify(apply), /diagnostic-canary/);
 });

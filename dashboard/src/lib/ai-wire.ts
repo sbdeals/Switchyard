@@ -18,7 +18,7 @@ export class AiWireError extends Error {
   constructor(message: string, readonly status: number) { super(message); }
 }
 
-function aiVariables(node: AiNode): Record<string, string> {
+export function aiVariables(node: AiNode): Record<string, string> {
   if (!isAiModel(node.defaultModel) || (node.fallbackModel !== undefined && !isAiModel(node.fallbackModel))) {
     throw new AiWireError("Choose a valid model name before wiring this node.", 400);
   }

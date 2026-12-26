@@ -2,48 +2,21 @@ import { memo } from "react";
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 import { BrainCircuit } from "lucide-react";
 import { aiProviderLabels, type AiNode } from "@/lib/ai-node";
-import type { ProjectNode, Service } from "@/lib/dokploy";
+import { aiProbeState, type AiCanvasGraph } from "@/lib/canvas-flow";
+import { HEALTH_META } from "@/lib/canvas-flow-display";
 
+export { aiCanvasGraph, aiCanvasId } from "@/lib/canvas-flow";
 export const AI_ACCENT = "var(--color-info)";
 export const AI_HEIGHT = 128;
-export const aiCanvasId = (node: AiNode) => `ai:${node.id}`;
 
-const states = {
-  online: { label: "Online", color: "ok" },
-  degraded: { label: "Degraded", color: "warn" },
-  offline: { label: "Offline", color: "danger" },
-  unknown: { label: "Not checked", color: "idle" },
-};
-
-/** Filter by both IDs even on the all-projects canvas. Ignore orphaned links. */
-export function aiCanvasGraph(nodes: AiNode[], projects: ProjectNode[], services: Service[]) {
-  const cards = nodes.flatMap((model) => {
-    const project = projects.find((p) => p.projectId === model.projectId);
-    const env = project?.environments.find((e) => e.environmentId === model.environmentId);
-    return project && env ? [{
-      id: aiCanvasId(model), name: model.name, kind: "ai" as const, model,
-      projectName: project.name, environmentName: env.name,
-    }] : [];
-  });
-  const sources = new Map(services.map((s) => [s.id, s]));
-  const edges = cards.flatMap(({ id, model }) => model.connectedServiceIds.flatMap((source) => {
-    const service = sources.get(source);
-    return service && service.kind !== "database" && service.projectId === model.projectId &&
-      service.environmentId === model.environmentId
-      ? [{ source, target: id, kind: "ai" as const, model }]
-      : [];
-  }));
-  return { cards, edges };
-}
-
-type Card = ReturnType<typeof aiCanvasGraph>["cards"][number];
+type Card = AiCanvasGraph["cards"][number];
 export type AiModelNodeData = { model: AiNode; scope: string };
 
 export function aiFlowNode(card: Card, position: Node["position"], canEdit: boolean): Node<AiModelNodeData> {
   const { model } = card;
   const scope = `${card.projectName} / ${card.environmentName}`;
   const probe = model.lastProbe;
-  const status = states[probe?.status ?? "unknown"].label;
+  const status = aiProbeState(probe).label;
   return {
     id: card.id,
     type: "ai",
@@ -62,7 +35,8 @@ export function aiFlowNode(card: Card, position: Node["position"], canEdit: bool
 export const AiModelNode = memo(function AiModelNode({ data }: NodeProps<Node<AiModelNodeData>>) {
   const { model, scope } = data;
   const probe = model.lastProbe;
-  const status = states[probe?.status ?? "unknown"];
+  const status = aiProbeState(probe);
+  const health = HEALTH_META[status.health];
   return (
     <div className="nokey w-60 cursor-pointer rounded-xl border border-[var(--color-info)] bg-[var(--color-surface)] p-3 transition-colors hover:bg-[var(--color-surface-hover)]">
       <Handle type="target" isConnectable={false} position={Position.Left} style={{ background: AI_ACCENT, border: "none" }} />
@@ -81,7 +55,7 @@ export const AiModelNode = memo(function AiModelNode({ data }: NodeProps<Node<Ai
         </span>
         <span
           className="rounded-full px-1.5 py-0.5"
-          style={{ color: `var(--color-${status.color})`, backgroundColor: `var(--color-${status.color}-soft)` }}
+          style={{ color: health.color, backgroundColor: health.soft }}
           title={probe ? `Checked ${new Date(probe.checkedAt).toLocaleString()}` : undefined}
         >
           {status.label}

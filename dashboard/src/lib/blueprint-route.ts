@@ -1,11 +1,15 @@
 import "server-only";
-import { request as dokployRequest, verifySessionForRequest } from "./dokploy";
+import { request as dokployRequest, roleForSession, verifySessionForRequest } from "./dokploy";
 import { apiSessionFailure, authorizationFailure } from "./api-auth";
+import type { AiNode } from "./ai-node";
+import { canEditAiNodes, findAiNode } from "./ai-node-api";
+import { AiNodeError, readAiNodes } from "./ai-node-store";
+import { bindBlueprintAi, recordBlueprintAi } from "./blueprint-ai";
 import { OTHER_PAGE_MESSAGE } from "./action-call";
 import { isDashboardMutation } from "./request-origin";
-import { BlueprintError, defaultEnvironmentId, prepareBlueprint, type BlueprintEvent } from "./blueprint";
+import { BlueprintError, defaultEnvironmentId, planBlueprint, prepareBlueprint, type BlueprintEvent } from "./blueprint";
 import { prepareApply } from "./blueprint/apply";
-import { invalid, isRecord } from "./blueprint/schema";
+import { invalid, isRecord, parseBlueprint } from "./blueprint/schema";
 
 const headers = { "Cache-Control": "no-store" };
 const json = (data: unknown, status = 200) => Response.json(data, { status, headers });
@@ -62,16 +66,10 @@ function streamApply(run: ReturnType<typeof prepareApply>) {
 
 export async function blueprintRoute(request: Request, action: "generate" | "plan" | "apply") {
   if (!isDashboardMutation(request)) return forbidden(OTHER_PAGE_MESSAGE);
-  let tree;
   try {
-    ({ tree } = await verifySessionForRequest(request));
-  } catch (error) {
-    return authorizationFailure(error);
-  }
-
-  try {
+    const { tree, session } = await verifySessionForRequest(request);
     const body = await bodyFor(request, action === "plan");
-    const { projectId, environmentId, blueprint, inputs, autoDeploy } = body;
+    const { projectId, environmentId, blueprint, inputs, autoDeploy, aiNodeId } = body;
     let target: string | undefined;
     if (action === "apply" || projectId !== undefined || environmentId !== undefined) {
       if (typeof projectId !== "string" || !projectId.trim()) invalid("projectId", "Choose a project.");
@@ -83,13 +81,36 @@ export async function blueprintRoute(request: Request, action: "generate" | "pla
       target = defaultEnvironmentId(matches[0].environments, environmentId);
       if (!target) return forbidden();
     }
-    if (action === "generate") {
-      return json(await prepareBlueprint({ prompt: body.prompt, inputs, llm: body.llm }));
+    let node: AiNode | undefined;
+    if (aiNodeId !== undefined) {
+      if (typeof projectId !== "string" || !target || target !== environmentId) return forbidden();
+      if (typeof aiNodeId !== "string" || !aiNodeId) invalid("aiNodeId", "Choose an AI node.");
+      if (!canEditAiNodes(await roleForSession(session))) return forbidden("Access denied.");
+      node = findAiNode(await readAiNodes({ projectId, environmentId: target }), aiNodeId).node;
+      if (action === "generate" && node.providerType === "anthropic-compatible") {
+        invalid("aiNodeId", "For Anthropic, import a blueprint with an ANTHROPIC_BASE_URL input. The built-in connector supports Ollama and OpenAI-compatible APIs.");
+      }
     }
-    if (action === "plan") return json(await prepareBlueprint({ blueprint, inputs }));
+    if (action !== "apply") {
+      const preview = await prepareBlueprint(action === "generate" ? {
+        prompt: body.prompt, inputs, llm: body.llm,
+        aiEndpoint: node && (node.providerType === "ollama" ? "OLLAMA_BASE_URL" : "OPENAI_API_BASE_URL"),
+      } : { blueprint, inputs });
+      if (!node) return json(preview);
+      const binding = bindBlueprintAi(preview.blueprint, node, inputs);
+      const plan = planBlueprint(preview.blueprint, binding.inputs);
+      plan.warnings = [...new Set([...preview.plan.warnings, ...plan.warnings])];
+      return json({ ...preview, plan, aiInputs: binding.aiInputs });
+    }
     if (!target) return forbidden();
     if (autoDeploy !== undefined && typeof autoDeploy !== "boolean") invalid("autoDeploy", "Expected a boolean.");
-    const run = prepareApply({ environmentId: target, blueprint, inputs, autoDeploy });
+    const binding = node && bindBlueprintAi(parseBlueprint(blueprint), node, inputs, true);
+    const apply = prepareApply({ environmentId: target, blueprint, inputs: binding?.inputs ?? inputs, autoDeploy });
+    const run: typeof apply = async (request, report) => {
+      const result = await apply(request, report);
+      if (node && binding) await recordBlueprintAi(node, binding.consumers, result);
+      return result;
+    };
     if (request.headers.get("accept")?.includes("application/x-ndjson")) return streamApply(run);
     let status: number | undefined;
     const result = await run(async (path, init) => {
@@ -101,6 +122,7 @@ export async function blueprintRoute(request: Request, action: "generate" | "pla
     });
     return json(result, result.ok ? 200 : status ?? 502);
   } catch (error) {
+    if (error instanceof AiNodeError) return json({ error: error.message }, error.status);
     if (error instanceof BlueprintError) return json({ error: error.message, errors: error.errors }, 400);
     return authorizationFailure(error);
   }

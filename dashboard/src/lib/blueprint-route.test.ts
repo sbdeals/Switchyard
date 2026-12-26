@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const state = vi.hoisted(() => ({ cookie: "", fetch: vi.fn() }));
 vi.mock("server-only", () => ({}));
 vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => ({ value: state.cookie }) }) }));
+import { editAiNode, readAiNodes, updateAiNodes } from "./ai-node-store";
 import { sealSession } from "./session";
 import { POST as generate } from "../app/api/blueprints/generate/route";
 import { POST as plan } from "../app/api/blueprints/plan/route";
@@ -43,6 +44,7 @@ let fail: string;
 beforeEach(async () => {
   directory = await mkdtemp(join(tmpdir(), "blueprints-"));
   vi.stubEnv("SWITCHYARD_PENDING_CHANGES_DIR", directory);
+  vi.stubEnv("SWITCHYARD_AI_NODES_DIR", join(directory, "ai-nodes"));
   vi.stubEnv("SWITCHYARD_SESSION_SECRET", "test-only-blueprint-session");
   vi.stubEnv("SWITCHYARD_BLUEPRINT_LLM_URL", "");
   vi.stubGlobal("fetch", state.fetch);
@@ -54,6 +56,7 @@ beforeEach(async () => {
     if (path === fail) return new Response("SENSITIVE " + init.body, { status: 500 });
     switch (path) {
       case "project.all": return Response.json([project]);
+      case "user.get": return Response.json({ role: "editor" });
       case "environment.one": return Response.json({});
       case "postgres.create":
         dbPassword = body.databasePassword;
@@ -178,4 +181,127 @@ it.each([true, false])("reports sanitized partial failure and manual recovery (s
   expect(text).not.toContain("SENSITIVE");
   expect(text).not.toContain(dbPassword);
   expect(state.fetch.mock.calls.some(([url]) => /\.(deploy|delete|remove)$/.test(url))).toBe(false);
+});
+
+describe("blueprint AI node bindings", () => {
+  const target = { projectId: "p", environmentId: "prod" };
+  const endpoint = "http://private-mini.local:11434";
+  const model = "llama3.3:70b";
+  const secret = "sk-secret-saved-on-server";
+  const imported = {
+    ...blueprint,
+    inputs: [
+      { type: "url", key: "OLLAMA_BASE_URL", label: "Endpoint", required: true },
+      { type: "string", key: "AI_MODEL", label: "Model", required: true },
+    ],
+    services: [{
+      ...blueprint.services[0], env: { OLLAMA_BASE_URL: "${{input.OLLAMA_BASE_URL}}", AI_MODEL: "${{input.AI_MODEL}}" },
+    }],
+  };
+  async function saveNode(providerType = "ollama") {
+    const record = editAiNode(target, {
+      name: "Mac mini", providerType, endpointUrl: endpoint + "/v1", defaultModel: model, apiKey: secret,
+    });
+    await updateAiNodes(target, (records) => records.push(record));
+    return { selection: { ...target, aiNodeId: record.node.id }, sealed: record.sealedKey! };
+  }
+
+  it.each([
+    ["ollama", "OLLAMA_BASE_URL", endpoint],
+    ["vllm", "OPENAI_API_BASE_URL", endpoint + "/v1"],
+    ["openai-compatible", "OPENAI_API_BASE_URL", endpoint + "/v1"],
+  ])("plans a generated stack with the stored %s base and model, keeping exports portable", async (provider, key, base) => {
+    const { selection, sealed } = await saveNode(provider);
+    const response = await generate(post({ ...selection, prompt: "An API and a worker" }));
+    expect(response.status).toBe(200);
+    const preview = await response.json();
+    expect(preview.aiInputs).toEqual({ [key]: base, AI_MODEL: model });
+    expect(preview.plan.missingInputs).toEqual([]);
+    expect(preview.plan.resources).toContainEqual(expect.objectContaining({
+      id: "local-ai", env: expect.arrayContaining([
+        { key, value: base, secret: false }, { key: "SWITCHYARD_AI_MODEL", value: model, secret: false },
+      ]),
+    }));
+    expect(preview.yaml).not.toContain(endpoint);
+    expect(preview.yaml).not.toContain(model);
+    const replan = await plan(post({ ...selection, blueprint: preview.yaml, inputs: preview.aiInputs }));
+    expect((await replan.json()).plan).toEqual(preview.plan);
+    const serialized = JSON.stringify([preview, state.fetch.mock.calls]);
+    expect(serialized).not.toContain(sealed);
+    expect(serialized).not.toContain(secret);
+    expect(state.fetch.mock.calls.every(([url]) => /\/(project.all|user.get)$/.test(url))).toBe(true);
+    expect((await readAiNodes(target))[0].node.connectedServiceIds).toEqual([]);
+  });
+
+  it("does not share node settings with a separate generator and falls back if its output omits the AI wiring", async () => {
+    const { selection, sealed } = await saveNode();
+    state.fetch.mockResolvedValueOnce(Response.json([project])).mockResolvedValueOnce(Response.json({ role: "admin" }))
+      .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: JSON.stringify(blueprint) } }] }));
+    const response = await generate(post({ ...selection, prompt: "Home Jarvis", llm: { url: "https://generator.test/v1" } }));
+    const preview = await response.json();
+    expect(preview.aiInputs).toEqual({ OLLAMA_BASE_URL: endpoint, AI_MODEL: model });
+    expect(preview.plan.warnings.join()).toContain("built-in composer");
+    const request = JSON.stringify(state.fetch.mock.calls[2]);
+    expect(request).toContain("generator.test");
+    for (const privateValue of [endpoint, model, selection.aiNodeId, sealed, secret]) expect(request).not.toContain(privateValue);
+  });
+
+  it("uses a generator's compatible connector and preserves its template placeholders", async () => {
+    const { selection } = await saveNode();
+    state.fetch.mockResolvedValueOnce(Response.json([project])).mockResolvedValueOnce(Response.json({ role: "owner" }))
+      .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: JSON.stringify(imported) } }] }));
+    const response = await generate(post({ ...selection, prompt: "A dashboard", llm: { url: "https://generator.test" } }));
+    const preview = await response.json();
+    expect(preview.blueprint.name).toBe(imported.name);
+    expect(preview.yaml).toContain("${{input.OLLAMA_BASE_URL}}");
+    expect(preview.aiInputs).toEqual({ OLLAMA_BASE_URL: endpoint, AI_MODEL: model });
+    expect(preview.plan.readyToDeploy).toBe(true);
+  });
+
+  it("binds an Anthropic import to the root without treating it as an OpenAI connector", async () => {
+    const { selection } = await saveNode("anthropic-compatible");
+    expect((await generate(post({ ...selection, prompt: "An assistant" }))).status).toBe(400);
+    const source = JSON.stringify(imported).replaceAll("OLLAMA_BASE_URL", "ANTHROPIC_BASE_URL");
+    const preview = await (await plan(post({ ...selection, blueprint: source }))).json();
+    expect(preview.aiInputs).toEqual({ ANTHROPIC_BASE_URL: endpoint, AI_MODEL: model });
+    expect(preview.plan.readyToDeploy).toBe(true);
+  });
+
+  it.each([true, false])("applies an imported blueprint and records only the created service (stream %s)", async (streaming) => {
+    const { selection, sealed } = await saveNode();
+    const preview = await (await plan(post({ ...selection, blueprint: imported }))).json();
+    expect(preview.aiInputs).toEqual({ OLLAMA_BASE_URL: endpoint, AI_MODEL: model });
+    const response = await apply(post({ ...selection, blueprint: preview.blueprint, inputs: preview.aiInputs }, streaming ? stream : {}));
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).toContain('"ok":true');
+    expect(variableValues(stored)).toMatchObject(preview.aiInputs);
+    expect((await readAiNodes(target))[0].node.connectedServiceIds).toEqual(["web-id"]);
+    for (const value of [sealed, secret]) expect(JSON.stringify([body, preview, stored])).not.toContain(value);
+  });
+
+  it("rejects out-of-scope nodes, read-only users, incompatible inputs and stale or forged endpoints before provisioning", async () => {
+    const { selection } = await saveNode();
+    const payload = { ...selection, blueprint: imported };
+    expect((await plan(post({ ...payload, environmentId: "dev" }))).status).toBe(404);
+    expect((await plan(post({ ...payload, projectId: "other" }))).status).toBe(403);
+    expect((await plan(post({ ...payload, environmentId: undefined }))).status).toBe(403);
+    expect((await plan(post({ ...selection, blueprint }))).status).toBe(400);
+    const { aiInputs } = await (await plan(post(payload))).json();
+    state.fetch.mockResolvedValueOnce(Response.json([project])).mockResolvedValueOnce(Response.json({ role: "viewer" }));
+    expect((await apply(post({ ...payload, inputs: aiInputs }))).status).toBe(403);
+    const forged = { ...aiInputs, OLLAMA_BASE_URL: "http://other.test" };
+    expect((await apply(post({ ...payload, inputs: forged }, stream))).status).toBe(400);
+    await updateAiNodes(target, (records) => { records[0] = editAiNode(target, { defaultModel: "updated" }, records[0]); });
+    expect((await apply(post({ ...payload, inputs: aiInputs }))).status).toBe(400);
+    expect(state.fetch.mock.calls.every(([url]) => /\/(project.all|user.get)$/.test(url))).toBe(true);
+  });
+
+  it("leaves the canvas unlinked after a failed write", async () => {
+    const { selection } = await saveNode();
+    fail = "application.saveEnvironment";
+    const response = await apply(post({ ...selection, blueprint: imported, inputs: { OLLAMA_BASE_URL: endpoint, AI_MODEL: model } }));
+    expect(response.status).toBe(502);
+    expect((await readAiNodes(target))[0].node.connectedServiceIds).toEqual([]);
+  });
 });

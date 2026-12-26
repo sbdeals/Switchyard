@@ -17,7 +17,7 @@ type Control = {
 };
 const ui = vi.hoisted(() => ({
   states: [] as unknown[], cursor: 0, controls: [] as Control[], transitions: [] as Promise<void>[],
-  list: vi.fn(), community: vi.fn(), curated: vi.fn(), deployed: vi.fn(),
+  list: vi.fn(), community: vi.fn(), curated: vi.fn(), deployed: vi.fn(), blueprint: vi.fn(), close: vi.fn(),
 }));
 
 // Preserve hook state and run the actual event handlers between static renders.
@@ -61,7 +61,7 @@ function render(envs = environments) {
   ui.controls = [];
   return renderToStaticMarkup(createElement(QuickDeployMenu, {
     projects: [{ projectId: "business", name: "Office", environments: envs }],
-    menuOpen: true, onDeployed: ui.deployed,
+    menuOpen: true, onDeployed: ui.deployed, onBlueprint: ui.blueprint, onMenuOpenChange: ui.close,
   }));
 }
 function control(label: string): Control {
@@ -90,6 +90,19 @@ beforeEach(() => {
 });
 
 describe("template catalog", () => {
+  it.each(["Describe a stack (Blueprint)", "Build with Blueprint"])("opens %s in the selected environment without deploying", (label) => {
+    if (label === "Build with Blueprint") open();
+    else render();
+    control("Target project and environment").onChange!({ target: { value: "dev" } });
+    render();
+    control(label).onClick!();
+    expect(ui.close).toHaveBeenCalledWith(false);
+    expect(ui.blueprint).toHaveBeenCalledExactlyOnceWith("dev");
+    expect(render()).not.toContain("Search app catalog");
+    expect(ui.curated).not.toHaveBeenCalled();
+    expect(ui.community).not.toHaveBeenCalled();
+  });
+
   it("opens the local catalog with accessible tabs, deployment targets and setup instructions", () => {
     const html = open();
     expect(ui.list).not.toHaveBeenCalled();

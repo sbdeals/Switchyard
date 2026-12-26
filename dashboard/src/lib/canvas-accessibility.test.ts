@@ -61,8 +61,9 @@ vi.mock("@/lib/client-actions", () => ({
 }));
 
 import { FlowCanvas } from "../components/canvas/FlowCanvas";
-import { AI_ACCENT, AiModelNode, aiCanvasGraph } from "../components/canvas/AiModelNode";
+import { AiModelNode, aiCanvasGraph } from "../components/canvas/AiModelNode";
 import { ServiceNode } from "../components/canvas/ServiceNode";
+import { HEALTH_META } from "./canvas-flow-display";
 
 const service = {
   id: "demo-service",
@@ -265,6 +266,7 @@ describe("AI model canvas", () => {
       aiGraph: aiCanvasGraph([model], [project], [app]), allAiNodes: [model], onSelectAi, onMoveAi,
     }));
     captured.nodes = null;
+    captured.edges = null;
     captured.effects = [];
     render();
     for (const effect of captured.effects.splice(0)) effect();
@@ -273,8 +275,9 @@ describe("AI model canvas", () => {
     expect(node).toMatchObject({ ariaRole: "button", position: model.position, selectable: false });
     expect(node.ariaLabel).toContain("AI model, Demo / test, Ollama, llama3.3:70b, Online, 42ms");
     expect(captured.flow.edges).toMatchObject([{
-      source: app.id, target: node.id, style: { stroke: AI_ACCENT, opacity: 1 },
-      ariaLabel: "demo is wired to Local mini (llama3.3:70b)",
+      source: app.id, target: node.id, type: "flow", style: { stroke: HEALTH_META.healthy.color, opacity: 1 },
+      data: { description: "demo is wired to Local mini (llama3.3:70b)", wire: { kind: "ai", health: "healthy" } },
+      ariaLabel: "AI, Healthy, demo is wired to Local mini (llama3.3:70b), AI probe · Online (42ms)",
     }]);
     captured.flow.onNodeClick!({} as never, node);
     captured.flow.onKeyDown!(keyboardEvent("Enter", node.id));
@@ -286,5 +289,34 @@ describe("AI model canvas", () => {
     const position = { x: 1000, y: 200 };
     captured.flow.onNodeDragStop!({} as never, node, [{ ...node, position }]);
     expect(onMoveAi).toHaveBeenCalledExactlyOnceWith(model, position);
+  });
+
+  it("keeps AI wire details and remediation actions current across probe refreshes", () => {
+    captured.nodes = null;
+    captured.edges = null;
+    captured.effects = [];
+    function render(current: AiNode) {
+      const paint = () => renderToStaticMarkup(createElement(FlowCanvas, {
+        services: [app], projects: [project], graph: { edges: [], warnings: {} }, matchingIds: new Set([app.id]),
+        onSelect: vi.fn(), onSelectionChange: vi.fn(), selectedIds: [], onDuplicate: vi.fn(), onDeployed: vi.fn(),
+        aiGraph: aiCanvasGraph([current], [project], [app]), allAiNodes: [current], onSelectAi: vi.fn(),
+      }));
+      paint();
+      for (const effect of captured.effects.splice(0)) effect();
+      return paint();
+    }
+    render(model);
+    captured.edges![0].selected = true;
+    const failed = render({ ...model, lastProbe: { ...model.lastProbe!, status: "offline", reachable: false } });
+    expect(captured.flow.edges![0]).toMatchObject({
+      selected: true, style: { stroke: HEALTH_META.error.color }, markerEnd: { color: HEALTH_META.error.color },
+      ariaLabel: expect.stringContaining("AI, Error"),
+    });
+    expect(failed).toContain("AI probe · Offline");
+    expect(failed).toContain("Open AI node");
+    expect(failed).toContain("Service variables");
+    expect(failed).not.toContain(model.endpointUrl);
+    expect(render(model)).toContain("AI probe · Online");
+    expect(render({ ...model, connectedServiceIds: [] })).not.toContain('aria-label="Connection details"');
   });
 });

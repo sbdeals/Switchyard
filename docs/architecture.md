@@ -190,23 +190,25 @@ Assignments using only native project/environment/self references retain their o
 
 ## Canvas: variable references and layout persistence
 
-The Railway-style canvas ([`src/components/canvas/FlowCanvas.tsx`](../dashboard/src/components/canvas/FlowCanvas.tsx), built on React Flow / `@xyflow/react`) renders one node per service and draws arrows between related services.
+The Railway-style canvas ([`src/components/canvas/FlowCanvas.tsx`](../dashboard/src/components/canvas/FlowCanvas.tsx), built on React Flow / `@xyflow/react`) renders services and [AI model nodes](ai-nodes.md). Arrows point from consumers to dependencies.
 
-**Reference graph** ([`src/lib/service-references.ts`](../dashboard/src/lib/service-references.ts)). The pure parser reads `${{ServiceName.VAR}}` tokens from env assignment values, excluding comments. Display names and app names resolve case-insensitively within the source's project and environment, and a renamed service is found by the app name of the last save. The graph groups variables into one directed edge per consumer/target pair, ignores self references, and reports missing or ambiguous targets as node warnings. Solid reference arrows use the target's accent color, variable labels, and tooltips saying "references".
+**Reference graph** ([`src/lib/service-references.ts`](../dashboard/src/lib/service-references.ts)). The pure parser reads `${{ServiceName.VAR}}` tokens from env assignment values, excluding comments. Display names and app names resolve case-insensitively within the source's project and environment, and a renamed service is found by the app name of the last save. The graph groups variables into one solid arrow per consumer/target pair, ignores self references, and reports missing or ambiguous targets as node warnings.
 
-**Inferred fallback.** `inferEdges()` retains the case-insensitive env-substring heuristic for service `appName` or `name` longer than two characters. It ignores comments and explicit reference tokens, so unresolved tokens cannot create inferred edges. The graph merges one inferred edge per pair only when no explicit edge exists. These hints remain available for today's plain connection strings, are muted and dashed with no variable label, and have an "inferred: … (heuristic)" tooltip. Inference stays within the source's project and environment, but can still produce false positives. Both tooltip types expose names only, never env values. A legend appears only when there are edges.
+**Inferred fallback.** `inferEdges()` checks for a service's `appName` or `name` longer than two characters in environment values, ignoring case, comments and explicit reference tokens. The graph adds one dashed arrow per pair only when no explicit reference exists. Inference stays within the source's project and environment, but substring matches can still produce false positives.
 
-The graph is a visualization of the authored source. [Server-side reference resolution](#server-side-variable-references) separately validates target variables and supplies deployment values. The graph does not prove runtime connectivity. Colocated Vitest tests cover parsing, scope, warnings, explicit precedence, inferred deduplication, and self references.
+**Flow & Health** uses [`buildCanvasFlow()`](../dashboard/src/lib/canvas-flow.ts) to classify connections by variable names and service roles. Service wires reflect both endpoints' runtime, deployment and configuration state. Explicit AI links match a service and model in the same project and environment. Their health comes from the model's latest discovery probe. The canvas and panel share this graph. Connection details show the type, health, reason and referenced variable names without exposing values.
+
+Service references in the graph come from the authored source. [Server-side reference resolution](#server-side-variable-references) separately validates target variables and supplies deployment values. The graph does not prove runtime connectivity. Colocated Vitest tests cover parsing, scope, warnings, explicit precedence, inferred deduplication, and self references.
 
 **Default layout.** Nodes are grouped by `project / environment` ([`src/lib/canvas-auto-layout.ts`](../dashboard/src/lib/canvas-auto-layout.ts)). Within a group, services stand in columns from left to right, so that the arrows point to the right. The groups are packed next to and below each other to fit the shape of a screen.
 
-**Layout persistence** — as implemented, not a server feature: positions are stored **in the browser's `localStorage`** under the key `switchyard:positions:v2`, so the arrangement is per-browser and never written to Dokploy. The mechanics in `FlowCanvas`:
+**Layout persistence.** `FlowCanvas` stores positions in the browser's `localStorage` under `switchyard:positions:v2`. Dokploy receives no layout data.
 
-- `buildNodes()` applies saved positions on top of the computed default layout.
-- When a drag ends (React Flow reports a `position` change with `dragging: false`), the positions of **all** current service nodes are rebuilt from canvas state and written back wholesale — which also prunes entries for services that no longer exist.
+- `buildNodes()` applies saved positions over the computed defaults. AI nodes can also have a default position in the dashboard's node store.
+- When a drag ends, the browser updates the dragged nodes and prunes deleted entries against the full workspace, including projects hidden by filters. Dragging an AI node with edit access also updates its stored default.
 - When fresh server data arrives (services added/removed, statuses changed), an effect rebuilds nodes and edges while carrying over the in-session positions, so a background refresh never scatters the layout.
 
-Clicking a node (or a card in the grid view) opens the service drawer.
+Clicking a service node or grid card opens the service drawer. Clicking a model node opens the AI node dialog.
 
 ## Engine metadata
 

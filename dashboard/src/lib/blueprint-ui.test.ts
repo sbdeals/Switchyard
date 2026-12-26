@@ -2,6 +2,7 @@ import { Children, createElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactFlowProps } from "@xyflow/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { AiNode } from "./ai-node";
 import type { ApplyResult, BlueprintPreview } from "./blueprint/types";
 import { BlueprintDialog } from "../components/BlueprintDialog";
 import { CANVAS_POSITIONS_KEY } from "./canvas-layout";
@@ -82,12 +83,12 @@ const preview: BlueprintPreview = {
 const projects = [{ projectId: "p", name: "Demo", environments: [{ environmentId: "e", name: "Production" }] }];
 
 let cleanup: (() => void)[] = [];
-function render(targets = projects) {
+function render(targets = projects, aiNodes: AiNode[] = [], initialEnvironmentId?: string) {
   cleanup.forEach((dispose) => dispose());
   ui.cursor = 0;
   ui.controls = [];
   ui.effects = [];
-  const markup = renderToStaticMarkup(createElement(BlueprintDialog, { projects: targets, onClose: vi.fn() }));
+  const markup = renderToStaticMarkup(createElement(BlueprintDialog, { projects: targets, aiNodes, initialEnvironmentId, onClose: vi.fn() }));
   cleanup = ui.effects.flatMap((effect) => effect() || []);
   return markup;
 }
@@ -148,6 +149,85 @@ describe("Blueprint dialog", () => {
     expect(button("Deploy Blueprint").disabled).toBe(false);
     render([]);
     expect(button("Deploy Blueprint").disabled).toBe(true);
+  });
+
+  it("selects a scoped project AI node and keeps its reviewed inputs during replanning and deployment", async () => {
+    const node: AiNode = {
+      id: "mini", projectId: "p", environmentId: "e", name: "Mac mini", providerType: "ollama",
+      endpointUrl: "http://private-mini.local:11434", defaultModel: "llama3.3:70b", hasApiKey: true,
+      connectedServiceIds: [],
+    };
+    const nodes = [node, { ...node, id: "other", name: "Hidden", projectId: "foreign" },
+      { ...node, id: "gone", name: "Removed", environmentId: "gone" }];
+    const target = { projectId: "p", environmentId: "e", aiNodeId: "mini" };
+    const aiInputs = { OLLAMA_BASE_URL: node.endpointUrl, AI_MODEL: node.defaultModel };
+    const bound = { ...preview, aiInputs, blueprint: { ...preview.blueprint, inputs: [
+      ...preview.blueprint.inputs, { type: "url", key: "OLLAMA_BASE_URL", label: "Server" },
+      { type: "string", key: "AI_MODEL", label: "Model" },
+    ] } };
+    const paint = () => render(projects, nodes);
+    const html = paint();
+    expect(html).toContain("Demo / Production · Mac mini");
+    expect(html).not.toMatch(/Hidden|Removed/);
+    button("Home Jarvis + smart plugs + Plex").onClick();
+    change("select", node.id);
+    expect(paint()).toContain(node.endpointUrl);
+    ui.fetch.mockResolvedValueOnce(Response.json(bound));
+    button("Preview blueprint").onClick();
+    await settle();
+    expect(JSON.parse(ui.fetch.mock.calls[0][1].body)).toEqual({ ...target, prompt: expect.any(String) });
+    const review = paint();
+    expect(review).toContain(node.defaultModel);
+    expect(review).toContain(node.endpointUrl);
+    expect(ui.controls.find(({ tag }) => tag === "select")!.props.disabled).toBe(true);
+    expect(ui.controls.filter(({ tag, props }) => tag === "input" && props.readOnly)).toHaveLength(2);
+    ui.fetch.mockResolvedValueOnce(Response.json(bound));
+    change("input", "new-secret");
+    paint();
+    await vi.advanceTimersByTimeAsync(300);
+    paint();
+    ui.fetch.mockResolvedValueOnce(new Response(JSON.stringify({ type: "done", result })));
+    button("Deploy Blueprint").onClick();
+    await settle();
+    expect(ui.fetch.mock.calls.map(([url]) => url)).toEqual([
+      "/api/blueprints/generate", "/api/blueprints/plan", "/api/blueprints/apply",
+    ]);
+    for (const [, request] of ui.fetch.mock.calls.slice(1)) {
+      expect(JSON.parse(request.body)).toMatchObject({ ...target, inputs: { ...aiInputs, TOKEN: "new-secret" } });
+      expect(request.body).not.toMatch(/sealedKey|hasApiKey/);
+    }
+  });
+
+  it("keeps an Anthropic-compatible selection for imports and blocks incompatible generation", async () => {
+    const node: AiNode = {
+      id: "cluster", name: "Cluster", projectId: "p", environmentId: "e", providerType: "anthropic-compatible",
+      endpointUrl: "https://cluster.test", defaultModel: "model-v2", connectedServiceIds: [], hasApiKey: false,
+    };
+    const paint = () => render(projects, [node]);
+    paint();
+    change("select", node.id);
+    change("textarea", "A local assistant");
+    expect(paint()).toContain("ANTHROPIC_BASE_URL");
+    expect(button("Preview blueprint").disabled).toBe(true);
+    button("Import JSON or YAML").onClick();
+    paint();
+    change("textarea", yaml);
+    paint();
+    ui.fetch.mockResolvedValueOnce(Response.json(preview));
+    button("Preview blueprint").onClick();
+    await settle();
+    expect(ui.fetch.mock.calls[0][0]).toBe("/api/blueprints/plan");
+    expect(JSON.parse(ui.fetch.mock.calls[0][1].body)).toEqual({
+      blueprint: yaml, aiNodeId: node.id, projectId: "p", environmentId: "e",
+    });
+  });
+
+  it("preselects the environment passed from the catalog while leaving unbound deployments editable", async () => {
+    await generate();
+    const targets = [...projects, { projectId: "second", name: "Other", environments: [{ environmentId: "dev", name: "Dev" }] }];
+    render(targets, [], "dev");
+    expect(ui.controls.find(({ tag }) => tag === "select")!.props).toMatchObject({ value: "dev", disabled: false });
+    expect(button("Deploy Blueprint").disabled).toBe(false);
   });
 
   it("sends an explicit model endpoint only when describing a stack", async () => {

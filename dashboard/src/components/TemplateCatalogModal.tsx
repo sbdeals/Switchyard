@@ -1,6 +1,6 @@
 import { useState, useTransition } from "react";
 import { unstable_rethrow } from "next/navigation";
-import { AlertCircle, Box, ChevronDown, Database, KeyRound, LayoutTemplate, Loader2, Search, ShieldCheck, X } from "lucide-react";
+import { AlertCircle, Box, ChevronDown, Database, KeyRound, LayoutTemplate, Loader2, Search, ShieldCheck, Workflow, X } from "lucide-react";
 import { useDialogFocus } from "@/components/use-focus-trap";
 import { OTHER_PAGE_MESSAGE } from "@/lib/action-call";
 import { listTemplatesAction, quickDeployCuratedTemplateAction, quickDeployTemplateAction } from "@/lib/client-actions";
@@ -74,11 +74,12 @@ type CatalogProps = {
   error: string | null;
   busy: string | null;
   onDeploy: (id: string) => void;
+  onBlueprint?: () => void;
   onClose: () => void;
 };
 
 export function TemplateCatalogModal({
-  id, catalog, environments, target, onTargetChange, missingEnvironment, error, busy, onDeploy, onClose,
+  id, catalog, environments, target, onTargetChange, missingEnvironment, error, busy, onDeploy, onBlueprint, onClose,
 }: CatalogProps) {
   const dialogRef = useDialogFocus<HTMLDivElement>(onClose);
   const [query, setQuery] = useState("");
@@ -140,8 +141,17 @@ export function TemplateCatalogModal({
           </button>
         </header>
 
-        <div className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:px-6">
+        <div className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:flex-wrap sm:items-center sm:px-6">
           <CatalogTabs id={id} label="Template source" tabs={sources} active={curated ? "switchyard" : "community"} onSelect={catalog.select} />
+          {onBlueprint && (
+            <button
+              type="button" aria-haspopup="dialog" aria-label="Build with Blueprint"
+              disabled={busy !== null} onClick={onBlueprint}
+              className={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-lg bg-[var(--color-brand-soft)] px-3 py-2 text-xs font-medium text-[var(--color-brand)] hover:bg-[var(--color-surface-hover)] disabled:opacity-50 ${focus}`}
+            >
+              <Workflow className="size-4" aria-hidden="true" /> Build with Blueprint
+            </button>
+          )}
           <label className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-[var(--color-border-control)] bg-[var(--color-surface)] px-3 py-2 focus-within:border-[var(--color-brand)] sm:ml-auto sm:max-w-xs">
             <Search aria-hidden="true" className="size-4 shrink-0 text-[var(--color-fg-muted)]" />
             <input

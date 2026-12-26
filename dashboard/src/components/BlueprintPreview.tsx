@@ -6,7 +6,7 @@ import "@xyflow/react/dist/style.css";
 import { Box, Copy, Database, Download, Loader2, Rocket } from "lucide-react";
 import type { ProjectNode } from "@/lib/dokploy";
 import type { BlueprintPlan, BlueprintPreview, PlannedResource } from "@/lib/blueprint/types";
-import { previewBlueprint, type BlueprintInputs, type DeploymentOptions } from "@/lib/blueprint-client";
+import { previewBlueprint, type BlueprintAiTarget, type BlueprintInputs, type DashboardBlueprintPreview, type DeploymentOptions } from "@/lib/blueprint-client";
 import { ApiError } from "@/lib/api-client";
 import { useTheme } from "@/components/ThemeProvider";
 import { inputCls } from "@/components/service/primitives";
@@ -172,10 +172,12 @@ function Exports({ preview }: { preview: BlueprintPreview }) {
 }
 
 export function BlueprintReview({
-  preview, projects, onEdit, onDeploy,
+  preview, projects, initialEnvironmentId, aiTarget, onEdit, onDeploy,
 }: {
-  preview: BlueprintPreview;
+  preview: DashboardBlueprintPreview;
   projects: ProjectNode[];
+  initialEnvironmentId?: string;
+  aiTarget?: BlueprintAiTarget;
   onEdit: () => void;
   onDeploy: (options: DeploymentOptions) => void;
 }) {
@@ -184,10 +186,10 @@ export function BlueprintReview({
   const targets = projects.flatMap((project) => project.environments.map((environment) => ({
     projectId: project.projectId, environmentId: environment.environmentId, label: `${project.name} / ${environment.name}`,
   })));
-  const [environmentId, setEnvironmentId] = useState(targets.length === 1 ? targets[0].environmentId : "");
-  const target = targets.find((item) => item.environmentId === environmentId);
+  const [environmentId, setEnvironmentId] = useState(aiTarget?.environmentId ?? initialEnvironmentId ?? (targets.length === 1 ? targets[0].environmentId : ""));
+  const target = targets.find((item) => item.environmentId === environmentId && (!aiTarget || item.projectId === aiTarget.projectId));
   const [autoDeploy, setAutoDeploy] = useState(true);
-  const [inputs, setInputs] = useState<BlueprintInputs>({});
+  const [inputs, setInputs] = useState<BlueprintInputs>(preview.aiInputs ?? {});
   const [review, setReview] = useState<{ inputs: BlueprintInputs; plan: BlueprintPlan; error?: string }>({ inputs, plan: preview.plan });
   const { plan, error } = review;
   // A change invalidates the plan immediately, even during the debounce window.
@@ -198,7 +200,7 @@ export function BlueprintReview({
     const controller = new AbortController();
     const timer = setTimeout(async () => {
       try {
-        const next = await previewBlueprint({ blueprint, inputs }, controller.signal);
+        const next = await previewBlueprint({ blueprint, inputs, ...aiTarget }, controller.signal);
         if (!controller.signal.aborted) setReview({ inputs, plan: next.plan });
       } catch (failure) {
         if (!controller.signal.aborted) setReview((current) => ({
@@ -210,7 +212,7 @@ export function BlueprintReview({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [blueprint, inputs, pending]);
+  }, [blueprint, inputs, pending, aiTarget]);
 
   function inspect(id: string) {
     const details = document.getElementById(resourcePrefix + id);
@@ -245,11 +247,12 @@ export function BlueprintReview({
           <div className="order-first min-w-0 space-y-4 lg:order-last">
             <label className="block">
               <span className={heading}>Project / environment</span>
-              <select className={`${inputCls} mt-2`} value={target?.environmentId ?? ""} onChange={(event) => setEnvironmentId(event.target.value)}>
+              <select className={`${inputCls} mt-2`} disabled={!!aiTarget} value={target?.environmentId ?? ""} onChange={(event) => setEnvironmentId(event.target.value)}>
                 <option value="" disabled>Select destination</option>
                 {targets.map((item) => <option key={item.environmentId} value={item.environmentId}>{item.label}</option>)}
               </select>
             </label>
+            {aiTarget && <p className="text-[var(--color-fg-muted)]">The selected AI node sets the destination and model inputs. Go back to change the node.</p>}
             {!targets.length && <p className="text-[var(--color-warn)]">Add an environment in Projects before deploying.</p>}
             {!!blueprint.inputs.length && (
               <fieldset className="space-y-3">
@@ -272,6 +275,7 @@ export function BlueprintReview({
                         <input
                           type={type === "secret" ? "password" : type === "domain" || type === "string" ? "text" : type}
                           autoComplete={type === "secret" ? "new-password" : "off"}
+                          readOnly={Object.hasOwn(preview.aiInputs ?? {}, key)}
                           value={value} placeholder={placeholder} required={required} className={inputCls}
                           onChange={(event) => change(event.target.value)}
                         />
@@ -322,7 +326,7 @@ export function BlueprintReview({
           type="button"
           disabled={!ready}
           onClick={() => {
-            if (ready && target) onDeploy({ projectId: target.projectId, environmentId: target.environmentId, inputs, autoDeploy });
+            if (ready && target) onDeploy({ projectId: target.projectId, environmentId: target.environmentId, ...aiTarget, inputs, autoDeploy });
           }}
           className="inline-flex items-center gap-2 rounded-lg bg-[var(--color-brand-strong)] px-3 py-2 font-semibold text-white hover:bg-[var(--color-brand-deep)] disabled:opacity-40"
         >
