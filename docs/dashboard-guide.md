@@ -12,16 +12,15 @@ The screenshots show a small shop: the apps `storefront`, `api`, `worker` and `a
 
 ## The workspace
 
-Open http://localhost:3001. The header has, from left to right:
+Open http://localhost:3001 and choose **Services**. The [platform navigation](PLATFORM.md) also opens **Workflows**, **Publisher**, **Health** (`/ops`), **Backups** and **Stacks**.
 
-- the **project** to show,
-- a **bell** with recent deployments,
-- the views **Canvas**, **Grid**, **Logs** (project logs) and **Replay** (incident history),
-- **Projects**, **Activity** (all deployments, with filters), **Refresh**, and **?** for keyboard shortcuts,
-- **Add AI Node** on the canvas when you can edit a project with an environment, and **Blueprint** to plan a stack,
-- the purple **New service** button.
+- Select a project or open **Projects** to manage projects and environments. The bell lists recent deployments.
+- Choose **New service** for QuickDeploy and templates, **Blueprint** to preview a stack, or **Add AI Node** on the canvas when you can edit an environment.
+- Switch between **Canvas**, **Grid**, **Logs** and **Replay**. Search and status filters apply to Canvas and Grid.
+- **Activity** lists deployments. **[Wire Bus](../dashboard/README.md#wire-bus-and-compute-routing)** shows delivery status, routing and safe retries for failed messages.
+- **[Agent Workbench](../dashboard/AGENT_RUNTIME.md)** opens a project session for analysis and approvals. **Connect AI agent** shows how to set up [MCP](../mcp/README.md) in your own client.
 
-Below it you can search for services, filter them by status and choose **Connect AI agent** for [MCP setup](../mcp/README.md). On a fresh install the workspace says "Bring your first project to life" and shows a New service button. Once you have services, the canvas is the default view.
+On a fresh install, choose **New service** to get started. You can also open **Replay → Try example** before deploying anything.
 
 ![Canvas with the seven services of the shop project. Solid, labeled arrows lead from api to orders-db and cache, dashed arrows show guessed connections, and api shows "1 change not deployed" with a Deploy changes button](images/canvas-overview.png)
 

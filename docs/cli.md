@@ -129,6 +129,9 @@ Starting the dashboard leaves any key saved by the former built-in chat untouche
 |---|---|
 | `switchyard up` | Install/converge/upgrade the whole stack (idempotent) |
 | `switchyard deploy [path]` | Upload and deploy a local directory to Dokploy (see flags below) |
+| `switchyard backup schedules` | List backup schedules, retention and last result |
+| `switchyard backup rotations` | Inspect managed key rotation stages |
+| `switchyard backup pitr --dry-run < manifest.json` | Check restore readiness without changing data. The [backup commands](PLATFORM.md#backups-and-recovery) also accept `dr` in place of `backup` |
 | `switchyard blueprint` | [Validate, plan and apply a blueprint](blueprints.md#cli) from a file or description |
 | `switchyard link` | Remember an existing project, environment, and application for this directory |
 | `switchyard variables [list\|set\|unset]` | List or edit application variables (values are masked by default) |

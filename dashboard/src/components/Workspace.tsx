@@ -7,7 +7,7 @@ import type { FlowTab } from "@/lib/canvas-flow";
 import { Activity, Bot, Boxes, BrainCircuit, Cable, History, RefreshCw, Network, LayoutGrid, FolderGit2, Search, ScrollText, Workflow } from "lucide-react";
 import dynamic from "next/dynamic";
 import { useSearchParams } from "next/navigation";
-import type { Service, ProjectNode} from "@/lib/dokploy";
+import type { Service, ProjectNode } from "@/lib/dokploy";
 import { ServiceCard } from "@/components/ServiceCard";
 import { BulkActionDialog } from "@/components/BulkActionDialog";
 import { QuickDeployMenu } from "@/components/QuickDeployMenu";
@@ -55,6 +55,9 @@ const ReplayView = dynamic(() => import("./replay/ReplayView"), {
 });
 
 type View = "canvas" | "grid" | "logs" | "replay";
+type ProjectPanel = "projects" | "agent" | "wires" | "activity";
+
+const toolButton = "inline-flex items-center justify-center gap-1.5 rounded-lg border border-border-strong px-3 py-2 text-xs font-medium text-fg-muted enabled:hover:bg-surface enabled:hover:text-fg disabled:cursor-not-allowed disabled:opacity-60 max-lg:min-h-10";
 
 type WorkspaceProps = {
   services: Service[];
@@ -65,7 +68,7 @@ type WorkspaceProps = {
 };
 
 export function Workspace(props: WorkspaceProps) {
-  return <DirtyGuardProvider><WorkspaceContent {...props} /></DirtyGuardProvider>;
+  return <DirtyGuardProvider key={props.userId}><WorkspaceContent {...props} /></DirtyGuardProvider>;
 }
 
 function WorkspaceContent({
@@ -77,13 +80,10 @@ function WorkspaceContent({
 }: WorkspaceProps) {
   const [view, setView] = useState<View>("canvas");
   const [duplicateSource, setDuplicateSource] = useState<Service | null>(null);
-  const [projectsOpen, setProjectsOpen] = useState(false);
+  const [panel, setPanel] = useState<ProjectPanel | null>(null);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [deployOpen, setDeployOpen] = useState(false);
   const [deployment, setDeployment] = useState<DeploymentEvent | null>(null);
-  const [activityOpen, setActivityOpen] = useState(false);
-  const [agentOpen, setAgentOpen] = useState(false);
-  const [wiresOpen, setWiresOpen] = useState(false);
   const { services, projects, graph, accessDenied } = useWorkspacePolling({
     services: initialServices,
     projects: initialProjects,
@@ -102,10 +102,15 @@ function WorkspaceContent({
     setSelectedProjectId(activeProjectId);
   }
 
-  const openProjects = () => navigate(() => {
+  // A denied poll retains the snapshot for unsaved service edits. Drop scoped
+  // tools and their cached data even if the sign-in banner was dismissed.
+  if (accessDenied && panel) setPanel(null);
+  const openPanel = (next: ProjectPanel) => navigate(() => {
     drawer.close();
-    setProjectsOpen(true);
+    setPanel(next);
   });
+  const closePanel = () => setPanel(null);
+  const browsingServices = !accessDenied && (view === "canvas" || view === "grid");
 
   const scope = useMemo(() => getWorkspaceScope(projects, services, graph.edges, currentProject), [projects, services, graph.edges, currentProject]);
   const visibleServices = scope.services;
@@ -115,21 +120,25 @@ function WorkspaceContent({
     drawer.close();
     setBlueprint({ environmentId });
   });
-  const ai = useAiNodes(projects, currentProject, (view === "canvas" || !!blueprint) && !aiDialog);
+  const ai = useAiNodes(projects, currentProject, !accessDenied && (view === "canvas" || !!blueprint) && !aiDialog);
   const aiGraph = useMemo(() => aiCanvasGraph(ai.nodes, scope.projects, visibleServices),
     [ai.nodes, scope.projects, visibleServices]);
   const inspected = aiGraph.cards.find((card) => card.model.id === aiDialog?.id)?.model;
   if (aiDialog?.id && !inspected) setAiDialog(null);
-  const canAddAi = ai.canEdit && scope.projects.some((project) => project.environments.length > 0);
+  const canAddAi = !accessDenied && ai.canEdit && scope.projects.some((project) => project.environments.length > 0);
   const openAi = (id?: string, position?: Point, environmentId?: string) => navigate(() => {
     drawer.close();
     setAiDialog({ id, position, environmentId });
   });
   const visibleGraph = useMemo<ServiceReferenceGraph>(() => {
+    if (accessDenied) return { edges: [], warnings: {} };
     if (!scope.project) return graph;
     const visibleIds = new Set(visibleServices.map((s) => s.id));
-    return { edges: graph.edges.filter((e) => visibleIds.has(e.source) && visibleIds.has(e.target)), warnings: graph.warnings };
-  }, [graph, scope.project, visibleServices]);
+    return {
+      edges: graph.edges.filter((e) => visibleIds.has(e.source) && visibleIds.has(e.target)),
+      warnings: Object.fromEntries(Object.entries(graph.warnings).filter(([id]) => visibleIds.has(id))),
+    };
+  }, [accessDenied, graph, scope.project, visibleServices]);
 
   const searchParams = useSearchParams();
   const params = searchParams.toString();
@@ -150,6 +159,7 @@ function WorkspaceContent({
   }, []);
 
   useEffect(() => {
+    if (!browsingServices) return;
     const onKey = (event: KeyboardEvent) => {
       const target = event.target instanceof HTMLElement ? event.target : null;
       const action = serviceFilterShortcut(event, {
@@ -157,21 +167,21 @@ function WorkspaceContent({
         overlayOpen: !!document.querySelector("[role='dialog'], [aria-modal='true'], [role='menu'], [role='combobox'][aria-expanded='true']"),
         searchFocused: target === searchRef.current,
       });
-      if (!action || view === "replay") return;
+      if (!action) return;
       event.preventDefault();
       if (action === "focus") searchRef.current?.focus();
       else updateFilter({ ...readServiceFilter(new URLSearchParams(window.location.search)), q: "" });
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [updateFilter, view]);
+  }, [updateFilter, browsingServices]);
 
 
   // Deploy progress for the checklist comes from useWorkspacePolling above.
 
   const navigateChecklist = (item: OnboardingItem) => {
     if (item.id === "project" || item.id === "environment") {
-      setProjectsOpen(true);
+      openPanel("projects");
     } else if (item.serviceId) {
       const serviceId = item.serviceId;
       navigate(() => {
@@ -205,22 +215,17 @@ function WorkspaceContent({
     <MotionConfig reducedMotion="user">
     <SessionExpiredBanner />
     <div className="mx-auto max-w-7xl pt-[max(5rem,env(safe-area-inset-top))] pb-[max(6rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:pt-[max(2rem,env(safe-area-inset-top))] sm:pl-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))]">
+      <a className="sr-only focus:not-sr-only" href="#workspace-main">Skip to content</a>
       <PlatformNav path="/" navigate={navigate} />
-      <header className="mb-6 flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2.5 max-sm:pr-24">
-            <div className="flex size-8 items-center justify-center rounded-lg bg-[var(--color-brand-soft)] text-[var(--color-brand)]">
-              <Boxes className="size-4.5" />
-            </div>
-            <h1 className="text-xl font-semibold tracking-tight">Services</h1>
-          </div>
-          <p className="mt-1.5 text-sm text-[var(--color-fg-muted)]">
-            Apps and databases across your Dokploy projects.
-          </p>
-        </div>
-        <div className="flex w-full min-w-0 max-w-full flex-wrap items-center gap-2 sm:w-auto max-lg:[&_button]:min-h-10 max-lg:[&_button]:min-w-10">
+      <header id="workspace-main" tabIndex={-1} className="mb-5 flex flex-wrap items-center gap-x-4 gap-y-3">
+        <h1 className="flex items-center gap-2.5 text-xl font-semibold tracking-tight">
+          <span className="rounded-lg bg-brand-soft p-2 text-violet"><Boxes aria-hidden="true" className="size-5" /></span>
+          Services
+        </h1>
+        <div role="group" aria-label="Workspace controls" className="flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full max-lg:[&_button]:min-h-10 max-lg:[&_button]:min-w-10">
           <select
             aria-label="Current project"
+            disabled={accessDenied}
             value={currentProject ?? ""}
             onChange={(e) => {
               const nextProject = e.target.value || null;
@@ -230,66 +235,46 @@ function WorkspaceContent({
                 drawer.close();
               });
             }}
-            className="max-w-40 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] px-2 py-2 text-xs"
+            className="min-w-28 max-w-40 rounded-lg border border-border-control bg-bg-elevated px-2 py-2 text-xs max-lg:min-h-10 max-sm:flex-1"
           >
             <option value="">All projects</option>
-            {projects.map((p) => <option key={p.projectId} value={p.projectId}>{p.name}</option>)}
+            {!accessDenied && projects.map((p) => <option key={p.projectId} value={p.projectId}>{p.name}</option>)}
           </select>
-          <DeployNotifications
-            key={notificationScope}
-            services={services}
-            projectId={currentProject}
-            storageKey={`switchyard:deploy-activity:v1:${notificationScope}`}
-            onViewLogs={(event) => navigate(() => {
-              setDeployment(event);
-              drawer.open(event.serviceId, "logs");
-            })}
-          />
-          <div className="flex flex-wrap rounded-lg border border-[var(--color-border-strong)] p-0.5 max-sm:w-full max-[400px]:[&_svg]:hidden">
-            <ViewToggle active={view === "canvas"} onClick={() => setView("canvas")}>
-              <Network className="size-3.5" /> Canvas
-            </ViewToggle>
-            <ViewToggle active={view === "grid"} onClick={() => setView("grid")}>
-              <LayoutGrid className="size-3.5" /> Grid
-            </ViewToggle>
-            <ViewToggle active={view === "logs"} onClick={() => setView("logs")}>
-              <ScrollText className="size-3.5" /> Logs
-            </ViewToggle>
-            <ViewToggle active={view === "replay"} onClick={() => setView("replay")}>
-              <History className="size-3.5" /> Replay
-            </ViewToggle>
-          </div>
           <button
             type="button"
             aria-haspopup="dialog"
-            aria-expanded={agentOpen}
-            onClick={() => navigate(() => { drawer.close(); setAgentOpen(true); })}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-strong)] px-3 py-2 text-xs font-medium hover:bg-[var(--color-surface)]"
+            aria-expanded={panel === "projects"}
+            disabled={accessDenied}
+            onClick={() => openPanel("projects")}
+            className={toolButton}
           >
-            <Bot className="size-3.5 text-[var(--color-brand)]" /> Agent
+            <FolderGit2 aria-hidden="true" className="size-3.5" /> Projects
           </button>
-          <button
-            onClick={openProjects}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-strong)] px-3 py-2 text-xs font-medium text-[var(--color-fg-muted)] hover:bg-[var(--color-surface)] hover:text-[var(--color-fg)] max-lg:min-h-10"
-          >
-            <FolderGit2 className="size-3.5" /> Projects
-          </button>
-          <button
-            onClick={() => setActivityOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-strong)] px-3 py-2 text-xs font-medium text-[var(--color-fg-muted)] hover:bg-[var(--color-surface)] hover:text-[var(--color-fg)] max-lg:min-h-10"
-          >
-            <Activity className="size-3.5" /> Activity
-          </button>
-          <button
-            onClick={() => void refreshWorkspace().then((fetched) => {
-              // The reloaded page says why, for example that Dokploy doesn't answer.
-              if (!fetched && !isSessionExpired()) window.location.reload();
-            })}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-strong)] px-3 py-2 text-xs font-medium text-[var(--color-fg-muted)] hover:bg-[var(--color-surface)] hover:text-[var(--color-fg)] max-lg:min-h-10"
-          >
-            <RefreshCw className="size-3.5" /> <span className="sr-only sm:not-sr-only">Refresh</span>
-          </button>
-          <KeyboardShortcuts />
+          <div className="ml-auto flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void refreshWorkspace().then((fetched) => {
+                // The reloaded page says why, for example that Dokploy doesn't answer.
+                if (!fetched && !isSessionExpired()) window.location.reload();
+              })}
+              className={toolButton}
+            >
+              <RefreshCw className="size-3.5" /> <span className="sr-only sm:not-sr-only">Refresh</span>
+            </button>
+            <KeyboardShortcuts />
+            {!accessDenied && <DeployNotifications
+              key={notificationScope}
+              services={services}
+              projectId={currentProject}
+              storageKey={`switchyard:deploy-activity:v1:${notificationScope}`}
+              onViewLogs={(event) => navigate(() => {
+                setDeployment(event);
+                drawer.open(event.serviceId, "logs");
+              })}
+            />}
+          </div>
+        </div>
+        {(!accessDenied || deployOpen) && <div role="group" aria-label="Create resources" className="flex flex-wrap items-center gap-2 sm:ml-auto max-lg:[&_button]:min-h-10">
           {view === "canvas" && canAddAi && (
             <button
               type="button"
@@ -304,14 +289,65 @@ function WorkspaceContent({
             type="button"
             aria-haspopup="dialog"
             aria-expanded={!!blueprint}
+            disabled={accessDenied}
             onClick={() => openBlueprint()}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-strong)] px-3 py-2 text-xs font-medium text-[var(--color-fg-muted)] hover:bg-[var(--color-surface)] hover:text-[var(--color-fg)]"
+            className={toolButton}
           >
             <Workflow className="size-4" /> Blueprint
           </button>
           <QuickDeployMenu key={scope.project?.projectId ?? "all"} projects={scope.projects} onDeployed={onDeployed} onBlueprint={openBlueprint} menuOpen={deployOpen} onMenuOpenChange={setDeployOpen} />
+        </div>}
+        <div className="flex w-full flex-wrap items-center justify-between gap-3">
+          <div role="group" aria-label="Service views" className="flex flex-wrap rounded-lg border border-border-strong p-0.5 max-sm:w-full max-[400px]:[&_svg]:hidden">
+            <ViewToggle active={view === "canvas"} onClick={() => setView("canvas")}>
+              <Network className="size-3.5" /> Canvas
+            </ViewToggle>
+            <ViewToggle active={view === "grid"} onClick={() => setView("grid")}>
+              <LayoutGrid className="size-3.5" /> Grid
+            </ViewToggle>
+            <ViewToggle active={view === "logs"} onClick={() => setView("logs")}>
+              <ScrollText className="size-3.5" /> Logs
+            </ViewToggle>
+            <ViewToggle active={view === "replay"} onClick={() => setView("replay")}>
+              <History className="size-3.5" /> Replay
+            </ViewToggle>
+          </div>
+          <div role="group" aria-label="Project tools" className="flex flex-wrap items-center gap-2 max-sm:grid max-sm:w-full max-sm:grid-cols-2">
+            <button
+              type="button"
+              aria-haspopup="dialog"
+              aria-expanded={panel === "activity"}
+              disabled={accessDenied}
+              onClick={() => openPanel("activity")}
+              className={toolButton}
+            >
+              <Activity aria-hidden="true" className="size-3.5" /> Activity
+            </button>
+            <button
+              type="button"
+              aria-haspopup="dialog"
+              aria-expanded={panel === "wires"}
+              title="Wire Bus &amp; Privacy Router"
+              disabled={accessDenied}
+              onClick={() => openPanel("wires")}
+              className={toolButton}
+            >
+              <Cable aria-hidden="true" className="size-3.5" /> Wire Bus
+            </button>
+            <button
+              type="button"
+              aria-haspopup="dialog"
+              aria-expanded={panel === "agent"}
+              disabled={accessDenied}
+              onClick={() => openPanel("agent")}
+              className={toolButton}
+            >
+              <Bot aria-hidden="true" className="size-3.5 text-violet" /> Agent Workbench
+            </button>
+            <ConnectAgent />
+          </div>
         </div>
-        {view !== "replay" && <div className="flex w-full flex-wrap items-center gap-3">
+        {browsingServices && <div className="flex w-full flex-wrap items-center gap-3">
           <div className="relative w-full sm:w-72">
             <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-2.5 size-4 text-[var(--color-fg-subtle)]" />
             <input
@@ -350,20 +386,10 @@ function WorkspaceContent({
           <span role="status" className="text-xs text-[var(--color-fg-muted)]">
             {matches.length} of {visibleServices.length} services
           </span>
-          <ConnectAgent />
-          <button
-            type="button"
-            aria-haspopup="dialog"
-            aria-expanded={wiresOpen}
-            onClick={() => setWiresOpen(true)}
-            className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-strong)] px-3 py-2 text-xs font-medium text-[var(--color-fg-muted)] hover:bg-[var(--color-surface)] hover:text-[var(--color-fg)] max-lg:min-h-10"
-          >
-            <Cable className="size-3.5" /> Wire Bus
-          </button>
         </div>}
       </header>
 
-      {view !== "replay" && selection.ids.length > 0 && (
+      {browsingServices && selection.ids.length > 0 && (
         <div role="region" aria-label="Bulk service actions" className="sticky top-2 z-20 mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] p-3 shadow-lg">
           <span className="mr-auto text-sm font-medium">{selection.ids.length} selected</span>
           {(Object.keys(BULK_ACTION_LABELS) as BulkAction[]).map((action) => (
@@ -384,10 +410,10 @@ function WorkspaceContent({
       )}
 
       <div className="relative">
-        {view === "canvas" && ai.issue && (
+        {!accessDenied && view === "canvas" && ai.issue && (
           <p role="status" className="mb-2 text-xs text-[var(--color-warn)]">{ai.issue}</p>
         )}
-        {view !== "logs" && view !== "replay" && visibleServices.length > 0 && matches.length === 0 && (
+        {browsingServices && visibleServices.length > 0 && matches.length === 0 && (
           <div className={cn(
             "flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-[var(--color-border-strong)] bg-[var(--color-surface)] p-5",
             view === "canvas" ? "absolute inset-x-4 top-1/2 z-10 -translate-y-1/2" : "mb-4"
@@ -408,12 +434,15 @@ function WorkspaceContent({
 
         {view === "replay" ? (
           <PanelErrorBoundary key={JSON.stringify([userId, currentProject])}>
-            <ReplayView projects={scope.projects} services={visibleServices} graph={visibleGraph} accessDenied={accessDenied}
+            <ReplayView projects={accessDenied ? [] : scope.projects} services={accessDenied ? [] : visibleServices}
+              graph={visibleGraph} accessDenied={accessDenied}
               onOpen={(id, tab) => navigate(() => {
                 setDeployment(null);
                 drawer.open(id, tab);
               })} />
           </PanelErrorBoundary>
+        ) : accessDenied ? (
+          <p role="alert" className="sy-card text-sm">Workspace access could not be verified. Refresh or sign in again.</p>
         ) : view === "logs" ? (
           <ProjectLogs key={currentProject ?? "all"} projects={projects} selectedProjectId={currentProject} />
         ) : scope.services.length === 0 && (view !== "canvas" || !aiGraph.cards.length) ? (
@@ -453,7 +482,7 @@ function WorkspaceContent({
         )}
       </div>
 
-      {view !== "replay" && <GettingStarted key={userId} projects={projects} services={services} userId={userId} onNavigate={navigateChecklist} />}
+      {!accessDenied && view !== "replay" && <GettingStarted key={userId} projects={projects} services={services} userId={userId} onNavigate={navigateChecklist} />}
       {aiDialog && (!aiDialog.id || inspected) && (
         <AiNodeDialog
           node={inspected ?? null}
@@ -497,21 +526,19 @@ function WorkspaceContent({
           Service not found
         </div>
       )}
-      <ProjectsPanel open={projectsOpen} onClose={() => setProjectsOpen(false)} projects={projects} services={services} selectedProjectId={activeProjectId ?? currentProject ?? selectedProjectId} />
-      {agentOpen && <AgentWorkbench key={userId} projects={projects} services={services}
-        selectedProjectId={currentProject} onClose={() => setAgentOpen(false)} />}
-      {wiresOpen && (
-        <WireBusInspector
-          {...inspectorScope(projects, currentProject)}
-          onClose={() => setWiresOpen(false)}
-        />
+      {!accessDenied && <ProjectsPanel open={panel === "projects"} onClose={closePanel} projects={projects} services={services} selectedProjectId={activeProjectId ?? currentProject ?? selectedProjectId} />}
+      {panel === "agent" && (
+        <AgentWorkbench projects={projects} services={services} selectedProjectId={currentProject} onClose={closePanel} />
       )}
-      {activityOpen && (
+      {panel === "wires" && (
+        <WireBusInspector {...inspectorScope(projects, currentProject)} onClose={closePanel} />
+      )}
+      {panel === "activity" && (
         <ActivityPanel
           projects={projects}
-          onClose={() => setActivityOpen(false)}
+          onClose={closePanel}
           onSelect={(entry) => navigate(() => {
-            setActivityOpen(false);
+            closePanel();
             setDeployment(null);
             drawer.open(entry.serviceId, "deployments");
             void refreshWorkspace();

@@ -1,6 +1,6 @@
 # Agent Workbench
 
-Open **Agent** in a project workspace. The built-in analyzer needs a live
+Open **Agent Workbench** in a project workspace. The built-in analyzer needs a live
 Dokploy session and works without a model. Each turn tries only the selected
 driver. If it fails, times out or returns an invalid reply, the turn is labeled
 **Built-in analyzer**. A failed availability check does not disable later calls.
@@ -18,7 +18,8 @@ environment.
 ## Optional model endpoints
 
 Set these on the **dashboard server** and restart it. Each configured model is
-available to authenticated users for their own authorized projects.
+available to owners, admins and editors for authorized projects. Read-only
+users can use the built-in analyzer. Approving a change requires edit access.
 
 | Driver | Example settings | Probe and chat paths |
 | --- | --- | --- |

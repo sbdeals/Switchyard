@@ -6,6 +6,8 @@ import { Workspace } from "../components/Workspace";
 import { FlowCanvas } from "../components/canvas/FlowCanvas";
 import { ProjectsPanel } from "../components/ProjectsPanel";
 import { ServiceDrawer } from "../components/service/ServiceDrawer";
+import { AgentWorkbench } from "../components/agent-runtime/AgentWorkbench";
+import { WireBusInspector } from "../components/wire-bus/WireBusInspector";
 
 const mocks = vi.hoisted(() => ({
   useState: vi.fn(),
@@ -13,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   close: vi.fn(),
   refreshWorkspace: vi.fn(),
+  accessDenied: false,
 }));
 vi.mock("@/lib/workspace-refresh", () => ({ refreshWorkspace: mocks.refreshWorkspace }));
 vi.mock("server-only", () => ({}));
@@ -36,7 +39,9 @@ vi.mock("@/components/QuickDeployMenu", () => ({ QuickDeployMenu: () => null }))
 vi.mock("@/components/ProjectsPanel", () => ({ ProjectsPanel: () => null }));
 vi.mock("@/components/canvas/FlowCanvas", () => ({ FlowCanvas: () => null }));
 vi.mock("@/components/service/ServiceDrawer", () => ({ ServiceDrawer: () => null }));
-vi.mock("@/components/use-workspace-polling", () => ({ useWorkspacePolling: (initial: unknown) => initial }));
+vi.mock("@/components/use-workspace-polling", () => ({
+  useWorkspacePolling: (initial: object) => ({ ...initial, accessDenied: mocks.accessDenied }),
+}));
 vi.mock("@/components/DeployNotifications", () => ({ DeployNotifications: () => null }));
 vi.mock("@/components/ActivityPanel", () => ({ ActivityPanel: () => null }));
 vi.mock("@/components/KeyboardShortcuts", () => ({ KeyboardShortcuts: () => null }));
@@ -80,14 +85,19 @@ function mount() {
       if (++renders > 10) throw new Error("Workspace did not settle");
       index = 0;
       changed = false;
-      const wrapper = Workspace({ services: [service], projects: [], graph: { edges: [], warnings: [] } });
+      const wrapper = Workspace({
+        services: [service], projects: [{ projectId: "project", name: "Shop", environments: [] }],
+        graph: { edges: [], warnings: {} }, userId: "viewer", notificationScope: "viewer",
+      });
       const content = wrapper.props.children;
       tree = content.type(content.props);
     } while (changed);
     const nodes = elements(tree);
     return {
-      canvas: nodes.find((node) => node.type === FlowCanvas)!.props as Parameters<typeof FlowCanvas>[0],
-      projects: nodes.find((node) => node.type === ProjectsPanel)!.props,
+      nodes,
+      canvas: nodes.find((node) => node.type === FlowCanvas)?.props as Parameters<typeof FlowCanvas>[0],
+      projects: nodes.find((node) => node.type === ProjectsPanel)?.props,
+      control: (name: string) => nodes.find((node) => Children.toArray(node.props.children).includes(" " + name))!.props,
       serviceDrawer: nodes.find((node) => node.type === ServiceDrawer)!.props,
       openProjects: nodes.find((node) => node.type === "button" &&
         Children.toArray(node.props.children).includes(" Projects"))!.props.onClick as () => void,
@@ -98,7 +108,45 @@ function mount() {
   return { drawer, render };
 }
 
-beforeEach(() => vi.resetAllMocks());
+beforeEach(() => {
+  vi.resetAllMocks();
+  mocks.accessDenied = false;
+});
+
+describe("unified project tools", () => {
+  it.each([
+    ["Agent Workbench", AgentWorkbench],
+    ["Wire Bus", WireBusInspector],
+  ] as const)("guards opening %s and drops its state on access loss", (label, component) => {
+    const ui = mount();
+    const opened = () => ui.render().nodes.some(node => node.type === component);
+    (ui.render().control(label).onClick as () => void)();
+    expect(opened()).toBe(false);
+    expect(mocks.close).not.toHaveBeenCalled();
+    mocks.navigate.mock.calls[0][0]();
+    expect(mocks.close).toHaveBeenCalledOnce();
+    expect(opened()).toBe(true);
+    mocks.accessDenied = true;
+    expect(opened()).toBe(false);
+    expect(ui.render().control(label).disabled).toBe(true);
+    expect(ui.render().canvas).toBeUndefined();
+    mocks.accessDenied = false;
+    expect(opened()).toBe(false);
+    expect(ui.render().control(label).disabled).toBe(false);
+  });
+
+  it("keeps project tools in Replay and clears its inputs when a workspace poll denies access", () => {
+    const ui = mount();
+    (ui.render().control("Replay").onClick as () => void)();
+    const replay = () => ui.render().nodes.find(node => Object.hasOwn(node.props, "accessDenied"))!.props;
+    expect(replay().services).toEqual([service]);
+    expect(ui.render().control("Wire Bus")).toBeDefined();
+    expect(ui.render().control("Agent Workbench")).toBeDefined();
+    expect(ui.render().nodes.some(node => node.props["aria-label"] === "Search services")).toBe(false);
+    mocks.accessDenied = true;
+    expect(replay()).toMatchObject({ services: [], projects: [], graph: { edges: [], warnings: {} }, accessDenied: true });
+  });
+});
 
 describe("project settings in the deep-linked workspace", () => {
   it.each(["variables", "logs", "settings"] as const)("guards flow selection and jumps directly to %s", (tab) => {

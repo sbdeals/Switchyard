@@ -10,6 +10,10 @@
 | [AI model nodes](ai-nodes.md) | Connect a service to a model server and check discovery and latency |
 | [Blueprints](blueprints.md) | Describe, preview and deploy a stack from the dashboard, CLI or MCP |
 | [MCP server](../mcp/README.md) | Connect OpenAI Codex, Claude Code or Cursor to Dokploy |
+| [Agent Workbench](../dashboard/AGENT_RUNTIME.md) | Configure model drivers and review project actions |
+| [Wire Bus](../dashboard/README.md#wire-bus-and-compute-routing) | Inspect message history, privacy rules and failed deliveries |
+| [Platform guide](PLATFORM.md) | Configure workflows, publishing, operations, backups and stacks |
+| [Application kits](../kits/README.md) | Run the document tracker or home automation bridge |
 | [Switchyard Replay](astra-creation.md) | Investigate an incident on the service map and rehearse an outage in the example shop |
 | [Undeployed changes](pending-changes.md) | See what the "changes not deployed" bar counts, and when it clears |
 | [How an app is built](builder-detection.md) | Know when Switchyard uses a Dockerfile, and how to choose another way to build |

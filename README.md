@@ -22,6 +22,11 @@ https://github.com/user-attachments/assets/60ac31d6-b5f5-452b-a597-b0219133c061
 
 ## What to expect
 
+- In **Services**, inspect connections on the canvas, investigate incidents in
+  [Replay](docs/astra-creation.md), review changes in [Agent Workbench](dashboard/AGENT_RUNTIME.md)
+  and inspect private message routing in [Wire Bus](dashboard/README.md#wire-bus-and-compute-routing).
+- Try the [document tracker and home automation kits](kits/README.md) as standalone apps
+  or preview their deployment plans with [Blueprints](docs/blueprints.md).
 - Open [the platform guide](docs/PLATFORM.md) to set up workflows, publish a
   site, review service health, schedule backups or choose a business or home stack.
 - The catalog has more than 850 ready-made apps, including Immich,

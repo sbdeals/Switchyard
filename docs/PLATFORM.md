@@ -1,4 +1,4 @@
-# Switchyard 0.5.0 platform guide
+# Switchyard 1.0 platform guide
 
 Sign in to the dashboard and choose a tool next to Services. An owner or administrator can use all five tools. Members can browse Stacks and read setup guides. Generating a blueprint, running a simulation and reading operational data require an owner or administrator. Saved settings, history and audit records belong to the current user in the current organization.
 

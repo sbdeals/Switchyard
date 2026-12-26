@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useRef, useState } from "react";
-import { Bot, Check, Copy, ShieldAlert, X } from "lucide-react";
+import { Bot, Check, Copy, Plug, ShieldAlert, X } from "lucide-react";
 import { useDialogFocus } from "@/components/use-focus-trap";
 import { useSavedFlash } from "@/components/service/primitives";
 import { nextTabIndex } from "@/lib/tab-navigation";
@@ -54,9 +54,10 @@ export function ConnectAgent() {
         aria-expanded={open}
         aria-controls={open ? id : undefined}
         onClick={() => setOpen(true)}
-        className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-strong)] px-3 py-2 text-xs font-medium text-[var(--color-fg-muted)] hover:bg-[var(--color-surface)] hover:text-[var(--color-fg)] max-lg:min-h-10"
+        title="Set up an MCP client"
+        className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-border-strong px-3 py-2 text-xs font-medium text-fg-muted hover:bg-surface hover:text-fg max-lg:min-h-10"
       >
-        <Bot aria-hidden="true" className="size-4" /> Connect AI agent
+        <Plug aria-hidden="true" className="size-3.5" /> Connect AI agent
       </button>
       {open && <ConnectDialog id={id} onClose={() => setOpen(false)} />}
     </>
