@@ -14,6 +14,7 @@
 /coverage
 /data/pending-changes/
 /data/ai-nodes/
+/data/wire-bus/
 
 # next.js
 /.next/

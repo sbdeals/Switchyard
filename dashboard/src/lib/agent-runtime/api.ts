@@ -42,7 +42,7 @@ export async function agentApi(
   handler: (principal: Principal, params: Record<string, string>) => Promise<Response>,
   allowedQuery: string[] = [],
 ) {
-  if (request.method !== "GET" && request.method !== "HEAD" && !isDashboardMutation(request, true)) {
+  if (request.method !== "GET" && request.method !== "HEAD" && !isDashboardMutation(request, { requireMatchingOrigin: true })) {
     return json({ error: OTHER_PAGE_MESSAGE, code: "forbidden" }, 403);
   }
   try {

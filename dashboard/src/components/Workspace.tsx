@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import type { ServiceReferenceGraph } from "@/lib/service-references";
 import type { FlowTab } from "@/lib/canvas-flow";
-import { Activity, Bot, Boxes, BrainCircuit, RefreshCw, Network, LayoutGrid, FolderGit2, Search, ScrollText, Workflow } from "lucide-react";
+import { Activity, Bot, Boxes, BrainCircuit, Cable, RefreshCw, Network, LayoutGrid, FolderGit2, Search, ScrollText, Workflow } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import type { Service, ProjectNode} from "@/lib/dokploy";
 import { ServiceCard } from "@/components/ServiceCard";
@@ -14,6 +14,7 @@ import { BlueprintDialog } from "@/components/BlueprintDialog";
 import { ProjectsPanel } from "@/components/ProjectsPanel";
 import { ActivityPanel } from "@/components/ActivityPanel";
 import { AgentWorkbench } from "@/components/agent-runtime/AgentWorkbench";
+import { inspectorScope, WireBusInspector } from "@/components/wire-bus/WireBusInspector";
 import { FlowCanvas } from "@/components/canvas/FlowCanvas";
 import { aiCanvasGraph } from "@/components/canvas/AiModelNode";
 import { AiNodeDialog } from "@/components/AiNodeDialog";
@@ -76,6 +77,7 @@ function WorkspaceContent({
   const [deployment, setDeployment] = useState<DeploymentEvent | null>(null);
   const [activityOpen, setActivityOpen] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
+  const [wiresOpen, setWiresOpen] = useState(false);
   const { services, projects, graph } = useWorkspacePolling({
     services: initialServices,
     projects: initialProjects,
@@ -339,6 +341,15 @@ function WorkspaceContent({
             {matches.length} of {visibleServices.length} services
           </span>
           <ConnectAgent />
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            aria-expanded={wiresOpen}
+            onClick={() => setWiresOpen(true)}
+            className="ml-auto inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-strong)] px-3 py-2 text-xs font-medium text-[var(--color-fg-muted)] hover:bg-[var(--color-surface)] hover:text-[var(--color-fg)] max-lg:min-h-10"
+          >
+            <Cable className="size-3.5" /> Wire Bus
+          </button>
         </div>
       </header>
 
@@ -471,6 +482,12 @@ function WorkspaceContent({
       <ProjectsPanel open={projectsOpen} onClose={() => setProjectsOpen(false)} projects={projects} services={services} selectedProjectId={activeProjectId ?? currentProject ?? selectedProjectId} />
       {agentOpen && <AgentWorkbench key={userId} projects={projects} services={services}
         selectedProjectId={currentProject} onClose={() => setAgentOpen(false)} />}
+      {wiresOpen && (
+        <WireBusInspector
+          {...inspectorScope(projects, currentProject)}
+          onClose={() => setWiresOpen(false)}
+        />
+      )}
       {activityOpen && (
         <ActivityPanel
           projects={projects}
