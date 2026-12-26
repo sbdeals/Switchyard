@@ -70,6 +70,60 @@ browser ──> Switchyard (Next.js server) ──> Dokploy API (:3000)
   (`src/components/service/primitives.tsx`). A field that nobody has touched
   follows the page, and typed text stays.
 
+## Wire Bus and compute routing
+
+Open **Wire Bus** in the workspace and choose a project. The inspector refreshes every
+10 seconds. **Policy preview** checks eligibility and available budget without a lease.
+**Safe Replay** rechecks the current project and environment grant, privacy rules,
+and the receipt for the original destination. A second click on a recovered delivery
+returns the existing receipt.
+
+The dashboard uses the current user's Dokploy `project.all` grant. It assigns
+the verified project ID as tenant ID. Browser writes need the same-origin evidence
+checked by the dashboard proxy. All routes return uncached JSON.
+
+| Method and route | Input |
+| --- | --- |
+| `GET /api/wires/traces` | Query `projectId`, optionally `wireId`, `dataClass`, `status`, `limit` (1–100, default 50). Counts cover all matching retained records. |
+| `POST /api/wires/ingest` | JSON `{ wireId, envelope, targetNodeId?, estimatedCostMicroUsd?, preferredWorkerKind? }` up to 128 KiB. The target defaults to the wire ID and the estimate to zero. |
+| `POST /api/wires/dlq/[envelopeId]/replay` | JSON `{ projectId }`. The server supplies the original envelope, classification, route request and destination. |
+| `GET /api/compute-router/status` | Optional query `projectId`. Returns installation-wide telemetry without credentials or endpoints. |
+| `POST /api/compute-router/route-preview` | JSON `{ projectId?, dataClass, estimatedCostMicroUsd, preferredWorkerKind? }`. Requires an authorized workspace. |
+
+Use the [v1 envelope contract](src/lib/wire-bus/types.ts) for intake. Provide opaque
+identifiers and schema field names. Keep customer data out of keys and metadata.
+The server issues the content ID, key version, redaction manifest and any replay
+or failure fields. It fingerprints the original canonical JSON using a tenant key
+and replaces the idempotency key with a stable digest. Traces and compute adapters
+receive only the redacted projection. Free text is masked by default.
+
+### Runtime and recovery
+
+- Run one dashboard writer per storage directory. Mount a private persistent
+  volume for `SWITCHYARD_WIRE_BUS_DIR` (defaults to `data/wire-bus` beside the
+  agent key). Keep `SWITCHYARD_WIRE_BUS_SECRET` stable and backed up separately.
+  The fallback is `SWITCHYARD_SESSION_SECRET`. A different key fails receipt
+  verification. Back up the directory and preserve the Dokploy URL used for its namespace.
+- A mode-0600 atomic file replacement publishes the trace, dead letter and
+  downstream inbox receipt together. The default limit is 2,048 detailed traces
+  per project and 256 transitions per trace. Replay expires 30 days after failure.
+  Compaction retains deduplication evidence. At 16,384 receipts or when all
+  detailed records are still active, new intake stops with HTTP 507.
+- Workers start offline. A trusted server integration calls
+  `getComputeRouter().registerWorker(worker)` or sends
+  `getComputeRouter().heartbeat(workerId)` for a registered worker. Default IDs
+  match the five worker kinds. Heartbeats expire after 15 seconds by default.
+  Both private classes require local capacity, including on replay.
+- Slots, fencing counters and the installation budget live in the dashboard
+  process and reset on restart. `SWITCHYARD_COMPUTE_BUDGET_MICRO_USD` defaults to
+  1,000,000. The default delivery records a local inbox receipt and charges the
+  estimate. It makes no provider calls. A server-side `WireBusStore` can supply a
+  synchronous `compute` adapter returning actual integer micro-USD. Any external
+  business write needs its own idempotent receipt at the destination.
+
+Run `npm test -- src/lib/wire-bus/stress-zero-leak.test.ts` for the deterministic
+worker-loss and replay drill. Its local and cloud destinations are synthetic.
+
 ## Run locally
 
 Dokploy must be running first (`make up` from the repo root).

@@ -54,7 +54,8 @@ export function proxy(request: NextRequest): NextResponse {
   const { pathname } = request.nextUrl;
   if (!["GET", "HEAD", "OPTIONS"].includes(request.method) && !isDashboardMutation(request)) {
     return pathname.startsWith("/api/")
-      ? NextResponse.json({ error: OTHER_PAGE_MESSAGE, code: "forbidden" }, { status: 403 })
+      ? NextResponse.json({ error: OTHER_PAGE_MESSAGE, code: "forbidden" },
+        { status: 403, headers: { "Cache-Control": "no-store" } })
       // As below, Next's action client only shows the text of a text/plain answer.
       : new NextResponse(OTHER_PAGE_MESSAGE, { status: 403, headers: { "Content-Type": "text/plain" } });
   }
@@ -94,7 +95,7 @@ export function proxy(request: NextRequest): NextResponse {
   if (decision === "unauthorized") {
     return NextResponse.json(
       { error: "Unauthorized. Sign in at /login." },
-      { status: 401 },
+      { status: 401, headers: { "Cache-Control": "no-store" } },
     );
   }
 
