@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { apiFetch, ApiError } from "@/lib/api-client";
 
 import {
@@ -22,6 +23,7 @@ import {
   Database as DatabaseIcon,
   Eye,
   Columns3,
+  Route,
 } from "lucide-react";
 import type { Service } from "@/lib/dokploy";
 import { inputCls } from "@/components/service/primitives";
@@ -169,6 +171,17 @@ export function DataTab({ service }: { service: Service }) {
             </div>
           )}
         </div>
+        {service.kind === "database" && service.engine === "postgres" && service.serverId === null && (
+          <Link
+            href={`/flowprint?database=${encodeURIComponent(service.id)}`}
+            prefetch={false}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1.5 text-xs text-violet hover:underline"
+          >
+            <Route aria-hidden="true" size={14} /> Flowprint<span className="sr-only"> (opens in new tab)</span>
+          </Link>
+        )}
         <ModeToggle mode={mode} onChange={setMode} viewId={viewId} />
       </div>
 

@@ -3,8 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import type { ServiceReferenceGraph } from "@/lib/service-references";
-import { Activity, Boxes, RefreshCw, Network, LayoutGrid, FolderGit2, Search, ScrollText } from "lucide-react";
-import { useSearchParams } from "next/navigation";
+import { Activity, Route, Boxes, RefreshCw, Network, LayoutGrid, FolderGit2, Search, ScrollText } from "lucide-react";
+import { useRouter, useSearchParams } from "next/navigation";
 import type { Service, ProjectNode} from "@/lib/dokploy";
 import { ServiceCard } from "@/components/ServiceCard";
 import { BulkActionDialog } from "@/components/BulkActionDialog";
@@ -75,6 +75,7 @@ function WorkspaceContent({
   const currentProject = projects.some((p) => p.projectId === projectId) ? projectId : null;
   const drawer = useServiceDeeplink(services);
   const { navigate } = useGuardedNavigation();
+  const router = useRouter();
   const openService = (id: string) => navigate(() => {
     setDeployment(null);
     drawer.open(id);
@@ -219,6 +220,13 @@ function WorkspaceContent({
               <ScrollText className="size-3.5" /> Logs
             </ViewToggle>
           </div>
+          <button
+            onClick={() => navigate(() => router.push("/flowprint"))}
+            title="Discover paths and delays in your data"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border-strong px-3 py-2 text-xs font-medium text-violet hover:bg-violet-soft"
+          >
+            <Route aria-hidden="true" className="size-3.5" /> Flowprint
+          </button>
           <button
             onClick={openProjects}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-strong)] px-3 py-2 text-xs font-medium text-[var(--color-fg-muted)] hover:bg-[var(--color-surface)] hover:text-[var(--color-fg)] max-lg:min-h-10"

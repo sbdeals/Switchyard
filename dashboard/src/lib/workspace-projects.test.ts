@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   useState: vi.fn(),
   useServiceDeeplink: vi.fn(),
   navigate: vi.fn(),
+  push: vi.fn(),
   close: vi.fn(),
   refreshWorkspace: vi.fn(),
 }));
@@ -24,7 +25,10 @@ vi.mock("react", async (importOriginal) => ({
   useRef: <T,>(value: T) => ({ current: value }),
   useEffect: () => {},
 }));
-vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams() }));
+vi.mock("next/navigation", () => ({
+  useSearchParams: () => new URLSearchParams(),
+  useRouter: () => ({ push: mocks.push }),
+}));
 vi.mock("@/components/use-service-deeplink", () => ({ useServiceDeeplink: mocks.useServiceDeeplink }));
 vi.mock("@/components/DirtyGuard", () => ({
   DirtyGuardProvider: () => null,
@@ -86,6 +90,8 @@ function mount() {
     return {
       projects: nodes.find((node) => node.type === ProjectsPanel)!.props,
       serviceDrawer: nodes.find((node) => node.type === ServiceDrawer)!.props,
+      openFlowprint: nodes.find((node) => node.type === "button" &&
+        Children.toArray(node.props.children).includes(" Flowprint"))!.props.onClick as () => void,
       openProjects: nodes.find((node) => node.type === "button" &&
         Children.toArray(node.props.children).includes(" Projects"))!.props.onClick as () => void,
       refresh: nodes.find((node) => node.type === "button" &&
@@ -107,6 +113,14 @@ describe("project settings in the deep-linked workspace", () => {
     expect(ui.render().projects.selectedProjectId).toBe("other-project");
     ui.drawer.service = null;
     expect(ui.render().projects.selectedProjectId).toBe("other-project");
+  });
+
+  it("waits for the dirty editor guard before navigating to Flowprint", () => {
+    mount().render().openFlowprint();
+    expect(mocks.navigate).toHaveBeenCalledOnce();
+    expect(mocks.push).not.toHaveBeenCalled();
+    mocks.navigate.mock.calls[0][0]();
+    expect(mocks.push).toHaveBeenCalledExactlyOnceWith("/flowprint");
   });
 
   it("opens Projects and closes the drawer only after guarded navigation proceeds", () => {
