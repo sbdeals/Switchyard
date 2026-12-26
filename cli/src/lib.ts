@@ -63,7 +63,7 @@ export {
 export { ensureSwitchyard, renderContainer } from "./core/switchyard-container.js";
 export { removeSwitchyardDataVolume } from "./core/switchyard-data.js";
 export { generatePassword, isStrongPassword, isValidEmail, parsePort, randomSecret, sha256 } from "./core/util.js";
-export { dockerDesktopPlatform } from "./platform/docker-desktop.js";
+export { dockerDesktopPlatform, dokployPublishSpec } from "./platform/docker-desktop.js";
 export { linuxPlatform, runScript } from "./platform/linux.js";
 export { CLI_VERSION } from "./version.js";
 export { inspectHttpLogsEnabled, statusCommand } from "./commands/status.js";

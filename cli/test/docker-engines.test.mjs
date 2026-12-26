@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 
-import { darwinEngineCandidates, defaultConfig, dockerDesktopPlatform, dockerHostUrl, engineFallbackHint } from "../dist/lib.js";
+import { darwinEngineCandidates, defaultConfig, dockerDesktopPlatform, dockerHostUrl, dokployPublishSpec, engineFallbackHint } from "../dist/lib.js";
 
 const HOME = "/Users/someone";
 
@@ -28,6 +28,15 @@ test("darwinEngineCandidates: well-known OrbStack and Colima locations", () => {
 
 test("dockerHostUrl: unix socket URL", () => {
   assert.equal(dockerHostUrl("/Users/someone/.colima/default/docker.sock"), "unix:///Users/someone/.colima/default/docker.sock");
+});
+
+test("dokployPublishSpec: Colima uses host mode so QEMU can forward the port", () => {
+  assert.equal(
+    dokployPublishSpec(3000, "unix:///Users/someone/.colima/default/docker.sock"),
+    "published=3000,target=3000,mode=host",
+  );
+  assert.equal(dokployPublishSpec(3000, ""), "published=3000,target=3000");
+  assert.equal(dokployPublishSpec(3000, "unix:///var/run/docker.sock"), "published=3000,target=3000");
 });
 
 test("engineFallbackHint: nothing found -> no hint", () => {
