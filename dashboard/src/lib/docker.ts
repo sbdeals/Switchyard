@@ -1172,7 +1172,7 @@ export interface PgContainer {
  * Dokploy services (see knownAppNames) — this helper trusts its input, exactly
  * like runExec.
  */
-export async function listPgContainers(appName: string): Promise<PgContainer[]> {
+export async function listPgContainers(appName: string, managedOnly = false): Promise<PgContainer[]> {
   if (!appName) return [];
   const containers = await withTimeout(
     docker.listContainers({ all: false }),
@@ -1180,6 +1180,9 @@ export async function listPgContainers(appName: string): Promise<PgContainer[]> 
     `Listing postgres containers for ${appName}`,
   );
   return matchServiceContainers(containers, appName)
+    // A managed-only reader must never fall back to a Compose project or
+    // unlabeled container that happens to share the database's name.
+    .filter((c) => !managedOnly || c.Labels?.[swarmOwner] === appName)
     .filter((c) => /postgres/i.test(c.Image))
     .map((c) => {
       const name = (c.Names[0] ?? "").replace(/^\//, "");
@@ -1250,17 +1253,27 @@ export interface PsqlResult {
 export async function runPsqlCsv(
   target: { id: string; identity: PgIdentity },
   sql: string,
-  opts: { timeoutMs?: number; maxBytes?: number; nullMarker: string; readOnly?: boolean },
+  opts: { timeoutMs?: number; maxBytes?: number; nullMarker: string; readOnly?: boolean; localOnly?: boolean },
 ): Promise<PsqlResult | null> {
-  const { timeoutMs = 20_000, maxBytes = 5_000_000, nullMarker, readOnly = true } = opts;
-  const container = docker.getContainer(target.id);
+  const { timeoutMs = 20_000, maxBytes = 5_000_000, nullMarker, readOnly = true, localOnly = false } = opts;
   const { user, db, password } = target.identity;
+  // libpq treats a database name containing '=' or a URI as connection options.
+  // A local reader also pins the socket and discards alternate service/address
+  // settings inherited from the container. No passwords go into exec arguments.
+  if (localOnly && (!readOnly || ![user, db].every((s) => /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}$/.test(s)))) {
+    return null;
+  }
+  const container = docker.getContainer(target.id);
+  const readOptions = "-c default_transaction_read_only=on -c standard_conforming_strings=on" +
+    (localOnly ? " -c search_path=pg_catalog -c statement_timeout=5000 -c lock_timeout=1000 -c DateStyle=ISO -c TimeZone=UTC -c client_encoding=UTF8" : "");
 
   const exec = await withTimeout(
     container.exec({
       // SQL in read-only mode is a single argument, never shell-interpolated.
       Cmd: [
+        ...(localOnly ? ["env", "-u", "PGSERVICE", "-u", "PGHOSTADDR"] : []),
         "psql",
+        ...(localOnly ? ["--host=/var/run/postgresql", "--port=5432"] : []),
         "-U",
         user,
         "-d",
@@ -1275,9 +1288,7 @@ export async function runPsqlCsv(
       ],
       Env: [
         ...(password ? [`PGPASSWORD=${password}`] : []),
-        ...(readOnly
-          ? ["PGOPTIONS=-c default_transaction_read_only=on -c standard_conforming_strings=on"]
-          : []),
+        ...(readOnly ? [`PGOPTIONS=${readOptions}`] : []),
       ],
       AttachStdin: true,
       AttachStdout: true,
@@ -1298,21 +1309,23 @@ export async function runPsqlCsv(
   const errS = new PassThrough();
   container.modem.demuxStream(stream, outS, errS);
 
-  let stdout = "";
-  let stderr = "";
+  const stdout: Buffer[] = [];
+  const stderr: Buffer[] = [];
   let total = 0;
   let truncated = false;
-  const collect = (s: NodeJS.ReadableStream, append: (t: string) => void) =>
+  const collect = (s: NodeJS.ReadableStream, output: Buffer[]) =>
     s.on("data", (c: Buffer) => {
-      if (total >= maxBytes) {
+      if (total + c.length > maxBytes) {
         truncated = true;
+        if (total < maxBytes) output.push(c.subarray(0, maxBytes - total));
+        total = maxBytes;
         return;
       }
       total += c.length;
-      append(c.toString("utf8"));
+      output.push(c);
     });
-  collect(outS, (t) => (stdout += t));
-  collect(errS, (t) => (stderr += t));
+  collect(outS, stdout);
+  collect(errS, stderr);
 
   // Write mode uses a terminator + `\q` rather than half-closing stdin (see above).
   // Read-only mode exits after --command, without interpreting any input as psql.
@@ -1335,9 +1348,15 @@ export async function runPsqlCsv(
       }
       finish();
     }, timeoutMs);
+    // A prematurely closed Docker connection can leave a valid-looking CSV
+    // prefix even when the psql process itself exited successfully.
+    const interrupted = () => {
+      if (!done && localOnly) truncated = true;
+      finish();
+    };
     stream.on("end", finish);
-    stream.on("close", finish);
-    stream.on("error", finish);
+    stream.on("close", interrupted);
+    stream.on("error", interrupted);
   });
 
   let exitCode: number | null = null;
@@ -1349,5 +1368,7 @@ export async function runPsqlCsv(
     /* exec/container already gone, or inspect timed out */
   }
 
-  return { stdout, stderr, exitCode, truncated };
+  // Docker can split UTF-8 code points across frames. Never merge distinct
+  // case IDs by substituting a replacement character at each frame boundary.
+  return { stdout: Buffer.concat(stdout).toString("utf8"), stderr: Buffer.concat(stderr).toString("utf8"), exitCode, truncated };
 }

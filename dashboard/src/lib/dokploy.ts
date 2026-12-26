@@ -998,6 +998,20 @@ async function getDetail(engine: Engine, id: string): Promise<RawDatabaseDetail>
   return request<RawDatabaseDetail>(`${engine}.one?${idKey(engine)}=${encodeURIComponent(id)}`);
 }
 
+/** Narrow picker for Flowprint. No runtime inspection, env or credentials in
+ * page props. The reader checks membership and locality again on every POST. */
+export async function listLocalPostgres() {
+  const refs = collectIds(await rawTree(), (env) => (env.postgres ?? []).map((db) => db.postgresId));
+  const entries = await Promise.all(refs.map(async ({ id, projectName, environmentName }) => {
+    const db = await request<RawDatabaseDetail & { postgresId: string }>(
+      `postgres.one?postgresId=${encodeURIComponent(id)}`,
+    );
+    if (db.postgresId !== id || db.serverId !== null || db.server) return null;
+    return { id, name: `${projectName} / ${environmentName} / ${db.name || id}` };
+  }));
+  return entries.filter((entry) => entry !== null);
+}
+
 /** Read a password only after checking the current user's database ownership. */
 export async function getDatabasePassword(engine: Engine, id: string): Promise<string> {
   if (!ENGINES.includes(engine) || typeof id !== "string" || !id.trim() || id.length > 256) {

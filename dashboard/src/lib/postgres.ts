@@ -74,8 +74,9 @@ export async function listTargets(appName: string): Promise<PgTarget[]> {
 export async function resolveTarget(
   appName: string,
   key?: string,
+  managedOnly = false,
 ): Promise<ResolvedTarget | null> {
-  const containers = await listPgContainers(appName);
+  const containers = await listPgContainers(appName, managedOnly);
   if (containers.length === 0) return null;
   const chosen =
     (key ? containers.find((c) => c.key === key) : undefined) ??
@@ -399,12 +400,13 @@ export async function runSql(
   target: ResolvedTarget,
   sql: string,
   readOnly = true,
+  localOnly = false,
 ): Promise<RunResult> {
   const started = Date.now();
   const res: PsqlResult | null = await runPsqlCsv(
     { id: target.id, identity: target.identity },
     sql,
-    { nullMarker: NULL_MARKER, readOnly },
+    { nullMarker: NULL_MARKER, readOnly, localOnly },
   );
   const ms = Date.now() - started;
   if (!res) return { ok: false, error: "The Postgres container is no longer running." };
