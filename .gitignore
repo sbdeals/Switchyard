@@ -18,3 +18,8 @@ desktop/build/*
 desktop/src/renderer/tray.png
 desktop/src/renderer/tray@2x.png
 desktop/src/renderer/window.png
+
+# Self-contained app kits
+kits/*/node_modules/
+kits/*/dist/
+kits/*/.data/

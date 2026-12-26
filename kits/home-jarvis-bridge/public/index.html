@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Home Jarvis Bridge · Switchyard</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <svg hidden aria-hidden="true">
+    <symbol id="rails" viewBox="0 0 24 24">
+      <circle cx="6" cy="5" r="2"/><circle cx="18" cy="5" r="2"/><circle cx="6" cy="19" r="2"/>
+      <path d="M6 7v10M18 7c0 8-12 2-12 10"/>
+    </symbol>
+    <symbol id="rotate" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 5v6h-6"/></symbol>
+    <symbol id="exit" viewBox="0 0 24 24"><path d="M10 4H4v16h6m-1-8h12m-5-5 5 5-5 5"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
+    <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+  </svg>
+  <header>
+    <div class="wrap row">
+      <strong class="brand"><svg class="mark"><use href="#rails"/></svg>Switchyard</strong>
+      <span class="kit">App Kits</span>
+      <span id="live" role="status">Connecting</span>
+      <button class="icon" id="refresh" aria-label="Refresh" title="Refresh"><svg><use href="#rotate"/></svg></button>
+      <button class="icon" id="logout" aria-label="Sign out" title="Sign out"><svg><use href="#exit"/></svg></button>
+    </div>
+  </header>
+  <dialog id="login" aria-labelledby="loginTitle">
+    <form id="auth" method="post">
+      <svg class="mark"><use href="#rails"/></svg>
+      <h2 id="loginTitle">Home Jarvis Bridge</h2>
+      <p>Use your <code>API_TOKEN</code> to connect. When running locally, check the startup logs for a generated token.</p>
+      <label>API token<input id="token" required type="password" autocomplete="current-password" autofocus></label>
+      <p id="authError" class="error" role="alert"></p>
+      <button class="primary">Connect <svg><use href="#arrow"/></svg></button>
+    </form>
+  </dialog>
+  <noscript>Enable JavaScript to use the dashboard.</noscript>
+  <svg hidden aria-hidden="true">
+    <symbol id="wave" viewBox="0 0 24 24"><path d="M2 10v4m4-8v12m4-15v18m4-13v8m4-11v14m4-9v4"/></symbol>
+    <symbol id="coffee_maker" viewBox="0 0 24 24"><path d="M3 9h14v5a5 5 0 0 1-5 5H8a5 5 0 0 1-5-5zm14 1h2a3 3 0 1 1 0 6h-2M6 3v3m4-3v3m4-3v3"/></symbol>
+    <symbol id="light" viewBox="0 0 24 24"><path d="M9 17h6c0-3 4-4 4-8a7 7 0 0 0-14 0c0 4 4 5 4 8zm1 4h4"/></symbol>
+    <symbol id="plug" viewBox="0 0 24 24"><path d="M8 3v5m8-5v5M5 8h14v3a7 7 0 0 1-14 0zm7 10v4"/></symbol>
+    <symbol id="media" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-6-13 5 2.5L10 13z"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="m7 4 13 8-13 8Z"/></symbol>
+    <symbol id="log" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m9 0h7"/></symbol>
+  </svg>
+  <main class="wrap" hidden>
+    <div class="headline row">
+      <h1>Home Jarvis Bridge</h1>
+      <span id="modes"></span>
+    </div>
+    <p class="error" role="alert" id="network"></p>
+    <section class="command panel" aria-label="Jarvis command">
+      <form id="ask" class="row">
+        <svg><use href="#wave"/></svg>
+        <input id="command" maxlength="1000" placeholder="Ask Jarvis to do something…" aria-label="Jarvis command" required autocomplete="off">
+        <button class="primary" aria-label="Send command"><span>Send</span><svg><use href="#arrow"/></svg></button>
+      </form>
+      <div class="row" id="examples">
+        <button>Turn on coffee plug</button>
+        <button>Schedule coffee plug at 9am</button>
+        <button>What's playing on Plex?</button>
+        <button>Check repo status</button>
+      </div>
+      <div id="response" role="status"></div>
+    </section>
+    <section class="panel" id="pending" aria-labelledby="pendingTitle">
+      <div class="row heading">
+        <h2 id="pendingTitle"><svg><use href="#lock"/></svg>Pending Approvals</h2>
+        <span id="pendingCount" class="count"></span>
+      </div>
+      <div id="approvals"></div>
+    </section>
+    <section aria-labelledby="devicesTitle">
+      <div class="row heading">
+        <h2 id="devicesTitle">Smart Devices</h2><span class="count" id="deviceCount"></span>
+        <div id="connections" class="row"></div>
+      </div>
+      <div id="devices"></div>
+    </section>
+    <div class="middle">
+      <section class="panel">
+        <div class="row heading">
+          <h2><svg><use href="#clock"/></svg>Scheduled Routines</h2>
+          <span id="timeZone"></span>
+        </div>
+        <div id="routines"></div>
+      </section>
+      <section class="panel">
+        <div class="row heading">
+          <h2><svg><use href="#media"/></svg>Plex Now Playing</h2>
+          <span id="plexMode"></span>
+        </div>
+        <div id="plex"></div>
+      </section>
+    </div>
+    <section class="panel">
+      <div class="row heading">
+        <h2><svg><use href="#log"/></svg>Action &amp; MQTT Audit Stream</h2>
+        <span>Newest first</span>
+      </div>
+      <div id="audit" tabindex="0" aria-label="Recent audit entries"></div>
+    </section>
+  </main>
+</body>
+</html>

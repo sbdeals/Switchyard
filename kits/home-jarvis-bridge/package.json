@@ -1,0 +1,31 @@
+{
+  "name": "@switchyard/home-jarvis-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "tsx src/main.ts",
+    "typecheck": "tsc --noEmit && tsc --project tsconfig.test.json",
+    "build": "tsc",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "mqtt": "^5.18.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "mqtt-packet": "^9.0.2",
+    "tsx": "^4.23.16",
+    "typescript": "~5.9.3",
+    "vite": "^6.4.6",
+    "vitest": "^4.1.12"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "esbuild@0.25.12": true
+  }
+}

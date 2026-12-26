@@ -1,0 +1,79 @@
+version: 1
+name: SMB Inbound Document Tracker
+description: Classify incoming documents locally, track operator review and deliver SLA alerts.
+tags: [documents, postgres, local-ai]
+inputs:
+  - key: APP_IMAGE
+    label: Published tracker image with tag or digest
+    type: string
+    required: true
+  - key: MODEL
+    label: Ollama model
+    type: string
+    default: llama3.1:8b
+  - key: ALERT_URL
+    label: Alert receiver
+    type: url
+databases:
+  - id: db
+    name: Document store
+    kind: postgres
+    dockerImage: postgres:16.6-alpine
+    databaseName: documents
+    databaseUser: tracker
+services:
+  - id: ollama
+    name: Document classification AI
+    role: ai
+    source: { type: docker, image: "ollama/ollama:0.5.7" }
+    port: 11434
+    volumes:
+      - { name: models, mountPath: /root/.ollama }
+  - id: tracker
+    name: Inbound document tracker
+    role: dashboard
+    port: 3001
+    healthCheck: { path: /health, intervalSeconds: 30 }
+    source:
+      type: compose
+      yaml: |
+        services:
+          tracker:
+            image: "${APP_IMAGE:?Set APP_IMAGE}"
+            restart: unless-stopped
+            networks: [dokploy-network]
+            environment:
+              API_TOKEN: ${API_TOKEN}
+              DATABASE_URL: ${DATABASE_URL}
+              WEBHOOK_SECRET: ${WEBHOOK_SECRET}
+              ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL}
+              ALERT_WEBHOOK_SECRET: ${ALERT_WEBHOOK_SECRET}
+              SLA_STALLED_MINUTES: ${SLA_STALLED_MINUTES}
+              SWITCHYARD_AI_BASE_URL: ${SWITCHYARD_AI_BASE_URL}
+              SWITCHYARD_AI_MODEL: ${SWITCHYARD_AI_MODEL}
+              SWITCHYARD_AI_API_KEY: ${SWITCHYARD_AI_API_KEY:-}
+              SWITCHYARD_AI_PROVIDER: ${SWITCHYARD_AI_PROVIDER:-}
+              LOCAL_AI_ONLY: ${LOCAL_AI_ONLY}
+              AI_FALLBACK: ${AI_FALLBACK}
+        networks:
+          dokploy-network:
+            external: true
+    env:
+      APP_IMAGE: "${{input.APP_IMAGE}}"
+      API_TOKEN: "${{secret:32}}"
+      DATABASE_URL: "${{db.DATABASE_URL}}"
+      WEBHOOK_SECRET: "${{secret:32}}"
+      ALERT_WEBHOOK_URL: "${{input.ALERT_URL}}"
+      ALERT_WEBHOOK_SECRET: "${{secret:32}}"
+      SLA_STALLED_MINUTES: "60"
+      SWITCHYARD_AI_BASE_URL: "${{ollama.BASE_URL}}"
+      SWITCHYARD_AI_MODEL: "${{input.MODEL}}"
+      LOCAL_AI_ONLY: "true"
+      AI_FALLBACK: "true"
+connections:
+  - { from: db, to: tracker, label: Documents and alerts, envVar: DATABASE_URL }
+  - { from: ollama, to: tracker, label: Private inference, envVar: SWITCHYARD_AI_BASE_URL }
+postDeployNotes:
+  - Pull the selected model in Ollama. The tracker uses rules while inference is unavailable.
+  - Route port 3001 privately over HTTPS and verify /health. Retrieve API_TOKEN in Variables.
+  - Configure your mail forwarder and alert receiver with their respective generated signing secrets.
