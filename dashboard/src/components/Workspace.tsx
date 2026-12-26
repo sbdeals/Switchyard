@@ -16,6 +16,7 @@ import { ProjectsPanel } from "@/components/ProjectsPanel";
 import { ActivityPanel } from "@/components/ActivityPanel";
 import { AgentWorkbench } from "@/components/agent-runtime/AgentWorkbench";
 import { inspectorScope, WireBusInspector } from "@/components/wire-bus/WireBusInspector";
+import { useServiceWires } from "@/components/wire-bus/use-service-wires";
 import { FlowCanvas, type CanvasCommand } from "@/components/canvas/FlowCanvas";
 import { aiCanvasGraph } from "@/components/canvas/AiModelNode";
 import { AiNodeDialog } from "@/components/AiNodeDialog";
@@ -147,7 +148,10 @@ function WorkspaceContent({
     drawer.close();
     setBlueprint({ environmentId });
   });
-  const ai = useAiNodes(projects, currentProject, !accessDenied && (view === "canvas" || !!blueprint) && !aiDialog);
+  const overview = !accessDenied && drawer.tab === "overview" ? drawer.service : null;
+  const wires = useServiceWires(overview, projects);
+  const probeModels = !accessDenied && (view === "canvas" || !!blueprint) && !aiDialog;
+  const ai = useAiNodes(projects, currentProject, probeModels || !!overview, probeModels);
   const aiGraph = useMemo(() => aiCanvasGraph(ai.nodes, scope.projects, visibleServices),
     [ai.nodes, scope.projects, visibleServices]);
   const inspected = aiGraph.cards.find((card) => card.model.id === aiDialog?.id)?.model;
@@ -698,7 +702,12 @@ function WorkspaceContent({
         />
       )}
       {bulkRequest && <BulkActionDialog {...bulkRequest} onClose={() => setBulkRequest(null)} />}
-      <ServiceDrawer deploymentId={deployment?.serviceId === drawer.service?.id ? deployment?.deploymentId : undefined} services={services} onSelectService={openService} service={drawer.service} tab={drawer.tab} sessionKey={drawer.scope} onTabChange={drawer.selectTab} onClose={drawer.close} onDuplicate={setDuplicateSource} />
+      <ServiceDrawer
+        deploymentId={deployment?.serviceId === drawer.service?.id ? deployment?.deploymentId : undefined}
+        services={services} service={drawer.service} tab={drawer.tab} sessionKey={drawer.scope}
+        graph={accessDenied ? undefined : graph} aiNodes={accessDenied ? [] : ai.nodes} wires={wires}
+        onSelectService={openService} onTabChange={drawer.selectTab} onClose={drawer.close} onDuplicate={setDuplicateSource}
+      />
       {duplicateSource && (
         <DuplicateServiceDialog
           key={`${duplicateSource.kind}:${duplicateSource.id}`}

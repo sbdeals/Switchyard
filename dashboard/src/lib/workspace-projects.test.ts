@@ -6,6 +6,7 @@ import type { Command } from "../components/platform/CommandPalette";
 import { PlatformNav } from "../components/platform/PlatformNav";
 import { QuickDeployMenu } from "../components/QuickDeployMenu";
 import { Workspace } from "../components/Workspace";
+import * as aiHooks from "../components/use-ai-nodes";
 import { FlowCanvas } from "../components/canvas/FlowCanvas";
 import { ProjectsPanel } from "../components/ProjectsPanel";
 import { ServiceDrawer } from "../components/service/ServiceDrawer";
@@ -62,7 +63,7 @@ function elements(node: ReactNode): Element[] {
 }
 const service = { id: "app", name: "app", appName: "app", status: "running", projectId: "project", kind: "application" } as Service;
 
-function mount() {
+function mount(services: Service[] = [service]) {
   const states: unknown[] = [];
   let index = 0;
   let changed = false;
@@ -90,7 +91,7 @@ function mount() {
       index = 0;
       changed = false;
       const wrapper = Workspace({
-        services: [service], projects: [{ projectId: "project", name: "Shop", environments: [] }],
+        services, projects: [{ projectId: "project", name: "Shop", environments: [] }],
         graph: { edges: [], warnings: {} }, userId: "viewer", notificationScope: "viewer",
       });
       const content = wrapper.props.children;
@@ -155,6 +156,31 @@ describe("unified project tools", () => {
 });
 
 describe("project settings in the deep-linked workspace", () => {
+  it("reads AI bindings without starting probes for an Overview opened from Grid", ({ onTestFinished }) => {
+    const models = vi.spyOn(aiHooks, "useAiNodes");
+    onTestFinished(() => models.mockRestore());
+    const ui = mount();
+    (ui.render().control("Grid").onClick as () => void)();
+    ui.drawer.tab = "overview";
+    expect(ui.render().serviceDrawer.graph).toBeDefined();
+    expect(models).toHaveBeenLastCalledWith(expect.any(Array), null, true, false);
+    mocks.accessDenied = true;
+    expect(ui.render().serviceDrawer).toMatchObject({ graph: undefined, aiNodes: [], wires: [] });
+    expect(models).toHaveBeenLastCalledWith(expect.any(Array), null, false, false);
+  });
+
+  it("opens a connected service's Overview only after the drawer's dirty guard accepts the jump", () => {
+    const peer = { ...service, id: "worker", name: "Worker" };
+    const ui = mount([service, peer]);
+    ui.drawer.tab = "overview";
+    const drawer = ui.render().serviceDrawer;
+    (drawer.onSelectService as (id: string) => void)(peer.id);
+    expect(mocks.navigate).toHaveBeenCalledExactlyOnceWith(expect.any(Function), false);
+    expect(ui.drawer.open).not.toHaveBeenCalled();
+    mocks.navigate.mock.calls[0][0]();
+    expect(ui.drawer.open).toHaveBeenCalledExactlyOnceWith(peer.id, "overview");
+  });
+
   it.each(["variables", "logs", "settings"] as const)("guards flow selection and jumps directly to %s", (tab) => {
     const ui = mount();
     ui.drawer.service = null;

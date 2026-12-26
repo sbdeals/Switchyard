@@ -80,6 +80,15 @@ export interface WireTraceRecord {
   readonly updatedAt: string;
 }
 
+/** Observed event route, independent of delivery attempts and schema versions. */
+export interface ServiceWire {
+  readonly projectId: string;
+  readonly environmentId: string;
+  readonly source: string;
+  readonly target: string;
+  readonly topic: string;
+}
+
 export interface DeadLetterEntry {
   readonly envelopeId: string;
   readonly wireId: string;

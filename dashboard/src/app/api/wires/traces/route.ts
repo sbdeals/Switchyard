@@ -9,7 +9,16 @@ export async function GET(request: Request) {
     const scope = project(query.get("projectId"));
     if (scope instanceof Response) return scope;
 
-    if (["status", "dataClass", "wireId", "limit"].some((key) => query.getAll(key).length > 1)) return invalid();
+    const { projectId, ...access } = scope;
+    const filters = ["status", "dataClass", "wireId", "limit"];
+    if (query.has("connectionsFor")) {
+      const serviceId = query.get("connectionsFor");
+      if (!query.has("environmentId") || !isWireId(serviceId) || query.getAll("connectionsFor").length !== 1 ||
+          filters.some(key => query.has(key))) return invalid();
+      return wireJson({ wires: getWireBusStore().serviceWires(projectId, serviceId, access) });
+    }
+
+    if (filters.some((key) => query.getAll(key).length > 1)) return invalid();
     const status = query.get("status") ?? undefined;
     const dataClass = query.get("dataClass") ?? undefined;
     const wireId = query.get("wireId") ?? undefined;
@@ -19,8 +28,6 @@ export async function GET(request: Request) {
         (wireId !== undefined && !isWireId(wireId)) ||
         !/^[1-9]\d{0,2}$/.test(limit) || Number(limit) > 100) return invalid();
 
-    const { projectId, ...access } = scope;
-    const filters = { ...access, status, dataClass, wireId, limit: Number(limit) };
-    return wireJson(getWireBusStore().tracePage(projectId, filters));
+    return wireJson(getWireBusStore().tracePage(projectId, { ...access, status, dataClass, wireId, limit: Number(limit) }));
   });
 }

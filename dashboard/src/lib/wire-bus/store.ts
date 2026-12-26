@@ -10,7 +10,7 @@ import { serverSecret } from "./redaction";
 import { withProjectLock } from "./storage";
 import { append, fail, failureCode, requireHopCapacity } from "./transitions";
 import type {
-  DeadLetterEntry, DeliveryResult, Scope, SwitchyardEnvelope, WireAccess, WireFilters, WireHopStatus, WireTraceRecord,
+  DeadLetterEntry, DeliveryResult, Scope, ServiceWire, SwitchyardEnvelope, WireAccess, WireFilters, WireHopStatus, WireTraceRecord,
 } from "./types";
 import { isHopStatus, isWireId, requireValid, WireBusError } from "./validation";
 
@@ -224,6 +224,20 @@ export class WireBusStore {
       && (!filters.dataClass || trace.envelope.dataClass === filters.dataClass)
       && (!filters.wireId || trace.wireId === filters.wireId))
       .reverse().sort((a, b) => b.trace.updatedAt.localeCompare(a.trace.updatedAt));
+  }
+
+  /** Deduplicate retained routes before pagination can hide less frequent events.
+   * Keep envelopes, payload projections, delivery IDs and worker metadata in the journal. */
+  serviceWires(projectId: string, serviceId: string, access: WireAccess): ServiceWire[] {
+    const wires = new Map<string, ServiceWire>();
+    for (const { trace: { envelope, targetNodeId: target } } of this.matching(projectId, access)) {
+      const source = envelope.provenance.sourceNodeId;
+      if (source === target || (source !== serviceId && target !== serviceId)) continue;
+      const { environmentId } = envelope.scope;
+      const topic = envelope.schema.split("@", 1)[0];
+      wires.set(JSON.stringify([environmentId, source, target, topic]), { projectId, environmentId, source, target, topic });
+    }
+    return [...wires.values()];
   }
 
   tracePage(projectId: string, filters: WireFilters = {}) {

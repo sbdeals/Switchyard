@@ -1,4 +1,6 @@
+import { load } from "js-yaml";
 import type { Service } from "./dokploy";
+import { detectServiceIntegrations } from "./service-integration-hints";
 import { parseComposeVolumes } from "./compose-volumes";
 import { parseComposePorts } from "./port-conflicts";
 import { stripUrlCredentials } from "./url-credentials";
@@ -27,11 +29,38 @@ function composeServiceNames(file: string | null): string[] {
 
 const redactUrl = (value: string | null) => value === null ? null : stripUrlCredentials(value);
 
+/** Inline Compose variables may be absent from the stack's dotenv block. */
+function composeEnvironmentKeys(file: string | null): string[] {
+  if (!file) return [];
+  const record = (value: unknown): Record<string, unknown> =>
+    value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
+  try {
+    const services = Object.values(record(record(load(file)).services));
+    const keys: string[] = [];
+    for (const environment of new Set(services.map((service) => record(service).environment))) {
+      if (Array.isArray(environment)) {
+        for (const entry of environment) {
+          if (typeof entry === "string") keys.push(entry.split("=", 1)[0].trim());
+        }
+      } else {
+        for (const name of Object.keys(record(environment))) keys.push(name);
+      }
+    }
+    return keys;
+  } catch {
+    // Parser diagnostics may contain credentials.
+    return [];
+  }
+}
+
 /** Redact page props without changing the full services used on the server. */
 export function redactServiceForClient(service: Service): Service {
   const base = {
     ...service,
     environmentVariableCount: service.environmentVariableCount ?? variableCount(service.env),
+    integrationHints: service.integrationHints ?? detectServiceIntegrations(
+      service.env, service.kind === "compose" ? composeEnvironmentKeys(service.composeFile) : [],
+    ),
     env: null,
     // Safe boolean for onboarding; kept when an already-redacted service is redacted again.
     hasVariables: service.hasVariables ?? (service.env ?? "").split("\n").some((line) =>

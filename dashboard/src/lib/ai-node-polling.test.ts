@@ -20,14 +20,14 @@ const model: AiNode = {
   id: "model", projectId: "p", environmentId: "e", providerType: "ollama", endpointUrl: "http://localhost:11434",
   name: "Ollama", defaultModel: "llama3", hasApiKey: true, connectedServiceIds: [],
 };
-function TestCanvas(active = true) {
-  return useAiNodes([project], project.projectId, active);
+function TestCanvas(active = true, probe?: boolean) {
+  return useAiNodes([project], project.projectId, active, probe);
 }
-async function poll(active = true) {
-  TestCanvas(active);
+async function poll(active = true, probe?: boolean) {
+  TestCanvas(active, probe);
   ui.effect();
   await vi.advanceTimersByTimeAsync(0);
-  return TestCanvas(active);
+  return TestCanvas(active, probe);
 }
 beforeEach(() => {
   vi.useFakeTimers();
@@ -42,6 +42,13 @@ afterEach(() => {
 });
 
 describe("AI canvas requests", () => {
+  it("loads bindings for the drawer without probing even an editable, unchecked model", async () => {
+    const bound = { ...model, connectedServiceIds: ["app"] };
+    ui.fetch.mockResolvedValueOnce(Response.json({ nodes: [bound], canEdit: true }));
+    expect((await poll(true, false)).nodes).toEqual([bound]);
+    expect(ui.fetch.mock.calls.map(([url]) => url)).toEqual(["/api/ai-nodes"]);
+  });
+
   it("drops stale model details and permissions when role verification becomes unavailable", async () => {
     ui.fetch.mockResolvedValueOnce(Response.json({ nodes: [model], canEdit: true }))
       .mockResolvedValueOnce(Response.json({ checkedAt: new Date().toISOString() }));

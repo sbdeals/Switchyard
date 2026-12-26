@@ -12,7 +12,7 @@ const moveFailure = "Could not save the AI node position on the server. Drag it 
 /** A full workspace poll changes the projects array. Fast service polls don't.
  * Keep one list request per full poll, and bound automatic checks even when
  * there are many offline providers. Manual checks run from the inspector. */
-export function useAiNodes(projects: ProjectNode[], currentProject: string | null, active: boolean) {
+export function useAiNodes(projects: ProjectNode[], currentProject: string | null, active: boolean, probe = true) {
   const [data, setData] = useState(empty);
   const [issue, setIssue] = useState("");
   const attempted = useRef(new Map<string, number>());
@@ -27,7 +27,8 @@ export function useAiNodes(projects: ProjectNode[], currentProject: string | nul
       if (signal.aborted) return;
       setData(list);
       setIssue("");
-      if (!list.canEdit || document.hidden) return;
+      // Inspecting connections from the drawer never starts a provider probe.
+      if (!probe || !list.canEdit || document.hidden) return;
 
       const now = Date.now();
       const lastCheck = (node: AiNode) => Math.max(attempted.current.get(node.id) ?? 0,
@@ -51,7 +52,7 @@ export function useAiNodes(projects: ProjectNode[], currentProject: string | nul
       setIssue("Could not refresh AI nodes. Try Refresh again.");
     });
     return () => controller.abort();
-  }, [projects, currentProject, active]);
+  }, [projects, currentProject, active, probe]);
 
   function change(id: string, node: AiNode | null) {
     setData((current) => ({

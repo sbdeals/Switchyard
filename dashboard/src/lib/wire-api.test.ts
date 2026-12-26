@@ -261,6 +261,24 @@ describe("wire request boundary", () => {
 });
 
 describe("wire delivery, DLQ and authorization changes", () => {
+  it("returns only distinct topics and endpoints touching the selected service in its authorized environment", async () => {
+    dokploy.mockImplementation(() => Response.json([{ projectId, environments: [{ environmentId }, { environmentId: "dev" }] }]));
+    for (const version of [1, 2]) {
+      await check(await ingest(req("wires/ingest", {
+        ...ingestion, targetNodeId: "ai:local",
+        envelope: { ...envelope, id: `doc-${version}`, idempotencyKey: `mail-${version}`, schema: `order.created@${version}` },
+      })));
+    }
+    const endpoint = reads[0].path + "&connectionsFor=";
+    const expected = { wires: [{ projectId, environmentId, source: "inbox", target: "ai:local", topic: "order.created" }] };
+    expect(await check(await traces(req(endpoint + "inbox&environmentId=prod")))).toEqual(expected);
+    expect(await check(await traces(req(endpoint + "ai:local&environmentId=prod")))).toEqual(expected);
+    expect(await check(await traces(req(endpoint + "status&environmentId=prod")))).toEqual({ wires: [] });
+    expect(await check(await traces(req(endpoint + "inbox&environmentId=dev")))).toEqual({ wires: [] });
+    dokploy.mockImplementation(() => Response.json(workspace(projectId, "dev")));
+    await check(await traces(req(endpoint + "inbox&environmentId=prod")), 403);
+  });
+
   it("routes one redacted public delivery per key even for concurrent requests", async () => {
     const body = { ...ingestion, projectId: undefined, envelope: { ...envelope, dataClass: "public" } };
     const results = await Promise.all([1, 2].map(async () => check(await ingest(req("wires/ingest", body)))));
@@ -351,6 +369,8 @@ describe("wire delivery, DLQ and authorization changes", () => {
     ]) await check(await ingest(req("wires/ingest", body)), 400);
     await check(await ingest(req("wires/ingest", { text: "x".repeat(128 * 1024) })), 400);
     for (const filter of ["status=invalid", "dataClass=unknown", "wireId=../a", "limit=-1", "limit=101",
+      "connectionsFor=inbox", "environmentId=prod&connectionsFor=../a", "environmentId=prod&connectionsFor=inbox&limit=5",
+      "environmentId=prod&connectionsFor=inbox&connectionsFor=status",
       "limit=1&limit=2", "dataClass=public&dataClass=private"]) {
       await check(await traces(req(reads[0].path + "&" + filter)), 400);
     }

@@ -40,6 +40,7 @@ import { isGitSource, parseDeployTriggers, type DeployTriggerKind } from "./depl
 import { hasPublicLetsEncryptEmail } from "./domain-https";
 import { sortEnvironments } from "./project-settings";
 import type { ComposeVolumesResult } from "./compose-volumes";
+import type { ServiceIntegrationHint } from "./service-integration-hints";
 import { variableValues, type SharedScope, type SharedVariables, type SharedVariableKeys } from "./shared-variables";
 import { readReferenceEnvironment, ReferenceVariableError } from "./reference-environment";
 import { mergeEditorSource } from "./ai-service-key";
@@ -158,6 +159,8 @@ export interface ServiceBase {
   env: string | null;
   /** Server-derived onboarding milestone; contains no variable names or values. */
   hasVariables?: boolean;
+  /** Recognized integration families and safe key hints, never environment values. */
+  integrationHints?: ServiceIntegrationHint[];
   /** Hash-derived summary only; configuration values stay on the server. */
   pendingChanges?: PendingChanges;
   createdAt: string | null;

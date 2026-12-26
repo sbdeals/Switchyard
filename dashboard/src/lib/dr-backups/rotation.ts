@@ -44,7 +44,7 @@ function mac(scope: string, name: string, slot: WrappedKey, data: Uint8Array): s
   let key: Buffer | undefined;
   try {
     const sealed = Buffer.from(slot.envelope, "base64url");
-    const cipher = createDecipheriv("aes-256-gcm", recoveryKey(scope, "wrap"), sealed.subarray(0, 12));
+    const cipher = createDecipheriv("aes-256-gcm", recoveryKey(scope, "wrap"), sealed.subarray(0, 12), { authTagLength: 16 });
     cipher.setAAD(Buffer.from(`${name}:${slot.version}`));
     cipher.setAuthTag(sealed.subarray(12, 28));
     key = cipher.update(sealed.subarray(28));

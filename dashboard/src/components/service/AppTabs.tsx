@@ -2,8 +2,6 @@
 
 import { useCallback, useEffect, useId, useRef, useState, useTransition } from "react";
 import {
-  Globe,
-  ExternalLink,
   Plus,
   Loader2,
   GitBranch,
@@ -60,7 +58,6 @@ import {
   Info,
   SaveRow,
   DangerZone,
-  PublicUrlBar,
   PrivateNetwork,
   GenerateUrlBtn,
   useFormValues,
@@ -86,6 +83,7 @@ import { validateCron, validatePort, validateReplicas } from "@/lib/validation";
 import { ResourceSettings } from "@/components/service/ResourceSettings";
 import { ImageTagPicker } from "@/components/service/ImageTagPicker";
 import { DomainStatus } from "@/components/service/DomainStatus";
+import { PublicUrlBar, ServiceDomainLink } from "./ServiceOpenLink";
 import { AutoDomainNotice } from "@/components/service/AutoDomainNotice";
 import { ComposeExportButton } from "@/components/service/ComposeExportDialog";
 import type { DiagnosisTab } from "@/lib/deploy-diagnosis";
@@ -103,14 +101,19 @@ const BUILD_TYPES = Object.keys(BUILD_TYPE_LABELS) as BuildType[];
 
 const CERT_TYPES: CertificateType[] = ["none", "letsencrypt", "custom"];
 
-export function AppOverviewTab({ app }: { app: Application }) {
+export function AppOverviewTab({ app, onAddDomain, children }: {
+  app: Application;
+  onAddDomain: () => void;
+  children: React.ReactNode;
+}) {
   return (
     <div className="space-y-5">
-      <AutoDomainNotice key={app.id} />
-      <PublicUrlBar domains={app.domains} status={app.status} runtime={app.runtime} service={app} />
+      <PublicUrlBar service={app} onAddDomain={onAddDomain} />
 
       <AppDeployControls app={app} />
 
+      {children}
+      <AutoDomainNotice key={app.id} />
       <PrivateNetwork host={app.appName} />
 
       <div className="grid grid-cols-2 gap-3">
@@ -274,17 +277,7 @@ function DomainRow({ d, appId }: { d: AppDomain; appId: string }) {
   return (
     <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]">
       <div className="flex items-center gap-2 px-3 py-2 text-sm">
-        <Globe className="size-3.5 shrink-0 text-[var(--color-brand)]" />
-        <a
-          href={`${d.https ? "https" : "http"}://${d.host}`}
-          target="_blank"
-          rel="noreferrer"
-          className="flex min-w-0 flex-1 items-center gap-1.5 truncate hover:underline"
-        >
-          <span className="truncate">{d.host}</span>
-          {d.port && <span className="text-xs text-[var(--color-fg-subtle)]">:{d.port}</span>}
-          <ExternalLink className="size-3 shrink-0 text-[var(--color-fg-subtle)]" />
-        </a>
+        <ServiceDomainLink domain={d} />
         <span className="shrink-0 rounded-full border border-[var(--color-border)] px-1.5 py-0.5 text-[10px] text-[var(--color-fg-subtle)]">
           {d.certificateType === "letsencrypt" ? "LE" : d.https ? "HTTPS" : "HTTP"}
         </span>

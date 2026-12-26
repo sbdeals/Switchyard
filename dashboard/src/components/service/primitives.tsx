@@ -23,20 +23,16 @@ import {
   Copy,
   Check,
   Loader2,
-  Globe,
-  ExternalLink,
   Network,
   Sparkles,
 } from "lucide-react";
-import type { Action, AppDomain, Service, ServiceRuntime, ServiceStatus } from "@/lib/dokploy";
+import type { Action, Service, ServiceRuntime, ServiceStatus } from "@/lib/dokploy";
 import type { ActionResult } from "@/app/actions";
 import { appLifecycleAction, composeLifecycleAction, lifecycleAction } from "@/lib/client-actions";
 import { DeleteConfirmDialog } from "@/components/DeleteConfirmDialog";
 import { serviceDeleteImpact } from "@/lib/delete-impact";
-import { StatusBadge } from "@/components/StatusBadge";
 import { isServiceTransitioning, resolveServiceAction, resolveServiceState, type ServiceStatusContext } from "@/lib/service-meta";
 import { cn } from "@/lib/utils";
-import { preferredPublicDomain } from "@/lib/domain-https";
 
 export const inputCls =
   "min-w-0 w-full rounded-lg border border-[var(--color-border-control)] bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-fg)] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-brand)] focus-visible:ring-2 focus-visible:ring-[var(--color-brand)]/50";
@@ -273,53 +269,6 @@ export function RemoveBtn({
 }
 
 // --- networking blocks ----------------------------------------------------------
-
-/**
- * Overview header: prefer usable HTTPS, then HTTP, with the health badge. Shared by
- * applications and compose (both carry `domains`).
- */
-export function PublicUrlBar({
-  domains,
-  status,
-  runtime,
-  service,
-}: {
-  domains: AppDomain[];
-  status: ServiceStatus;
-  runtime?: ServiceRuntime;
-  service?: ServiceStatusContext;
-}) {
-  const primary = preferredPublicDomain(domains);
-  const url = primary ? `${primary.https ? "https" : "http"}://${primary.host}` : null;
-  return (
-    <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3.5">
-      <div className="min-w-0">
-        <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-[var(--color-fg-subtle)]">
-          Public URL
-        </div>
-        {url && primary ? (
-          <a
-            href={url}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex max-w-full items-center gap-1.5 text-sm font-medium text-[var(--color-brand)] hover:underline"
-          >
-            <Globe className="size-3.5 shrink-0" />
-            <span className="truncate">{primary.host}</span>
-            <ExternalLink className="size-3 shrink-0" />
-          </a>
-        ) : (
-          <p className="text-xs text-[var(--color-fg-subtle)]">
-            No domain yet — add one under Networking.
-          </p>
-        )}
-      </div>
-      <div className="shrink-0">
-        <StatusBadge status={status} runtime={runtime} service={service} />
-      </div>
-    </div>
-  );
-}
 
 /**
  * Private networking: the service's internal DNS name (its `appName`). Other

@@ -84,7 +84,9 @@ import { cn } from "@/lib/utils";
 import { nextTabIndex } from "@/lib/tab-navigation";
 import { ResourceSettings } from "@/components/service/ResourceSettings";
 import { resourceInputs } from "@/lib/resource-limits";
-import type { DiagnosisTab } from "@/lib/deploy-diagnosis";
+import { ServiceOpenLink } from "./ServiceOpenLink";
+import { ServiceWireDiagram } from "./ServiceWireDiagram";
+import type { ServiceWireInputs } from "@/lib/service-wire-diagram";
 import { DiagnosisCard } from "@/components/service/DiagnosisCard";
 import { RuntimePortDiagnosisCard } from "@/components/service/RuntimePortDiagnosisCard";
 import { getServiceTabs, type TabId } from "@/lib/deeplink";
@@ -286,7 +288,9 @@ function ResizeHandle({
   );
 }
 
-export function ServiceDrawer({ service, services, onSelectService, tab, sessionKey, deploymentId, onTabChange, onClose, onDuplicate }: PortConflictProps & {
+export function ServiceDrawer({
+  service, services, graph, aiNodes, wires, onSelectService, tab, sessionKey, deploymentId, onTabChange, onClose, onDuplicate,
+}: PortConflictProps & Pick<ServiceWireInputs, "graph" | "aiNodes" | "wires"> & {
   service: Service | null;
   tab: TabId;
   sessionKey: string | null;
@@ -308,10 +312,17 @@ export function ServiceDrawer({ service, services, onSelectService, tab, session
   const latestDeployment = service && service.kind !== "database"
     ? newestDeployment(service.deployments)
     : undefined;
-  function openDiagnosisTab(target: DiagnosisTab) {
+  function openTab(target: TabId) {
     onTabChange(target);
     document.getElementById(`drawer-tab-${target}`)?.focus();
   }
+  const addDomain = () => openTab("domains");
+  const connections = service && graph && tab === "overview" && (
+    <ServiceWireDiagram
+      service={service} services={services} graph={graph} aiNodes={aiNodes} wires={wires}
+      onSelectService={onSelectService} onConnect={service.kind === "database" ? () => openTab("connect") : addDomain}
+    />
+  );
 
   return (
     <AnimatePresence>
@@ -408,17 +419,17 @@ export function ServiceDrawer({ service, services, onSelectService, tab, session
                     key={latestDeployment.deploymentId}
                     deploymentId={latestDeployment.deploymentId}
                     serviceKind={service.kind}
-                    onNavigate={openDiagnosisTab}
+                    onNavigate={openTab}
                   />
                 </div>
               )}
               {tab === "overview" &&
                 (service.kind === "database" ? (
-                  <OverviewTab db={service} />
+                  <OverviewTab db={service}>{connections}</OverviewTab>
                 ) : service.kind === "compose" ? (
-                  <ComposeOverviewTab compose={service} />
+                  <ComposeOverviewTab compose={service} onAddDomain={addDomain}>{connections}</ComposeOverviewTab>
                 ) : (
-                  <AppOverviewTab app={service} />
+                  <AppOverviewTab app={service} onAddDomain={addDomain}>{connections}</AppOverviewTab>
                 ))}
               {tab === "overview" && (service.kind !== "application" || service.sourceType === "docker") && (
                 <ImageUpdatePanel
@@ -440,10 +451,10 @@ export function ServiceDrawer({ service, services, onSelectService, tab, session
                 <ComposeDomainsTab compose={service} />
               )}
               {tab === "deployments" && service.kind === "application" && (
-                <DeploymentsTab key={service.id} app={service} onNavigate={openDiagnosisTab} onOpenDeployment={setSelectedDeploymentId} />
+                <DeploymentsTab key={service.id} app={service} onNavigate={openTab} onOpenDeployment={setSelectedDeploymentId} />
               )}
               {tab === "deployments" && service.kind === "compose" && (
-                <DeploymentHistory deployments={service.deployments} serviceId={service.id} busy={isServiceTransitioning(service.status, service.runtime, service)} serviceKind="compose" onNavigate={openDiagnosisTab} onOpenDeployment={setSelectedDeploymentId} />
+                <DeploymentHistory deployments={service.deployments} serviceId={service.id} busy={isServiceTransitioning(service.status, service.runtime, service)} serviceKind="compose" onNavigate={openTab} onOpenDeployment={setSelectedDeploymentId} />
               )}
               {tab === "schedules" && service.kind === "application" && (
                 <SchedulesTab app={service} />
@@ -507,8 +518,8 @@ function Header({
   const latest = newestDeployment(service.deployments ?? []);
   const lastDeploy = resolveLastDeployLabel(service.status, service);
   return (
-    <div className="flex max-h-[45dvh] shrink-0 items-start justify-between gap-3 overflow-y-auto border-b border-[var(--color-border)] p-4 pt-[max(1rem,env(safe-area-inset-top))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))]">
-      <div className="flex min-w-0 flex-1 items-start gap-3">
+    <div className="@container grid max-h-[45dvh] shrink-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 overflow-y-auto border-b border-[var(--color-border)] p-4 pt-[max(1rem,env(safe-area-inset-top))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))]">
+      <div className="flex min-w-0 items-start gap-3">
         <ServiceLogo
           service={service}
           logo={resolveServiceLogo(service, logos)}
@@ -528,17 +539,17 @@ function Header({
           </div>
           {lastDeploy && <div className="text-[11px] text-[var(--color-fg-subtle)]">{`Last deploy: ${lastDeploy}`}</div>}
           <DeploymentCommitInfo commit={latest?.commit ?? null} />
-          <ServiceNotes key={service.id} id={service.id} description={service.description} inferredRole={inferNodeRole(service)} />
         </div>
       </div>
-      <div className="flex shrink-0 items-center gap-2">
+      <div className="grid grid-flow-col items-center justify-items-end gap-2 @max-[28rem]:max-w-36 @max-[28rem]:grid-rows-2 @max-[28rem]:gap-1">
+        <ServiceOpenLink service={service} compact />
         <CopyLinkButton key={service.id} />
         <button
           type="button"
           onClick={onDuplicate}
           aria-label="Duplicate service"
           title="Duplicate service"
-          className="rounded-md p-1 text-[var(--color-fg-subtle)] hover:bg-[var(--color-surface)] hover:text-[var(--color-fg)]"
+          className="grid place-items-center rounded-md p-1 text-[var(--color-fg-subtle)] hover:bg-[var(--color-surface)] hover:text-[var(--color-fg)]"
         >
           <Copy className="size-4" />
         </button>
@@ -551,6 +562,9 @@ function Header({
           <X className="size-4" />
         </button>
       </div>
+      <div className="col-span-2 min-w-0 pl-14">
+        <ServiceNotes key={service.id} id={service.id} description={service.description} inferredRole={inferNodeRole(service)} />
+      </div>
     </div>
   );
 }
@@ -558,7 +572,7 @@ function Header({
 const useDbLifecycle = (db: Database) =>
   useLifecycle((action) => lifecycleAction(db.engine, db.id, action));
 
-function OverviewTab({ db }: { db: Database }) {
+function OverviewTab({ db, children }: { db: Database; children: React.ReactNode }) {
   const meta = ENGINE_META[db.engine];
   const { pending, error, run } = useDbLifecycle(db);
   const resources = resourceInputs(db);
@@ -566,6 +580,7 @@ function OverviewTab({ db }: { db: Database }) {
   return (
     <div className="space-y-5">
       <LifecycleButtons status={db.status} runtime={db.runtime} service={db} pending={pending} error={error} run={run} />
+      {children}
 
       <div className="grid grid-cols-2 gap-3">
         <Info label="Image" value={db.dockerImage ?? "—"} mono />
