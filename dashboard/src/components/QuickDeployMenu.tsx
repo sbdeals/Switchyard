@@ -13,6 +13,7 @@ import {
   Loader2,
   AlertCircle,
   LayoutTemplate,
+  ReceiptText,
   Search,
   ChevronDown,
   X,
@@ -25,6 +26,7 @@ import {
   quickDeployRepoAction,
   createComposeAction,
   listTemplatesAction,
+  quickDeployReconciliationAction,
   quickDeployTemplateAction,
 } from "@/lib/client-actions";
 import { GithubDeployModal } from "@/components/GithubDeployModal";
@@ -375,6 +377,20 @@ export function QuickDeployMenu({
               </button>
 
               <SectionLabel>Templates</SectionLabel>
+              <button
+                onClick={() => run("reconciliation", () => quickDeployReconciliationAction(targetEnv))}
+                disabled={busy !== null || missingEnvironment}
+                aria-busy={busy === "reconciliation"}
+                className="mb-1 flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition-colors hover:bg-[var(--color-surface)] disabled:opacity-50"
+              >
+                <span aria-hidden="true" className="flex size-7 shrink-0 items-center justify-center rounded-md bg-[var(--color-brand-soft)] text-[var(--color-brand)]">
+                  {busy === "reconciliation" ? <Loader2 className="size-4 animate-spin" /> : <ReceiptText className="size-4" />}
+                </span>
+                <span>
+                  {busy === "reconciliation" ? "Deploying Reconciliation Bot…" : "Deploy Reconciliation Bot"}
+                  <span className="block text-xs text-[var(--color-fg-muted)]">Match statements, invoices and payouts</span>
+                </span>
+              </button>
               <button
                 onClick={toggleTemplates}
                 aria-expanded={showTemplates}

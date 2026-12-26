@@ -137,6 +137,7 @@ import { updateResourceSettings } from "@/lib/resource-settings";
 import type { ResourceInputs } from "@/lib/resource-limits";
 import { normalizeServiceNotes } from "@/lib/service-notes";
 import { validateComposeFile } from "@/lib/compose-validation";
+import { reconciliationBlueprintForVersion } from "@/lib/reconciliation-blueprint";
 import { parseAppPort } from "@/lib/app-port";
 import { validateMount } from "@/lib/mounts";
 import { preserveUrlCredentials } from "@/lib/url-credentials";
@@ -1173,6 +1174,52 @@ export async function restoreBackupAction(input: RestoreBackupInput): Promise<Ac
 }
 
 // --- templates (one-click catalog) ------------------------------------------
+
+/** Deploy the bundled kit with a private, stack-specific ledger and password. */
+export async function quickDeployReconciliationAction(environmentId?: string): Promise<QuickDeployResult> {
+  let id: string | undefined;
+  try {
+    // resolveTargetEnv creates a default project on a new installation. An
+    // explicit choice must belong to the caller's current workspace.
+    if (environmentId !== undefined && (
+      typeof environmentId !== "string" || !environmentId.trim() ||
+      !(await listProjects()).some((p) => p.environments.some((e) => e.environmentId === environmentId))
+    )) return { ok: false, error: "Choose an environment in this workspace." };
+
+    const target = await resolveTargetEnv(environmentId);
+    const blueprint = reconciliationBlueprintForVersion(process.env.SWITCHYARD_VERSION);
+    id = await createCompose(randomServiceName("reconciliation-bot"), target, blueprint);
+    await saveComposeEnvironment(id, [
+      `BOT_PASSWORD=${randomPassword(32)}`,
+      "PUBLIC_ORIGIN=",
+      "LOCAL_AI_ONLY=true",
+      "SWITCHYARD_AI_BASE_URL=",
+    ].join("\n"));
+    // As in deployTemplate, allow routing via Traefik when a domain is
+    // attached later. The kit publishes no ports or domains automatically.
+    await request("compose.update", {
+      method: "POST",
+      body: {
+        composeId: id,
+        isolatedDeployment: false,
+        description: "Match bank statements, invoices and payouts.\n" +
+          "In Networking, add an HTTPS domain for reconciliation-bot on port 8080. " +
+          "In Variables, set PUBLIC_ORIGIN to the HTTPS URL without a trailing slash, then redeploy. " +
+          "Sign in as operator with the generated BOT_PASSWORD.",
+      },
+    });
+    await composeAction(id, "deploy");
+    return { ok: true, id };
+  } catch (error) {
+    const expired = sessionExpiredResult(error);
+    if (expired) return expired;
+    unstable_rethrow(error);
+    // Backend errors can include the entire environment.
+    return { ok: false, error: id
+      ? "Reconciliation Bot was created but setup failed. Check its Variables and deployment logs before retrying."
+      : "Could not create Reconciliation Bot. Check your project access and try again." };
+  }
+}
 
 export type TemplateListResult =
   | { ok: true; templates: DokployTemplate[] }
