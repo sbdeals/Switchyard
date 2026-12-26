@@ -1,0 +1,106 @@
+.canvas {
+  --node-height: 4.25rem;
+  --gap: 1.625rem;
+  --track: clamp(28px, 4vw, 50px);
+  display: grid;
+  align-content: center;
+  flex: 1;
+  gap: var(--gap);
+  padding: 24px var(--track);
+  background: radial-gradient(var(--color-canvas-dots) 0.75px, transparent 1px) center / 15px 15px var(--color-bg);
+}
+
+.step {
+  --accent: var(--color-violet);
+  --tint: var(--color-violet-soft);
+  position: relative;
+  min-width: 0;
+}
+
+.step[data-step="hours"] { --accent: var(--color-info); --tint: var(--color-info-soft); }
+.step[data-step="capture"] { --accent: var(--color-teal); --tint: var(--color-teal-soft); }
+.step[data-step="escalate"] { --accent: var(--color-warn); --tint: var(--color-warn-soft); }
+.step[data-step="complete"] { --accent: var(--color-ok); --tint: var(--color-ok-soft); }
+
+.node {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  width: 100%;
+  height: var(--node-height);
+  padding: 0 14px;
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border-control);
+  border-radius: 12px;
+  cursor: pointer;
+}
+
+.node:hover { border-color: var(--accent); background: var(--color-surface-hover); }
+.node[aria-current] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--tint);
+}
+
+.icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  color: var(--accent);
+  background: var(--tint);
+  border-radius: 10px;
+}
+
+.body { display: grid; gap: 3px; min-width: 0; flex: 1; }
+.label { display: flex; align-items: center; flex-wrap: wrap; gap: 0 8px; font-weight: 600; line-height: 1.35; }
+.active { color: var(--accent); font-size: 11px; margin-left: auto; }
+.detail, .caption { font-size: 12px; color: var(--color-fg-muted); }
+.detail { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.caption { padding: 12px 18px; text-align: center; border-top: 1px solid var(--color-border-strong); }
+
+/* Direct connections run down the center. The after-hours bypass runs
+   left of the nodes, with paths to disposition nested on the right. */
+.down, .branch {
+  position: absolute;
+  color: var(--color-fg-subtle);
+  pointer-events: none;
+}
+
+.down {
+  left: 50%;
+  top: 100%;
+  height: var(--gap);
+  border-left: 1.5px solid;
+}
+
+.down::after, .branch::after {
+  content: "";
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-bottom: 1.5px solid;
+  border-right: 1.5px solid;
+}
+
+.down::after { bottom: 3px; left: -4.5px; transform: rotate(45deg); }
+.branch {
+  left: 100%;
+  top: 50%;
+  width: calc(var(--track) * .66);
+  height: calc((var(--node-height) + var(--gap)) * var(--distance));
+  border: 1.5px solid;
+  border-left: none;
+  border-radius: 0 12px 12px 0;
+}
+
+.branch::after { bottom: -4.5px; left: 2px; transform: rotate(135deg); }
+.step[data-step="hours"] .branch { left: auto; right: 100%; transform: scaleX(-1); }
+.step[data-step="escalate"] .branch { width: calc(var(--track) * .36); }
+
+@media (max-width: 480px) {
+  .node { padding: 0 9px; gap: 8px; }
+  .active { margin-left: 0; }
+  .icon { width: 28px; height: 28px; }
+}
