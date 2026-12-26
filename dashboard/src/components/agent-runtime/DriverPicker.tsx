@@ -1,4 +1,5 @@
 import { ArrowRightLeft, History } from "lucide-react";
+import { useId } from "react";
 import type { AgentDriverId, AgentDriverSpec, AgentSession, DriverAvailability } from "@/lib/agent-runtime/types";
 
 export type DriverOption = AgentDriverSpec & DriverAvailability;
@@ -11,6 +12,7 @@ export function DriverPicker({ drivers, driverId, session, disabled, onChange, o
   onChange: (id: AgentDriverId) => void;
   onHandoff: () => void;
 }) {
+  const notice = useId();
   const driver = drivers.find((item) => item.id === driverId);
   const history = session?.handoffs ?? [];
   const name = (id: AgentDriverId) => drivers.find((item) => item.id === id)?.name ?? id;
@@ -19,6 +21,7 @@ export function DriverPicker({ drivers, driverId, session, disabled, onChange, o
       <div className="flex flex-wrap items-center gap-2">
         <select
           aria-label="Agent driver"
+          aria-describedby={notice}
           value={driverId}
           onChange={(event) => onChange(event.target.value as AgentDriverId)}
           disabled={disabled}
@@ -47,6 +50,9 @@ export function DriverPicker({ drivers, driverId, session, disabled, onChange, o
           {driver.authDescription} · {driver.detail}
         </p>
       )}
+      <p id={notice} className="text-[var(--color-fg-muted)]">
+        Each turn may send your redacted question, project metadata and session summaries to the active driver.
+      </p>
       {session && driverId !== session.activeDriver && (
         <p role="status" className="text-[var(--color-warn)]">
           {name(session.activeDriver)} is active. Switch drivers to continue this session with {name(driverId)}.

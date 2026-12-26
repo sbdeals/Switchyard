@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { Bot, Loader2, ShieldCheck, X } from "lucide-react";
 import { useDialogFocus } from "@/components/use-focus-trap";
-import type { ProjectNode } from "@/lib/dokploy";
+import type { ProjectNode, Service } from "@/lib/dokploy";
+import { isSessionExpired, subscribeSessionExpiry } from "@/lib/session-expiry";
 import type { AgentSession } from "@/lib/agent-runtime/types";
 import { ApprovalCard } from "./ApprovalCard";
 import { ContextGraphSummary } from "./ContextGraphSummary";
@@ -13,13 +14,29 @@ import { useAgentSession } from "./use-agent-session";
 
 const select = "min-w-0 rounded-lg border border-[var(--color-border-control)] bg-[var(--color-surface)] px-2 py-2 text-xs";
 
-export function AgentWorkbench({ projects, selectedProjectId, onClose }: {
+type Resource = Pick<Service, "id" | "kind" | "projectId" | "environmentId">;
+
+// A workspace poll can revoke access while leaving the project itself visible.
+// Drop cached turns and approvals and re-fetch when scoped membership changes.
+function scopeKey(project: ProjectNode, environmentId: string, services: Resource[]) {
+  const inScope = (id: string) => !environmentId || environmentId === id;
+  return JSON.stringify([
+    project.projectId, environmentId,
+    project.environments.map((e) => e.environmentId).filter(inScope).sort(),
+    services.filter((s) => s.projectId === project.projectId && inScope(s.environmentId))
+      .map((s) => `${s.environmentId}:${s.kind}:${s.id}`).sort(),
+  ]);
+}
+
+export function AgentWorkbench({ projects, services = [], selectedProjectId, onClose }: {
   projects: ProjectNode[];
+  services?: Resource[];
   selectedProjectId: string | null;
   onClose: () => void;
 }) {
   const title = useId();
   const panel = useDialogFocus<HTMLElement>(onClose);
+  const expired = useSyncExternalStore(subscribeSessionExpiry, isSessionExpired, () => false);
   const [projectId, setProjectId] = useState(selectedProjectId ?? (projects.length === 1 ? projects[0].projectId : ""));
   const [environmentId, setEnvironmentId] = useState("");
   const project = projects.find((item) => item.projectId === projectId);
@@ -39,27 +56,34 @@ export function AgentWorkbench({ projects, selectedProjectId, onClose }: {
             <X className="size-4" />
           </button>
         </header>
-        <div className="flex flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-4 pt-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:px-6">
-          <div className="grid grid-cols-2 gap-2">
-            <select aria-label="Agent project" className={select} value={project?.projectId ?? ""}
-              onChange={(event) => { setProjectId(event.target.value); setEnvironmentId(""); }}>
-              <option value="">Choose project</option>
-              {projects.map((item) => <option key={item.projectId} value={item.projectId}>{item.name}</option>)}
-            </select>
-            <select aria-label="Agent environment" className={select} disabled={!project} value={hasScope ? environmentId : ""}
-              onChange={(event) => setEnvironmentId(event.target.value)}>
-              <option value="">All environments</option>
-              {project?.environments.map((item) => <option key={item.environmentId} value={item.environmentId}>{item.name}</option>)}
-            </select>
+        {expired ? <p role="alert" className="p-4 text-sm">Session expired. Sign in to reload the workbench.</p> : (
+          <div className="flex flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-4 pt-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:px-6">
+            <div className="grid grid-cols-2 gap-2">
+              <select aria-label="Agent project" className={select} value={project?.projectId ?? ""}
+                onChange={(event) => { setProjectId(event.target.value); setEnvironmentId(""); }}>
+                <option value="">Choose project</option>
+                {projects.map((item) => <option key={item.projectId} value={item.projectId}>{item.name}</option>)}
+              </select>
+              <select aria-label="Agent environment" className={select} disabled={!project} value={hasScope ? environmentId : ""}
+                onChange={(event) => setEnvironmentId(event.target.value)}>
+                <option value="">All environments</option>
+                {project?.environments.map((item) => <option key={item.environmentId} value={item.environmentId}>{item.name}</option>)}
+              </select>
+            </div>
+            {hasScope ? (
+              <ScopedWorkbench key={scopeKey(project, environmentId, services)} project={project} environmentId={environmentId || undefined} />
+            ) : project ? (
+              <p role="alert" className="text-sm">
+                This environment is unavailable.{" "}
+                <button type="button" className="underline" onClick={() => setEnvironmentId("")}>View all environments</button>
+              </p>
+            ) : (
+              <p className="py-12 text-center text-sm text-[var(--color-fg-muted)]">
+                {projects.length ? "Choose a project to inspect its services." : "Create a project to start a session."}
+              </p>
+            )}
           </div>
-          {hasScope ? (
-            <ScopedWorkbench key={`${projectId}:${environmentId}`} project={project} environmentId={environmentId || undefined} />
-          ) : (
-            <p className="py-12 text-center text-sm text-[var(--color-fg-muted)]">
-              {projects.length ? "Choose a project to inspect its services." : "Create a project to start a session."}
-            </p>
-          )}
-        </div>
+        )}
       </aside>
     </div>
   );
@@ -127,16 +151,17 @@ function Conversation({ session, drivers }: { session: AgentSession; drivers: Dr
       className="max-h-[42dvh] shrink-0 space-y-5 overflow-y-auto p-1 text-sm leading-relaxed whitespace-pre-wrap wrap-anywhere">
       {session.turns.map((turn) => (
         <div key={turn.id} className="space-y-2">
-          <p className="ml-auto w-fit max-w-[90%] rounded-xl bg-[var(--color-brand-soft)] px-3 py-2">{turn.prompt || turn.kind}</p>
+          <p dir="auto" className="ml-auto w-fit max-w-[90%] rounded-xl bg-[var(--color-brand-soft)] px-3 py-2">{turn.prompt || turn.kind}</p>
           <p className="text-xs font-medium text-[var(--color-fg-muted)]">
             {drivers.find((item) => item.id === turn.driverId)?.name ?? turn.driverId}
             {turn.source === "builtin" && " · Built-in analyzer"}
           </p>
-          <p>{turn.response}</p>
+          <p dir="auto">{turn.response}</p>
           {session.approvals.filter((item) => turn.approvalIds.includes(item.id) && item.status !== "pending_approval").map((item) => (
-            <p key={item.id} role={item.status === "failed" ? "alert" : undefined}
-              className={item.status === "failed" ? "text-[var(--color-danger)]" : "text-[var(--color-fg-muted)]"}>
-              {item.action.kind} · {item.action.targetName} · {item.status}
+            <p key={item.id} role={item.status === "failed" || item.status === "approved" ? "alert" : "status"}
+              className={item.status === "failed" || item.status === "approved" ? "text-[var(--color-danger)]" : "text-[var(--color-fg-muted)]"}>
+              {item.action.kind} · <bdi>{item.action.targetName}</bdi> · {item.status}
+              {item.status === "approved" && ". Execution unconfirmed. Check the service before proposing another change."}
               {item.status === "failed" && ". Check the service before trying again."}
             </p>
           ))}

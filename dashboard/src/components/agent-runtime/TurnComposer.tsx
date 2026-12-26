@@ -16,10 +16,12 @@ export function TurnComposer({ graph, environmentName, disabled, onTurn }: {
   const [action, setAction] = useState<MutationKind>("service.deploy");
   const [target, setTarget] = useState("");
   const service = graph.services.find((item) => item.serviceId === target);
-  const references = service?.envShape.filter((item) => item.scope !== "service" && item.isPresent) ?? [];
+  const references = service?.envShape.filter((item) => item.scope !== "service" && item.isPresent
+    && /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(item.key)) ?? [];
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (disabled) return;
     const form = event.currentTarget;
     const data = new FormData(form);
     const prompt = String(data.get("prompt") ?? "").trim();
@@ -27,8 +29,10 @@ export function TurnComposer({ graph, environmentName, disabled, onTurn }: {
     const request: TurnRequest = { kind: planning ? "plan" : "ask", prompt: prompt || undefined };
     if (planning) {
       request.action = action;
-      if (action === "blueprint.apply") request.templateId = String(data.get("templateId"));
-      else {
+      if (action === "blueprint.apply") {
+        if (!graph.scope.environmentId) return;
+        request.templateId = String(data.get("templateId"));
+      } else {
         if (!service) return;
         request.targetServiceId = service.serviceId;
         if (action === "env.update") {
@@ -43,12 +47,13 @@ export function TurnComposer({ graph, environmentName, disabled, onTurn }: {
     if (await onTurn(request)) {
       form.reset();
       setPlanning(false);
+      setAction("service.deploy");
       setTarget("");
     }
   }
 
   return (
-    <form onSubmit={submit} className="space-y-3 border-t border-[var(--color-border-strong)] pt-4 text-xs">
+    <form onSubmit={submit} autoComplete="off" className="space-y-3 border-t border-[var(--color-border-strong)] pt-4 text-xs">
       <div className="flex flex-wrap gap-2">
         <button type="button" className={quick} disabled={disabled} onClick={() => void onTurn({ kind: "diagnose" })}>
           <Stethoscope aria-hidden className="size-3.5" /> Diagnose Issues
@@ -63,24 +68,25 @@ export function TurnComposer({ graph, environmentName, disabled, onTurn }: {
       {planning && (
         <fieldset disabled={disabled} className="grid min-w-0 gap-2 sm:grid-cols-2">
           <legend className="mb-2 text-[var(--color-fg-muted)]">Propose a change for human review</legend>
-          <select aria-label="Proposed action" className={field} value={action} onChange={(event) => setAction(event.target.value as MutationKind)}>
+          <select aria-label="Proposed action" className={field} value={action}
+            onChange={(event) => { setAction(event.target.value as MutationKind); setTarget(""); }}>
             <option value="service.deploy">Deploy service</option>
             <option value="service.restart">Restart service</option>
             <option value="env.update">Set shared variable reference</option>
             <option value="blueprint.apply" disabled={!graph.scope.environmentId}>Add template to environment</option>
           </select>
           {action === "blueprint.apply" ? (
-            <input className={field} name="templateId" aria-label="Dokploy template ID" placeholder="Dokploy template ID" required pattern="[A-Za-z0-9_\-]{1,128}" />
+            <input className={field} name="templateId" aria-label="Dokploy template ID" placeholder="Dokploy template ID" required maxLength={128} pattern="[A-Za-z0-9_\-]{1,128}" />
           ) : (
             <select aria-label="Target service" className={field} required value={service?.serviceId ?? ""} onChange={(event) => setTarget(event.target.value)}>
               <option value="">Choose service</option>
               {graph.services.map((item) => (
-                <option key={item.serviceId} value={item.serviceId}>{environmentName(item.environmentId)} / {item.name}</option>
+                <option key={item.serviceId} value={item.serviceId}>{environmentName(item.environmentId)} / {item.name} · {item.serviceId}</option>
               ))}
             </select>
           )}
           {action === "env.update" && <>
-            <input className={field} required name="envKey" aria-label="Service variable name" placeholder="Service variable name" pattern="[A-Za-z_][A-Za-z0-9_]{0,127}" />
+            <input key={`key-${target}`} className={field} required name="envKey" aria-label="Service variable name" placeholder="Service variable name" maxLength={128} pattern="[A-Za-z_][A-Za-z0-9_]{0,127}" />
             <select key={target} className={field} name="reference" aria-label="Shared variable" required>
               <option value="">{service && !references.length ? "No shared variables" : "Choose shared variable"}</option>
               {references.map(({ scope, key }) => <option key={`${scope}.${key}`} value={`${scope}.${key}`}>{scope}.{key}</option>)}
@@ -90,6 +96,7 @@ export function TurnComposer({ graph, environmentName, disabled, onTurn }: {
       )}
       <textarea
         name="prompt"
+        spellCheck={false}
         aria-label="Message to agent"
         placeholder={planning ? "Optional instructions for this plan…" : "Ask about this project…"}
         rows={2}

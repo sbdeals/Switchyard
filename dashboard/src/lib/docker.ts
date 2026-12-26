@@ -13,6 +13,7 @@ import { addAbortSignal, type Duplex } from "node:stream";
 import type { DockerVolumeUsage } from "./volume-usage";
 import { parseDockerLogLines, type LogStream } from "./log-export";
 import { environmentLogSecrets } from "./log-secret-policy";
+import { ownsContextContainer } from "./context-graph/ownership";
 import type { ImageServiceKind, RunningServiceImage } from "./image-update";
 import { sumContainerSamples, toContainerSample, type ContainerSample } from "./container-stats";
 import { readRegistryImageExposedPorts } from "./image-exposed-ports";
@@ -451,6 +452,7 @@ export function matchServiceContainers(
   requireLabel = false,
 ): Docker.ContainerInfo[] {
   if (!appName) return [];
+  if (requireLabel) return containers.filter((c) => ownsContextContainer(c.Labels, appName));
   const ownershipLabels = [
     "com.docker.swarm.service.name",
     "com.docker.stack.namespace",
@@ -459,7 +461,7 @@ export function matchServiceContainers(
   const owned = containers.filter((c) =>
     ownershipLabels.some((label) => c.Labels?.[label] === appName),
   );
-  if (requireLabel || owned.length > 0) return owned;
+  if (owned.length > 0) return owned;
 
   const escapedName = appName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const taskName = new RegExp(`^/?${escapedName}\\.\\d+\\.`);
@@ -1062,7 +1064,7 @@ export async function readDeploymentRuntimeLogs(
               else resolve(data as Duplex);
             });
           });
-          return readBoundedLogStream(raw, byteLimit, controller.signal);
+          return readBoundedLogStream(raw, byteLimit, controller.signal, requireLabel);
         };
         // Docker needs seconds to send thousands of long lines, and the newest ones can be enough.
         let slice = await read(DEPLOYMENT_RUNTIME_LINE_LIMIT / 10).catch(skipRemoved);
@@ -1093,12 +1095,14 @@ function readBoundedLogStream(
   stream: Duplex,
   maxBytes: number,
   signal: AbortSignal,
+  context = false,
 ): Promise<{ bytes: Buffer; truncated: boolean; full: boolean }> {
   return new Promise((resolve, reject) => {
     const lines: Buffer[] = [];
     // A long line comes in pieces, and those of stdout and stderr can be mixed.
     const unfinished = [0, 1, 2].map(() => ({ pieces: [] as Buffer[], length: 0 }));
     let unread: Buffer = Buffer.alloc(0);
+    let received = 0;
     let tty: boolean | undefined;
     let length = 0;
     let truncated = false;
@@ -1122,7 +1126,11 @@ function readBoundedLogStream(
       signal.removeEventListener("abort", abort);
       if (error) reject(error);
       else {
-        unfinished.forEach(endLine);
+        if (context) {
+          // Do not send a partial credential to the graph when a frame or a
+          // final write is missing its terminator.
+          truncated ||= unread.length > 0 || unfinished.some((line) => line.length > 0);
+        } else unfinished.forEach(endLine);
         resolve({ bytes: Buffer.concat(lines), truncated: truncated || dropped > 0, full: dropped > 1 });
       }
       stream.destroy();
@@ -1130,10 +1138,15 @@ function readBoundedLogStream(
     const abort = () => finish(new Error("Log read cancelled."));
     signal.addEventListener("abort", abort, { once: true });
     stream.on("data", (chunk: Buffer) => {
+      if (done) return;
+      received += chunk.length;
+      // Bound input work as well as retained bytes for the context collector.
+      if (context && received > 4 * 1024 * 1024) return finish(new Error("Log input too large."));
       unread = Buffer.concat([unread, chunk]);
       tty ??= unread[0] > 3; // Without frames, a log starts with the first digit of a time.
       while (unread.length >= (tty ? 1 : 8)) {
         const end = tty ? unread.indexOf(10) + 1 || unread.length : 8 + unread.readUInt32BE(4);
+        if (context && !tty && end > 128 * 1024) return finish(new Error("Log frame too large."));
         if (end > unread.length) break;
         const piece = unread.subarray(0, end);
         unread = unread.subarray(end);

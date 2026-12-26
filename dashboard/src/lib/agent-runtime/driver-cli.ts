@@ -1,3 +1,4 @@
+import "server-only";
 import { spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -41,9 +42,11 @@ function finalMessage(id: CliId, stdout: string): string {
     if (complete && message) return message;
   } else {
     const result: Record<string, unknown> = JSON.parse(stdout);
+    if (result.error || result.function_call || (result.tool_calls != null &&
+      (!Array.isArray(result.tool_calls) || result.tool_calls.length))) throw invalid;
     if (id === "claude-code" && result.type === "result" && result.subtype === "success"
       && result.is_error === false && typeof result.result === "string") return result.result;
-    if (id === "gemini-cli" && !result.error && typeof result.response === "string") return result.response;
+    if (id === "gemini-cli" && typeof result.response === "string") return result.response;
   }
   throw invalid;
 }
@@ -69,22 +72,32 @@ export async function invokeCli(id: CliId, actorId?: string, prompt?: string): P
       });
       const chunks: Buffer[] = [];
       let bytes = 0;
+      let finished = false;
       const cancel = () => {
-        if (group && cli.pid) {
-          try { process.kill(-cli.pid, "SIGKILL"); } catch { /* Already exited. */ }
-        } else cli.kill("SIGKILL");
+        if (finished) return;
+        finished = true;
+        clearTimeout(timeout);
+        cli.stdin.destroy();
+        cli.stdout.destroy();
+        try {
+          if (group && cli.pid) process.kill(-cli.pid, "SIGKILL");
+          else cli.kill("SIGKILL");
+        } catch { /* Already exited. */ }
         reject(new Error("CLI unavailable."));
       };
       const timeout = setTimeout(cancel, probe ? 2000 : 45_000);
-      cli.on("error", reject);
+      cli.on("error", cancel);
       cli.stdin.on("error", cancel);
       cli.stdout.on("error", cancel);
       cli.stdout.on("data", (chunk: Buffer) => {
+        if (finished) return;
         bytes += chunk.length;
         if (bytes > (probe ? 4096 : 128 * 1024)) cancel();
         else chunks.push(chunk);
       });
       cli.on("close", (code) => {
+        if (finished) return;
+        finished = true;
         clearTimeout(timeout);
         if (code === 0) resolve(Buffer.concat(chunks).toString("utf8").trim());
         else reject(new Error("CLI unavailable."));

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readdir, readFile, rm, stat, symlink, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -69,6 +69,64 @@ describe("agent journal", () => {
     expect((await open().get(initial.id)).cursor.sequence).toBe(14);
     await open().delete(initial.id, () => undefined);
     expect(await open().list(scope)).toEqual([]);
+  });
+
+  it("repairs permissions on reopen and isolates bad files without overwriting them", async () => {
+    const good = session();
+    await open().create(good);
+    const dir = join(root, (await readdir(root))[0]);
+    const file = join(dir, good.id + ".json");
+    await chmod(root, 0o755);
+    await chmod(dir, 0o755);
+    await chmod(file, 0o644);
+    const bad = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+    await writeFile(join(dir, bad[0] + ".json"), "{canary");
+    await symlink(file, join(dir, bad[1] + ".json"));
+    await writeFile(join(dir, bad[2] + ".json"), await readFile(file));
+    await writeFile(join(dir, bad[3] + ".json"), "");
+    await truncate(join(dir, bad[3] + ".json"), 13 * 1024 * 1024);
+    expect(await open().list(scope)).toEqual([good]);
+    for (const id of bad) {
+      await expect(open().get(id)).rejects.toThrow("Invalid session record.");
+      const mutate = vi.fn();
+      await expect(open().update(id, mutate)).rejects.toThrow("Invalid session record.");
+      expect(mutate).not.toHaveBeenCalled();
+    }
+    expect(await readFile(join(dir, bad[0] + ".json"), "utf8")).toBe("{canary");
+    for (const path of [root, dir]) expect((await stat(path)).mode & 0o777).toBe(0o700);
+    expect((await stat(file)).mode & 0o777).toBe(0o600);
+  });
+
+  it("refuses to follow a session directory symlink on read, list, update or delete", async () => {
+    const initial = session();
+    await open().create(initial);
+    const alias = join(root, "alias");
+    await symlink(root, alias, "dir");
+    const linked = new AgentSessionStore("owner", alias, "test-key");
+    const effect = vi.fn();
+    await expect(linked.get(initial.id)).rejects.toThrow("Invalid session directory.");
+    await expect(linked.list(scope)).rejects.toThrow("Invalid session directory.");
+    await expect(linked.update(initial.id, effect)).rejects.toThrow("Invalid session directory.");
+    await expect(linked.delete(initial.id, effect)).rejects.toThrow("Invalid session directory.");
+    expect(effect).not.toHaveBeenCalled();
+    expect(await open().get(initial.id)).toEqual(initial);
+  });
+
+  it("does not steal another worker's claim or write through a mutated record ID", async () => {
+    const initial = session();
+    await open().create(initial);
+    const dir = join(root, (await readdir(root))[0]);
+    const lock = join(dir, initial.id + ".json.lock");
+    await writeFile(lock, "in progress");
+    const effect = vi.fn();
+    await expect(open().update(initial.id, effect)).rejects.toMatchObject({ status: 409 });
+    await expect(open().delete(initial.id, effect)).rejects.toMatchObject({ status: 409 });
+    expect(effect).not.toHaveBeenCalled();
+    expect(await readFile(lock, "utf8")).toBe("in progress");
+    await rm(lock);
+    await expect(open().update(initial.id, async (record) => { record.id = randomUUID(); })).rejects.toThrow();
+    expect(await readdir(dir)).toEqual([initial.id + ".json"]);
+    expect(await open().get(initial.id)).toEqual(initial);
   });
 
   it("freezes a deep, canonical handoff checkpoint and never copies a transcript", () => {

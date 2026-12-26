@@ -365,7 +365,8 @@ export function registerTools(server: McpServer): void {
       {
         title: t.title,
         description: t.description,
-        inputSchema: t.strict ? z.object(t.inputSchema).strict() : t.inputSchema,
+        // Zod's default diagnostic includes the raw names of unknown fields.
+        inputSchema: t.strict ? z.object(t.inputSchema).strict("Invalid tool arguments.") : t.inputSchema,
         ...(t.annotations ? { annotations: t.annotations } : {}),
       },
       t.handler

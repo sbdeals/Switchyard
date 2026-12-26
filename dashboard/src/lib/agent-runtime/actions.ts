@@ -8,6 +8,7 @@ import {
 } from "../dokploy";
 import { configurationHashes } from "../pending-changes";
 import { readReferenceEnvironment } from "../reference-environment";
+import { prepareReferenceEnvironment } from "../reference-variables-server";
 import { setVariable, sharedReference, variableValues } from "../shared-variables";
 import { AgentError, conflict, forbidden } from "./errors";
 import type { ProposedAction, TurnRequest } from "./types";
@@ -63,7 +64,7 @@ export async function prepareAction(
           "+ Join dokploy-network and convert supported data mounts to named volumes. Leave stopped.",
         ].join("\n"),
       },
-      execute: async () => { await deployTemplate(targetId, environmentId); },
+      execute: async () => { await deployTemplate(targetId, environmentId, scope.projectId); },
     };
   }
 
@@ -84,9 +85,21 @@ export async function prepareAction(
     request<Record<string, unknown>>(`${type}.one?${type}Id=${encodeURIComponent(targetId)}`),
     getSharedVariables(scope.projectId, environmentId),
   ]);
-  if (detail.environmentId !== environmentId || detail[`${type}Id`] !== targetId) forbidden();
-  const stateVersion = versionOf([type, targetId, environmentId, configurationHashes(detail), shared]);
-  const target = { ...common, targetId, targetName, environmentId, stateVersion };
+  if (detail.environmentId !== environmentId || detail[`${type}Id`] !== targetId
+    || (detail.projectId !== undefined && detail.projectId !== scope.projectId)) forbidden();
+  // Pending-change tracking normalizes dotenv, skips hidden credentials and
+  // doesn't cover moving a workload to another server. Bind those inputs too.
+  const target = { ...common, targetId, targetName, environmentId };
+  const version = async (env?: string) => {
+    // Resolution reads the caller's authorized siblings without saving anything.
+    // Rotating a referenced database password need not change the public graph.
+    const resolved = env && env.includes("${{") ? await prepareReferenceEnvironment(request, type, targetId, env) : env;
+    return versionOf([type, targetId, environmentId, detail.serverId, detail.appName,
+      configurationHashes(detail), detail.env, detail.buildArgs, detail.buildSecrets, detail.password, detail.rootPassword,
+      detail.domains, detail.isolatedDeployment, detail.buildServerId, detail.composePath, detail.gitlabBuildPath,
+      detail.bitbucketBuildPath, detail.giteaBuildPath, detail.azureDevopsBuildPath, detail.dropBuildPath,
+      detail.updateConfigSwarm, detail.rollbackConfigSwarm, shared, resolved]);
+  };
   if (kind === "env.update") {
     const { envKey, referenceScope, referenceKey } = input;
     if (!envKey || !referenceScope || !referenceKey || redact(envKey) !== envKey || redact(referenceKey) !== referenceKey
@@ -101,7 +114,7 @@ export async function prepareAction(
     const previous = node.envShape.find((item) => item.scope === "service" && item.key === envKey);
     return {
       action: {
-        ...target, kind, risk: "high", envKey, referenceScope, referenceKey,
+        ...target, stateVersion: await version(after), kind, risk: "high", envKey, referenceScope, referenceKey,
         diff: `- ${envKey}=${previous?.maskedPreview ?? "[UNSET]"}\n+ ${envKey}=${reference}\nSave variables only. Deploy separately.`,
       },
       execute: async () => {
@@ -115,7 +128,8 @@ export async function prepareAction(
   const deploy = kind === "service.deploy";
   return {
     action: {
-      ...target, kind, risk: deploy ? "high" : "medium",
+      ...target, stateVersion: await version(deploy && typeof detail.env === "string" ? readReferenceEnvironment(detail.env) : undefined),
+      kind, risk: deploy ? "high" : "medium",
       diff: `- ${targetId} · ${node.status} / ${node.health}\n+ ` + (deploy
         ? `Deploy ${node.dockerImage ?? node.sourceType ?? type} with current settings and resolved references (${node.pending.count ?? "unknown"} pending changes). Replace running workload.`
         : `Stop then start ${type} ${targetId}. Expect a service interruption.`),

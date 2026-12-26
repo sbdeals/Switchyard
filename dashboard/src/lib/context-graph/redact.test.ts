@@ -8,6 +8,12 @@ describe("context redaction", () => {
     expect(JSON.stringify(shapes)).not.toContain("canary");
   });
 
+  it("keeps padded base64 and malformed continuations out of the key list", () => {
+    const env = "CERT=-----BEGIN PRIVATE KEY-----\nCANARYFIRST=\n-----END PRIVATE KEY-----\n"
+      + "CANARYCREDENTIAL=\nNEW=known\nBAD=\"open\nCANARYSECOND=more";
+    expect(envShapes(env, "service").map((entry) => entry.key)).toEqual(["CERT", "NEW"]);
+  });
+
   it("treats all assignments as opaque, including empty, multiline and ordinary values", () => {
     const vars = envShapes('EMPTY=\nAPI_KEY="canary\nCANARY_SECOND_LINE=still-hidden"\nMODE=ordinary-canary\nPIN=0', "service");
     expect(vars).toEqual([
@@ -38,6 +44,17 @@ describe("context redaction", () => {
     "-----BEGIN OPENSSH PRIVATE KEY-----\ncanary\n-----END OPENSSH PRIVATE KEY-----",
     "-----BEGIN CERTIFICATE-----\ncanary",
     "canary\n-----END PRIVATE KEY-----",
+    "-----BEGIN PRIVATE KEY-----\rcanary\r-----END PRIVATE KEY-----",
+    "Authorization:\n  canary",
+    "X-Session-ID: canary",
+    "Bearer\n  canary",
+    "OTHER=\"some\ncanary\nvalue\"",
+    '{\n  "type": "service_account",\n  "private_key":\n    "canary"\n}',
+    "postgres%3a%2f%2fuser%3acanary%40host",
+    "Bearer%2520canary",
+    "ghp_canary",
+    "AKIAcanary",
+    "canaryQUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo",
   ])("masks credentials in %s", (text) => {
     expect(redactText(text)).not.toMatch(/canary|dXNlcjpjYW5hcnk|eyJ|PRIVATE KEY/);
   });
@@ -72,5 +89,36 @@ describe("context redaction", () => {
     const value = 'canary : "test"';
     const text = [value, 'ca\u001b[32mnary : "test"', encodeURIComponent(value), JSON.stringify(value)].join("\n");
     expect(redactText(text, [value])).not.toMatch(/canary/);
+  });
+
+  it("masks decoded URL, malformed DSN, JSON fields and each multiline fragment", () => {
+    const input = [
+      encodeURIComponent("postgres://user:canary-encoded@host"),
+      "postgres://user:canary-malformed#part@host",
+      '{"credentials":{"private_key":"canary-json\\ncanary-second"}}',
+      "first\rcanary-third", "*",
+    ];
+    expect(redactText("canary-encoded canary-malformed#part canary-json canary-second canary-third", input))
+      .not.toContain("canary");
+  });
+
+  it("masks bare credentials extracted from stored headers and JSON scalar values", () => {
+    const values = [
+      "Bearer canary-authorization", "Cookie: sid=canary-session; user=canary-user",
+      '{"pin":74296,"endpoint":"postgres://host:canary-json@private","auth":"Basic canary-basic"}',
+    ];
+    expect(redactText("canary-authorization canary-session canary-user 74296 canary-json canary-basic", values))
+      .not.toMatch(/canary|74296/);
+    expect(envShapes("KEY=material\nQWJjZA==\nEMPTY=", "service").map((entry) => entry.key)).toEqual(["EMPTY", "KEY"]);
+    expect(redactText("timeout 07", ["postgres://u:07@host"])).toBe("timeout [REDACTED]");
+  });
+
+  it("handles long unterminated markers and repeated token prefixes without backtracking", () => {
+    const started = performance.now();
+    for (const fragment of ["eyJ", "-----BEGIN ", "----", "  ", "\\\""]) {
+      const value = fragment.repeat(20_000);
+      expect(redactText(value, ['"' + value])).toBeTypeOf("string");
+    }
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 });

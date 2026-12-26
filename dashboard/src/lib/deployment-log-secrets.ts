@@ -3,6 +3,7 @@ import type { Service } from "./dokploy";
 import { parseEnvironment } from "./validation";
 import { entryLogSecrets, isSecretLogKey, storedLogSecrets, urlLogSecrets } from "./log-secret-policy";
 import type { ContextDetail } from "./context-graph/project";
+import { composeSecrets, secretFragments, variableSecrets } from "./context-graph/secret-fragments";
 import { linkedAppNames } from "./reference-environment";
 
 function record(value: unknown): Record<string, unknown> {
@@ -76,9 +77,18 @@ export function rememberedAppNames(service: Service): Map<string, string> {
 }
 
 /** Server-resolved service values only; never send this list to a client. */
-export function serviceLogSecrets(service: Service): string[] {
-  const values = new Set(storedLogSecrets(filledInVariables.get(service) ?? service, (text) => parseEnvironment(text).variables));
+export function serviceLogSecrets(service: Service, audience: "deployment" | "context-graph" = "deployment"): string[] {
+  const stored = filledInVariables.get(service);
+  const context = audience === "context-graph";
+  const values = secretFragments([
+    ...storedLogSecrets(stored ?? service, (text) => parseEnvironment(text).variables),
+    ...variableSecrets(stored?.buildSecrets),
+  ]);
   const add = (value: unknown) => {
+    if (context && (typeof value === "string" || typeof value === "boolean" || typeof value === "number")) {
+      if (String(value)) values.add(String(value));
+      return;
+    }
     for (const secret of entryLogSecrets([["SECRET", value]])) values.add(secret);
   };
   const credentials = (value: string | null | undefined) => {
@@ -94,7 +104,8 @@ export function serviceLogSecrets(service: Service): string[] {
     try {
       document = record(load(service.composeFile, { schema: DEFAULT_SCHEMA }));
     } catch {
-      collectMalformedComposeValues(service.composeFile, add);
+      if (context) for (const value of composeSecrets(service.composeFile)) add(value);
+      else collectMalformedComposeValues(service.composeFile, add);
       return [...values];
     }
     const assignments = (value: unknown) => {
@@ -102,9 +113,11 @@ export function serviceLogSecrets(service: Service): string[] {
         for (const assignment of value) {
           if (typeof assignment !== "string" || !assignment.includes("=")) continue;
           const separator = assignment.indexOf("=");
+          if (context) add(assignment.slice(separator + 1));
           for (const secret of entryLogSecrets([[assignment.slice(0, separator), assignment.slice(separator + 1)]])) values.add(secret);
         }
       } else {
+        if (context) for (const scalar of Object.values(record(value))) add(scalar);
         for (const secret of entryLogSecrets(Object.entries(record(value)))) values.add(secret);
       }
     };

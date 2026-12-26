@@ -9,6 +9,7 @@ import type { ContextGraphOptions, UnifiedContextSnapshot } from "./types";
 export async function buildContextGraph(
   options: ContextGraphOptions,
   receiveRedactor?: (redact: (text: string) => string) => void,
+  secrets?: readonly string[],
 ): Promise<UnifiedContextSnapshot> {
   const { projectId, environmentId } = options;
   if (!CONTEXT_ID.test(projectId) || (environmentId !== undefined && !CONTEXT_ID.test(environmentId))) {
@@ -23,11 +24,11 @@ export async function buildContextGraph(
   const shared = new Map(await Promise.all(environments.map(async (e) =>
     [e.environmentId, await getSharedVariables(projectId, e.environmentId)] as const)));
   const services = workspace.services.filter((s) => s.projectId === projectId && shared.has(s.environmentId))
-    .map((s) => ({ ...s, detail: storedServiceDetail(s), secrets: serviceLogSecrets(s) }));
+    .map((s) => ({ ...s, detail: storedServiceDetail(s), secrets: () => serviceLogSecrets(s, "context-graph") }));
   const allowed = new Set(services.map((s) => s.appName));
 
   return projectContext(options, {
-    services, shared, receiveRedactor,
+    services, shared, receiveRedactor, secrets,
     async readLogs(appName) {
       // This reader verifies the owner, bounds Docker bytes and duration, and
       // includes literal masks from the actual task environment.

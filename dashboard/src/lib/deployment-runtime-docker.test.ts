@@ -130,6 +130,21 @@ describe("readDeploymentRuntimeLogs", () => {
     expect(docker.dial).not.toHaveBeenCalled();
   });
 
+  it("rejects conflicting ownership labels on list and inspect while retaining actual stack tasks", async () => {
+    const conflict = { ...owned.Labels, "com.docker.compose.project": "other" };
+    const stack = { "com.docker.stack.namespace": "owned", "com.docker.swarm.service.name": "owned_worker" };
+    const read = () => readDeploymentRuntimeLogs("owned", window, allowed, undefined, "context-graph");
+    docker.listContainers.mockResolvedValueOnce([{ ...owned, Labels: conflict }]);
+    expect((await read()).containers).toBe(0);
+    expect(docker.inspect).not.toHaveBeenCalled();
+    docker.inspect.mockResolvedValueOnce({ ...info, Config: { Labels: conflict } });
+    expect((await read()).containers).toBe(0);
+    expect(docker.dial).not.toHaveBeenCalled();
+    docker.listContainers.mockResolvedValueOnce([{ ...owned, Labels: stack }]);
+    docker.inspect.mockResolvedValueOnce({ ...info, Config: { Labels: stack } });
+    expect((await read()).containers).toBe(1);
+  });
+
   it("bounds bytes and drops a truncated credential-bearing log line", async () => {
     docker.dial.mockImplementation((_options, callback) => callback(null, Readable.from([
       Buffer.from(`2026-11-01T10:00:01Z TOKEN=${"secret".repeat(DEPLOYMENT_RUNTIME_BYTE_LIMIT)}`),
@@ -137,6 +152,18 @@ describe("readDeploymentRuntimeLogs", () => {
     const result = await readDeploymentRuntimeLogs("owned", window, allowed);
     expect(result.truncated).toBe(true);
     expect(result.lines).toEqual([]);
+  });
+
+  it("omits partial context lines and bounds the claimed frame length before buffering payloads", async () => {
+    const read = () => readDeploymentRuntimeLogs("owned", window, allowed, undefined, "context-graph");
+    docker.dial.mockImplementationOnce((_options, callback) => callback(null, Readable.from([
+      Buffer.from("2026-11-01T10:00:01Z healthy\n2026-11-01T10:00:02Z partial-credential"),
+    ])));
+    expect(await read()).toMatchObject({ truncated: true, lines: [{ text: "healthy" }] });
+    docker.dial.mockImplementationOnce((_options, callback) => callback(null, Readable.from([
+      Buffer.from([1, 0, 0, 0, 255, 255, 255, 255]),
+    ])));
+    await expect(read()).rejects.toThrow("Log frame too large.");
   });
 
   describe("when a log is too long to show", () => {

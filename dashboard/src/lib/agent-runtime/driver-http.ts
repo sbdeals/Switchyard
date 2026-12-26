@@ -1,3 +1,4 @@
+import "server-only";
 import { isIP } from "node:net";
 import type { AgentDriverId } from "./types";
 
@@ -7,6 +8,7 @@ type EndpointId = Extract<AgentDriverId, "local-ollama" | "openai-compatible">;
  * so no DNS response or redirect can change the destination after validation. */
 export function validateDriverEndpoint(value: string): URL {
   const invalid = new Error("Expected a local or tailnet model endpoint.");
+  if (value.length > 128) throw invalid;
   const host = /^https?:\/\/(localhost|[\d.]+|\[[\da-f:]+\])(?::[1-9]\d{0,4})?(?:\/v1)?\/?$/i.exec(value)?.[1];
   if (!host || !URL.canParse(value)) throw invalid;
   const url = new URL(value);
@@ -17,8 +19,11 @@ export function validateDriverEndpoint(value: string): URL {
     const tailnet = a === 100 && b >= 64 && b <= 127 && !(b === 100 && c === 100);
     if (!(tailnet || host === "127.0.0.1" || a === 10 || (a === 192 && b === 168)
       || (a === 172 && b >= 16 && b <= 31))) throw invalid;
-  } else if (url.hostname !== "[::1]" && !url.hostname.startsWith("[fd7a:115c:a1e0:")) {
-    throw invalid;
+  } else {
+    // Only canonical IPv6 loopback and tailnet destinations. Reject mapped
+    // IPv4 and transition addresses regardless of their input spelling.
+    const literal = url.hostname.slice(1, -1);
+    if (isIP(literal) !== 6 || (literal !== "::1" && !literal.startsWith("fd7a:115c:a1e0:"))) throw invalid;
   }
   return url;
 }
@@ -36,10 +41,10 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 // No streaming protocol, ambient cookies, auth forwarding or automatic redirects.
-async function request(id: EndpointId, prompt?: string): Promise<Record<string, unknown>> {
+async function request(id: EndpointId, chat?: { instructions: string; prompt: string }): Promise<Record<string, unknown>> {
   const { ollama, url, model } = config(id);
   const key = !ollama && process.env.SWITCHYARD_OPENAI_API_KEY;
-  const probe = prompt === undefined;
+  const probe = chat === undefined;
   url.pathname = ollama ? (probe ? "/api/tags" : "/api/chat") : (probe ? "/v1/models" : "/v1/chat/completions");
   const response = await fetch(url, {
     method: probe ? "GET" : "POST",
@@ -49,7 +54,7 @@ async function request(id: EndpointId, prompt?: string): Promise<Record<string, 
     signal: AbortSignal.timeout(probe ? 2000 : 45_000),
     headers: { "Content-Type": "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
     body: probe ? undefined : JSON.stringify({
-      model, messages: [{ role: "user", content: prompt }], stream: false,
+      model, messages: [{ role: "system", content: chat.instructions }, { role: "user", content: chat.prompt }], stream: false,
       ...(ollama ? { options: { num_predict: 1024 } } : { max_tokens: 1024 }),
     }),
   });
@@ -83,8 +88,8 @@ export async function probeModel(id: EndpointId): Promise<boolean> {
     (ollama ? entry.name === model || entry.name === `${model}:latest` : entry.id === model));
 }
 
-export async function runModel(id: EndpointId, prompt: string): Promise<string> {
-  const result = await request(id, prompt);
+export async function runModel(id: EndpointId, instructions: string, prompt: string): Promise<string> {
+  const result = await request(id, { instructions, prompt });
   const choice: unknown = Array.isArray(result.choices) ? result.choices[0] : undefined;
   const ollama = id === "local-ollama";
   const message = ollama ? result.message : record(choice) && choice.message;

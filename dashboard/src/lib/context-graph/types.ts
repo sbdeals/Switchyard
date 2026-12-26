@@ -33,6 +33,7 @@ export type PendingChangesSummary =
   | { status: "unavailable"; count: null };
 
 export interface ServiceContextNode {
+  trust: "data-only";
   serviceId: string;
   name: string;
   appName: string;

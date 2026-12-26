@@ -12,7 +12,8 @@
  */
 
 import { readContextLogs, scaleService } from "./docker.js";
-import { projectContext, type ContextDetail, type ContextService } from "../dist/context/context-graph/project.js";
+import { CONTEXT_ID, MAX_CONTEXT_SERVICES, projectContext, type ContextDetail, type ContextService } from "../dist/context/context-graph/project.js";
+import { composeSecrets } from "../dist/context/context-graph/secret-fragments.js";
 import type { ContextGraphOptions } from "../dist/context/context-graph/types.js";
 
 const BASE = process.env.DOKPLOY_URL ?? "http://localhost:3000";
@@ -84,6 +85,7 @@ async function signIn(): Promise<string> {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: ORIGIN },
     body: JSON.stringify({ email: EMAIL, password: PASSWORD }),
+    redirect: "error",
     signal: AbortSignal.timeout(15_000), // All tools wait for this answer.
   });
   let res = await ask();
@@ -120,6 +122,7 @@ async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
   const doFetch = async (cookie: string) =>
     fetch(`${BASE}/api/${path}`, {
       method: init.method ?? "GET",
+      redirect: "error",
       headers: {
         "Content-Type": "application/json",
         Origin: ORIGIN,
@@ -289,6 +292,14 @@ async function servicesIn(tree: RawProject[], details?: Map<string, RawDetail>):
   const appRefs = collectIds(tree, (env) => (env.applications ?? []).map((a) => a.applicationId));
   const composeRefs = collectIds(tree, (env) => (env.compose ?? []).map((c) => c.composeId));
 
+  if (details) {
+    const ids = [...dbRefs, ...appRefs, ...composeRefs].map((ref) => ref.id);
+    if (ids.length > MAX_CONTEXT_SERVICES || new Set(ids).size !== ids.length
+      || ids.some((id) => typeof id !== "string" || !CONTEXT_ID.test(id))) {
+      throw new Error("Cannot verify context services.");
+    }
+  }
+
   const [databases, applications, compose] = await Promise.all([
     Promise.all(
       dbRefs.map(async ({ engine, ...ref }) => {
@@ -342,9 +353,14 @@ async function servicesIn(tree: RawProject[], details?: Map<string, RawDetail>):
  * observations stay unavailable here instead of pretending they are healthy. */
 export async function getProjectContextGraph(options: ContextGraphOptions) {
   const { projectId, environmentId } = options;
-  const project = (await rawTree()).find((item) => item.projectId === projectId);
+  const projects = (await rawTree()).filter((item) => item.projectId === projectId);
+  const project = projects.length === 1 ? projects[0] : undefined;
   const environments = project?.environments.filter((e) => environmentId === undefined || e.environmentId === environmentId);
-  if (!project || !environments || (environmentId !== undefined && !environments.length)) {
+  if (!project || !environments || (environmentId !== undefined && !environments.length)
+    || environments.length > MAX_CONTEXT_SERVICES
+    || new Set(environments.map((e) => e.environmentId)).size !== environments.length
+    || environments.some((e) => typeof e.environmentId !== "string" || !CONTEXT_ID.test(e.environmentId)
+      || (e.projectId !== undefined && e.projectId !== projectId))) {
     throw new Error("Unknown project or environment.");
   }
   const shared = new Map(await Promise.all(environments.map(async (env) => {
@@ -359,12 +375,15 @@ export async function getProjectContextGraph(options: ContextGraphOptions) {
   })));
   const details = new Map<string, RawDetail>();
   const services = await servicesIn([{ ...project, environments }], details);
+  const cookie = cookieCache ?? "";
   return projectContext(options, {
+    secrets: [PASSWORD, cookie, ...cookie.split(";").map((pair) => pair.slice(pair.indexOf("=") + 1).trim())],
     shared, readLogs: readContextLogs,
     services: services.map((service) => {
       const detail = details.get(service.id)!;
       return {
         ...service, detail, serverId: detail.serverId, sourceType: detail.sourceType,
+        secrets: () => composeSecrets(detail.composeFile),
         domains: detail.domains, deployments: detail.deployments, dockerImage: detail.dockerImage,
       };
     }),

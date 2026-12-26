@@ -387,7 +387,8 @@ function WorkspaceContent({
         </div>
       )}
       <ProjectsPanel open={projectsOpen} onClose={() => setProjectsOpen(false)} projects={projects} services={services} selectedProjectId={activeProjectId ?? currentProject ?? selectedProjectId} />
-      {agentOpen && <AgentWorkbench projects={projects} selectedProjectId={currentProject} onClose={() => setAgentOpen(false)} />}
+      {agentOpen && <AgentWorkbench key={userId} projects={projects} services={services}
+        selectedProjectId={currentProject} onClose={() => setAgentOpen(false)} />}
       {activityOpen && (
         <ActivityPanel
           projects={projects}

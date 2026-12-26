@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
-import { createServer } from "node:http";
+import { Agent, createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -13,6 +13,7 @@ test("starting an app starts all its copies, because Dokploy starts one", async 
     let body = "";
     request.on("data", (part) => { body += part; }).on("end", () => {
       response.setHeader("Content-Type", "application/json");
+      response.setHeader("Connection", "close");
       if (request.method === "POST") updates.push([request.url, JSON.parse(body)]);
       response.end(JSON.stringify(request.method === "POST" ? {} : { Version: { Index: 7 }, Spec: spec }));
     });
@@ -21,10 +22,26 @@ test("starting an app starts all its copies, because Dokploy starts one", async 
     docker.close();
     rmSync(folder, { recursive: true, force: true });
   });
-  await new Promise((resolve) => docker.listen(join(folder, "docker.sock"), resolve));
+  const path = join(folder, "docker.sock");
+  let online = true;
+  try {
+    await new Promise((resolve, reject) => docker.once("error", reject).listen(path, resolve));
+  } catch (error) {
+    if (error.code !== "EPERM") throw error;
+    // In sandboxes without socket binding, run the same HTTP exchange over
+    // an in-memory connection. Dockerode still constructs the entire request.
+    const { duplexPair } = await import("node:stream");
+    t.mock.method(Agent.prototype, "createConnection", (options) => {
+      assert.equal(options.socketPath, path);
+      if (!online) throw new Error("Docker offline");
+      const [client, server] = duplexPair();
+      docker.emit("connection", server);
+      return client;
+    });
+  }
   Object.assign(process.env, {
     DOKPLOY_URL: "http://dokploy.test", DOKPLOY_EMAIL: "test@example.com", DOKPLOY_PASSWORD: "test-password",
-    DOCKER_SOCKET: join(folder, "docker.sock"),
+    DOCKER_SOCKET: path,
   });
   const app = { appName: "web-abc", replicas: 1 };
   t.mock.method(globalThis, "fetch", async (url) => (String(url).endsWith("/sign-in/email")
@@ -42,6 +59,7 @@ test("starting an app starts all its copies, because Dokploy starts one", async 
   assert.deepEqual(updates, [["/services/web-abc/update?version=7", { ...spec, Mode: { Replicated: { Replicas: 3 } } }]]);
 
   // The app runs already, so a missing Docker isn't a failed start.
+  online = false;
   docker.close();
   docker.closeAllConnections();
   await act("start");

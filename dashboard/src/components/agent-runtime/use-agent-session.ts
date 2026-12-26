@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, apiFetch } from "@/lib/api-client";
+import { DRIVER_IDS } from "@/lib/agent-runtime/types";
 import type { AgentDriverId, AgentScope, AgentSession, ApprovalDecision, ApprovalRecord, TurnRequest } from "@/lib/agent-runtime/types";
 import type { UnifiedContextSnapshot } from "@/lib/context-graph/types";
 import { refreshWorkspace } from "@/lib/workspace-refresh";
@@ -14,9 +15,14 @@ interface WorkbenchData {
 
 type SessionResult = { session: AgentSession; snapshot?: UnifiedContextSnapshot };
 
+function errorMessage(cause: unknown, fallback: string) {
+  // A proxy or upstream outage can return arbitrary diagnostic text.
+  return cause instanceof ApiError && [400, 401, 403, 404, 409].includes(cause.status) ? cause.message : fallback;
+}
+
 async function request<T>(url: string, signal: AbortSignal, body?: object): Promise<T> {
   const result = await apiFetch(url, {
-    signal, cache: "no-store",
+    signal, cache: "no-store", mode: "same-origin", redirect: "error",
     ...(body && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }),
   });
   const data: T = await result.json();
@@ -28,9 +34,20 @@ function checkScope(actual: AgentScope, scope: AgentScope) {
   if (actual.projectId !== scope.projectId || actual.environmentId !== scope.environmentId) throw new Error("Unexpected scope.");
 }
 
+// These server-provided IDs will become URL path segments on the next POST.
+const identifier = (value: unknown) => typeof value === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
+function checkSession(session: AgentSession, scope: AgentScope, expectedId?: string, expectedDriver?: AgentDriverId) {
+  checkScope(session, scope);
+  if (!identifier(session.id) || (expectedId !== undefined && session.id !== expectedId)
+    || !DRIVER_IDS.includes(session.activeDriver) || (expectedDriver && session.activeDriver !== expectedDriver)
+    || !session.approvals.every((item) => identifier(item.id)
+      && (!scope.environmentId || item.action.environmentId === scope.environmentId))) throw new Error("Unexpected session.");
+}
+
 function checked(graph: UnifiedContextSnapshot, scope: AgentScope) {
   checkScope(graph.scope, scope);
-  if (!hasMaskedVariables(graph)) throw new Error("Unexpected graph.");
+  if (!hasMaskedVariables(graph) || (scope.environmentId
+    && graph.services.some((service) => service.environmentId !== scope.environmentId))) throw new Error("Unexpected graph.");
   return graph;
 }
 
@@ -49,6 +66,9 @@ export function useAgentSession({ projectId, environmentId }: AgentScope) {
     + (environmentId ? `?environmentId=${encodeURIComponent(environmentId)}` : "");
 
   function refresh() {
+    if (active.current) return;
+    // A handoff in another tab must not silently redirect an existing draft.
+    if (data) setChoice(driverId);
     setError("");
     setBusy("Refreshing context…");
     setGeneration((value) => value + 1);
@@ -66,13 +86,14 @@ export function useAgentSession({ projectId, environmentId }: AgentScope) {
       request<UnifiedContextSnapshot>(graphUrl, signal),
     ]).then(([{ drivers }, { sessions }, graph]) => {
       if (signal.aborted) return;
-      for (const session of sessions) checkScope(session, { projectId, environmentId });
+      for (const session of sessions) checkSession(session, { projectId, environmentId });
       setData({ drivers, sessions, graph: checked(graph, { projectId, environmentId }) });
-      setSessionId((current) => current ?? sessions[0]?.id ?? "");
+      setSessionId((current) => current === undefined ? sessions[0]?.id ?? ""
+        : sessions.some((item) => item.id === current) ? current : "");
     }).catch((cause) => {
       if (signal.aborted) return;
       setData(null);
-      setError(cause instanceof ApiError ? cause.message : "Could not load the workbench.");
+      setError(errorMessage(cause, "Could not load the workbench."));
     }).finally(() => {
       if (!signal.aborted) {
         active.current = null;
@@ -85,8 +106,8 @@ export function useAgentSession({ projectId, environmentId }: AgentScope) {
     };
   }, [projectId, environmentId, graphUrl, generation]);
 
-  function accept({ session, snapshot }: SessionResult) {
-    checkScope(session, { projectId, environmentId });
+  function accept({ session, snapshot }: SessionResult, expectedId?: string, expectedDriver?: AgentDriverId) {
+    checkSession(session, { projectId, environmentId }, expectedId, expectedDriver);
     const graph = snapshot && checked(snapshot, { projectId, environmentId });
     setData((old) => old && {
       ...old,
@@ -94,7 +115,7 @@ export function useAgentSession({ projectId, environmentId }: AgentScope) {
       sessions: [session, ...old.sessions.filter((item) => item.id !== session.id)],
     });
     setSessionId(session.id);
-    setChoice(undefined);
+    setChoice(driverId);
     return session;
   }
 
@@ -111,7 +132,7 @@ export function useAgentSession({ projectId, environmentId }: AgentScope) {
     } catch (cause) {
       if (!controller.signal.aborted) {
         if (!(cause instanceof ApiError) || cause.status !== 400) setData(null);
-        setError(cause instanceof ApiError ? cause.message : "Request interrupted. Reload to check the outcome.");
+        setError(errorMessage(cause, "Request interrupted. Reload to check the outcome."));
       }
       return false;
     } finally {
@@ -124,24 +145,36 @@ export function useAgentSession({ projectId, environmentId }: AgentScope) {
 
   function turn(input: TurnRequest) {
     return run("Analyzing project…", async (signal) => {
-      const current = session ?? accept(await request<SessionResult>("/api/agent-sessions", signal, { projectId, environmentId, driverId }));
-      accept(await request<SessionResult>(`/api/agent-sessions/${current.id}/turns`, signal, { ...input, expectedDriverId: driverId }));
+      const current = session ?? accept(await request<SessionResult>("/api/agent-sessions", signal, {
+        projectId, environmentId, driverId,
+      }), undefined, driverId);
+      accept(await request<SessionResult>(`/api/agent-sessions/${current.id}/turns`, signal, {
+        ...input, expectedDriverId: driverId,
+      }), current.id, driverId);
     });
   }
 
   function handoff() {
     if (!session) return;
     void run("Switching drivers…", async (signal) => {
-      accept(await request<SessionResult>(`/api/agent-sessions/${session.id}/handoff`, signal, { driverId, expectedDriverId: session.activeDriver }));
+      accept(await request<SessionResult>(`/api/agent-sessions/${session.id}/handoff`, signal, {
+        driverId, expectedDriverId: session.activeDriver,
+      }), session.id, driverId);
     });
   }
 
   function decide(approval: ApprovalRecord, decision: ApprovalDecision) {
     if (!session) return;
     void run(decision === "approve" ? "Executing approved change…" : "Rejecting change…", async (signal) => {
-      accept(await request<SessionResult>(`/api/agent-sessions/${session.id}/approvals/${approval.id}`, signal, {
+      const result = await request<SessionResult>(`/api/agent-sessions/${session.id}/approvals/${approval.id}`, signal, {
         actionDigest: approval.actionDigest, decision,
-      }));
+      });
+      const decided = result.session.approvals.find((item) => item.id === approval.id);
+      if (!decided || decided.actionDigest !== approval.actionDigest || (decision === "reject"
+        ? decided.status !== "rejected" : !["approved", "executed", "failed"].includes(decided.status))) {
+        throw new Error("Unconfirmed approval decision.");
+      }
+      accept(result, session.id);
       if (decision === "approve") {
         void refreshWorkspace();
         const graph = checked(await request<UnifiedContextSnapshot>(graphUrl, signal), { projectId, environmentId });

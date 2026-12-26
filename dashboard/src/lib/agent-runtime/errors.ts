@@ -1,6 +1,6 @@
 /** Only these fixed, value-free messages may cross the API boundary. */
 export class AgentError extends Error {
-  constructor(readonly status: 400 | 403 | 404 | 409 | 413, message: string) {
+  constructor(readonly status: 400 | 403 | 404 | 409, message: string) {
     super(message);
   }
 }

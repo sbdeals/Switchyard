@@ -13,6 +13,7 @@ import Docker from "dockerode";
 import type { ContainerStats } from "dockerode";
 import { addAbortSignal, Readable } from "node:stream";
 import { MAX_LOG_LINES } from "../dist/context/context-graph/redact.js";
+import { ownsContextContainer } from "../dist/context/context-graph/ownership.js";
 
 const socketPath = process.env.DOCKER_SOCKET ?? "/var/run/docker.sock";
 const docker = new Docker({ socketPath });
@@ -66,16 +67,39 @@ export interface LogsResult {
   lines: string[];
 }
 
+/** A partial frame or a stream switch mid-line can defeat literal masking.
+ * Keep complete records only and never reinterpret broken frames as TTY. */
+function contextLines(bytes: Buffer, tty: boolean): string[] {
+  if (!bytes.length) return [];
+  const parts: Buffer[] = [];
+  if (tty) parts.push(bytes);
+  else {
+    let previous: number | undefined;
+    for (let i = 0; i < bytes.length;) {
+      const type = bytes[i];
+      if (i + 8 > bytes.length || (type !== 1 && type !== 2) || bytes.readUIntBE(i + 1, 3) !== 0) return [];
+      if (previous !== undefined && type !== previous && bytes[i - 1] !== 10) return [];
+      const size = bytes.readUInt32BE(i + 4);
+      i += 8;
+      if (size === 0 || size > bytes.length - i) return [];
+      parts.push(bytes.subarray(i, i + size));
+      i += size;
+      previous = type;
+    }
+  }
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(parts));
+  return text.endsWith("\n") ? text.split(/\r?\n/).filter(Boolean) : [];
+}
+
 /** Graph evidence requires an exact owner label. Never use a prefix match or
  * buffer an arbitrary Docker response, even for a small requested line count. */
 export async function readContextLogs(appName: string) {
   const abortSignal = AbortSignal.timeout(5_000);
   const containers = await docker.listContainers({ all: false, abortSignal });
-  const owner = ["com.docker.swarm.service.name", "com.docker.compose.project", "com.docker.stack.namespace"];
-  const id = containers.find((c) => owner.some((key) => c.Labels?.[key] === appName))?.Id;
+  const id = containers.find((c) => ownsContextContainer(c.Labels, appName))?.Id;
   if (!id) return { lines: [] };
   const info = await docker.getContainer(id).inspect({ abortSignal });
-  if (!owner.some((key) => info.Config?.Labels?.[key] === appName)) return { lines: [] };
+  if (!ownsContextContainer(info.Config?.Labels, appName)) return { lines: [] };
   const stream = await new Promise<Readable>((resolve, reject) => {
     docker.modem.dial({
       path: `/containers/${encodeURIComponent(id)}/logs?`,
@@ -93,7 +117,7 @@ export async function readContextLogs(appName: string) {
     if (!Buffer.isBuffer(chunk) || (size += chunk.length) > 128 * 1024) return { lines: [] };
     chunks.push(chunk);
   }
-  const lines = demux(Buffer.concat(chunks)).split(/\r?\n/).filter(Boolean);
+  const lines = contextLines(Buffer.concat(chunks), info.Config?.Tty === true);
   const secrets = (info.Config?.Env ?? []).map((entry) => entry.slice(entry.indexOf("=") + 1));
   return { lines, secrets };
 }

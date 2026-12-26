@@ -1,9 +1,19 @@
 # Agent Workbench
 
-Open **Agent** in a project workspace. The built-in analyzer works offline with
-every driver selection. An unavailable CLI, failed login, invalid reply or
-timeout falls back to that analyzer for the turn. Check the turn's source to
-see which ran. Switchyard never retries the prompt on a different provider.
+Open **Agent** in a project workspace. The built-in analyzer needs a live
+Dokploy session and works without a model. Each turn tries only the selected
+driver. If it fails, times out or returns an invalid reply, the turn is labeled
+**Built-in analyzer**. A failed availability check does not disable later calls.
+
+The selected driver can receive the redacted question, structured findings,
+service names, status, variable names and presence, dependency links and error
+counts. Log text stays out of driver prompts. Keep credentials out of prompts
+and service names. Unlabeled secrets can look like ordinary text.
+
+Graph reads omit logs by default. Diagnostics request sanitized excerpts for
+up to six local services, each limited to 40 lines and 4 KiB. Treat service
+metadata and logs as untrusted data. Large graphs may require selecting one
+environment.
 
 ## Optional model endpoints
 
@@ -18,7 +28,8 @@ available to authenticated users for their own authorized projects.
 Use a model already installed on the endpoint. Optional
 `SWITCHYARD_OPENAI_API_KEY` is sent only to the configured OpenAI-compatible
 server. Use HTTPS or an encrypted private connection for remote inference.
-The dashboard accepts loopback, private IPv4 and Tailscale IP literals.
+The dashboard accepts `127.0.0.1`, `[::1]`, private IPv4 and Tailscale IP
+literals, excluding `100.100.100.0/24`.
 `localhost` means `127.0.0.1` **inside the dashboard container**. Redirects,
 other DNS names, embedded credentials, query strings and arbitrary paths are
 disabled. Use a trusted endpoint that keeps the data within your intended
@@ -43,11 +54,6 @@ Switchyard starts launchers in a disposable directory with a clean environment.
 The launcher is responsible for OS isolation and connecting to the user's
 profile. Leave CLI settings unset on installations without that isolation.
 
-The chosen external driver receives a redacted question, structured history,
-service names, status, variable names and presence, and dependency links.
-Log text stays local. Keep private material out of prompts. Only the dashboard
-can stage a structured action and only a human decision can dispatch it.
-
 ## Reviewing a plan
 
 Choose **Plan Changes** and select a target. A deploy uses the service's current
@@ -56,17 +62,26 @@ save a reference to an existing project or environment variable and require a
 separate deployment. Applying a blueprint provisions a versioned Dokploy catalog
 template in a selected environment and leaves it stopped.
 
-Approvals expire after 15 minutes. The server rechecks the reviewed action,
+Only explicit user choices can stage a change. **Approve & Execute** consumes
+one approval. Approvals expire after 15 minutes. The server rechecks the action,
 scope, graph revision and configuration before dispatch. Review a fresh plan
 if those checks fail. Switching drivers preserves pending items in the
 workbench. The new driver receives structured findings and decision summaries.
+If execution fails or remains unconfirmed, check the actual service state
+before proposing another change. Part of the operation may have succeeded.
 
 ## Storage
 
-Run one dashboard writer. Session locks are in-process. Mount a persistent,
-private directory at `SWITCHYARD_AGENT_SESSIONS_DIR`. By default the dashboard
+Mount a persistent, private directory at `SWITCHYARD_AGENT_SESSIONS_DIR`.
+Use a filesystem with exclusive file creation and atomic rename. The dashboard
+uses mode `0700` for directories and `0600` for files. By default it
 uses `agent-sessions` beside `SWITCHYARD_AGENT_KEY_FILE`, or
-`~/.switchyard/agent-sessions` when the key file path is unset. Session files
-use the dashboard's `SWITCHYARD_SESSION_SECRET` for encryption. Rotating that
-secret makes previous files unreadable. After an interrupted approval, check
-the actual deployment state before proposing another operation.
+`~/.switchyard/agent-sessions` when that path is unset. The dashboard encrypts
+session content using `SWITCHYARD_SESSION_SECRET`. Rotating the secret or
+upgrading from the earlier redaction policy leaves old files in place and
+starts a separate session history.
+
+Writers lock each session and save the approval decision before dispatch.
+After a crash, a remaining `.json.lock` blocks further writes. Stop all writers
+and verify the outcome in Dokploy before removing a stale lock. Damaged
+records are omitted from lists and cannot be updated or executed.

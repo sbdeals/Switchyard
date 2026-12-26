@@ -1,7 +1,7 @@
 import { shouldSecureCookie } from "./session-cookie";
 
 /** Require positive evidence of a same-origin mutation, including at sign-in. */
-export function isDashboardMutation({ headers, url }: Request): boolean {
+export function isDashboardMutation({ headers, url }: Request, requireMatchingOrigin = false): boolean {
   const site = headers.get("sec-fetch-site");
   if (site !== null && site !== "same-origin" && site !== "none") return false;
 
@@ -12,7 +12,7 @@ export function isDashboardMutation({ headers, url }: Request): boolean {
   if (!["http:", "https:"].includes(source.protocol) || source.origin !== origin.toLowerCase()) return false;
 
   // The browser compares the public origins before a proxy rewrites the host.
-  if (site === "same-origin") return true;
+  if (site === "same-origin" && !requireMatchingOrigin) return true;
 
   // Plain HTTP browsers may send only Origin. A proxy can preserve the public
   // address in the request URL, Host, or the first forwarded host.

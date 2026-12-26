@@ -12,5 +12,5 @@
     "declaration": true,
     "skipLibCheck": true
   },
-  "files": ["../dashboard/src/lib/context-graph/project.ts"]
+  "files": ["../dashboard/src/lib/context-graph/project.ts", "../dashboard/src/lib/context-graph/ownership.ts"]
 }

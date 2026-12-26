@@ -1,13 +1,13 @@
-import { agentApi, body, checkedScope, driverId, json, query, supervisor } from "@/lib/agent-runtime/api";
+import { agentApi, body, checkedScope, driverId, json, supervisor } from "@/lib/agent-runtime/api";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
-  return agentApi(request, async (principal) => {
-    const scope = checkedScope(principal, query(request, ["projectId", "environmentId"]));
+  return agentApi(request, async (principal, query) => {
+    const scope = checkedScope(principal, query);
     return json({ sessions: await (await supervisor(principal)).list(scope) });
-  });
+  }, ["projectId", "environmentId"]);
 }
 
 export async function POST(request: Request) {

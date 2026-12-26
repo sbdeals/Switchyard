@@ -1,10 +1,16 @@
 import { ChevronRight, Network, RefreshCw, ShieldCheck } from "lucide-react";
 import type { UnifiedContextSnapshot } from "@/lib/context-graph/types";
 
+const rawFields = ["env", "buildArgs", "buildSecrets", "detail", "secrets", "environment", "project"];
+
 /** The badge verifies only the shape contract, never the content of a credential. */
 export function hasMaskedVariables(graph: UnifiedContextSnapshot): boolean {
-  return graph.services.every((service) => !("env" in service) && service.envShape.every((shape) =>
+  return !rawFields.some((field) => field in graph) && graph.services.every((service) =>
+    service.trust === "data-only" && !rawFields.some((field) => field in service) && service.envShape.every((shape) =>
     Object.keys(shape).every((key) => ["key", "scope", "isPresent", "isSecretLikely", "maskedPreview"].includes(key))
+    && typeof shape.key === "string" && /^[\w.-]{1,256}$/.test(shape.key)
+    && ["service", "environment", "project"].includes(shape.scope)
+    && typeof shape.isPresent === "boolean" && typeof shape.isSecretLikely === "boolean"
     && shape.maskedPreview === (shape.isPresent ? "[REDACTED]" : "[EMPTY]")));
 }
 
@@ -46,8 +52,8 @@ export function ContextGraphSummary({ graph, disabled, onRefresh }: {
           <p>Revision <code className="break-all text-[var(--color-fg-muted)]">{graph.graphRevision}</code></p>
           <ul aria-label="Service health" className="max-h-40 space-y-1.5 overflow-y-auto">
             {graph.services.map((service) => (
-              <li key={service.serviceId} className="flex items-baseline justify-between gap-2">
-                <span className="break-all">{service.name}</span>
+              <li key={service.serviceId} className="flex flex-wrap items-baseline justify-between gap-2">
+                <bdi className="break-all">{service.name}</bdi>
                 <span className="shrink-0 text-[var(--color-fg-muted)]">{service.kind} · {service.health}</span>
               </li>
             ))}

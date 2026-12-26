@@ -140,6 +140,9 @@ describe("canonical context revision", () => {
     await expect(projectContext(options, {
       shared, services: [{ ...service, detail: { environmentId: "staging" } }],
     })).rejects.toThrow("scope");
+    await expect(projectContext(options, {
+      shared, services: [{ ...service, detail: { environment: { project: { projectId: "foreign" } } } }],
+    })).rejects.toThrow("scope");
   });
 
   it("bounds log fanout", async () => {
@@ -147,5 +150,52 @@ describe("canonical context revision", () => {
     const services = Array.from({ length: 20 }, (_, i) => application("service-" + i));
     await projectContext({ ...options, includeLogs: true }, { shared, services, readLogs });
     expect(readLogs).toHaveBeenCalledTimes(MAX_LOG_SERVICES);
+  });
+
+  it("skips ambiguous app names and refuses to return IDs matching runtime secrets", async () => {
+    const readLogs = vi.fn(async () => ({ lines: ["ok"], secrets: ["sensitive-id"] }));
+    const services = [application("sensitive-id"), { ...application("two"), appName: "sensitive-id" }];
+    await projectContext({ ...options, includeLogs: true }, { shared, services, readLogs });
+    expect(readLogs).not.toHaveBeenCalled();
+    await expect(projectContext({ ...options, includeLogs: true }, {
+      shared, services: services.slice(0, 1), readLogs,
+    })).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("tags untrusted service metadata and masks echoes across every service and the driver callback", async () => {
+    vi.stubEnv("DOKPLOY_API_KEY", "canary-apikey");
+    const data = "canary-apikey canary-cookie canary-secret canary-runtime canary-field canary-malformed";
+    const service = {
+      ...application("one"), name: "\u001b[31mName\u202e\u0000\t" + data, appName: "canary-secret",
+      domains: [{ host: "canary-apikey.test" }], dockerImage: "canary-cookie/image",
+      env: "canary-secret=ignored",
+    };
+    const other = {
+      ...application("two"), detail: {
+        env: "A=canary-secret\ncanary-malformed", buildSecrets: 'B=\'{"token":"canary-field"}\'',
+      },
+    };
+    const snapshot = await projectContext({ ...options, includeLogs: true }, {
+      shared, services: [service, other], secrets: ["canary-cookie"],
+      receiveRedactor: (mask) => expect(mask(data)).not.toContain("canary"),
+      readLogs: async () => ({ lines: [data], secrets: ["canary-runtime"] }),
+    });
+    expect(snapshot.services[0]).toMatchObject({ trust: "data-only", appName: "", domains: [], dockerImage: null, envShape: [] });
+    expect(snapshot.services[0].name).not.toMatch(/[\p{Cf}\p{Cc}]/u);
+    expect(JSON.stringify(snapshot)).not.toContain("canary");
+  });
+
+  it("rejects credential-like IDs and oversized scopes before inspecting container logs", async () => {
+    const readLogs = vi.fn();
+    for (const service of [
+      application("ghp_canary"), application("canary"),
+      { ...application("one"), env: "A=" + "x".repeat(256 * 1024) },
+      { ...application("two"), env: Array.from({ length: 513 }, (_, i) => `K${i}=abc`).join("\n") },
+    ]) {
+      await expect(projectContext({ ...options, includeLogs: true }, {
+        shared, services: [service], readLogs,
+      })).rejects.toThrow();
+    }
+    expect(readLogs).not.toHaveBeenCalled();
   });
 });

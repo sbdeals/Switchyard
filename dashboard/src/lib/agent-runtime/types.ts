@@ -113,6 +113,8 @@ export interface DriverHandoffPacket {
 }
 
 export interface AgentSession extends AgentScope {
+  /** Verified project owner, when reported by Dokploy. */
+  organizationId?: string;
   id: string;
   createdAt: string;
   updatedAt: string;

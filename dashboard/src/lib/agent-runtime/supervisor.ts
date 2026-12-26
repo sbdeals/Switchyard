@@ -4,7 +4,7 @@ import { buildContextGraph } from "../context-graph/builder";
 import type { UnifiedContextSnapshot } from "../context-graph/types";
 import { sessionExpiredResult } from "../session-action-error";
 import { prepareAction, serviceType } from "./actions";
-import { errorLines, redactAgentText, runDriverTurn } from "./drivers";
+import { errorLines, runDriverTurn } from "./drivers";
 import { AgentError, conflict, forbidden } from "./errors";
 import { digest, handoffSessionDriver, sessionSummary } from "./handoff";
 import type { AgentSessionStore } from "./store";
@@ -17,13 +17,6 @@ const APPROVAL_TTL_MS = 15 * 60_000;
 const readActions: Record<TurnKind, ReadAction> = {
   ask: "context.read", diagnose: "diagnosis.run", plan: "plan.propose",
 };
-
-async function observe({ projectId, environmentId }: AgentScope, includeLogs = false) {
-  let filter = (text: string) => text;
-  const snapshot = await buildContextGraph({ projectId, environmentId, includeLogs }, (fn) => { filter = fn; });
-  if (snapshot.scope.projectId !== projectId || snapshot.scope.environmentId !== environmentId) forbidden();
-  return { snapshot, redact: (text: string) => filter(redactAgentText(text)) };
-}
 
 function attach(session: AgentSession, snapshot: UnifiedContextSnapshot) {
   session.cursor = snapshot.cursor;
@@ -79,7 +72,20 @@ export class AgentSupervisor {
     private readonly store: AgentSessionStore,
     private readonly hasAccess: (scope: AgentScope, resources?: AgentSession["resources"]) => boolean,
     private readonly actorId?: string,
+    private readonly secrets: readonly string[] = [],
+    private readonly organization: (projectId: string) => string | undefined = () => undefined,
   ) {}
+
+  private async observe(scope: AgentScope, includeLogs = false) {
+    const { projectId, environmentId } = scope;
+    let redact: ((text: string) => string) | undefined;
+    const snapshot = await buildContextGraph({ projectId, environmentId, includeLogs }, (fn) => { redact = fn; }, this.secrets);
+    if (!redact || snapshot.scope.projectId !== projectId || snapshot.scope.environmentId !== environmentId
+      || !this.hasAccess(scope, snapshot.services.map((s) => ({
+        serviceId: s.serviceId, environmentId: s.environmentId, type: serviceType(s),
+      })))) forbidden();
+    return { snapshot, redact };
+  }
 
   private authorize = (session: AgentSession) => {
     if (!this.hasAccess(session, session.resources)) forbidden();
@@ -87,10 +93,10 @@ export class AgentSupervisor {
 
   async create(scope: AgentScope, driverId: AgentDriverId) {
     if (!this.hasAccess(scope)) forbidden();
-    const { snapshot } = await observe(scope);
+    const { snapshot } = await this.observe(scope);
     const now = new Date().toISOString();
     const session: AgentSession = {
-      projectId: scope.projectId, environmentId: scope.environmentId, id: randomUUID(),
+      projectId: scope.projectId, environmentId: scope.environmentId, organizationId: this.organization(scope.projectId), id: randomUUID(),
       activeDriver: driverId, createdAt: now, updatedAt: now, cursor: snapshot.cursor,
       snapshots: [], resources: [], turns: [], handoffs: [], approvals: [],
     };
@@ -129,7 +135,7 @@ export class AgentSupervisor {
       this.authorize(session);
       checkDriver(session, input.expectedDriverId);
       if (session.turns.length >= 100) throw new AgentError(409, "Turn limit reached. Start a new session.");
-      const { snapshot, redact } = await observe(session, input.kind === "diagnose");
+      const { snapshot, redact } = await this.observe(session, input.kind === "diagnose");
       attach(session, snapshot);
       this.authorize(session);
       const prompt = redact(input.prompt?.trim() ?? "");
@@ -156,14 +162,14 @@ export class AgentSupervisor {
         || intentDigest(session, record) !== input.actionDigest || !(Date.parse(record.expiresAt) > Date.now())) conflict();
 
       if (input.decision === "reject") {
-        if (input.reason) record.reason = (await observe(session)).redact(input.reason).slice(0, 500);
+        if (input.reason) record.reason = (await this.observe(session)).redact(input.reason).slice(0, 500);
         if (Date.parse(record.expiresAt) <= Date.now()) conflict();
         record.status = "rejected";
         record.decidedAt = new Date().toISOString();
         return { session };
       }
       if (input.decision !== "approve") conflict();
-      const { snapshot, redact } = await observe(session);
+      const { snapshot, redact } = await this.observe(session);
       const action = record.action;
       if (snapshot.graphRevision !== action.graphRevision) conflict();
       const prepared = await prepareAction(snapshot, {
