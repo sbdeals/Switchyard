@@ -347,29 +347,45 @@ async function inDashboard(screenshot, action) {
   }
 }
 
-/** Uses the "New service" menu. Returns the link from the panel that opens then, if `linked`. */
+/** Uses the "New service" menu ("Add app" in Simple mode). Returns the link from the panel that opens then, if `linked`. */
 async function add(page, choose, { linked = true } = {}) {
   await page.getByRole("button", { name: "New service" }).first().click();
-  await choose(page.getByRole("dialog", { name: "New service" }));
+  await choose(page);
   await page.getByRole("button", { name: "Close service details" }).waitFor();
   const url = linked && await page.getByText("Public URL", { exact: true }).locator("..").getByRole("link").getAttribute("href");
   await page.getByRole("button", { name: "Close service details" }).click();
   return url;
 }
 
-const postgres = (menu) => menu.getByRole("button", { name: /^PostgreSQL/ }).click();
-const image = (name) => async (menu) => {
-  await menu.getByLabel("Docker image").fill(name);
-  await menu.getByLabel("Docker image").press("Enter");
+// Simple mode (the default) first asks what to add; Pro shows every source at once.
+// Open the matching Simple step when it is shown, then work inside whichever dialog is open.
+async function openStep(page, step) {
+  const menu = page.getByRole("dialog", { name: /^(New service|Add app)$/ });
+  await menu.waitFor();
+  const choice = menu.getByRole("button", { name: new RegExp(`^${step}`) });
+  if (await choice.count()) await choice.first().click();
+}
+
+const postgres = async (page) => {
+  await openStep(page, "Add a database");
+  await page.getByRole("dialog").getByRole("button", { name: /^PostgreSQL/ }).click();
 };
-const repo = (url) => async (menu) => {
-  await menu.getByLabel("Git repository URL").fill(url);
-  await menu.getByLabel("Git repository URL").press("Enter");
+const image = (name) => async (page) => {
+  await openStep(page, "Deploy a Docker image");
+  const field = page.getByRole("dialog").getByLabel("Docker image");
+  await field.fill(name);
+  await field.press("Enter");
 };
-const fromCatalog = (name) => async (menu) => {
-  await menu.getByRole("button", { name: "App catalog" }).click();
-  await menu.getByLabel("Search app catalog").fill(name);
-  await menu.getByRole("button", { name: new RegExp(`^${name}`) }).first().click();
+const repo = (url) => async (page) => {
+  await openStep(page, "From a public Git link");
+  const field = page.getByRole("dialog").getByLabel("Git repository URL");
+  await field.fill(url);
+  await field.press("Enter");
+};
+const fromCatalog = (name) => async (page) => {
+  await openStep(page, "App catalog");
+  await page.getByLabel("Search app catalog").fill(name);
+  await page.getByRole("button", { name: new RegExp(`^${name}`) }).first().click();
 };
 
 const showsRunning = async (page, ...names) => {
