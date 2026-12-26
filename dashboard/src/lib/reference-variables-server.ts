@@ -1,6 +1,7 @@
 import "server-only";
 import { unstable_rethrow } from "next/navigation";
 import type { Engine, MountServiceType } from "./dokploy";
+import { aiKeyBases, materializeAiKeys } from "./ai-service-key";
 import { buildDatabaseReferenceVariables } from "./database-reference-variables";
 import { entryLogSecrets } from "./log-secret-policy";
 import { linkedAppNames, readReferenceEnvironment, storeReferenceEnvironment, ReferenceVariableError } from "./reference-environment";
@@ -119,7 +120,10 @@ export async function prepareReferenceEnvironment(
     const resolved = resolveReferenceVariables(source, {
       services, project: project.env ?? "", environment: shared.env ?? "", nativeSelfKeys: nativeSelfKeys[type], appNames,
     });
-    return storeReferenceEnvironment(source, resolved, appNames);
+    const runtime = materializeAiKeys(resolved, {
+      projectId: project.projectId, environmentId: environment.environmentId, serviceType: type, serviceId: id,
+    });
+    return storeReferenceEnvironment(source, runtime, appNames);
   } catch (error) {
     unstable_rethrow(error);
     if (error instanceof ReferenceVariableError) throw error;
@@ -143,8 +147,11 @@ export async function prepareReferenceDeployment(request: Request, type: MountSe
         buildArgs: detail.buildArgs ?? "", buildSecrets: detail.buildSecrets ?? "", createEnvFile: detail.createEnvFile ?? false,
       } : {}),
     } });
-    const values = [env, detail.buildArgs, detail.buildSecrets].flatMap((text) => Object.values(variableValues(text ?? "")));
-    return entryLogSecrets([...Object.entries(detail), ...values.map((value) => ["SECRET", value] as const)]);
+    const values = [env, detail.buildArgs, detail.buildSecrets].flatMap((text) => Object.entries(variableValues(text ?? "")));
+    return entryLogSecrets([
+      ...Object.entries(detail),
+      ...values.map(([key, value]) => [Object.hasOwn(aiKeyBases, key) ? key : "SECRET", value] as const),
+    ]);
   } catch (error) {
     unstable_rethrow(error);
     if (error instanceof ReferenceVariableError) throw error;

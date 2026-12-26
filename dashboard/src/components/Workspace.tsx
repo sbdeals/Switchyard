@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import type { ServiceReferenceGraph } from "@/lib/service-references";
 import type { FlowTab } from "@/lib/canvas-flow";
-import { Activity, Boxes, RefreshCw, Network, LayoutGrid, FolderGit2, Search, ScrollText } from "lucide-react";
+import { Activity, Boxes, BrainCircuit, RefreshCw, Network, LayoutGrid, FolderGit2, Search, ScrollText } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import type { Service, ProjectNode} from "@/lib/dokploy";
 import { ServiceCard } from "@/components/ServiceCard";
@@ -13,6 +13,10 @@ import { QuickDeployMenu } from "@/components/QuickDeployMenu";
 import { ProjectsPanel } from "@/components/ProjectsPanel";
 import { ActivityPanel } from "@/components/ActivityPanel";
 import { FlowCanvas } from "@/components/canvas/FlowCanvas";
+import { aiCanvasGraph } from "@/components/canvas/AiModelNode";
+import { AiNodeDialog } from "@/components/AiNodeDialog";
+import { useAiNodes } from "@/components/use-ai-nodes";
+import type { Point } from "@/lib/canvas-layout";
 import { ServiceDrawer } from "@/components/service/ServiceDrawer";
 import { DuplicateServiceDialog } from "@/components/service/DuplicateServiceDialog";
 import { PanelErrorBoundary } from "@/components/PanelErrorBoundary";
@@ -94,6 +98,17 @@ function WorkspaceContent({
 
   const scope = useMemo(() => getWorkspaceScope(projects, services, graph.edges, currentProject), [projects, services, graph.edges, currentProject]);
   const visibleServices = scope.services;
+  const [aiDialog, setAiDialog] = useState<{ id?: string; position?: Point } | null>(null);
+  const ai = useAiNodes(projects, currentProject, view === "canvas" && !aiDialog);
+  const aiGraph = useMemo(() => aiCanvasGraph(ai.nodes, scope.projects, visibleServices),
+    [ai.nodes, scope.projects, visibleServices]);
+  const inspected = aiGraph.cards.find((card) => card.model.id === aiDialog?.id)?.model;
+  if (aiDialog?.id && !inspected) setAiDialog(null);
+  const canAddAi = ai.canEdit && scope.projects.some((project) => project.environments.length > 0);
+  const openAi = (id?: string, position?: Point) => navigate(() => {
+    drawer.close();
+    setAiDialog({ id, position });
+  });
   const visibleGraph = useMemo<ServiceReferenceGraph>(() => {
     if (!scope.project) return graph;
     const visibleIds = new Set(visibleServices.map((s) => s.id));
@@ -246,6 +261,16 @@ function WorkspaceContent({
             <RefreshCw className="size-3.5" /> <span className="sr-only sm:not-sr-only">Refresh</span>
           </button>
           <KeyboardShortcuts />
+          {view === "canvas" && canAddAi && (
+            <button
+              type="button"
+              aria-haspopup="dialog"
+              onClick={() => openAi()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-info-soft)] px-3 py-2 text-xs font-medium text-[var(--color-info)] hover:border-[var(--color-info)]"
+            >
+              <BrainCircuit className="size-4" aria-hidden="true" /> Add AI Node
+            </button>
+          )}
           <QuickDeployMenu key={scope.project?.projectId ?? "all"} projects={scope.projects} onDeployed={onDeployed} menuOpen={deployOpen} onMenuOpenChange={setDeployOpen} />
         </div>
         <div className="flex w-full flex-wrap items-center gap-3">
@@ -312,6 +337,9 @@ function WorkspaceContent({
       )}
 
       <div className="relative">
+        {view === "canvas" && ai.issue && (
+          <p role="status" className="mb-2 text-xs text-[var(--color-warn)]">{ai.issue}</p>
+        )}
         {view !== "logs" && visibleServices.length > 0 && matches.length === 0 && (
           <div className={cn(
             "flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-[var(--color-border-strong)] bg-[var(--color-surface)] p-5",
@@ -333,11 +361,20 @@ function WorkspaceContent({
 
         {view === "logs" ? (
           <ProjectLogs key={currentProject ?? "all"} projects={projects} selectedProjectId={currentProject} />
-        ) : scope.services.length === 0 ? (
+        ) : scope.services.length === 0 && (view !== "canvas" || !aiGraph.cards.length) ? (
           <EmptyState key={scope.project?.projectId ?? "all"} projects={scope.projects} projectName={scope.project?.name} onDeployed={onDeployed} />
         ) : view === "canvas" ? (
           <PanelErrorBoundary>
-            <FlowCanvas key={scope.project?.projectId ?? "all"} services={visibleServices} allServices={services} graph={visibleGraph} matchingIds={matchingIds} projects={projects} onDeployed={onDeployed} onSelect={(s, tab) => openService(s.id, tab)} selectedIds={selection.ids} onSelectionChange={onCanvasSelection} selectionDisabled={bulkRequest !== null} onDuplicate={setDuplicateSource} />
+            <FlowCanvas
+              key={scope.project?.projectId ?? "all"}
+              services={visibleServices} allServices={services} graph={visibleGraph} matchingIds={matchingIds}
+              projects={scope.projects} onDeployed={onDeployed} onSelect={(s, tab) => openService(s.id, tab)}
+              selectedIds={selection.ids} onSelectionChange={onCanvasSelection}
+              selectionDisabled={bulkRequest !== null} onDuplicate={setDuplicateSource}
+              aiGraph={aiGraph} allAiNodes={ai.nodes} onSelectAi={openAi}
+              onAddAi={canAddAi ? (position) => openAi(undefined, position) : undefined}
+              onMoveAi={ai.canEdit ? ai.move : undefined}
+            />
           </PanelErrorBoundary>
         ) : (
           <>
@@ -361,6 +398,22 @@ function WorkspaceContent({
       </div>
 
       <GettingStarted key={userId} projects={projects} services={services} userId={userId} onNavigate={navigateChecklist} />
+      {aiDialog && (!aiDialog.id || inspected) && (
+        <AiNodeDialog
+          node={inspected ?? null}
+          projects={scope.projects}
+          services={visibleServices}
+          position={aiDialog.position}
+          canEdit={ai.canEdit}
+          onClose={() => setAiDialog(null)}
+          onChange={(node) => {
+            const id = node?.id ?? aiDialog.id;
+            if (id) ai.change(id, node);
+            setAiDialog(node ? { id: node.id } : null);
+          }}
+          onWired={() => void refreshWorkspace()}
+        />
+      )}
       {bulkRequest && <BulkActionDialog {...bulkRequest} onClose={() => setBulkRequest(null)} />}
       <ServiceDrawer deploymentId={deployment?.serviceId === drawer.service?.id ? deployment?.deploymentId : undefined} services={services} onSelectService={openService} service={drawer.service} tab={drawer.tab} sessionKey={drawer.scope} onTabChange={drawer.selectTab} onClose={drawer.close} onDuplicate={setDuplicateSource} />
       {duplicateSource && (

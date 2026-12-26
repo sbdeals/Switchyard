@@ -237,6 +237,9 @@ for the native Codex command, TOML and standalone setup.
   nodes (React Flow), laid out from left to right, with connection arrows inferred from
   env vars, a minimap, and per-browser persisted layout. Grid and per-project
   views included.
+- **[AI model nodes](docs/ai-nodes.md)** connect applications and Compose
+  services to local, tailnet, or hosted models. Check latency, pick a discovered
+  model, and review the variables before saving them for deployment.
 - **Databases** (Postgres, MySQL, MariaDB, MongoDB, Redis): one-click deploy,
   connection strings, env editor, resource/version/port settings, and
   **backups** (S3 destinations, cron schedules, back-up-now, restore).
