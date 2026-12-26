@@ -77,7 +77,9 @@ export class Worker {
       if (!classification) {
         transition(state, "error", "Model unavailable or returned invalid fields", now);
       } else if (classification.missingItems.length) {
-        transition(state, "missing_info", classification.missingItems.join(", "), now);
+        // Model output can echo confidential document fields. Keep those out
+        // of the timeline and alert history, including after a retry.
+        transition(state, "missing_info", "Missing information. See extracted fields.", now);
       } else {
         transition(state, "in_review", "Ready for review", now);
       }

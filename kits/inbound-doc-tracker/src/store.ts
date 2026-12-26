@@ -21,6 +21,7 @@ export interface Summary {
 // The callback is synchronous so a slow model or webhook never holds a lock.
 export interface DocumentStore {
   readonly mode: "memory" | "postgres";
+  healthCheck(): Promise<void>;
   insert(input: Intake): Promise<{ document: Document; deduplicated: boolean }>;
   list(): Promise<Document[]>;
   summary(): Promise<Summary>;
@@ -30,16 +31,40 @@ export interface DocumentStore {
   close(): Promise<void>;
 }
 
+const jsonBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+
+// Keep room for a queued job to record its bounded classification and alerts,
+// even if intake fills the store while the worker is waiting on inference.
+function stateBytes({ document, alerts }: DocumentState) {
+  const pending = document.status === "received" ? 128 : document.status === "classifying" ? 120 : 0;
+  return jsonBytes(document) + jsonBytes(alerts) + pending * 1024;
+}
+
 export class MemoryStore implements DocumentStore {
   readonly mode = "memory";
   private readonly records = new Map<string, Detail>();
   private readonly keys = new Map<string, string>();
   private readonly hashes = new Map<string, string>();
+  private bytes = 0;
+
+  constructor(private readonly maxBytes = 128 * 1024 * 1024) {}
+
+  async healthCheck() {}
+
+  private reserve(bytes: number) {
+    if (this.bytes + bytes > this.maxBytes) throw new HttpError(507, "Memory store full. Use PostgreSQL for larger workloads.");
+    this.bytes += bytes;
+  }
 
   async insert({ document, payload, event, idempotencyKey }: Intake) {
     const previous = this.keys.get(idempotencyKey) ?? this.hashes.get(document.contentHash);
     if (previous) return { document: structuredClone(this.records.get(previous)!.document), deduplicated: true };
-    this.records.set(document.id, structuredClone({ document, payload, events: [event], alerts: [] }));
+    const record = { document, payload, events: [event], alerts: [] };
+    // Base64 is ASCII. Count it without making another large serialized copy.
+    const payloadBytes = Buffer.byteLength(payload.body) + jsonBytes(document.attachments) +
+      payload.attachments.reduce((sum, file) => sum + (file.contentBase64?.length ?? 0), 0);
+    this.reserve(payloadBytes + stateBytes(record) + jsonBytes(record.events) + Buffer.byteLength(idempotencyKey));
+    this.records.set(document.id, structuredClone(record));
     this.keys.set(idempotencyKey, document.id);
     this.hashes.set(document.contentHash, document.id);
     return { document, deduplicated: false };
@@ -96,11 +121,12 @@ export class MemoryStore implements DocumentStore {
     const state: DocumentState = {
       document: structuredClone(record.document), alerts: structuredClone(record.alerts), events: [],
     };
-    const result = update(state);
+    const result = structuredClone(update(state));
+    this.reserve(stateBytes(state) - stateBytes(record) + (state.events.length ? jsonBytes(state.events) : 0));
     record.document = state.document;
     record.alerts = state.alerts;
     record.events.push(...state.events);
-    return structuredClone(result);
+    return result;
   }
 
   async close() {}

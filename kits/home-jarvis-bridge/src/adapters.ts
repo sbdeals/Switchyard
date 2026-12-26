@@ -1,10 +1,25 @@
 import { connect, type MqttClient } from 'mqtt';
 import { z } from 'zod';
-import { HttpError } from './http.js';
-import type { Device, Toggle } from './model.js';
+import { HttpError, parseJSON } from './http.js';
+import { MqttTopic, Power, type Device, type Toggle } from './model.js';
+import { destination, headerToken, parseReply, requestJSON } from './network.js';
 import type { Store } from './store.js';
 
 type UpdateDevice = (id: string, state: Toggle['state']) => Promise<void>;
+
+export function readPowerReport(payload: Buffer, format: Device['metadata']['format']): Toggle['state'] | undefined {
+  if (payload.length > 16_384) return;
+  let value: string;
+  if (format === 'zigbee2mqtt') {
+    try {
+      const report = parseJSON(payload) as { state?: unknown } | null;
+      if (typeof report?.state !== 'string') return;
+      value = report.state;
+    } catch { return; }
+  } else value = payload.toString().trim();
+  const state = value.toLowerCase();
+  if (state === 'on' || state === 'off') return state;
+}
 
 export class MqttAdapter {
   private client?: MqttClient;
@@ -13,14 +28,19 @@ export class MqttAdapter {
 
   async start(url: string | undefined, update: UpdateDevice) {
     const devices = this.store.state.devices.filter(device => device.protocol === 'mqtt');
-    const topics = [...new Set(devices.map(device => device.metadata.statusTopic!))];
+    const topics = [...new Set(devices.map(device => MqttTopic.parse(device.metadata.statusTopic)))];
     if (!url) {
       await this.store.log('mqtt.subscribe', 'Simulated MQTT subscriptions', { topics, simulated: true });
       return;
     }
 
     // Avoid replaying stale power commands after a broker outage.
-    const client = connect(url, { queueQoSZero: false, resubscribe: false, reconnectPeriod: 5000 });
+    let client: MqttClient;
+    try {
+      client = connect(url, { queueQoSZero: false, resubscribe: false, reconnectPeriod: 5000 });
+    } catch {
+      throw new Error('Invalid MQTT broker configuration');
+    }
     this.client = client;
     const report = (message: string) => this.store.log('mqtt.error', message).catch(() => console.error(message));
     client.on('error', () => void report('MQTT connection failed'));
@@ -32,16 +52,9 @@ export class MqttAdapter {
       }).catch(() => report('MQTT subscription failed'));
     });
     client.on('message', (topic, payload) => {
-      if (payload.length > 16_384) return;
       for (const device of devices.filter(d => d.metadata.statusTopic === topic)) {
-        let value = payload.toString().trim();
-        if (device.metadata.format === 'zigbee2mqtt') {
-          try { value = String(JSON.parse(value).state); } catch { continue; }
-        }
-        const state = value.toLowerCase();
-        if (state === 'on' || state === 'off') {
-          void update(device.id, state).catch(() => report('MQTT status update failed'));
-        }
+        const state = readPowerReport(payload, device.metadata.format);
+        if (state) void update(device.id, state).catch(() => report('MQTT status update failed'));
       }
     });
   }
@@ -51,8 +64,8 @@ export class MqttAdapter {
   }
 
   async publish(device: Device, state: Toggle['state']) {
-    const power = state.toUpperCase();
-    const topic = device.mqttTopic!;
+    const power = Power.parse(state).toUpperCase();
+    const topic = MqttTopic.parse(device.mqttTopic);
     const payload = device.metadata.format === 'zigbee2mqtt' ? JSON.stringify({ state: power }) : power;
     if (this.client) {
       if (!this.client.connected) throw new HttpError(503, 'MQTT is disconnected');
@@ -71,22 +84,11 @@ export class MqttAdapter {
 export function restEndpoint(url: string | undefined, token: string | undefined) {
   if (!url && !token) return undefined;
   if (!url || !token) throw new Error('Configure both URL and token for each REST adapter');
-  const endpoint = new URL(url);
-  if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.search || endpoint.hash ||
-    endpoint.username || endpoint.password) throw new Error('Invalid REST adapter URL');
-  return { url: endpoint.href.replace(/\/$/, ''), token };
+  const endpoint = destination(url, false);
+  if (endpoint.href.includes('?')) throw new Error('Invalid REST adapter URL');
+  return { url: endpoint.href.replace(/\/$/, ''), token: headerToken(token) };
 }
 type Endpoint = ReturnType<typeof restEndpoint>;
-
-async function request(url: string, options: RequestInit, service: string) {
-  const response = await fetch(url, { ...options, signal: AbortSignal.timeout(5000), redirect: 'error' })
-    .catch(() => { throw new HttpError(502, service + ' is unavailable'); });
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new HttpError(502, service + ' returned HTTP ' + response.status);
-  }
-  return response;
-}
 
 export class HomeAssistant {
   constructor(private readonly endpoint: Endpoint, private readonly store: Store) {}
@@ -97,12 +99,10 @@ export class HomeAssistant {
     const entity = device.haEntityId!;
     const service = entity.split('.')[0] + '/turn_' + state;
     if (this.endpoint) {
-      const result = await request(this.endpoint.url + '/api/services/' + service, {
-        method: 'POST',
-        headers: { Authorization: 'Bearer ' + this.endpoint.token, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ entity_id: entity })
-      }, 'Home Assistant');
-      await result.body?.cancel();
+      const url = new URL(this.endpoint.url + '/api/services/' + service);
+      await requestJSON(url, JSON.stringify({ entity_id: entity }),
+        { Authorization: 'Bearer ' + this.endpoint.token }, false, 5000)
+        .catch(() => { throw new HttpError(502, 'Home Assistant is unavailable'); });
     }
     await this.store.log('ha.dispatch', (this.simulated ? 'Simulated HA' : 'HA') + ' · ' + entity + ' → ' + state,
       { service, entity, simulated: this.simulated, deviceId: device.id });
@@ -129,10 +129,12 @@ export class Plex {
       simulated: true,
       sessions: [{ title: 'Midnight Jazz', user: 'Home', player: 'Living Room', state: 'playing' }]
     };
-    const response = await request(this.endpoint.url + '/status/sessions', {
-      headers: { 'X-Plex-Token': this.endpoint.token, Accept: 'application/json' }
-    }, 'Plex');
-    const data = sessions.safeParse(await response.json().catch(() => null));
+    const { url, token } = this.endpoint;
+    const response = await requestJSON(new URL(url + '/status/sessions'), undefined,
+      { 'X-Plex-Token': token, Accept: 'application/json' }, false, 5000)
+      .then(body => parseReply(body, token))
+      .catch(() => { throw new HttpError(502, 'Plex is unavailable'); });
+    const data = sessions.safeParse(response);
     if (!data.success) throw new HttpError(502, 'Invalid Plex response');
     return {
       simulated: false,

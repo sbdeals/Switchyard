@@ -4,24 +4,29 @@ Receive forwarded emails and uploads, identify missing paperwork, and follow a d
 
 ## Local quickstart
 
-With Node.js 20+ in this directory, run
+Use Node.js 20.19+ and a random API token from your password manager. In this directory, run the following in Bash. Paste the token at the prompt and press Enter.
 
-```sh
-npm install && npm start
+```bash
+npm ci
+read -rs -p 'API token ' API_TOKEN
+export API_TOKEN
+npm start
 ```
 
-Open [the pipeline](http://127.0.0.1:3001) and paste the temporary token printed in the terminal. Choose **Simulate Inbound Email** and send the 1099 sample. Open the timeline to see the missing tax year and identifier, acknowledge the alert, then send a complete W-2 and mark it completed. Repeating a sample opens the existing record. **Manual Upload** accepts files up to 10 MiB.
+Open [the pipeline](http://127.0.0.1:3001) and enter the same token. Choose **Simulate Inbound Email** and send the 1099 sample. Open the timeline to see the missing tax year and identifier, acknowledge the alert, then send a complete W-2 and mark it completed. Repeating a sample opens the existing record. **Manual Upload** accepts files up to 10 MiB.
 
-The dashboard keeps the token in tab session storage and polls every five seconds. Sign out to clear it. With no database configured, stopping the process clears every document and alert.
+The dashboard keeps the token in memory and polls every five seconds. Sign out or reload the page to clear it. With no database configured, stopping the process clears every document and alert.
 
 ## How it works
 
-1. The HTTP layer authenticates the request and bounds the body. Intake validates JSON and base64, reduces filenames to safe basenames, and hashes the normalized email or decoded upload with SHA-256. A matching content hash or `Idempotency-Key` returns the existing record. Use a fresh key for new content.
+1. The HTTP layer authenticates the request and bounds the body. Intake validates JSON and base64, rejects paths and sanitizes filenames, and hashes the normalized email or decoded upload with SHA-256. A matching content hash or `Idempotency-Key` returns the existing record. Use a fresh key for new content.
 2. The store saves the payload and a `received` event together. The worker claims the document, records `classifying` and runs local inference or the rule-based parser. A complete result enters `in_review`. Missing fields produce `missing_info` and an alert. Unavailable inference or invalid fields produce `error` when fallback is disabled.
 3. Operators can move documents between review and missing information, complete either stage, or retry missing and failed items. Retry reprocesses the original payload. Each change adds a timestamped event and resolves alerts for the prior stage. Completed documents are final.
 4. Every minute the worker recovers interrupted work and checks the SLA. It flags stalled intake, classification and review, along with missing or failed items. Acknowledgement suppresses repeat notifications for that stage. Failed deliveries become eligible for retry after one minute.
 
 `MemoryStore` and `PostgresStore` implement the same `DocumentStore` interface. PostgreSQL creates `documents`, `document_events` and `alerts` at startup. The database role needs schema creation privileges. Unique keys protect concurrent intake and row locks serialize transitions. **Use one tracker process per database** so that recovery can safely reclaim interrupted jobs. Back up the database and protect its volume, including the original attachments.
+
+The memory store has a 128 MiB accounting budget for records, history and space reserved for pending classification. When full it returns 507. Use PostgreSQL for durable workloads. Alerts and lifecycle events omit model-generated details. The authenticated document detail retains the extracted fields.
 
 ### Classification and privacy
 
@@ -34,7 +39,7 @@ A configured model receives this document context. The default privacy guard all
 | Variable | Default and behavior |
 | --- | --- |
 | `HOST`, `PORT` | `127.0.0.1`, `3001`. The container listens on all interfaces. |
-| `API_TOKEN` | Random temporary token printed at startup in development. Required when `NODE_ENV=production`. |
+| `API_TOKEN` | Required in all environments. Use a long, random printable ASCII token without whitespace. The server never prints it. |
 | `DATABASE_URL` | PostgreSQL connection URI. Unset selects memory. |
 | `STORAGE_MODE` | Set `memory` to ignore the URI, or `postgres` to require one. |
 | `WEBHOOK_SECRET` | Optional additional HMAC check for incoming email. |
@@ -48,11 +53,13 @@ A configured model receives this document context. The default privacy guard all
 | `LOCAL_AI_ONLY` | `true`. Only the exact value `false` disables the private destination check. |
 | `AI_FALLBACK` | `false`. Set `true` to use rules on inference errors, timeouts or invalid model output. |
 
+Configure only trusted alert receivers. Webhook requests accept public and private HTTP(S) destinations, block metadata and link-local addresses, reject redirects and enforce a five-second timeout. Use HTTPS outside an isolated network. HTTP replies, including model replies, are limited to 1 MiB. Model requests time out after 30 seconds.
+
 ## HTTP API
 
-`GET /health` reports storage and AI modes, queue depth and active alerts. All API requests require `Authorization: Bearer <API_TOKEN>` or `X-API-Key: <API_TOKEN>`. Keep access private. The token grants full document and operator access.
+`GET /health` checks storage and returns only `{"ok":true}` on success. Authenticated `GET /api/status` reports storage and AI modes, queue depth and active alerts. All API requests require exactly one credential, `Authorization: Bearer <API_TOKEN>` or `X-API-Key: <API_TOKEN>`. Keep access private. The token grants full document and operator access.
 
-For a local test, export the token from the server terminal as `API_TOKEN` in another shell.
+For a local test, set the same `API_TOKEN` in another shell using the hidden prompt above.
 
 ```sh
 base=http://127.0.0.1:3001/api
@@ -65,7 +72,7 @@ curl -fsS "$base/documents" -H "Authorization: Bearer $API_TOKEN" \
   -d '{"filename":"contract.txt","clientName":"Elm Studio","contentBase64":"Q29udHJhY3Q="}'
 ```
 
-Email accepts a sender, subject, optional body and up to 32 attachments. An attachment has a filename and optional `size`, `contentType` and either plain `content` or `contentBase64`. Uploads require `filename` and `contentBase64` and accept optional `subject`, `clientName`, `body`, `contentType` and `size`. Use canonical padded base64. The limits are 10 MiB combined decoded files and 15 MiB JSON. New intake returns HTTP 202 with `{document, deduplicated: false}`. Duplicates return HTTP 200 with `deduplicated: true`.
+Email accepts a sender, subject, optional body and up to 32 attachments. An attachment has a filename and optional `size`, `contentType` and either plain `content` or `contentBase64`. Uploads require `filename` and `contentBase64` and accept optional `subject`, `clientName`, `body`, `contentType` and `size`. Use canonical padded base64. Use a single filename without directories, drive letters, control characters or Windows device names. Send uncompressed JSON. Multipart bodies are rejected. The limits are 10 MiB combined decoded files and 15 MiB JSON. Simulation, status updates and actions without arguments have a 1 KiB limit. Actions without arguments accept an empty request or `{}`. The tracker reserves up to 32 MiB across concurrent request bodies and returns 503 when busy. New intake returns HTTP 202 with `{document, deduplicated: false}`. Duplicates return HTTP 200 with `deduplicated: true`.
 
 When `WEBHOOK_SECRET` is set, include `X-Webhook-Signature: sha256=<lowercase hex>` on email requests in addition to the API token. Compute HMAC-SHA256 over the **exact request body bytes** using the secret as UTF-8. The same header and algorithm apply to signed alert POSTs using `ALERT_WEBHOOK_SECRET`. An alert contains only `id`, `documentId`, `kind` and `createdAt`. Deduplicate retries by alert ID and return a 2xx response.
 

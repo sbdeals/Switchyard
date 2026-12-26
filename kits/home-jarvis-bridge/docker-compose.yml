@@ -2,6 +2,9 @@ services:
   bridge:
     build: .
     restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
     ports: ["127.0.0.1:3002:3002"]
     networks: [default, devices]
     depends_on:

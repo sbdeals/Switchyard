@@ -2,15 +2,18 @@
 
 Control plugs and lights, schedule routines and check Plex from one private dashboard. A Node.js process serves the web UI, parses commands, checks permissions, runs the scheduler and owns the adapters and audit log.
 
-## Five-second simulation quickstart
+## Local simulation quickstart
 
-With Node.js 20+ in this directory, run
+Use Node.js 20.19+ and a random API token from your password manager. In this directory, run the following in Bash. Paste the token at the prompt and press Enter.
 
-```sh
-npm install && npm start
+```bash
+npm ci
+read -rs -p 'API token ' API_TOKEN
+export API_TOKEN
+npm start
 ```
 
-Once dependencies are installed, `npm start` launches the simulation. Open [the control panel](http://127.0.0.1:3002) and paste the temporary token from the terminal. The token lives in tab session storage until sign-out or the end of the session. All styles, icons and scripts ship with the bridge.
+Once dependencies are installed, `npm start` launches the simulation. Open [the control panel](http://127.0.0.1:3002) and enter the same token. The dashboard keeps it in memory until sign-out or reload. All styles, icons and scripts ship with the bridge.
 
 1. Click **Turn on coffee plug**. The card changes to ON and the audit shows a simulated MQTT publish.
 2. Click **Schedule coffee plug at 9am**. The routine stays disabled until you approve the exact change.
@@ -31,6 +34,8 @@ The dashboard sends either a natural-language request or a structured control op
 | `turn off desk plug at 6pm`, `enable coffee warmup` | Queue a schedule change. Creation, editing, enabling and disabling require approval. |
 | `run coffee warmup`, `run night shutdown` | Run manually, even if disabled. Multi-device actions and sensitive targets require approval. |
 
+With live controls configured, an immediate power action understood only by the model also requires approval. The bridge rejects model actions that conflict with a locally recognized power command, read or schedule.
+
 A pending action has no hardware or schedule effect. Approving consumes it once, rechecks the action and rejects stale routine revisions. Denying discards it. If dispatch fails, inspect the audit and device before submitting another command. All holders of the API token can also approve actions. Use a private network and HTTPS.
 
 Approving an enabled schedule authorizes its recurring actions. The scheduler checks every ten seconds in the process time zone and claims each due minute before dispatch. It does not replay missed minutes. Five-field cron accepts lists, ranges, steps, three-letter month and weekday names and Sunday as 0 or 7. When both day fields are restricted, either can match. The starter routines **9:00 AM Coffee Warmup** (`0 9 * * *`) and **11:00 PM Night Shutdown** (`0 23 * * *`) start disabled.
@@ -40,7 +45,7 @@ Approving an enabled schedule authorizes its recurring actions. The scheduler ch
 | Variable | Default and behavior |
 | --- | --- |
 | `HOST`, `PORT` | `127.0.0.1`, `3002`. The container listens on all interfaces. |
-| `API_TOKEN` | Random development token printed at startup. Required in `NODE_ENV=production`. |
+| `API_TOKEN` | Required in all environments. Use a long, random printable ASCII token without whitespace. The server never prints it. |
 | `SIMULATION_MODE` | `true` forces simulated MQTT, Home Assistant and Plex. Otherwise each unconfigured adapter simulates independently. |
 | `MOSQUITTO_URL` | Optional broker URI, for example `mqtt://mosquitto:1883`. Use an authenticated broker for real devices. |
 | `HA_URL`, `HA_TOKEN` | Home Assistant origin and long-lived access token. Supply both together. |
@@ -88,13 +93,19 @@ Use `tasmota`, `zigbee2mqtt` or `ha` as the MQTT format. For REST devices use `p
 
 Changing the effective broker, Home Assistant endpoint or time zone clears pending approvals and disables schedules on restart. This includes switching from simulated to live controls. Review and approve schedules again after such a change.
 
-Run one bridge per state file. It replaces the JSON snapshot atomically and appends audit entries to `<STATE_FILE>.audit.jsonl`. Protect and back up both files. The log includes user commands and approved actions. Monitor disk space and archive the log with the service stopped.
+Run one bridge per state file. It replaces the JSON snapshot atomically and appends audit entries to `<STATE_FILE>.audit.jsonl`. Protect and back up both files. New audit entries omit raw commands and contact queries. Pending approvals retain their command for review. Keep secrets out of commands, device names and topics. Monitor disk space and archive the log with the service stopped.
 
-Repository status uses fixed Git arguments to read the branch, short status and five recent commits. Use a trusted ordinary checkout. Linked worktrees with a `.git` file are unsupported. Contacts use an array such as `[{"name":"Alex Moon","email":"alex@example.test","phone":"555-0100"}]`. Lookup matches names and returns at most 20 entries. Commands cannot select paths. Parent traversal and symlinked context paths are rejected. In containers, mount each context read-only and configure its in-container path.
+Devices and contacts files are limited to 1 MiB each. Snapshots are limited to 8 MiB. The bridge caps routines and pending approvals at 500 each, queued operations at 64 and the in-memory audit at 1,000 events. A routine supports up to 32 actions, including the starter shutdown routine. Use unique device targets and concrete MQTT topics without wildcards or control characters. Device metadata accepts only `format` and `statusTopic`.
+
+Use dedicated, private directories for all file paths. The bridge rejects parent traversal and symlinks, including in parent directories. Use a trusted MQTT broker and DNS. Prefer `mqtts://` for real hardware.
+
+Repository status uses fixed Git arguments to read the branch, short status and five recent commits. Use a trusted ordinary checkout. Linked worktrees with a `.git` file, external Git storage, local filter drivers and configuration includes are unsupported. Contacts use an array such as `[{"name":"Alex Moon","email":"alex@example.test","phone":"555-0100"}]`. Lookup matches names and returns at most 20 entries. Commands cannot select paths. In containers, mount each context read-only and configure its in-container path.
+
+Configure only trusted Home Assistant and Plex servers. Both adapters accept public and private HTTP(S) destinations, block metadata and link-local addresses, reject redirects and enforce a five-second timeout. Use HTTPS outside an isolated network. HTTP replies, including model replies, are limited to 1 MiB. Model requests time out after 30 seconds.
 
 ## HTTP API
 
-`GET /health` reports the time zone, AI mode and adapter modes without authentication. All `/api` requests need `Authorization: Bearer <API_TOKEN>` or `X-API-Key: <API_TOKEN>`. Export your token in another shell to try the following commands.
+`GET /health` returns only `{"ok":true}` on success. Authenticated `GET /api/status` reports the time zone, AI mode and adapter modes. All `/api` requests need exactly one credential, `Authorization: Bearer <API_TOKEN>` or `X-API-Key: <API_TOKEN>`. Export your token in another shell to try the following commands.
 
 ```sh
 base=http://127.0.0.1:3002/api
@@ -102,6 +113,8 @@ curl -fsS "$base/command" -H "Authorization: Bearer $API_TOKEN" \
   -H 'Content-Type: application/json' -d '{"command":"turn on the coffee plug at 9am"}'
 curl -fsS "$base/approvals" -H "Authorization: Bearer $API_TOKEN"
 ```
+
+Send uncompressed JSON. Commands are limited to 8 KiB, routines to 16 KiB and toggles to 2 KiB. Manual runs and approval decisions accept an empty request or `{}` within 1 KiB.
 
 An executed command returns HTTP 200 with a message and result. HTTP 202 with `status: "pending_approval"` includes the proposed action, summary and approval ID. Review that summary before approving.
 
@@ -144,7 +157,7 @@ Open [the dashboard](http://127.0.0.1:3002) and use the saved token. Compose con
 - Complete [Home Assistant setup](http://127.0.0.1:8123), configure the entity and create a long-lived token. Save `HA_URL=http://home-assistant:8123` and `HA_TOKEN` together in the environment file.
 - Start the optional Plex service with `docker compose --env-file .data/compose.env --profile plex up -d plex`. Configure [Plex](http://127.0.0.1:32400/web), populate its media volume or mount your library read-only at `/data`, then set `PLEX_URL=http://plex:32400` and `PLEX_TOKEN`. The optional `PLEX_CLAIM` value is for initial server setup.
 - Start Ollama with `docker compose --env-file .data/compose.env --profile ollama up -d ollama`. Run `docker compose --env-file .data/compose.env --profile ollama exec ollama ollama pull llama3.1:8b` while connected or prepopulate the model volume. Set `SWITCHYARD_AI_BASE_URL=http://ollama:11434`.
-- After changing the environment file, run `docker compose --env-file .data/compose.env up -d bridge`. Verify modes at `/health`. To stop everything while retaining volumes, run `docker compose --env-file .data/compose.env --profile '*' down`.
+- After changing the environment file, run `docker compose --env-file .data/compose.env up -d bridge`. Verify modes in the dashboard or at `/api/status`. To stop everything while retaining volumes, run `docker compose --env-file .data/compose.env --profile '*' down`.
 
 ## Switchyard
 

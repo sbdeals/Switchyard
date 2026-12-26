@@ -2,7 +2,7 @@ import { createServer, type Server } from "node:http";
 import { type AddressInfo } from "node:net";
 import { afterEach, expect, it, vi } from "vitest";
 import { createAI, validateAIUrl } from "../src/ai.js";
-import { createHttpServer, resolveToken } from "../src/http.js";
+import { createHttpServer, jsonRoute, resolveToken } from "../src/http.js";
 
 vi.mock("node:dns", () => ({
   lookup: (host: string, _: unknown, callback: (...args: unknown[]) => void) => {
@@ -23,19 +23,21 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map(s => new Promise<void>(resolve => s.close(() => resolve()))));
 });
 
-it("requires production credentials and generates a fresh temporary development token", () => {
-  expect(() => resolveToken({ NODE_ENV: "production" })).toThrow("API_TOKEN");
+it("requires an explicit API token without logging it in any environment", () => {
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
-  const token = resolveToken({});
-  expect(token).toMatch(/^[0-9a-f]{64}$/);
-  expect(resolveToken({})).not.toBe(token);
-  expect(log).toHaveBeenCalledWith(expect.stringContaining(token));
+  for (const NODE_ENV of [undefined, "test", "development", "production"]) {
+    for (const API_TOKEN of [undefined, "", "  ", "a\rb", "a b"]) {
+      expect(() => resolveToken({ NODE_ENV, API_TOKEN })).toThrow("API_TOKEN");
+    }
+    expect(resolveToken({ NODE_ENV, API_TOKEN: "test-key" })).toBe("test-key");
+  }
+  expect(log).not.toHaveBeenCalled();
 });
 
 it("authenticates API keys and bearer tokens and caps raw input before JSON parsing", async () => {
   const base = await listen(createHttpServer({
     token: "secret", health: () => ({ ok: true }),
-    routes: { "POST /api/echo": ctx => ctx.json(4) },
+    routes: { "POST /api/echo": jsonRoute(4, ctx => ctx.body) },
   }));
   const post = (headers: Record<string, string>, body = "{}") =>
     fetch(base + "/api/echo", { headers, method: "POST", body });

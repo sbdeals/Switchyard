@@ -33,6 +33,10 @@ export class PostgresStore implements DocumentStore {
 
   private constructor(private pool: Pool) {}
 
+  async healthCheck() {
+    await this.pool.query("SELECT 1");
+  }
+
   static async open(connectionString: string) {
     const pool = new Pool({ connectionString, connectionTimeoutMillis: 5000, statement_timeout: 15_000 });
     pool.on("error", () => console.error("PostgreSQL connection lost"));
@@ -47,16 +51,22 @@ export class PostgresStore implements DocumentStore {
 
   private async transaction<T>(run: (client: PoolClient) => Promise<T>) {
     const client = await this.pool.connect();
+    let discard = false;
     try {
       await client.query("BEGIN");
       const result = await run(client);
       await client.query("COMMIT");
       return result;
     } catch (error) {
-      await client.query("ROLLBACK");
+      try {
+        await client.query("ROLLBACK");
+      } catch {
+        // A connection in an unknown transaction state must leave the pool.
+        discard = true;
+      }
       throw error;
     } finally {
-      client.release();
+      client.release(discard);
     }
   }
 

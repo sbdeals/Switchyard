@@ -6,7 +6,25 @@ import { lookupContact, repoStatus } from './context.js';
 import { parseCron } from './cron.js';
 import { HttpError } from './http.js';
 import { Action, type Approval, type Routine, type State, type Toggle } from './model.js';
+import { destination } from './network.js';
 import { Store } from './store.js';
+
+const maxQueued = 64;
+
+function brokerURL(value: string) {
+  try {
+    const url = new URL(value);
+    const username = decodeURIComponent(url.username);
+    const password = decodeURIComponent(url.password);
+    if (/^(?:mqtts?|wss?):$/.test(url.protocol) && url.hostname &&
+        !/[\s\\#\p{Cc}]/u.test(value) && !username.includes(':') && !/\p{Cc}/u.test(username + password)) {
+      // Check the literal host separately. MQTT permits URL credentials.
+      destination('https://' + url.host, false);
+      return { url, username, password };
+    }
+  } catch { /* URL errors include the full input, including broker credentials. */ }
+  throw new Error('Expected an MQTT or WebSocket broker URL');
+}
 
 export class Bridge {
   readonly mqtt: MqttAdapter;
@@ -16,6 +34,8 @@ export class Bridge {
   private readonly mqttUrl?: string;
   private readonly dispatchProfile: string;
   private pending = Promise.resolve();
+  private queued = 0;
+  private readonly secrets: string[];
 
   constructor(readonly store: Store, private readonly env: NodeJS.ProcessEnv) {
     if (env.SIMULATION_MODE && !['true', 'false'].includes(env.SIMULATION_MODE)) {
@@ -23,13 +43,13 @@ export class Bridge {
     }
     const simulate = env.SIMULATION_MODE === 'true';
     const ha = simulate ? undefined : restEndpoint(env.HA_URL, env.HA_TOKEN);
-    this.mqttUrl = simulate ? undefined : env.MOSQUITTO_URL || undefined;
-    const broker = this.mqttUrl ? new URL(this.mqttUrl) : undefined;
-    if (broker && !['mqtt:', 'mqtts:', 'ws:', 'wss:'].includes(broker.protocol)) {
-      throw new Error('Expected an MQTT or WebSocket broker URL');
-    }
-    if (broker) broker.password = '';
-    const targets = [broker?.href, ha?.url, Intl.DateTimeFormat().resolvedOptions().timeZone];
+    const broker = !simulate && env.MOSQUITTO_URL ? brokerURL(env.MOSQUITTO_URL) : undefined;
+    this.mqttUrl = broker?.url.href;
+    this.secrets = [env.API_TOKEN, env.HA_TOKEN, env.PLEX_TOKEN, env.SWITCHYARD_AI_API_KEY,
+      env.MOSQUITTO_URL, broker?.url.password, broker?.password, broker?.username]
+      .filter((value): value is string => !!value);
+    if (broker) broker.url.password = '';
+    const targets = [broker?.url.href, ha?.url, Intl.DateTimeFormat().resolvedOptions().timeZone];
     this.dispatchProfile = createHash('sha256').update(JSON.stringify(targets)).digest('hex');
     this.mqtt = new MqttAdapter(store);
     this.ha = new HomeAssistant(ha, store);
@@ -55,10 +75,21 @@ export class Bridge {
         }
       });
     }
-    await this.mqtt.start(this.mqttUrl, (id, state) => this.serialize(async () => {
-      await this.store.log('mqtt.receive', 'MQTT status · ' + id + ' → ' + state, { deviceId: id, state });
-      await this.recordPower(id, state);
-    }));
+    let overloaded = false;
+    await this.mqtt.start(this.mqttUrl, async (id, state) => {
+      // A burst of dropped reports must not create a second, unbounded queue
+      // of per-message error writes in the MQTT adapter.
+      if (this.queued >= maxQueued) {
+        if (overloaded) return;
+        overloaded = true;
+        return this.store.log('mqtt.error', 'Bridge is busy. Dropping MQTT status reports.');
+      }
+      overloaded = false;
+      return this.serialize(async () => {
+        await this.store.log('mqtt.receive', 'MQTT status · ' + id + ' → ' + state, { deviceId: id, state });
+        await this.recordPower(id, state);
+      });
+    });
   }
 
   async close() {
@@ -69,7 +100,9 @@ export class Bridge {
   // Serialize decisions, state commits and hardware dispatches. Two requests
   // racing to approve the same entry must never publish the command twice.
   private serialize<T>(job: () => Promise<T>): Promise<T> {
-    const result = this.pending.then(job);
+    if (this.queued >= maxQueued) return Promise.reject(new HttpError(503, 'Bridge is busy'));
+    this.queued++;
+    const result = this.pending.then(job).finally(() => { this.queued--; });
     this.pending = result.then(() => {}, () => {});
     return result;
   }
@@ -82,18 +115,33 @@ export class Bridge {
     });
   }
 
+  private checkText(text: string) {
+    // Avoid forwarding pasted credentials to the model or saving them in an approval.
+    const credential = /\b(?:bearer|basic)\s+\S+|(?:api[_-]?key|password|token|secret)\s*[:=]\s*\S+|\b\w+:\/\/[^\s/?#]+@/i;
+    if (credential.test(text) || this.secrets.some(value =>
+      (value.length >= 8 || value.length === text.length) && text.includes(value))) {
+      throw new HttpError(400, 'Do not include credentials in commands');
+    }
+  }
+
   submit(command: string, direct?: (state: State) => Action) {
     return this.serialize(async () => {
       const state = this.store.state;
-      await this.store.log('command.received', command);
+      await this.store.log('command.received', 'Command received');
       try {
-        const { action, source } = direct
+        this.checkText(command);
+        const intent = direct
           ? { action: Action.parse(direct(state)), source: 'dashboard' }
           : await interpret(command, state, this.ai);
-        await this.store.log('intent.parsed', 'Parsed ' + action.action, { action, source });
+        const { action, source } = intent;
+        if (action.action === 'set_routine') this.checkText(action.name);
         const decision = policy(action, state);
-        if (!decision.required) {
-          await this.store.log('policy.auto_approved', 'Auto-approved · ' + decision.summary, { action });
+        // Keep free-form requests and private contact searches out of the audit.
+        const recorded = action.action === 'lookup_contact' ? { action: action.action } : action;
+        await this.store.log('intent.parsed', 'Parsed ' + action.action, { action: recorded, source });
+        const live = !!this.mqttUrl || !this.ha.simulated;
+        if (!decision.required && !(live && 'confirm' in intent && intent.confirm)) {
+          await this.store.log('policy.auto_approved', 'Auto-approved · ' + decision.summary, { action: recorded });
           return await this.execute(action);
         }
         const approval: Approval = {
@@ -104,7 +152,7 @@ export class Bridge {
         await this.store.update(draft => draft.approvals.push(approval));
         return { status: 'pending_approval', message: 'Approval required · ' + approval.summary, approval };
       } catch (error) {
-        await this.store.log('command.failed', 'Could not complete command', { command });
+        await this.store.log('command.failed', 'Could not complete command');
         throw error;
       }
     });

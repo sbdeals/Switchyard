@@ -2,7 +2,7 @@ import { HttpError } from "./http.js";
 import { active, raise, type Document, type Alert } from "./model.js";
 import { destination } from "./network.js";
 import type { DocumentStore } from "./store.js";
-import { sendWebhook } from "./webhook.js";
+import { sendWebhook, validateWebhookSecret } from "./webhook.js";
 
 function problem(document: Document, now: number, sla: number): Alert["kind"] | undefined {
   const { status } = document;
@@ -19,7 +19,7 @@ export class Alerts {
     this.sla = Number(env.SLA_STALLED_MINUTES || 60) * 60_000;
     if (!Number.isFinite(this.sla) || this.sla < 0) throw new Error("Invalid SLA_STALLED_MINUTES");
     if (env.ALERT_WEBHOOK_URL) this.url = destination(env.ALERT_WEBHOOK_URL, false).href;
-    this.secret = env.ALERT_WEBHOOK_SECRET;
+    this.secret = validateWebhookSecret(env.ALERT_WEBHOOK_SECRET);
   }
 
   async acknowledge(id: string) {

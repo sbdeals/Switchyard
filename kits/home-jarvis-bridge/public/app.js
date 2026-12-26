@@ -1,6 +1,5 @@
 const $ = selector => document.querySelector(selector)
 const login = $('#login')
-const sessionKey = 'switchyard.jarvis'
 const aiNames = { fallback: 'Local parser', ollama: 'Ollama', openai: 'OpenAI compatible' }
 
 function escape(value) {
@@ -28,24 +27,18 @@ let revision = 0
 let refreshing = false
 let busy = false
 
-function remember(value) {
-  token = value
-  try {
-    if (value) sessionStorage.setItem(sessionKey, value)
-    else sessionStorage.removeItem(sessionKey)
-  } catch { /* Private browsing may disable storage. Keep this session in memory. */ }
-}
-
 async function api(path, body, method = body === undefined ? 'GET' : 'POST') {
   const response = await fetch(path, {
     method,
     signal: AbortSignal.timeout(method === 'GET' ? 12000 : 90000),
+    mode: 'same-origin',
+    credentials: 'omit',
     redirect: 'error',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
   })
   if (response.status === 401) {
-    remember('')
+    token = ''
     if (!$('main').hidden) location.reload()
     throw new Error('Invalid API token. Check your server settings and try again.')
   }
@@ -64,7 +57,6 @@ async function refresh() {
     const display = await load()
     if (id !== revision) return
     display()
-    if ($('main').hidden) remember(token)
     login.close()
     $('#auth').reset()
     $('main').hidden = false
@@ -91,17 +83,22 @@ function start() {
   $('#auth').onsubmit = async event => {
     event.preventDefault()
     token = $('#token').value.trim()
-    if (!token) return
+    $('#token').value = ''
+    if (!/^[\x21-\x7e]{1,4096}$/.test(token)) {
+      token = ''
+      $('#authError').textContent = 'Enter a printable API token without whitespace.'
+      return
+    }
     $('#authError').textContent = ''
     $('#auth button').disabled = true
     await refresh()
     $('#auth button').disabled = false
   }
-  $('#logout').onclick = () => { remember(''); location.reload() }
+  $('#logout').onclick = () => { token = ''; location.reload() }
   $('#refresh').onclick = refresh
-  try { token = sessionStorage.getItem(sessionKey) || '' } catch { /* Session storage unavailable */ }
-  if (token) refresh()
-  else login.showModal()
+  // Remove tokens stored by older dashboards. New sessions live in memory only.
+  try { sessionStorage.removeItem('switchyard.jarvis') } catch { /* Storage disabled */ }
+  login.showModal()
   const poll = () => {
     if (!document.hidden && !login.open && !refreshing) refresh()
   }
@@ -117,12 +114,12 @@ const time = new Intl.DateTimeFormat(undefined, {
 
 function connection(protocol, mode) {
   const text = { connected: 'Live', live: 'Live', simulated: 'Simulated', disconnected: 'Disconnected' }
-  return `<span class="dot ${escape(mode)}">${text[mode]} ${protocol}</span>`
+  return `<span class="dot ${escape(mode)}">${escape(text[mode])} ${escape(protocol)}</span>`
 }
 
 function toggle(item, checked, kind) {
   const label = `${kind === 'devices' ? 'Toggle' : 'Enable'} ${item.name}`
-  return `<button role="switch" aria-checked="${checked}" title="${escape(label)}" aria-label="${escape(label)}"
+  return `<button role="switch" aria-checked="${escape(checked)}" title="${escape(label)}" aria-label="${escape(label)}"
     data-path="${kind}/${encodeURIComponent(item.id)}/toggle" data-focus="${escape(item.id)}"></button>`
 }
 
@@ -210,7 +207,7 @@ async function refreshPlex() {
 
 async function load() {
   const [health, { devices }, { routines }, { approvals }, { audit }] = await Promise.all([
-    api('/health'), api('/api/devices'), api('/api/routines'), api('/api/approvals'), api('/api/audit')
+    api('/api/status'), api('/api/devices'), api('/api/routines'), api('/api/approvals'), api('/api/audit')
   ])
   return () => {
     $('#modes').textContent = `${health.simulation ? 'Simulation mode · ' : ''}${aiNames[health.aiMode]}`

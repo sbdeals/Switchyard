@@ -1,12 +1,13 @@
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomUUID, type Hash } from "node:crypto";
 import { z } from "zod";
 import { HttpError } from "./http.js";
 import type { Document, Payload } from "./model.js";
 
 export const maxJsonBytes = 15 * 1024 * 1024;
 const maxFilesBytes = 10 * 1024 * 1024;
-const text = z.string().regex(/^[^\u0000\ud800-\udfff]*$/u).trim();
-const label = text.min(1).max(512);
+const body = z.string().max(500_000, { abort: true }).regex(/^[^\u0000\ud800-\udfff]*$/u).trim().default("");
+const label = z.string().max(512, { abort: true })
+  .regex(/^[^\u0000-\u001f\u007f-\u009f\u2028\u2029\ud800-\udfff]*$/u).trim().min(1);
 const attachmentFields = {
   filename: label,
   contentType: label.default("application/octet-stream"),
@@ -17,40 +18,61 @@ const attachmentFields = {
 const emailSchema = z.strictObject({
   sender: label,
   subject: label,
-  body: text.max(500_000).default(""),
-  attachments: z.array(z.strictObject(attachmentFields)).max(32).default([]),
+  body,
+  // Gate length before running object validation on each element.
+  attachments: z.array(z.unknown()).max(32).pipe(z.array(z.strictObject(attachmentFields))).default([]),
 });
 const uploadSchema = z.strictObject({
   ...attachmentFields,
   contentBase64: z.string().min(1),
   subject: label.optional(),
   clientName: label.optional(),
-  body: text.max(500_000).default(""),
+  body,
 });
 
 function sanitizeFilename(input: string) {
-  const name = input.normalize("NFKC").split(/[/\\]/).pop()!
+  // Reject paths after normalization, including full-width separators and
+  // Windows drive-relative names. Never reinterpret an unsafe path as a leaf.
+  const normalized = input.normalize("NFKC").trim();
+  if (/[/\\]|^[a-z]:|%(?:00|2f|5c)/i.test(normalized)) throw new HttpError(400, "Invalid filename");
+  const name = normalized
     .replace(/[^\p{L}\p{N} ._-]/gu, "_").replace(/\.{2,}/g, "_")
-    .replace(/^[. ]+|[. ]+$/g, "").slice(0, 180).replace(/[\ud800-\udbff]$/u, "");
-  return name || "attachment";
+    .replace(/^[. ]+/, "").slice(0, 180).replace(/[\ud800-\udbff]$/u, "").replace(/[. ]+$/, "");
+  if (!name || /^[. ]+$/.test(normalized) || /^(?:con|prn|aux|nul|com\d|lpt\d) *(?:\.|$)/i.test(name)) {
+    throw new HttpError(400, "Invalid filename");
+  }
+  return name;
 }
 
-function files(input: z.infer<typeof emailSchema>["attachments"]) {
+function files(input: z.infer<typeof emailSchema>["attachments"], uploadHash?: Hash) {
   let total = 0;
+  function reserve(bytes: number) {
+    if (bytes > maxFilesBytes - total) throw new HttpError(413, "Attachments exceed 10 MiB");
+    total += bytes;
+  }
   return input.map(({ filename, contentType, content, contentBase64, size }) => {
+    filename = sanitizeFilename(filename);
+    let bytes = size ?? 0;
     if (content !== undefined) {
       if (contentBase64 !== undefined) throw new HttpError(400, "Supply one content encoding");
+      if (/[\ud800-\udfff]/u.test(content)) throw new HttpError(400, "Invalid attachment text");
+      bytes = Buffer.byteLength(content);
+      reserve(bytes);
       contentBase64 = Buffer.from(content).toString("base64");
-    }
-    if (contentBase64 !== undefined) {
-      const bytes = Buffer.from(contentBase64, "base64");
-      if (bytes.toString("base64") !== contentBase64) throw new HttpError(400, "Invalid base64");
-      if (size !== undefined && bytes.length !== size) throw new HttpError(400, "Attachment size mismatch");
-      size = bytes.length;
-    }
-    total += size ?? 0;
-    if (total > maxFilesBytes) throw new HttpError(413, "Attachments exceed 10 MiB");
-    return { filename: sanitizeFilename(filename), contentType, size: size ?? 0, contentBase64 };
+    } else if (contentBase64 !== undefined) {
+      // Check the exact decoded budget before allocation. Node's permissive
+      // decoder accepts ignored characters and noncanonical padding, so also
+      // require a byte-for-byte round trip.
+      if (contentBase64.length % 4) throw new HttpError(400, "Invalid base64");
+      const padding = contentBase64.endsWith("==") ? 2 : contentBase64.endsWith("=") ? 1 : 0;
+      bytes = contentBase64.length / 4 * 3 - padding;
+      reserve(bytes);
+      const decoded = Buffer.from(contentBase64, "base64");
+      if (decoded.length !== bytes || decoded.toString("base64") !== contentBase64) throw new HttpError(400, "Invalid base64");
+      uploadHash?.update(decoded);
+    } else reserve(bytes);
+    if (size !== undefined && bytes !== size) throw new HttpError(400, "Attachment size mismatch");
+    return { filename, contentType, size: bytes, contentBase64 };
   });
 }
 
@@ -61,12 +83,11 @@ export function intake(source: Document["source"], input: unknown, key?: string)
   const hash = createHash("sha256");
   if (source === "upload") {
     const upload = uploadSchema.parse(input);
-    const attachments = files([upload]);
+    const attachments = files([upload], hash);
     sender = "Manual upload";
     subject = upload.subject ?? attachments[0].filename;
     const body = upload.clientName ? "Client: " + upload.clientName + "\n" + upload.body : upload.body;
     payload = { body, attachments };
-    hash.update(upload.contentBase64, "base64");
   } else {
     const email = emailSchema.parse(input);
     sender = email.sender;

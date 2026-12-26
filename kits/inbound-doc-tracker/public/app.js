@@ -1,6 +1,5 @@
 const $ = selector => document.querySelector(selector)
 const login = $('#login')
-const sessionKey = 'switchyard.tracker'
 const aiNames = { fallback: 'Local parser', ollama: 'Ollama', openai: 'OpenAI compatible' }
 
 function escape(value) {
@@ -28,24 +27,18 @@ let revision = 0
 let refreshing = false
 let busy = false
 
-function remember(value) {
-  token = value
-  try {
-    if (value) sessionStorage.setItem(sessionKey, value)
-    else sessionStorage.removeItem(sessionKey)
-  } catch { /* Private browsing may disable storage. Keep this session in memory. */ }
-}
-
 async function api(path, body, method = body === undefined ? 'GET' : 'POST') {
   const response = await fetch(path, {
     method,
     signal: AbortSignal.timeout(method === 'GET' ? 12000 : 90000),
+    mode: 'same-origin',
+    credentials: 'omit',
     redirect: 'error',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(body)
   })
   if (response.status === 401) {
-    remember('')
+    token = ''
     if (!$('main').hidden) location.reload()
     throw new Error('Invalid API token. Check your server settings and try again.')
   }
@@ -64,7 +57,6 @@ async function refresh() {
     const display = await load()
     if (id !== revision) return
     display()
-    if ($('main').hidden) remember(token)
     login.close()
     $('#auth').reset()
     $('main').hidden = false
@@ -93,17 +85,22 @@ function start() {
   $('#auth').onsubmit = async event => {
     event.preventDefault()
     token = $('#token').value.trim()
-    if (!token) return
+    $('#token').value = ''
+    if (!/^[\x21-\x7e]{1,4096}$/.test(token)) {
+      token = ''
+      $('#authError').textContent = 'Enter a printable API token without whitespace.'
+      return
+    }
     $('#authError').textContent = ''
     $('#auth button').disabled = true
     await refresh()
     $('#auth button').disabled = false
   }
-  $('#logout').onclick = () => { remember(''); location.reload() }
+  $('#logout').onclick = () => { token = ''; location.reload() }
   $('#refresh').onclick = refresh
-  try { token = sessionStorage.getItem(sessionKey) || '' } catch { /* Session storage unavailable */ }
-  if (token) refresh()
-  else login.showModal()
+  // Remove tokens stored by older dashboards. New sessions live in memory only.
+  try { sessionStorage.removeItem('switchyard.tracker') } catch { /* Storage disabled */ }
+  login.showModal()
   const poll = () => {
     if (!document.hidden && !login.open && !refreshing) refresh()
   }
@@ -203,7 +200,7 @@ function renderDetail({ document: doc, events, alerts }) {
     ${alerts.filter(a => !a.resolvedAt && !a.acknowledgedAt).map(alertCard).join('')}
     <h4>Lifecycle</h4>
     <ol>${events.map(event => `<li class="${escape(event.status)}">
-      <b>${stages[event.status][0]}</b>${time(event.createdAt)}
+      <b>${escape(stages[event.status][0])}</b>${time(event.createdAt)}
       <div>${escape(event.message)}</div>
     </li>`).join('')}</ol>
     ${extracted(doc.classification)}
@@ -232,7 +229,7 @@ async function load() {
   if (alertsOnly.ariaPressed === 'true') query.set('alertOnly', 'true')
   const id = detail.open && detail.dataset.id
   const [health, stats, { documents }, selected] = await Promise.all([
-    api('/health'), api('/api/stats'), api(`/api/documents?${query}`),
+    api('/api/status'), api('/api/stats'), api(`/api/documents?${query}`),
     id && api(`/api/documents/${encodeURIComponent(id)}?metadataOnly=true`)
   ])
   return () => {

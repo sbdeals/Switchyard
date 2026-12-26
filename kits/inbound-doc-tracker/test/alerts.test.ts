@@ -5,7 +5,10 @@ import { transition } from "../src/model.js";
 import { MemoryStore } from "../src/store.js";
 import { sendWebhook } from "../src/webhook.js";
 
-vi.mock("../src/webhook.js", () => ({ sendWebhook: vi.fn() }));
+vi.mock("../src/webhook.js", async importOriginal => ({
+  ...await importOriginal<typeof import("../src/webhook.js")>(),
+  sendWebhook: vi.fn(),
+}));
 
 afterEach(() => {
   vi.useRealTimers();

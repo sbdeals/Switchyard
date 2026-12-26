@@ -2,8 +2,9 @@ import { z } from 'zod';
 import { validCron } from './cron.js';
 
 const id = z.string().regex(/^[\w-]{1,80}$/);
-const name = z.string().trim().min(1).max(100);
-const topic = z.string().min(1).max(255).regex(/^[^+#\0]+$/);
+const name = z.string().trim().min(1).max(100).regex(/^[^\p{Cc}\p{Cs}\p{Bidi_Control}\u2028\u2029]+$/u);
+// MQTT names must encode to a single concrete UTF-8 topic.
+export const MqttTopic = z.string().min(1).max(255).regex(/^[^+#\p{Cc}\p{Cs}\u2028\u2029]+$/u);
 export const Power = z.enum(['on', 'off']);
 
 export const Device = z.strictObject({
@@ -12,15 +13,15 @@ export const Device = z.strictObject({
   room: name,
   type: z.enum(['plug', 'light', 'coffee_maker', 'media']),
   protocol: z.enum(['mqtt', 'ha', 'plex']),
-  mqttTopic: topic.optional(),
-  haEntityId: z.string().regex(/^(light|switch)\.[a-z0-9_]+$/).optional(),
+  mqttTopic: MqttTopic.optional(),
+  haEntityId: z.string().max(255).regex(/^(light|switch)\.[a-z0-9_]+$/).optional(),
   requiresApproval: z.boolean(),
   state: z.enum(['on', 'off', 'unknown']),
   lastUpdated: z.iso.datetime(),
-  metadata: z.object({
-    statusTopic: topic.optional(),
+  metadata: z.strictObject({
+    statusTopic: MqttTopic.optional(),
     format: z.enum(['tasmota', 'zigbee2mqtt', 'ha']).optional()
-  }).catchall(z.json())
+  })
 }).refine(device => {
   if (device.type === 'media') return device.protocol === 'plex';
   if (device.protocol === 'mqtt') return device.mqttTopic && device.metadata.statusTopic && device.metadata.format;
@@ -54,15 +55,29 @@ export const Action = z.discriminatedUnion('action', [
 export type Action = z.infer<typeof Action>;
 
 const approval = z.strictObject({
-  id, status: z.literal('pending_approval'), command: z.string(), action: Action, summary: z.string(),
+  id, status: z.literal('pending_approval'), command: z.string().max(1000), action: Action, summary: z.string().max(4096),
   createdAt: z.iso.datetime(), revision: z.number().optional()
 });
 export type Approval = z.infer<typeof approval>;
+
+function uniqueIds(entries: { id: string }[]) {
+  return new Set(entries.map(item => item.id)).size === entries.length;
+}
+
+// Check list lengths before validating members to bound validation errors.
+export const maxStoredItems = 500;
+const storedItems = z.array(z.unknown()).max(maxStoredItems);
+
 export const State = z.strictObject({
   dispatchProfile: z.string().optional(),
-  devices: z.array(Device),
-  routines: z.array(routine),
-  approvals: z.array(approval)
+  devices: storedItems.pipe(z.array(Device)).refine(uniqueIds, 'Duplicate device ID').refine(devices => {
+    // Two IDs for the same target could bypass requiresApproval.
+    const targets = devices.filter(d => d.protocol !== 'plex')
+      .map(d => d.protocol === 'mqtt' ? 'mqtt:' + d.mqttTopic : 'ha:' + d.haEntityId);
+    return new Set(targets).size === targets.length;
+  }, 'Duplicate device target'),
+  routines: storedItems.pipe(z.array(routine)).refine(uniqueIds, 'Duplicate routine ID'),
+  approvals: storedItems.pipe(z.array(approval)).refine(uniqueIds, 'Duplicate approval ID')
 });
 export type State = z.infer<typeof State>;
 
@@ -79,9 +94,10 @@ export function initialState(overrides: unknown = []): State {
       haEntityId: 'light.porch_light', requiresApproval: true },
     { id: 'media_server', name: 'Plex Media Server', room: 'Office', type: 'media', protocol: 'plex', state: 'on' }
   ];
-  const registry = new Map<string, unknown>(seeds.map(device => [device.id, { ...common, ...device }]));
-  for (const entry of z.array(z.looseObject({ id })).parse(overrides)) {
-    registry.set(entry.id, Object.assign({}, common, registry.get(entry.id), entry));
+  const registry = new Map<string, object>(seeds.map(device => [device.id, { ...common, ...device }]));
+  const changes = storedItems.pipe(z.array(z.looseObject({ id }))).refine(uniqueIds, 'Duplicate device override');
+  for (const entry of changes.parse(overrides)) {
+    registry.set(entry.id, { ...common, ...registry.get(entry.id), ...entry });
   }
   const devices = Device.array().parse([...registry.values()]);
   return State.parse({

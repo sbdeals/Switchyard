@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { Bridge } from './bridge.js';
 import { byId, setEnabled } from './commands.js';
-import { createHttpServer, resolveToken, type Context } from './http.js';
+import { createHttpServer, jsonRoute, resolveToken, type Context } from './http.js';
 import { Power, Schedule } from './model.js';
 import { Store } from './store.js';
 
@@ -19,12 +19,13 @@ export async function createApp(env: NodeJS.ProcessEnv) {
 
   const server = createHttpServer({
     token,
-    health: () => ({
-      ok: true, aiMode: bridge.ai.mode, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      simulation: mqtt.status === 'simulated' && ha.simulated && plex.simulated,
-      mqtt: mqtt.status, ha: ha.simulated ? 'simulated' : 'live', plex: plex.simulated ? 'simulated' : 'live'
-    }),
+    health: () => {},
     routes: {
+      'GET /api/status': () => ({
+        ok: true, aiMode: bridge.ai.mode, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        simulation: mqtt.status === 'simulated' && ha.simulated && plex.simulated,
+        mqtt: mqtt.status, ha: ha.simulated ? 'simulated' : 'live', plex: plex.simulated ? 'simulated' : 'live'
+      }),
       'GET /api/devices': () => ({ devices: bridge.devices() }),
       'GET /api/routines': () => ({ routines: store.state.routines }),
       'GET /api/approvals': () => ({ approvals: store.state.approvals }),
@@ -33,26 +34,26 @@ export async function createApp(env: NodeJS.ProcessEnv) {
         const limit = z.coerce.number().int().min(1).max(500).parse(query.get('limit') ?? 100);
         return { audit: await store.audit(limit, query.get('before')) };
       },
-      'POST /api/command': async ctx => {
-        const { command } = z.strictObject({ command: z.string().trim().min(1).max(1000) }).parse(await ctx.json(8192));
+      'POST /api/command': jsonRoute(8192, ctx => {
+        const { command } = z.strictObject({ command: z.string().trim().min(1).max(1000) }).parse(ctx.body);
         return respond(ctx, bridge.submit(command));
-      },
-      'POST /api/devices/:id/toggle': async ctx => {
-        const { state } = z.strictObject({ state: Power }).parse(await ctx.json(2048));
+      }),
+      'POST /api/devices/:id/toggle': jsonRoute(2048, ctx => {
+        const { state } = z.strictObject({ state: Power }).parse(ctx.body);
         const deviceId = ctx.params.id;
         return respond(ctx, bridge.submit('Set ' + deviceId + ' ' + state,
           () => ({ action: 'toggle_device', deviceId, state })));
-      },
-      'POST /api/routines': async ctx => {
-        const spec = Schedule.parse(await ctx.json(16384));
+      }),
+      'POST /api/routines': jsonRoute(16384, ctx => {
+        const spec = Schedule.parse(ctx.body);
         return respond(ctx, bridge.submit('Set routine ' + spec.name, () => ({ action: 'set_routine', ...spec })));
-      },
-      'POST /api/routines/:id/toggle': async ctx => {
-        const { enabled } = z.strictObject({ enabled: z.boolean() }).parse(await ctx.json(2048));
+      }),
+      'POST /api/routines/:id/toggle': jsonRoute(2048, ctx => {
+        const { enabled } = z.strictObject({ enabled: z.boolean() }).parse(ctx.body);
         const id = ctx.params.id;
         return respond(ctx, bridge.submit((enabled ? 'Enable ' : 'Disable ') + id,
           state => setEnabled(byId(state.routines, id), enabled)));
-      },
+      }),
       'POST /api/routines/:id/run': ctx => {
         const routineId = ctx.params.id;
         return respond(ctx, bridge.submit('Run ' + routineId, () => ({ action: 'trigger_routine', routineId })));

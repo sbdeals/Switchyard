@@ -1,7 +1,13 @@
 import { createHmac } from "node:crypto";
 import { destination, postJSON } from "./network.js";
 
+export function validateWebhookSecret(secret?: string) {
+  if (secret && !secret.trim()) throw new Error("Invalid ALERT_WEBHOOK_SECRET");
+  return secret || undefined;
+}
+
 export async function sendWebhook(url: string, body: unknown, secret?: string): Promise<void> {
+  secret = validateWebhookSecret(secret);
   const payload = JSON.stringify(body);
   const headers: Record<string, string> = {};
   if (secret) {

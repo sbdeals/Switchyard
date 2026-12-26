@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { createAI } from "./ai.js";
 import { Alerts } from "./alerts.js";
-import { createHttpServer, HttpError, resolveToken, type Context } from "./http.js";
+import { createHttpServer, HttpError, jsonRoute, resolveToken, type Context } from "./http.js";
 import { intake, maxJsonBytes, simulate } from "./intake.js";
 import { active, statuses, transition, type Document } from "./model.js";
 import { PostgresStore } from "./postgres.js";
@@ -40,11 +40,10 @@ export async function createTracker(env: NodeJS.ProcessEnv) {
   try {
     const alerts = new Alerts(store, env);
     const worker = new Worker(store, ai, alerts);
-    await worker.recover();
 
     async function receive(ctx: Context, source: Document["source"], sample = false) {
-      const input = await ctx.json(sample ? 1024 : maxJsonBytes);
-      const key = ctx.req.headers["idempotency-key"] as string | undefined;
+      const input = ctx.body;
+      const key = ctx.req.headersDistinct["idempotency-key"]?.[0];
       const result = await store.insert(intake(source, sample ? simulate(input) : input, key));
       if (!result.deduplicated) {
         ctx.res.statusCode = 202;
@@ -55,14 +54,15 @@ export async function createTracker(env: NodeJS.ProcessEnv) {
 
     const server = createHttpServer({
       token, webhookSecret: env.WEBHOOK_SECRET,
-      async health() {
-        const { queueDepth, activeAlerts } = await store.summary();
-        return { ok: true, storageMode: store.mode, aiMode: ai.mode, queueDepth, activeAlerts };
-      },
+      health: () => store.healthCheck(),
       routes: {
-        "POST /api/webhooks/email": ctx => receive(ctx, "email"),
-        "POST /api/documents": ctx => receive(ctx, "upload"),
-        "POST /api/simulate/email": ctx => receive(ctx, "email", true),
+        "GET /api/status": async () => {
+          const { queueDepth, activeAlerts } = await store.summary();
+          return { ok: true, storageMode: store.mode, aiMode: ai.mode, queueDepth, activeAlerts };
+        },
+        "POST /api/webhooks/email": jsonRoute(maxJsonBytes, ctx => receive(ctx, "email")),
+        "POST /api/documents": jsonRoute(maxJsonBytes, ctx => receive(ctx, "upload")),
+        "POST /api/simulate/email": jsonRoute(1024, ctx => receive(ctx, "email", true)),
         "GET /api/documents": async ({ query }) => ({ documents: filter(await store.list(), query) }),
         "GET /api/documents/:id": async ({ params, query }) => {
           const { document, events, payload, alerts } = await store.detail(params.id, query.get("metadataOnly") === "true");
@@ -79,8 +79,8 @@ export async function createTracker(env: NodeJS.ProcessEnv) {
           res.statusCode = 202;
           return { document };
         },
-        "PATCH /api/documents/:id/status": async ({ params, json }) => {
-          const { status } = z.strictObject({ status: z.enum(["completed", "missing_info", "in_review"]) }).parse(await json());
+        "PATCH /api/documents/:id/status": jsonRoute(1024, async ({ params, body }) => {
+          const { status } = z.strictObject({ status: z.enum(["completed", "missing_info", "in_review"]) }).parse(body);
           const { document, alert } = await store.edit(params.id, state => {
             if (!["in_review", "missing_info"].includes(state.document.status))
               throw new HttpError(409, "Document not ready for review");
@@ -89,7 +89,7 @@ export async function createTracker(env: NodeJS.ProcessEnv) {
           });
           await alerts.deliver(alert);
           return { document };
-        },
+        }),
         "GET /api/alerts": async () => ({
           alerts: (await store.alerts()).sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
         }),
@@ -99,6 +99,7 @@ export async function createTracker(env: NodeJS.ProcessEnv) {
       },
     });
 
+    await worker.recover();
     let maintenance: Promise<void> | undefined;
     const timer = setInterval(() => {
       if (!maintenance) {

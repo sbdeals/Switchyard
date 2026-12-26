@@ -6,12 +6,12 @@ export const statuses = ["received", "classifying", "in_review", "missing_info",
 export type Status = typeof statuses[number];
 
 export const documentTypes = ["W-2", "1099", "Invoice", "Bank Statement", "Contract", "Engagement Letter", "Other"] as const;
-const field = z.string().trim().min(1).max(512).regex(/^[^\u0000\ud800-\udfff]*$/u);
+const field = z.string().max(512, { abort: true }).regex(/^[^\u0000\ud800-\udfff]*$/u).trim().min(1);
 export const classificationSchema = z.strictObject({
   documentType: z.enum(documentTypes),
   clientName: field,
   requestedAction: field,
-  missingItems: z.array(field).max(30),
+  missingItems: z.array(z.unknown()).max(30).pipe(z.array(field)),
   confidence: z.number().min(0).max(1),
   summary: field,
 });

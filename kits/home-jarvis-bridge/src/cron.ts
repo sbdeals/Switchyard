@@ -26,6 +26,7 @@ function field(source: string, min: number, max: number, names: string[] = []) {
 
 /** Five-field cron, in the process time zone. Both 0 and 7 mean Sunday. */
 export function parseCron(expression: string): (date: Date) => boolean {
+  if (expression.length > 160 || /[\p{Cc}\u2028\u2029]/u.test(expression)) throw new Error('Invalid cron expression');
   const fields = expression.trim().split(/\s+/);
   if (fields.length !== 5) throw new Error('Expected five cron fields');
   const [min, hour, dom, month, dow] = fields;

@@ -136,7 +136,8 @@ describe.each(modes)("%s HTTP API", mode => {
     }
     expect(dashboard).not.toMatch(/(?:src|href)=["']https?:/);
     for (const path of ["/style.css", "/app.js"]) expect((await fetch(url + path)).status).toBe(200);
-    expect(await (await fetch(url + "/health")).json()).toEqual({
+    expect(await (await fetch(url + "/health")).json()).toEqual({ ok: true });
+    expect(await api("/status")).toEqual({
       ok: true, aiMode: "fallback", storageMode: mode, queueDepth: 0, activeAlerts: 0,
     });
     expect((await fetch(url + "/api/documents")).status).toBe(401);
@@ -152,7 +153,7 @@ describe.each(modes)("%s HTTP API", mode => {
     const { api, waitFor } = await start({ WEBHOOK_SECRET: secret });
     const email = {
       sender: "sender@example.test", subject: "Invoice #1837", body: "Client: Ada\r\nDue date: 2026-01-01",
-      attachments: [{ filename: "../../invoice.txt", contentType: "text/plain", content: "Total: $345" }],
+      attachments: [{ filename: "invoice.txt", contentType: "text/plain", content: "Total: $345" }],
     };
     await api("/webhooks/email", { body: email, status: 401 });
     await api("/webhooks/email", { body: email, headers: { "x-webhook-signature": "invalid" }, status: 401 });
@@ -183,10 +184,10 @@ describe.each(modes)("%s HTTP API", mode => {
     const { api, waitFor } = await start();
     const text = "Tax year: 2025\nSSN last 4: 1234";
     const contentBase64 = Buffer.from(text).toString("base64");
-    const body = { filename: "../private\\..\\W-2.txt", clientName: "Jess", contentBase64 };
+    const body = { filename: "W-2?.txt", clientName: "Jess", contentBase64 };
     const { document } = await api<{ document: Document }>("/documents", { body, status: 202 });
     expect(document.contentHash).toBe(createHash("sha256").update(text).digest("hex"));
-    expect(document.attachments).toEqual([{ filename: "W-2.txt", size: Buffer.byteLength(text), contentType: "application/octet-stream" }]);
+    expect(document.attachments).toEqual([{ filename: "W-2_.txt", size: Buffer.byteLength(text), contentType: "application/octet-stream" }]);
     expect((await waitFor(document.id, "in_review")).document.classification).toMatchObject({ clientName: "Jess", documentType: "W-2" });
     const full = await api<{ document: Payload }>("/documents/" + document.id);
     expect(full.document.attachments[0].contentBase64).toBe(contentBase64);
@@ -194,6 +195,25 @@ describe.each(modes)("%s HTTP API", mode => {
     expect(light.document.attachments[0]).not.toHaveProperty("contentBase64");
     expect(await api("/documents", { body: { ...body, filename: "renamed.txt" } }))
       .toMatchObject({ document: { id: document.id }, deduplicated: true });
+  });
+
+  it("rejects traversal instead of silently discarding path components", async () => {
+    const { api } = await start();
+    await api("/documents", { body: { filename: "../private\\..\\W-2.txt", contentBase64: "YQ==" }, status: 400 });
+    const attachments = [{ filename: "../../invoice.txt", content: "Total: $345" }];
+    await api("/webhooks/email", { body: { sender: "Theo", subject: "Invoice", attachments }, status: 400 });
+    expect(await api("/documents")).toEqual({ documents: [] });
+  });
+
+  it("preserves SQL metacharacters as data in document fields and idempotency keys", async () => {
+    const { api, waitFor } = await start();
+    const text = "O'Brien'); SELECT 'literal'; --";
+    const headers = { "idempotency-key": text };
+    const body = { sender: text, subject: "Invoice", body: text };
+    const { document } = await api<{ document: Document }>("/webhooks/email", { headers, body, status: 202 });
+    expect((await waitFor(document.id, "missing_info")).document).toMatchObject(body);
+    expect(await api("/webhooks/email", { headers, body: { ...body, sender: "Other" } }))
+      .toMatchObject({ deduplicated: true, document: { id: document.id } });
   });
 
   it("rejects invalid base64 and enforces the 10 MiB aggregate limit", async () => {

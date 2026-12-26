@@ -12,7 +12,8 @@ it('serves the self-contained dashboard and health publicly while protecting eve
     'Plex Now Playing', 'Action &amp; MQTT Audit Stream']) expect(html).toContain(label);
   expect(html).not.toMatch(/(?:href|src)="https?:/);
   for (const asset of ['/style.css', '/app.js']) expect((await fetch(base + asset)).ok).toBe(true);
-  expect(await (await fetch(base + '/health')).json()).toMatchObject({
+  expect(await (await fetch(base + '/health')).json()).toEqual({ ok: true });
+  expect(await api('status')).toMatchObject({
     ok: true, simulation: true, mqtt: 'simulated', ha: 'simulated', plex: 'simulated', aiMode: 'fallback'
   });
   for (const route of ['devices', 'routines', 'approvals', 'audit', 'plex']) {

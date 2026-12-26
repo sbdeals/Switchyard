@@ -13,10 +13,15 @@ function extractText(payload: Payload) {
   let text = payload.body.slice(0, 32_768);
   for (const { contentBase64 } of payload.attachments) {
     if (!contentBase64 || text.length >= 32_768) continue;
-    const bytes = Buffer.from(contentBase64.slice(0, 44_000), "base64");
+    const prefix = contentBase64.slice(0, 44_000);
+    const bytes = Buffer.from(prefix, "base64");
     if (bytes.includes(0) || bytes.subarray(0, 5).toString() === "%PDF-") continue;
     try {
-      text += "\n" + new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      // A capped sample may end partway through a UTF-8 character. Leave
+      // only that incomplete sequence buffered instead of losing all text.
+      text += "\n" + new TextDecoder("utf-8", { fatal: true }).decode(bytes, {
+        stream: prefix.length < contentBase64.length,
+      });
     } catch { /* A binary attachment can still be identified by its filename. */ }
   }
   return text.slice(0, 32_768).replace(/[\ud800-\udbff]$/u, "");

@@ -74,20 +74,20 @@ export function parseCommand(input: string, state: State): Action {
 
 // A syntactically valid model response can still turn a read or a future
 // schedule into an immediate power command. Check known phrases independently.
-function checkDispatch(command: string, state: State, proposed: Action) {
-  if (proposed.action !== 'toggle_device' && proposed.action !== 'trigger_routine') return;
+function needsConfirmation(command: string, state: State, proposed: Action) {
+  if (proposed.action !== 'toggle_device' && proposed.action !== 'trigger_routine') return false;
   let expected: Action;
   try {
     expected = parseCommand(command, state);
   } catch (error) {
     if (!(error instanceof HttpError)) throw error;
-    // The model can understand phrasing outside the local grammar.
-    return;
+    // A model-only interpretation must be confirmed before operating hardware.
+    return true;
   }
   if (expected.action === 'toggle_device' && proposed.action === 'toggle_device' &&
-      expected.deviceId === proposed.deviceId && expected.state === proposed.state) return;
+      expected.deviceId === proposed.deviceId && expected.state === proposed.state) return false;
   if (expected.action === 'trigger_routine' && proposed.action === 'trigger_routine' &&
-      expected.routineId === proposed.routineId) return;
+      expected.routineId === proposed.routineId) return false;
   throw new HttpError(502, 'Model proposed a conflicting device action. No action taken.');
 }
 
@@ -112,8 +112,7 @@ export async function interpret(command: string, state: State, ai: ReturnType<ty
     }
     const parsed = Action.safeParse(response);
     if (!parsed.success) throw new HttpError(502, 'Model did not return a valid tool action');
-    checkDispatch(command, state, parsed.data);
-    return { action: parsed.data, source: ai.mode };
+    return { action: parsed.data, source: ai.mode, confirm: needsConfirmation(command, state, parsed.data) };
   }
   return { action: Action.parse(parseCommand(command, state)), source: 'fallback' };
 }

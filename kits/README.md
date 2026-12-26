@@ -1,13 +1,15 @@
 # Switchyard App Kits
 
-Each folder is a standalone Node.js 20+ application with a built-in web dashboard, a typed API, a lockfile, tests, a Docker image recipe, Compose and a Switchyard v1 Blueprint. You can copy either folder out of this repository.
+Each folder is a standalone Node.js 20.19+ application with a built-in web dashboard, a typed API, a lockfile, tests, a Docker image recipe, Compose and a Switchyard v1 Blueprint. You can copy either folder out of this repository.
+
+Before starting a kit, generate a random API token in your password manager. In Bash, run `read -rs API_TOKEN && export API_TOKEN`, paste the token and press Enter. Use a different token for each kit.
 
 | Kit | Try it from the repository root | Open |
 | --- | --- | --- |
-| [SMB Inbound Document Tracker](inbound-doc-tracker/README.md) | `cd kits/inbound-doc-tracker && npm install && npm start` | [Document pipeline](http://127.0.0.1:3001) |
-| [Home Jarvis Bridge](home-jarvis-bridge/README.md) | `cd kits/home-jarvis-bridge && npm install && npm start` | [Home controls](http://127.0.0.1:3002) |
+| [SMB Inbound Document Tracker](inbound-doc-tracker/README.md) | `cd kits/inbound-doc-tracker && npm ci && npm start` | [Document pipeline](http://127.0.0.1:3001) |
+| [Home Jarvis Bridge](home-jarvis-bridge/README.md) | `cd kits/home-jarvis-bridge && npm ci && npm start` | [Home controls](http://127.0.0.1:3002) |
 
-Paste the temporary API token printed at startup into the dashboard. By default both apps bind to loopback, use in-memory storage and parse input locally. Choose **Simulate Inbound Email** in the tracker, or **Schedule coffee plug at 9am** in Jarvis to see the approval flow. No AI server, external account or hardware is needed. All frontend code, icons and styles ship with the server.
+Enter the same token in the dashboard. Reloading the page signs you out. By default both apps bind to loopback, use in-memory storage and parse input locally. Choose **Simulate Inbound Email** in the tracker, or **Schedule coffee plug at 9am** in Jarvis to see the approval flow. No AI server, external account or hardware is needed. All frontend code, icons and styles ship with the server.
 
 ## Docker Compose
 
@@ -30,4 +32,4 @@ For an air-gapped installation, build and transfer the app and dependency images
 
 ## Verify a kit
 
-Run `npm install && npm run typecheck && npm run build && npm test` in the kit directory. The compiled entry point is `node dist/main.js`. Set a persistent `API_TOKEN` for production. Both apps serve an unauthenticated `/health` endpoint and require authentication for all `/api/` requests.
+Run `npm ci && npm run typecheck && npm run build && npm test` in the kit directory. The compiled entry point is `node dist/main.js`. Set `API_TOKEN` in every environment. The public `/health` endpoint returns only `{"ok":true}` on success. All `/api/` requests require authentication, including `/api/status` for mode and service details.

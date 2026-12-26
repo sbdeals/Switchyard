@@ -1,8 +1,8 @@
-import { destination, postJSON } from "./network.js";
+import { destination, headerToken, parseReply, postJSON } from "./network.js";
 
 export function validateAIUrl(value: string, localOnly = true): URL {
   const url = destination(value, localOnly);
-  if (url.search) throw new Error("Remove query parameters from SWITCHYARD_AI_BASE_URL");
+  if (url.href.includes("?")) throw new Error("Remove query parameters from SWITCHYARD_AI_BASE_URL");
   return url;
 }
 
@@ -17,7 +17,8 @@ export function createAI(env: NodeJS.ProcessEnv) {
     url.pathname = path.endsWith(endpoint) ? path : path.replace(/\/(v1|api)$/, "") + endpoint;
   }
   const headers: Record<string, string> = {};
-  if (env.SWITCHYARD_AI_API_KEY) headers.Authorization = `Bearer ${env.SWITCHYARD_AI_API_KEY}`;
+  const token = env.SWITCHYARD_AI_API_KEY;
+  if (token) headers.Authorization = `Bearer ${headerToken(token)}`;
   const model = env.SWITCHYARD_AI_MODEL || "llama3.1:8b";
   return {
     mode,
@@ -31,10 +32,12 @@ export function createAI(env: NodeJS.ProcessEnv) {
         ...(openai ? { temperature: 0, response_format: { type: "json_object" } }
           : { format: "json", options: { temperature: 0 } }),
       });
-      const result = JSON.parse(await postJSON(url, payload, headers, localOnly, 30_000));
+      type Reply = { message?: { content?: unknown } };
+      const result = parseReply(await postJSON(url, payload, headers, localOnly, 30_000)) as
+        (Reply & { choices?: Reply[] }) | null;
       const text = openai ? result?.choices?.[0]?.message?.content : result?.message?.content;
       if (typeof text !== "string") throw new Error("Missing model response");
-      return JSON.parse(text);
+      return parseReply(Buffer.from(text), token);
     },
   };
 }

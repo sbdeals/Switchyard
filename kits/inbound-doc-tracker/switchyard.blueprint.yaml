@@ -12,8 +12,8 @@ inputs:
     type: string
     default: llama3.1:8b
   - key: ALERT_URL
-    label: Alert receiver
-    type: url
+    label: Alert receiver URL
+    type: secret
 databases:
   - id: db
     name: Document store
@@ -41,13 +41,16 @@ services:
           tracker:
             image: "${APP_IMAGE:?Set APP_IMAGE}"
             restart: unless-stopped
+            cap_drop: [ALL]
+            security_opt: ["no-new-privileges:true"]
+            read_only: true
             networks: [dokploy-network]
             environment:
-              API_TOKEN: ${API_TOKEN}
-              DATABASE_URL: ${DATABASE_URL}
-              WEBHOOK_SECRET: ${WEBHOOK_SECRET}
+              API_TOKEN: ${API_TOKEN:?Set API_TOKEN}
+              DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL}
+              WEBHOOK_SECRET: ${WEBHOOK_SECRET:?Set WEBHOOK_SECRET}
               ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL}
-              ALERT_WEBHOOK_SECRET: ${ALERT_WEBHOOK_SECRET}
+              ALERT_WEBHOOK_SECRET: ${ALERT_WEBHOOK_SECRET:?Set ALERT_WEBHOOK_SECRET}
               SLA_STALLED_MINUTES: ${SLA_STALLED_MINUTES}
               SWITCHYARD_AI_BASE_URL: ${SWITCHYARD_AI_BASE_URL}
               SWITCHYARD_AI_MODEL: ${SWITCHYARD_AI_MODEL}

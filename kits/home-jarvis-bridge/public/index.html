@@ -34,8 +34,8 @@
     <form id="auth" method="post">
       <svg class="mark"><use href="#rails"/></svg>
       <h2 id="loginTitle">Home Jarvis Bridge</h2>
-      <p>Use your <code>API_TOKEN</code> to connect. When running locally, check the startup logs for a generated token.</p>
-      <label>API token<input id="token" required type="password" autocomplete="current-password" autofocus></label>
+      <p>Enter the <code>API_TOKEN</code> configured on the server. Reloading this page signs you out.</p>
+      <label>API token<input id="token" required type="password" maxlength="4096" autocomplete="off" autofocus></label>
       <p id="authError" class="error" role="alert"></p>
       <button class="primary">Connect <svg><use href="#arrow"/></svg></button>
     </form>
