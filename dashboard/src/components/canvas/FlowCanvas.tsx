@@ -40,6 +40,7 @@ import { canvasAutoLayout, canvasGroupedLayout } from "@/lib/canvas-auto-layout"
 import {
   createCanvasLayoutActions,
   loadPositions,
+  offerCanvasPlacement,
   positionsForCanvasSync,
   savePositions,
 } from "@/lib/canvas-layout-actions";
@@ -206,13 +207,15 @@ export function FlowCanvas({
   const [animating, setAnimating] = useState(false);
 
   useEffect(() => {
+    const getPositions = () => Object.fromEntries(
+      (flowRef.current?.getNodes() ?? []).map((node) => [node.id, node.position])
+    );
+    const setPositions = (positions: Positions) => setNodes((current) => current.map((node) => (
+      positions[node.id] ? { ...node, position: positions[node.id] } : node
+    )));
     const actions = createCanvasLayoutActions({
-      getPositions: () => Object.fromEntries(
-        (flowRef.current?.getNodes() ?? []).map((node) => [node.id, node.position])
-      ),
-      setPositions: (positions) => setNodes((current) => current.map((node) => (
-        positions[node.id] ? { ...node, position: positions[node.id] } : node
-      ))),
+      getPositions,
+      setPositions,
       onUndoAvailable: setCanUndo,
       onAnimating: setAnimating,
       onSettled: () => {
@@ -224,7 +227,14 @@ export function FlowCanvas({
       },
     });
     layoutActions.current = actions;
-    return () => actions.dispose();
+    const stopPlacement = offerCanvasPlacement({
+      getPositions,
+      place(positions) {
+        setCreatedPositions((current) => ({ ...current, ...positions }));
+        setPositions(positions);
+      },
+    });
+    return () => { stopPlacement(); actions.dispose(); };
   }, [setNodes]);
 
   const tidyUp = () => {

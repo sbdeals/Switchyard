@@ -11,6 +11,8 @@ import { createServer } from "../dist/server.js";
 import { TOOLS } from "../dist/tools.js";
 
 const MINIMAL_ARGS = {
+  plan_blueprint: {}, // Exactly one of prompt or blueprint is checked by the handler.
+  apply_blueprint: { projectId: "project-1", blueprint: "version: 1" },
   list_projects: {},
   list_services: {},
   deploy_image: { image: "nginx:alpine" },

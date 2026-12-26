@@ -17,6 +17,15 @@ export default defineConfig({
       entryPoints: ["../mcp/src/index.ts"],
       outfile: "dist/mcp-server.cjs",
       nodePaths: [resolve("node_modules")], // CI installs only cli/ dependencies
+      // CLI-only builds stage the shared engine under cli/src, never mcp/src.
+      plugins: [{
+        name: "cli-blueprint",
+        setup(context) {
+          context.onResolve({ filter: /^\.\/blueprint\/index\.js$/ }, ({ resolveDir }) => {
+            if (resolveDir === resolve("../mcp/src")) return { path: resolve("src/blueprint/index.ts") };
+          });
+        },
+      }],
       platform: "node",
       target: "node20",
       bundle: true,

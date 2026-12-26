@@ -1,10 +1,6 @@
-import type { Database } from "./dokploy";
-import { buildDatabaseConnection, databaseConnectionDetails } from "./db-connect";
+import { buildDatabaseConnection, databaseConnectionDetails, type ConnectionDatabase } from "./db-connect.ts";
 
-type ReferenceDatabase = Pick<
-  Database,
-  "engine" | "appName" | "databaseUser" | "databaseName"
-> & Partial<Pick<Database, "externalPort">>;
+type ReferenceDatabase = ConnectionDatabase & { externalPort?: number | null };
 
 /**
  * Server-side reference values for a managed database. Callers must authorize

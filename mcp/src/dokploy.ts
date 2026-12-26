@@ -126,7 +126,7 @@ async function getCookie(refused?: string): Promise<string> {
 
 type ReqInit = { method?: "GET" | "POST"; body?: unknown };
 
-async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
+export async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
   const doFetch = async (cookie: string) =>
     fetchDokploy(path, {
       method: init.method ?? "GET",

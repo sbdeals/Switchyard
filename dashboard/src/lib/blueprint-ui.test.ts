@@ -1,0 +1,273 @@
+import { Children, createElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { ReactFlowProps } from "@xyflow/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ApplyResult, BlueprintPreview } from "./blueprint/types";
+import { BlueprintDialog } from "../components/BlueprintDialog";
+import { CANVAS_POSITIONS_KEY } from "./canvas-layout";
+
+// Keep hook updates across static renders and interact with the real handlers,
+// as in api-error-clients.test.ts. Capture the diagram at React Flow's boundary.
+type Control = { tag: string; props: Record<string, unknown> };
+const ui = vi.hoisted(() => ({
+  states: [] as unknown[], cursor: 0, controls: [] as Control[],
+  effects: [] as (() => void | (() => void))[], graph: {} as ReactFlowProps,
+  fetch: vi.fn(), refresh: vi.fn(), store: vi.fn(), copy: vi.fn(),
+}));
+vi.mock("react", async (original) => ({
+  ...await original<typeof import("react")>(),
+  useState: (initial: unknown) => {
+    const index = ui.cursor++;
+    if (!(index in ui.states)) ui.states[index] = initial;
+    return [ui.states[index], (next: unknown) => {
+      ui.states[index] = typeof next === "function" ? next(ui.states[index]) : next;
+    }];
+  },
+  useEffect: (effect: () => void | (() => void)) => { ui.effects.push(effect); },
+}));
+vi.mock("react/jsx-runtime", async (original) => {
+  const runtime = await original<typeof import("react/jsx-runtime")>();
+  const capture = (fn: typeof runtime.jsx): typeof runtime.jsx => (type, props, key) => {
+    if (typeof type === "string") ui.controls.push({ tag: type, props: props as Record<string, unknown> });
+    return fn(type, props, key);
+  };
+  return { ...runtime, jsx: capture(runtime.jsx), jsxs: capture(runtime.jsxs) };
+});
+vi.mock("react/jsx-dev-runtime", async (original) => {
+  const runtime = await original<typeof import("react/jsx-dev-runtime")>();
+  const jsxDEV: typeof runtime.jsxDEV = (type, props, ...rest) => {
+    if (typeof type === "string") ui.controls.push({ tag: type, props: props as Record<string, unknown> });
+    return runtime.jsxDEV(type, props, ...rest);
+  };
+  return { ...runtime, jsxDEV };
+});
+vi.mock("@/components/use-focus-trap", () => ({ useDialogFocus: () => undefined }));
+vi.mock("@/components/service/primitives", () => ({ inputCls: "" }));
+vi.mock("@/lib/workspace-refresh", () => ({ refreshWorkspace: ui.refresh }));
+vi.mock("@xyflow/react", () => ({
+  ReactFlow: (props: ReactFlowProps) => { ui.graph = props; return null; },
+  Background: () => null, Controls: () => null, Position: { Left: "left", Right: "right" }, MarkerType: { ArrowClosed: "arrow" },
+}));
+
+const yaml = "version: 1\nname: Office";
+const source = { type: "docker" as const, image: "nginx:alpine" };
+const wire = { from: "web", to: "pg", label: "SQL", envVar: "DATABASE_URL" };
+const positions = { web: { x: 0, y: 0 }, pg: { x: 340, y: 0 } };
+const step = { action: "create" as const, label: "Create Postgres", resourceId: "pg" };
+const result: ApplyResult = {
+  ok: true, steps: [{ ...step, status: "success" }], postDeployNotes: ["Check DNS."],
+  positions: { "db-id": positions.pg }, created: [{ id: "db-id", kind: "postgres", resourceId: "pg" }],
+};
+const preview: BlueprintPreview = {
+  yaml,
+  blueprint: {
+    version: 1, name: "Office", description: "Private example", connections: [wire],
+    inputs: [{ type: "secret", key: "TOKEN", label: "API token", required: true }],
+    databases: [{ id: "pg", name: "Postgres", kind: "postgres" }],
+    services: [{ id: "web", name: "Web", source, env: { TOKEN: "${{input.TOKEN}}" } }],
+    postDeployNotes: ["Check DNS."],
+  },
+  plan: {
+    resources: [
+      { name: "Postgres", id: "pg", kind: "postgres", dockerImage: "postgres:16", position: positions.pg, env: [], domains: [] },
+      { name: "Web", id: "web", kind: "application", role: "web", source, port: 80, position: positions.web,
+        env: [{ key: "TOKEN", value: "<secret>", secret: true }], healthCheck: { path: "/ready", port: 80, intervalSeconds: 30 },
+        domains: [{ host: "office.example", https: true }], volumes: [{ name: "data", mountPath: "/data" }] },
+    ],
+    generatedSecrets: [{ resourceId: "pg", key: "PASSWORD", bytes: 32, preview: "<generated-secret:32>" }],
+    connections: [wire], positions, steps: [step], warnings: ["Check the endpoint."], missingInputs: [], readyToDeploy: true,
+    postDeployNotes: result.postDeployNotes,
+  },
+};
+const projects = [{ projectId: "p", name: "Demo", environments: [{ environmentId: "e", name: "Production" }] }];
+
+let cleanup: (() => void)[] = [];
+function render(targets = projects) {
+  cleanup.forEach((dispose) => dispose());
+  ui.cursor = 0;
+  ui.controls = [];
+  ui.effects = [];
+  const markup = renderToStaticMarkup(createElement(BlueprintDialog, { projects: targets, onClose: vi.fn() }));
+  cleanup = ui.effects.flatMap((effect) => effect() || []);
+  return markup;
+}
+function button(label: string) {
+  const match = ui.controls.find(({ tag, props }) => tag === "button" && (
+    props["aria-label"] === label || Children.toArray(props.children as ReactNode).filter((child) => typeof child === "string").join("").trim() === label
+  ));
+  if (!match) throw new Error(`Missing button "${label}"`);
+  return match.props as { disabled: boolean; onClick: () => void };
+}
+function change(tag: string, value: string) {
+  const control = ui.controls.find((item) => item.tag === tag)!;
+  (control.props.onChange as (e: { target: { value: string } }) => void)({ target: { value } });
+}
+const settle = () => vi.advanceTimersByTimeAsync(0);
+async function generate(data = preview) {
+  ui.fetch.mockResolvedValueOnce(Response.json(data));
+  render();
+  button("Inbound document pipeline + local AI").onClick();
+  render();
+  button("Preview blueprint").onClick();
+  await settle();
+}
+
+beforeEach(() => {
+  ui.states = [];
+  vi.useFakeTimers();
+  vi.stubGlobal("fetch", ui.fetch);
+  vi.stubGlobal("window", {});
+  vi.stubGlobal("navigator", { clipboard: { writeText: ui.copy } });
+  vi.stubGlobal("localStorage", { getItem: () => '{"existing":{"x":5,"y":10}}', setItem: ui.store });
+});
+afterEach(() => {
+  cleanup.forEach((dispose) => dispose());
+  cleanup = [];
+  vi.useRealTimers();
+  vi.resetAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("Blueprint dialog", () => {
+  it("starts with editable examples and only requests a preview", async () => {
+    const html = render();
+    expect(html).toContain('role="dialog" aria-modal="true"');
+    expect(html).toContain("Home Jarvis + smart plugs + Plex");
+    expect(html).not.toContain("Deploy Blueprint");
+    await generate();
+    expect(ui.fetch).toHaveBeenCalledExactlyOnceWith("/api/blueprints/generate", expect.objectContaining({
+      method: "POST", body: expect.stringContaining("Mac Mini"),
+    }));
+    const review = render();
+    for (const text of ["Blueprint preview", "Demo / Production", "DATABASE_URL", "https://office.example", "nginx:alpine",
+      "Postgres", "/ready", "data → /data", "&lt;generated-secret:32&gt;", "Check DNS.", "Copy YAML", "Export JSON"]) {
+      expect(review).toContain(text);
+    }
+    expect(ui.graph.nodes?.map((node) => node.position)).toEqual([positions.pg, positions.web]);
+    expect(ui.graph.edges).toMatchObject([{ source: "web", target: "pg", label: "SQL", markerEnd: { type: "arrow" } }]);
+    expect(button("Deploy Blueprint").disabled).toBe(false);
+    render([]);
+    expect(button("Deploy Blueprint").disabled).toBe(true);
+  });
+
+  it("sends an explicit model endpoint only when describing a stack", async () => {
+    render();
+    change("input", "http://local.test/v1");
+    await generate();
+    expect(JSON.parse(ui.fetch.mock.calls[0][1].body).llm).toEqual({ url: "http://local.test/v1" });
+    expect(render()).not.toContain("local.test");
+  });
+
+  it("keeps invalid YAML editable and presents the validation path", async () => {
+    render();
+    button("Import JSON or YAML").onClick();
+    render();
+    change("textarea", "version: 7");
+    render();
+    ui.fetch.mockResolvedValueOnce(Response.json({ error: "version: Expected version 1." }, { status: 400 }));
+    button("Preview blueprint").onClick();
+    await settle();
+    expect(ui.fetch).toHaveBeenCalledExactlyOnceWith("/api/blueprints/plan", expect.objectContaining({
+      method: "POST", body: JSON.stringify({ blueprint: "version: 7" }),
+    }));
+    const html = render();
+    expect(html).toContain("version: 7");
+    expect(html).toContain("version: Expected version 1.");
+    expect(html).not.toContain("Deploy Blueprint");
+  });
+
+  it("locks deployment during input edits, ignores superseded plans and exports placeholders", async () => {
+    await generate({ ...preview, plan: { ...preview.plan, missingInputs: ["TOKEN"], readyToDeploy: false } });
+    expect(render()).toContain('type="password"');
+    expect(button("Deploy Blueprint").disabled).toBe(true);
+    let resolve!: (r: Response) => void;
+    ui.fetch.mockReturnValueOnce(new Promise<Response>((done) => { resolve = done; }));
+    change("input", "old");
+    render();
+    await vi.advanceTimersByTimeAsync(300);
+    change("input", "private");
+    ui.fetch.mockResolvedValueOnce(Response.json(preview));
+    expect(render()).toContain("Updating preview");
+    expect(button("Deploy Blueprint").disabled).toBe(true);
+    await vi.advanceTimersByTimeAsync(300);
+    resolve(Response.json({ ...preview, plan: { ...preview.plan, readyToDeploy: false } }));
+    await settle();
+    render();
+    expect(button("Deploy Blueprint").disabled).toBe(false);
+    expect(ui.fetch.mock.calls[2][0]).toBe("/api/blueprints/plan");
+    expect(JSON.parse(ui.fetch.mock.calls[2][1].body).inputs).toEqual({ TOKEN: "private" });
+    button("Copy JSON").onClick();
+    await settle();
+    expect(JSON.parse(ui.copy.mock.calls[0][0])).toEqual(preview.blueprint);
+    change("input", "edited");
+    render();
+    expect(button("Deploy Blueprint").disabled).toBe(true);
+    ui.fetch.mockResolvedValueOnce(Response.json({ error: "Invalid token" }, { status: 400 }));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(render()).toContain("Invalid token");
+    expect(button("Deploy Blueprint").disabled).toBe(true);
+  });
+
+  it("streams progress, preserves other positions and refreshes without allowing duplicate deploys", async () => {
+    await generate();
+    render();
+    let stream!: ReadableStreamDefaultController;
+    ui.fetch.mockResolvedValueOnce(new Response(new ReadableStream({ start(controller) { stream = controller; } })));
+    button("Deploy Blueprint").onClick();
+    await settle();
+    const [path, request] = ui.fetch.mock.calls[1];
+    expect(path).toBe("/api/blueprints/apply");
+    expect(request.headers.Accept).toBe("application/x-ndjson");
+    expect(JSON.parse(request.body)).toEqual({
+      blueprint: preview.blueprint, projectId: "p", environmentId: "e", autoDeploy: true, inputs: {},
+    });
+    const encoder = new TextEncoder();
+    stream.enqueue(encoder.encode(JSON.stringify({ type: "step", step: { ...step, status: "running" } }) + "\n"));
+    await settle();
+    expect(render()).toContain("Create Postgres");
+    expect(button("Close blueprint").disabled).toBe(true);
+    const data = JSON.stringify({ type: "done", result });
+    stream.enqueue(encoder.encode(data.slice(0, 10)));
+    stream.enqueue(encoder.encode(data.slice(10)));
+    stream.close();
+    await settle();
+    const html = render();
+    expect(html).toContain("Deployment requested");
+    expect(html).toContain("Check DNS.");
+    expect(html).not.toContain("Deploy Blueprint");
+    expect(ui.store).toHaveBeenCalledWith(CANVAS_POSITIONS_KEY, JSON.stringify({ existing: { x: 5, y: 10 }, ...result.positions }));
+    expect(ui.refresh).toHaveBeenCalledOnce();
+  });
+
+  it("requires a destination among multiple environments and honors create-only mode", async () => {
+    await generate();
+    const targets = [...projects, { projectId: "other", name: "Other", environments: [{ environmentId: "dev", name: "Dev" }] }];
+    render(targets);
+    expect(button("Deploy Blueprint").disabled).toBe(true);
+    change("select", "dev");
+    const toggle = ui.controls.find(({ props }) => props.type === "checkbox")!;
+    (toggle.props.onChange as (e: { target: { checked: boolean } }) => void)({ target: { checked: false } });
+    render(targets);
+    ui.fetch.mockResolvedValueOnce(new Response(JSON.stringify({ type: "done", result })));
+    button("Create resources").onClick();
+    await settle();
+    expect(JSON.parse(ui.fetch.mock.calls[1][1].body)).toMatchObject({ projectId: "other", environmentId: "dev", autoDeploy: false });
+    expect(render(targets)).toContain("Resources created.");
+  });
+
+  it.each([
+    [JSON.stringify({ type: "done", result: { ...result, ok: false, error: "Partial failure", rollback: ["Check pg before removal."] } }), "Check pg before removal."],
+    ["truncated SECRET_SENTINEL", "Connection lost"],
+  ])("shows safe failure or rollback details", async (data, message) => {
+    await generate();
+    render();
+    ui.fetch.mockResolvedValueOnce(new Response(data));
+    button("Deploy Blueprint").onClick();
+    await settle();
+    const html = render();
+    expect(html).toContain(message);
+    expect(html).not.toContain("SECRET_SENTINEL");
+    expect(html).not.toContain("Deploy Blueprint");
+    expect(ui.refresh).toHaveBeenCalledOnce();
+  });
+});

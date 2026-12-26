@@ -18,3 +18,7 @@ desktop/build/*
 desktop/src/renderer/tray.png
 desktop/src/renderer/tray@2x.png
 desktop/src/renderer/window.png
+
+# Shared engine staged by scripts/prepare-blueprints.mjs
+cli/src/blueprint/
+mcp/src/blueprint/

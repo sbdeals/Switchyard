@@ -2,6 +2,7 @@
 import { Command } from "commander";
 
 import { agentCommand, agents } from "./commands/agent.js";
+import { createBlueprintCommand } from "./commands/blueprint.js";
 import { configCommand } from "./commands/config.js";
 import { createDeployCommand } from "./commands/deploy.js";
 import { doctorCommand } from "./commands/doctor.js";
@@ -52,6 +53,7 @@ program
 
 program.command("status").description("Show stack status, container health, and URLs").action(statusCommand);
 
+program.addCommand(createBlueprintCommand());
 program.addCommand(createDeployCommand());
 program.addCommand(createLinkCommand());
 program.addCommand(createVariablesCommand());

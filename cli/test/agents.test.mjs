@@ -171,8 +171,14 @@ test("mcp serve discovers tools and authenticates only against the saved endpoin
   t.after(async () => { await client.close(); server.close(); });
   await client.connect(transport);
   const listing = await client.listTools();
-  assert.equal(listing.tools.length, 11);
+  assert.equal(listing.tools.length, 13);
   assert.ok(listing.tools.every(({ inputSchema }) => inputSchema.additionalProperties === false));
+  assert.ok(listing.tools.some(({ name }) => name === "apply_blueprint"));
+  const preview = await client.callTool({ name: "plan_blueprint", arguments: { blueprint: {
+    version: 1, name: "Gateway", description: "Web app for testing",
+    services: [{ id: "web", name: "web", source: { type: "docker", image: "nginx:alpine" }, port: 80 }],
+  } } });
+  assert.equal(JSON.parse(preview.content[0].text).plan.resources[0].id, "web");
   assert.equal(requests.length, 0);
   const response = await client.callTool({ name: "list_projects", arguments: {} });
   assert.equal(response.content[0].text, "[]");

@@ -30,7 +30,9 @@
     "build": "tsup",
     "typecheck": "tsc --noEmit",
     "test": "npm run build && node --test",
-    "prepack": "node copy-scripts.mjs && npm run build"
+    "prepack": "node copy-scripts.mjs && npm run build",
+    "pretypecheck": "node ../scripts/prepare-blueprints.mjs",
+    "prebuild": "node ../scripts/prepare-blueprints.mjs"
   },
   "devDependencies": {
     "@clack/prompts": "^0.11.0",
@@ -41,6 +43,7 @@
     "cross-spawn": "^7.0.6",
     "dockerode": "^5.0.1",
     "esbuild": "^0.27.7",
+    "js-yaml": "^4.3.3",
     "jsonc-parser": "^3.3.1",
     "picocolors": "^1.1.1",
     "toml-eslint-parser": "^0.10.1",

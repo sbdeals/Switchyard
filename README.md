@@ -292,6 +292,7 @@ for the native Codex command, TOML and standalone setup.
 | [CLI reference](docs/cli.md) | `switchyard up/config/status/...`: the one-command install, every flag, config keys, migration notes |
 | [Getting started](docs/getting-started.md) | The fast path on all platforms, plus the manual installs (Linux `make up`, Windows Docker Desktop) and the verification checklist |
 | [Dashboard guide](docs/dashboard-guide.md) | Feature tour with screenshots |
+| [Blueprints](docs/blueprints.md) | Describe a stack, review its wiring and deploy it from the dashboard, CLI or MCP |
 | [Architecture](docs/architecture.md) | The BFF design, data model, live logs and metrics, canvas internals |
 | [Launch tooling](docs/launch-tooling.md) | Every make target and script, and why they exist |
 | [Troubleshooting](docs/troubleshooting.md) | Symptom → cause → fix, for both platforms |

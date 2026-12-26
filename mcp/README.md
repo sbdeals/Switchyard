@@ -76,6 +76,8 @@ then restart the client. Try `list_projects` to verify the Dokploy connection.
 |---|---|
 | `list_projects` | List projects and their environments (get `environmentId` values). |
 | `list_services` | List every service (db/app/compose) with id, name, appName, status, scope. |
+| `plan_blueprint` | Preview a description or JSON/YAML blueprint with optional inputs. |
+| `apply_blueprint` | Create a reviewed stack in one project and optionally queue deployment. |
 | `deploy_image` | Create + deploy an application from a public Docker image. |
 | `deploy_repo` | Create + deploy an application from a public Git repo (Nixpacks build). |
 | `deploy_compose` | Create + deploy a docker-compose stack from a YAML string. |
@@ -89,6 +91,12 @@ then restart the client. Try `list_projects` to verify the Dokploy connection.
 `get_logs`, `get_metrics`, `service_action`, `manage_env`, and `manage_domain`
 accept a `service` argument that matches by id, exact `appName`/`name`, then
 substring — so after a deploy you can pass the name straight through.
+
+In Codex, send `blueprint` as JSON or YAML text and `inputs` as a JSON string
+mapping names to strings, numbers or booleans. The server also accepts parsed
+objects from clients that already use them.
+See [Blueprints](../docs/blueprints.md#mcp) for the review and apply workflow,
+optional model configuration and recovery after a partial deployment.
 
 ## Standalone server configuration
 

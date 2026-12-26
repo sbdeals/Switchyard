@@ -46,7 +46,7 @@ import { prepareReferenceDeployment, prepareReferenceEnvironment } from "./refer
 import { readPendingChanges, withPendingChangeTracking } from "./pending-changes-server";
 import { hasDeploySetting, PendingChangesError, type PendingChanges } from "./pending-changes";
 import { formatBackupError, validateS3Endpoint } from "./backup-errors";
-import { newVersionDidNotStart } from "./engines";
+import { ENGINES, type Engine, newVersionDidNotStart } from "./engines";
 import { parseImageReference } from "./image-ref";
 import { redactErrorMessage } from "./error-redaction";
 import {
@@ -113,8 +113,7 @@ const DATABASE_TIMEOUT_MS = Math.max(DOKPLOY_TIMEOUT_MS, 90_000);
 // note in the Deploys tab. Trailing slashes trimmed so URL joins stay clean.
 const HOST_ORIGIN = (process.env.DOKPLOY_ORIGIN ?? BASE).replace(/\/+$/, "");
 
-export const ENGINES = ["postgres", "mysql", "mariadb", "mongo", "redis"] as const;
-export type Engine = (typeof ENGINES)[number];
+export { ENGINES, type Engine };
 
 /** Dokploy hasn't answered in time. It may still be working on it. */
 const timedOut = (error: unknown): error is Error =>

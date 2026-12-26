@@ -1,0 +1,17 @@
+// Each package builds independently. Keep the sources inside the dashboard's
+// Docker context and stage the same TypeScript for tsc (MCP) and tsup (CLI).
+import { copyFileSync, cpSync, mkdirSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const lib = fileURLToPath(new URL("../dashboard/src/lib/", import.meta.url));
+const target = resolve("src/blueprint");
+mkdirSync(target, { recursive: true });
+for (const name of [
+  "app-port-env.ts", "database-reference-variables.ts", "db-connect.ts", "engines.ts",
+  "image-ref.ts", "js-yaml.d.ts", "reference-environment.ts", "shared-variables.ts",
+]) {
+  copyFileSync(resolve(lib, name), resolve(target, name));
+}
+cpSync(resolve(lib, "blueprint"), resolve(target, "blueprint"), { recursive: true });
+writeFileSync(resolve(target, "index.ts"), 'export * from "./blueprint/index.js";\n');

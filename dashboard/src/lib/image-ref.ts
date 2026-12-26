@@ -16,9 +16,9 @@ export function parseImageReference(input: string): ImageReference | null {
   if (!value || value.length > 1024 || /[\s\\?#]/.test(value) || value.includes("://")) return null;
 
   const parts = value.split("@");
-  if (parts.length > 2 || (parts.length === 2 && !digestPattern.test(parts[1]))) return null;
+  if (parts.length > 2 || (parts.length === 2 && !digestPattern.test(parts[1]!))) return null;
   const digest = parts[1]?.toLowerCase() ?? null;
-  let name = parts[0];
+  let name = parts[0]!;
   let tag: string | null = null;
   const lastColon = name.lastIndexOf(":");
   if (lastColon > name.lastIndexOf("/")) {
@@ -87,7 +87,7 @@ export function parseImageRef(input: string): ImageRef | null {
   const digest = parts[1] ?? null;
   if (digest !== null && !DIGEST.test(digest)) return null;
 
-  let name = parts[0];
+  let name = parts[0]!;
   let tag: string | null = null;
   const colon = name.lastIndexOf(":");
   if (colon > name.lastIndexOf("/")) {
@@ -98,7 +98,7 @@ export function parseImageRef(input: string): ImageRef | null {
   if (!name || name.length > 255) return null;
 
   const path = name.split("/");
-  const first = path[0];
+  const first = path[0]!;
   let registry = "registry-1.docker.io";
   if (path.length > 1 && (/[.:]/.test(first) || first === "localhost" || first.toLowerCase() !== first)) {
     const match = first.match(REGISTRY);

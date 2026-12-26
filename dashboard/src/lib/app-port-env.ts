@@ -1,4 +1,4 @@
-import { parseVariables, type VariableEntry } from "./shared-variables";
+import { parseVariables, type VariableEntry } from "./shared-variables.ts";
 
 function portMarker(port: number): string {
   return `# Switchyard-provided PORT (managed:${port})`;
@@ -22,7 +22,7 @@ export function removeManagedAppPortMarker(env: string): string {
 
 function managedAssignment(env: string, assignments: VariableEntry[]) {
   if (assignments.length !== 1) return undefined;
-  const assignment = assignments[0];
+  const assignment = assignments[0]!;
   // Compare the original literal as well as the comment. Editing the value,
   // replacing it with a shared reference, or adding a duplicate ends ownership.
   const literal = env.slice(assignment.valueStart, assignment.valueEnd);
