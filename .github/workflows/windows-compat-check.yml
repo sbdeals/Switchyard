@@ -181,7 +181,7 @@ jobs:
 
           $v110Info = (Get-Item $installedExe).VersionInfo
           Write-Host "1.1.0 installed FileVersion=$($v110Info.FileVersion) ProductVersion=$($v110Info.ProductVersion)"
-          if ($v110Info.ProductVersion -ne "1.1.0") { throw "Expected ProductVersion 1.1.0, got $($v110Info.ProductVersion)" }
+          if ($v110Info.FileVersion -ne "1.1.0") { throw "Expected FileVersion 1.1.0, got $($v110Info.FileVersion)" }
 
           Write-Host "=== 1.1.0 installed app-update.yml ==="
           Get-Content (Join-Path $installDir "resources\app-update.yml")
@@ -414,9 +414,9 @@ jobs:
           Get-Process -Name "Switchyard" -ErrorAction SilentlyContinue | Stop-Process -Force
 
           $exe = (Get-Content "$env:RUNNER_TEMP\installed-exe.txt").Trim()
-          $ver = (Get-Item $exe).VersionInfo.ProductVersion
-          Write-Host "Upgraded $exe ProductVersion=$ver"
-          if ($ver -ne "1.1.0") { throw "Expected 1.1.0 after upgrade, got $ver" }
+          $info = (Get-Item $exe).VersionInfo
+          Write-Host "Upgraded $exe FileVersion=$($info.FileVersion) ProductVersion=$($info.ProductVersion)"
+          if ($info.FileVersion -ne "1.1.0") { throw "Expected FileVersion 1.1.0 after upgrade, got $($info.FileVersion)" }
 
           Write-Host "Running upgraded 1.1.0 Switchyard.exe in smoke mode..."
           node -e '
@@ -481,6 +481,9 @@ jobs:
           $nodeAppReplicas = (docker service ls --filter name=node-app --format '{{.Replicas}}').Trim()
           Write-Host "node-app replicas after upgrade: $nodeAppReplicas"
           if ($nodeAppReplicas -ne "1/1") { throw "Deployed workload disrupted by upgrade!" }
+          Write-Host "=== Containers & services after 1.1.0 upgrade ==="
+          docker ps --format "table {{.Names}}\t{{.Image}}\t{{.Status}}"
+          docker service ls --format "table {{.Name}}\t{{.Image}}\t{{.Replicas}}"
 
       - name: "Step C: Reproduce Issue #170 & test opt-in local-ingress on Windows"
         timeout-minutes: 8
