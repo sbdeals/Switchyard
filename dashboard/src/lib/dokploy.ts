@@ -639,7 +639,8 @@ async function fetchDokploy<T>(cookie: string, path: string, init: ReqInit = {})
         },
         body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
         // A 307/308 can forward the entire environment and build secrets.
-        redirect: init.body !== undefined ? "error" : "follow",
+        // Only the configured backend may answer the membership checks.
+        redirect: init.body !== undefined || path === "project.all" || path === "user.get" ? "error" : "follow",
         cache: "no-store",
         // Bound the call so an unresponsive Dokploy backend can't hang the caller
         // indefinitely.
@@ -3337,6 +3338,14 @@ export async function verifySessionForRequest(request: Request) {
     throw new Error("Workspace unavailable.");
   }
   return { session, tree };
+}
+
+/** Resolve the active membership with exactly the cookie checked by project.all. */
+export async function membershipForRequest(request: Request) {
+  const { session } = await verifySessionForRequest(request);
+  return fetchDokploy<{
+    role?: string; userId?: string; organizationId?: string;
+  } | null>(session.dokployCookie, "user.get");
 }
 
 // Cache name resolution, never authorization. At most 500 session/service pairs

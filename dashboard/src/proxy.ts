@@ -17,6 +17,7 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { OTHER_PAGE_MESSAGE, SESSION_EXPIRED_MESSAGE } from "@/lib/action-call";
 import { isDashboardMutation } from "@/lib/request-origin";
+import { isMachineWebhook } from "@/lib/platform/webhook";
 
 import { safeNextPath } from "@/lib/deeplink";
 
@@ -52,6 +53,9 @@ export function authDecision(
 
 export function proxy(request: NextRequest): NextResponse {
   const { pathname } = request.nextUrl;
+  // Detached deliveries have no browser credentials. Only the dedicated POST
+  // handler can consume them, after checking the HMAC and reserving replay IDs.
+  if (isMachineWebhook(request)) return NextResponse.next();
   if (!["GET", "HEAD", "OPTIONS"].includes(request.method) && !isDashboardMutation(request)) {
     return pathname.startsWith("/api/")
       ? NextResponse.json({ error: OTHER_PAGE_MESSAGE, code: "forbidden" }, { status: 403 })
