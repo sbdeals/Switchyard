@@ -1,0 +1,14 @@
+**
+!package.json
+!package-lock.json
+!tsconfig.json
+!src/
+!src/*.ts
+!public/
+!public/index.html
+!public/app.css
+!public/app.js
+!examples/
+!examples/bank.csv
+!examples/invoices.csv
+!examples/payouts.json

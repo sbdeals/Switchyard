@@ -27,6 +27,33 @@ jobs:
       # `next build` runs the TypeScript check itself.
       - run: npm run build
 
+  reconciliation-bot:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: kits/reconciliation-bot
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: kits/reconciliation-bot/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - name: Check the blueprint and exercise a local non-root deployment
+        run: |
+          export BOT_PASSWORD="$(openssl rand -hex 24)"
+          docker compose -f switchyard.blueprint.yaml config -q
+          docker compose up --build --wait --wait-timeout 90
+          test "$(docker compose exec -T reconciliation-bot id -u)" -gt 0
+          curl -fsS -u "operator:$BOT_PASSWORD" http://127.0.0.1:8080/api/sample \
+            -H 'Origin: http://127.0.0.1:8080' -H 'Content-Type: application/json' \
+            -d '{"revision":0}' -o /dev/null
+          docker compose down -v
+
   image:
     runs-on: ubuntu-latest
     steps:
