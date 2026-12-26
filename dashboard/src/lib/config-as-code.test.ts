@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   CONFIG_FILES,
   dashboardConfig,
+  diffConfig,
+  serializeConfig,
   parseConfigFile,
   resolveConfig,
   selectConfigFile,
@@ -400,5 +402,92 @@ describe("dashboardConfig", () => {
 
   it("omits a null saved command", () => {
     expect(dashboardConfig({ buildType: null, dockerfile: null, command: null })).toEqual({});
+  });
+});
+
+describe("export, import and field-level diff", () => {
+  it.each(CONFIG_FILES)("round-trips every field via %s, including globs and quoted commands", file => {
+    const config = {
+      build: { ...completeConfig.build, watchPatterns: ["api/**", "!api/logs/**", "**/with # punctuation"] },
+      deploy: { ...completeConfig.deploy, startCommand: 'echo "🌎"\nnode \\bin\t#\x7f', numReplicas: 3 },
+    };
+    const encoded = serializeConfig(config, file);
+    const parsed = parseConfigFile(file, encoded);
+    expect(parsed).toEqual({ file, config, errors: [], warnings: [] });
+    expect(diffConfig(config, parsed.config)).toEqual([]);
+    expect(serializeConfig(parsed.config, file)).toBe(encoded);
+  });
+
+  it("gives Switchyard TOML precedence and stops on malformed content", () => {
+    const parsed = selectConfigFile({ "switchyard.toml": "[deploy]\nnumReplicas = 0", "railway.json": "{}" });
+    expect(parsed?.file).toBe("switchyard.toml");
+    expect(parsed?.errors).toHaveLength(1);
+  });
+
+  it("diffs only changed, explicitly imported fields and respects order, empty lists and zeroes", () => {
+    const live = { build: { watchPatterns: ["lib/**", "api/**"] }, deploy: { restartPolicyMaxRetries: 3, numReplicas: 2, startCommand: "run" } };
+    expect(diffConfig(live, { build: { watchPatterns: [] }, deploy: { restartPolicyMaxRetries: 0, startCommand: "" } })).toEqual([
+      { path: "build.watchPatterns", before: ["lib/**", "api/**"], after: [] },
+      { path: "deploy.startCommand", before: "run", after: "" },
+      { path: "deploy.restartPolicyMaxRetries", before: 3, after: 0 },
+    ]);
+    expect(diffConfig(live, { build: { watchPatterns: ["api/**", "lib/**"] } })).toHaveLength(1);
+    expect(diffConfig(live, {})).toEqual([]);
+    expect(diffConfig({}, { deploy: { startCommand: "" } })).toEqual([]);
+  });
+
+  it.each(CONFIG_FILES)("exports the portable Compose and database subset via %s", file => {
+    const compose = {
+      kind: "compose", sourceType: "github", watchPaths: ["infra/**"], composeFile: "secret",
+      webhookUrl: "secret", replicas: null,
+    };
+    const database = {
+      kind: "database", engine: "postgres", command: null, replicas: 1, databasePassword: "secret",
+      env: "POSTGRES_PASSWORD=secret",
+    };
+    const stack = serializeConfig(dashboardConfig(compose), file);
+    const db = serializeConfig(dashboardConfig(database), file);
+    expect(stack + db).not.toContain("secret");
+    expect(parseConfigFile(file, stack).config).toEqual({ build: { watchPatterns: ["infra/**"] } });
+    expect(parseConfigFile(file, db).config).toEqual({ deploy: { numReplicas: 1 } });
+  });
+
+  it("projects raw Dokploy fields, never environment values, registry secrets or shell checks", () => {
+    const settings = {
+      buildType: "railpack", command: "npm start", buildCommand: "npm run build", replicas: 3,
+      watchPaths: ["packages/api/**"], cronSchedule: "0 * * * *",
+      restartPolicySwarm: { Condition: "on-failure", MaxAttempts: 0, Delay: 1e9 },
+      healthCheckSwarm: { Timeout: 5e9, Test: ["CMD-SHELL", "curl -H 'Authorization: SECRET' http://localhost:3000/health"] },
+      env: "API_KEY=SECRET", password: "SECRET", refreshToken: "SECRET", buildSecrets: "SECRET",
+    };
+    const config = dashboardConfig(settings);
+    expect(config).toEqual({
+      build: { builder: "RAILPACK", buildCommand: "npm run build", watchPatterns: ["packages/api/**"] },
+      deploy: { startCommand: "npm start", numReplicas: 3, cronSchedule: "0 * * * *", restartPolicyType: "ON_FAILURE", restartPolicyMaxRetries: 0, healthcheckTimeout: 5 },
+    });
+    const augmented = { ...config, env: "SECRET", deploy: { ...config.deploy, secret: "SECRET" } };
+    for (const file of CONFIG_FILES) expect(serializeConfig(augmented, file)).not.toContain("SECRET");
+    expect(dashboardConfig({ ...settings, sourceType: "docker" }).build).toBeUndefined();
+  });
+
+  it.each([
+    ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:3000/live"],
+    ["CMD-SHELL", "curl -f http://localhost:3000/live"],
+    ["CMD-SHELL", "curl -fsS 'http://127.0.0.1:3000/live' >/dev/null || wget -qO- 'http://127.0.0.1:3000/live' >/dev/null"],
+  ])("recognises local curl health paths (%s)", (...Test) => {
+    expect(dashboardConfig({ healthCheckSwarm: { Test } }).deploy?.healthcheckPath).toBe("/live");
+  });
+
+  it.each([
+    { deploy: { numReplicas: 0 } }, { deploy: { numReplicas: 2.5 } }, { deploy: { numReplicas: "4" } },
+    { deploy: { cronSchedule: "60 24 * * *" } }, { deploy: { healthcheckTimeout: Number.MAX_SAFE_INTEGER } },
+    { deploy: { healthcheckPath: "//evil.example/" } }, { deploy: { healthcheckPath: "/x'; touch x" } },
+    { build: { watchPatterns: ["!!"] } }, { build: { watchPatterns: ["a\nb"] } },
+    { build: { dockerfilePath: " ../Dockerfile" } }, { build: { dockerfilePath: " /etc/file" } },
+    { build: { watchPatterns: [true] } }, { build: { watchPatterns: ["a".repeat(513)] } },
+  ])("fails atomically on invalid input %j", config => {
+    const result = parseConfigFile("switchyard.json", JSON.stringify({ ...config, build: { builder: "RAILPACK", ...config.build } }));
+    expect(result.errors).toHaveLength(1);
+    expect(result.config).toEqual({});
   });
 });

@@ -1,0 +1,101 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { getStaticTOMLValue, parseTOML } from "toml-eslint-parser";
+import { mergeCodexConfig, mergeJsonConfig, UserError } from "../dist/lib.js";
+
+const entry = { command: "switchyard", args: ["mcp", "serve"] };
+const read = (text) => getStaticTOMLValue(parseTOML(text.replace(/^\uFEFF/, ""))).mcp_servers.switchyard;
+
+test("Codex setup creates one credential-free stdio entry and leaves unrelated bytes intact", () => {
+  const toml = '[mcp_servers.switchyard]\ncommand = "switchyard"\nargs = ["mcp", "serve"]\n';
+  assert.equal(mergeCodexConfig(""), toml);
+  assert.equal(mergeCodexConfig(toml), toml);
+  const custom = "[mcp_servers.switchyard] # custom\ncommand='switchyard'\nargs = [\n  'mcp', # subcommand\n  'serve',\n]";
+  assert.equal(mergeCodexConfig(custom), custom);
+  const before = `# personal settings
+model = "a-model"
+instructions = """
+[mcp_servers.switchyard]
+command = "inside a multiline string"
+"""
+[projects."/home/user/Switchyard"]
+trust_level = "trusted"
+[mcp_servers.switchyard_dev]
+command = "other" # untouched
+[[plugins]]
+name = "test"`;
+  const updated = mergeCodexConfig(before);
+  assert.equal(updated, before + "\n\n" + toml);
+  assert.deepEqual(read(updated), entry);
+  assert.equal(mergeCodexConfig(updated), updated);
+});
+
+test("replaces only the old launch fields, retaining comments, env, tool approvals, BOM and CRLF", () => {
+  const before = [
+    "\uFEFF# keep me", 'model = "a-model"', "", "[mcp_servers.switchyard] # header",
+    'command = "old" # command', "args = [", '  "old.js", # file', '  "--test" # flag', "] # args",
+    "enabled = false", "tool_timeout_sec = 123", 'env_vars = ["MY_TOKEN"]',
+    "[mcp_servers.switchyard.env]", 'USER_FLAG = "not a managed value"', "",
+    "[mcp_servers.switchyard.tools.service_action]", 'approval_mode = "prompt"',
+    "[mcp_servers.other]", 'command = "other"',
+  ].join("\r\n");
+  const updated = mergeCodexConfig(before);
+  assert.deepEqual(read(updated), { ...read(before), ...entry });
+  assert.ok(updated.startsWith(before.slice(0, before.indexOf("command"))));
+  assert.ok(updated.endsWith(before.slice(before.indexOf("enabled"))));
+  assert.doesNotMatch(updated, /(?<!\r)\n/);
+  for (const comment of before.match(/#[^\r\n]+/g)) assert.ok(updated.includes(comment));
+  for (const table of ["[mcp_servers.switchyard]", "[mcp_servers.switchyard.env]"]) {
+    assert.equal(updated.split(table).length, 2);
+  }
+  assert.equal(mergeCodexConfig(updated), updated);
+});
+
+for (const before of [
+  "[mcp_servers.switchyard] # empty",
+  '[ mcp_servers . "switchyard" ]\nargs = []\n[features]\nfoo = true',
+  "[mcp_servers.switchyard.env]\nKEY='kept'",
+  "[mcp_servers.switchyard]\ncommand = 'old'\n[mcp_servers.switchyard.env]\nKEY='kept'",
+  "mcp_servers.switchyard.command = 'old'",
+  "[mcp_servers]\n'switchyard'.args = []",
+  "[mcp_servers]\nswitchyard = { command = 'old', enabled = false }",
+  'mcp_servers = { switchyard = { env = { KEY = "kept" } } }',
+]) {
+  test(`Codex updates an existing table without duplication: ${before.replaceAll("\n", " ")}`, () => {
+    const next = mergeCodexConfig(before);
+    assert.deepEqual(read(next), { ...read(before), ...entry });
+    assert.equal(mergeCodexConfig(next), next);
+  });
+}
+
+test("refuses to overwrite malformed, duplicate or HTTP MCP definitions", () => {
+  for (const input of [
+    'password = "sensitive', "[mcp_servers.switchyard]\n[mcp_servers.switchyard]",
+    "mcp_servers = 42", "[[mcp_servers.switchyard]]", '[mcp_servers.switchyard]\nurl = "https://host/sensitive"',
+  ]) {
+    assert.throws(() => mergeCodexConfig(input), (e) => e instanceof UserError && !e.message.includes("sensitive"));
+  }
+  for (const input of ["{", "[]", '{"mcpServers":{"switchyard":{"url":"sensitive"}}}', '{"mcpServers":null}']) {
+    assert.throws(() => mergeJsonConfig(input), UserError);
+  }
+});
+
+test("JSON setup preserves client settings, other servers and custom environment", () => {
+  const servers = { other: { command: "other" }, switchyard: { args: [], env: { CUSTOM: "preserved" } } };
+  const result = mergeJsonConfig(JSON.stringify({ mcpServers: servers, enabled: false }));
+  assert.deepEqual(JSON.parse(result), {
+    mcpServers: { ...servers, switchyard: { ...servers.switchyard, ...entry } }, enabled: false,
+  });
+  assert.equal(mergeJsonConfig(result), result);
+  assert.match(mergeJsonConfig('{\n  // keep comment\n  "mcpServers": {}\n}'), /keep comment/);
+});
+
+test("JSON setup refuses duplicate launch fields or incompatible transport without quoting old values", () => {
+  for (const source of [
+    '{"mcpServers":{}, "mcpServers":{"switchyard":{"command":"private"}}}',
+    '{"mcpServers":{"switchyard":{}, "switchyard":{"command":"private"}}}',
+    '{"mcpServers":{"switchyard":{"command":"private", "command":"other"}}}',
+    '{"mcpServers":{"switchyard":{"type":"http", "headers":{"token":"private"}}}}',
+  ]) assert.throws(() => mergeJsonConfig(source), (error) => error instanceof UserError && !error.message.includes("private"));
+});

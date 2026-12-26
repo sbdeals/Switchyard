@@ -64,11 +64,13 @@ export function BulkActionDialog({
         className="relative flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] shadow-2xl"
       >
         <div className="border-b border-[var(--color-border)] px-5 py-4">
-          <h2 id={titleId} className="text-sm font-semibold">{label} {services.length} selected services</h2>
-          <p className="mt-1 text-xs text-[var(--color-fg-muted)]">
-            {action === "restart" ? "Each service will stop, then start. " : ""}
-            Actions run two services at a time. Failures do not stop the remaining services.
-          </p>
+          <h2 id={titleId} className="text-sm font-semibold">{label} {services.length === 1 ? "service" : `${services.length} selected services`}</h2>
+          {(action === "restart" || services.length > 1) && (
+            <p className="mt-1 text-xs text-[var(--color-fg-muted)]">
+              {action === "restart" && (services.length === 1 ? "The service will stop, then start." : "Each service will stop, then start. ")}
+              {services.length > 1 && "Actions run two services at a time. Failures do not stop the remaining services."}
+            </p>
+          )}
         </div>
         <ul className="min-h-0 flex-1 space-y-2 overflow-y-auto px-5 py-4">
           {services.map((service, index) => {
@@ -92,7 +94,7 @@ export function BulkActionDialog({
         </ul>
         <div className="space-y-3 border-t border-[var(--color-border)] px-5 py-4">
           <p role="status" aria-live="polite" className="text-xs text-[var(--color-fg-muted)]">
-            {progress ? `${completed} of ${services.length} completed · ${failed} failed` : "Review the selected services before confirming."}
+            {progress ? `${completed} of ${services.length} completed · ${failed} failed` : "Review your selection before confirming."}
           </p>
           {progress === null && requiresStopConfirmation(action, services.length) && (
             <Field label='Type "stop" to confirm'>

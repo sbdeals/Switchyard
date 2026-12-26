@@ -79,7 +79,7 @@ export function defaultEnvironment(project: Project): Environment {
   return environments[0]!;
 }
 
-/** Variables never creates a target: resolve the link or an explicit, unique application. */
+/** Resolve the link or an explicit, unique application without creating a target. */
 export async function resolveApplication(
   client: { request<T>(path: string): Promise<T> },
   service?: string,
@@ -100,4 +100,25 @@ export async function resolveApplication(
       : "More than one service matches. Run `switchyard link --project <name> --service <id>` or pass a unique --service <id>.");
   }
   return matches[0]!;
+}
+
+/** Read authoritative settings/history and check the identity before using either. */
+export async function loadApplication<T>(
+  client: { request<U>(path: string): Promise<U> },
+  service?: string,
+  directory?: string,
+): Promise<T & { applicationId: string }> {
+  try {
+    const { applicationId } = await resolveApplication(client, service, directory);
+    if (typeof applicationId === "string" && applicationId.trim()) {
+      const app = await client.request<T & { applicationId: string }>(
+        `application.one?applicationId=${encodeURIComponent(applicationId)}`,
+      );
+      if (app?.applicationId === applicationId) return app;
+    }
+  } catch (error) {
+    if (error instanceof UserError) throw error;
+    // Never print the response body, which can contain environment values.
+  }
+  throw new UserError("Could not verify the selected application with Dokploy.");
 }

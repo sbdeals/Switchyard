@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId } from "react";
 import { Keyboard, X } from "lucide-react";
 import { useDialogFocus } from "@/components/use-focus-trap";
 import {
@@ -11,9 +11,7 @@ import {
   type Shortcut,
 } from "@/lib/shortcuts";
 
-export function KeyboardShortcuts() {
-  const [open, setOpen] = useState(false);
-
+export function KeyboardShortcuts({ open, setOpen }: { open: boolean; setOpen: (next: boolean) => void }) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (!shouldOpenShortcuts(event)) return;
@@ -22,7 +20,7 @@ export function KeyboardShortcuts() {
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, []);
+  }, [setOpen]);
 
   return (
     <>

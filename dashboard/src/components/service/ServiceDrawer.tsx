@@ -1,5 +1,6 @@
 "use client";
 
+import { ServiceConfigExport } from "./ConfigAsCodePanel";
 import { useCallback, useEffect, useId, useRef, useState, useTransition, type CSSProperties } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useDialogFocus } from "@/components/use-focus-trap";
@@ -33,6 +34,7 @@ import { resolveServiceLogo, useTemplateLogos } from "@/lib/service-logo";
 import { ServiceLogo } from "@/components/canvas/ServiceNode";
 import { lifecycleAction, updateDatabaseAction } from "@/lib/client-actions";
 import { StatusBadge } from "@/components/StatusBadge";
+import { HealthCheckPill } from "@/components/service/HealthChecks";
 import { PanelErrorBoundary } from "@/components/PanelErrorBoundary";
 import { VariablesTab } from "@/components/service/VariablesTab";
 import { PendingChangesBanner } from "@/components/service/PendingChangesBanner";
@@ -45,6 +47,7 @@ import { ConsoleTab } from "@/components/service/ConsoleTab";
 import { DataTab } from "@/components/service/DataTab";
 import { DeploymentCommitInfo } from "@/components/service/DeploymentCommitInfo";
 import { ServiceNotes } from "@/components/service/ServiceNotes";
+import { inferNodeRole } from "@/lib/canvas-node-roles";
 import { ImageUpdatePanel } from "@/components/service/ImageUpdatePanel";
 import { CopyLinkButton } from "@/components/service/CopyLinkButton";
 import { ConnectTab } from "@/components/service/ConnectTab";
@@ -337,7 +340,9 @@ export function ServiceDrawer({ service, services, onSelectService, tab, session
             className="fixed inset-y-0 right-0 z-50 flex w-full min-w-0 flex-col border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] shadow-2xl max-lg:[&_a]:min-h-10 max-lg:[&_button]:min-h-10 max-lg:[&_button]:min-w-10 max-lg:[&_input:not([type=checkbox])]:min-h-10 max-lg:[&_select]:min-h-10 sm:w-[var(--drawer-width)] sm:max-w-[90vw] sm:border-l"
           >
             <ResizeHandle width={width} apply={applyWidth} reset={resetWidth} />
-            <Header service={service} onClose={onClose} onDuplicate={() => onDuplicate(service)} titleId={titleId} />
+            <DirtyGuardScope key={`header-${sessionKey}`} scope={sessionKey}>
+              <Header service={service} onClose={onClose} onDuplicate={() => onDuplicate(service)} titleId={titleId} />
+            </DirtyGuardScope>
             <PendingChangesBanner service={service} className="mx-4 my-3 shrink-0" />
             <nav
               role="tablist"
@@ -445,7 +450,8 @@ export function ServiceDrawer({ service, services, onSelectService, tab, session
               )}
               {tab === "volumes" && <VolumesTab key={service.id} service={service} />}
               {tab === "metrics" && <MetricsTab key={service.appName} appName={service.appName} active />}
-              {tab === "logs" && <LogsTab key={service.appName} appName={service.appName} active={!selectedDeploymentId} />}
+              {tab === "logs" && <LogsTab key={service.appName} appName={service.appName} active={!selectedDeploymentId}
+                serviceName={service.name} projectId={service.projectId} />}
               {tab === "console" && <ConsoleTab key={service.appName} appName={service.appName} />}
               {tab === "backups" && service.kind === "database" && <BackupsTab db={service} />}
               {tab === "settings" &&
@@ -499,7 +505,7 @@ function Header({
   const latest = newestDeployment(service.deployments ?? []);
   const lastDeploy = resolveLastDeployLabel(service.status, service);
   return (
-    <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--color-border)] p-4 pt-[max(1rem,env(safe-area-inset-top))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))]">
+    <div className="flex max-h-[45dvh] shrink-0 items-start justify-between gap-3 overflow-y-auto border-b border-[var(--color-border)] p-4 pt-[max(1rem,env(safe-area-inset-top))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))]">
       <div className="flex min-w-0 flex-1 items-start gap-3">
         <ServiceLogo
           service={service}
@@ -514,13 +520,15 @@ function Header({
               {service.name}
             </h2>
             <StatusBadge status={service.status} runtime={service.runtime} service={service} />
+            {service.kind === "application" && service.serverId === null &&
+              <HealthCheckPill key={service.id} service={service} />}
           </div>
           <div className="break-words text-xs text-[var(--color-fg-muted)]">
             {serviceLabel(service)} · {service.projectName} / {service.environmentName}
           </div>
           {lastDeploy && <div className="text-[11px] text-[var(--color-fg-subtle)]">{`Last deploy: ${lastDeploy}`}</div>}
           <DeploymentCommitInfo commit={latest?.commit ?? null} />
-          <ServiceNotes key={service.id} id={service.id} description={service.description} />
+          <ServiceNotes key={service.id} id={service.id} description={service.description} inferredRole={inferNodeRole(service)} />
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-2">
@@ -650,6 +658,7 @@ function SettingsTab({ db, services, onSelectService, onClose }: PortConflictPro
       </div>
 
       <ResourceSettings key={db.id} service={db} />
+      <ServiceConfigExport service={db} />
 
       <Info label="App name" value={db.appName} mono />
       <Info label="Created" value={db.createdAt ? new Date(db.createdAt).toLocaleString() : "—"} />

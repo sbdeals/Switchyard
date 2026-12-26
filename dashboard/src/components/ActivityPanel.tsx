@@ -1,9 +1,10 @@
 "use client";
 
 import { useEffect, useId, useState } from "react";
-import { Activity, ArrowUpRight, Clock, Loader2, X } from "lucide-react";
+import { Activity, ArrowUpRight, Clock, Loader2, Search, X } from "lucide-react";
 import type { ProjectNode } from "@/lib/dokploy";
 import {
+  ACTIVITY_STATUSES,
   filterActivity,
   formatActivityDuration,
   formatActivityTime,
@@ -34,6 +35,8 @@ export function ActivityPanel({
   const [entries, setEntries] = useState<ActivityEntry[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [projectId, setProjectId] = useState("");
+  const [serviceId, setServiceId] = useState("");
+  const [query, setQuery] = useState("");
   const [status, setStatus] = useState<ActivityStatus | "all">("all");
   const titleId = useId();
   const dialogRef = useDialogFocus<HTMLElement>(onClose);
@@ -43,10 +46,18 @@ export function ActivityPanel({
     setError(null);
   }, setError), []);
 
-  const visible = filterActivity(entries ?? [], { projectId, status });
+  const visible = filterActivity(entries ?? [], { projectId, serviceId, status, query });
   // Include projects discovered by a refresh since the workspace was loaded.
   const projectNames = new Map(projects.map((p) => [p.projectId, p.name]));
-  for (const entry of entries ?? []) projectNames.set(entry.projectId, entry.projectName);
+  const serviceNames = new Map<string, string>();
+  for (const entry of entries ?? []) {
+    projectNames.set(entry.projectId, entry.projectName);
+    if ((!projectId || projectId === entry.projectId) && !serviceNames.has(entry.serviceId)) {
+      const location = projectId ? entry.environmentName : `${entry.projectName} / ${entry.environmentName}`;
+      serviceNames.set(entry.serviceId, `${entry.serviceName} · ${location}`);
+    }
+  }
+  const selectClass = "min-w-0 flex-1 rounded-full border border-[var(--color-border-control)] bg-[var(--color-surface)] px-2 py-1.5 text-xs";
 
   return (
     <div className="fixed inset-0 z-[70]">
@@ -74,37 +85,56 @@ export function ActivityPanel({
           <p className="mt-1.5 text-xs text-[var(--color-fg-muted)]">
             Recent deployments across your services. Refreshes every 10 seconds while open.
           </p>
-          <div className="mt-4 flex gap-3">
-            <div className="min-w-0 flex-1 text-xs text-[var(--color-fg-muted)]">
-              <label htmlFor={`${titleId}-project`}>Project</label>
-              <select
-                id={`${titleId}-project`}
-                value={projectId}
-                onChange={(e) => setProjectId(e.target.value)}
-                className="mt-1 block w-full rounded-lg border border-[var(--color-border-control)] bg-[var(--color-surface)] px-3 py-2 text-xs text-[var(--color-fg)]"
-              >
-                <option value="">All projects</option>
-                {Array.from(projectNames, ([id, name]) => <option key={id} value={id}>{name}</option>)}
-              </select>
-            </div>
-            <div className="text-xs text-[var(--color-fg-muted)]">
-              <label htmlFor={`${titleId}-status`}>Status</label>
-              <select
-                id={`${titleId}-status`}
-                value={status}
-                onChange={(e) => setStatus(e.target.value as ActivityStatus | "all")}
-                className="mt-1 block w-full rounded-lg border border-[var(--color-border-control)] bg-[var(--color-surface)] px-3 py-2 text-xs text-[var(--color-fg)]"
-              >
-                <option value="all">All statuses</option>
-                <option value="queued">Queued</option>
-                <option value="running">Running</option>
-                <option value="done">Done</option>
-                <option value="error">Error</option>
-                <option value="cancelled">Cancelled</option>
-              </select>
-            </div>
-          </div>
         </header>
+        <div className="space-y-2 border-b border-[var(--color-border)] px-4 py-3 sm:px-6">
+          <div className="flex flex-wrap items-center gap-2">
+            <label className="relative w-full sm:w-2/5">
+              <Search aria-hidden="true" className="absolute left-3 top-2 size-3.5 text-[var(--color-fg-muted)]" />
+              <input
+                data-autofocus
+                type="search"
+                aria-label="Search activity"
+                placeholder="Search activity…"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                className="w-full rounded-full border border-[var(--color-border-control)] bg-[var(--color-surface)] py-1.5 pl-8 pr-2 text-xs"
+              />
+            </label>
+            <select
+              aria-label="Project"
+              value={projectId}
+              onChange={(e) => { setProjectId(e.target.value); setServiceId(""); }}
+              className={selectClass}
+            >
+              <option value="">All projects</option>
+              {Array.from(projectNames, ([id, name]) => <option key={id} value={id}>{name}</option>)}
+            </select>
+            <select
+              aria-label="Service"
+              value={serviceId}
+              onChange={(e) => setServiceId(e.target.value)}
+              className={selectClass}
+            >
+              <option value="">All services</option>
+              {serviceId && !serviceNames.has(serviceId) && <option value={serviceId}>Selected service</option>}
+              {Array.from(serviceNames, ([id, name]) => <option key={id} value={id}>{name}</option>)}
+            </select>
+          </div>
+          <div role="group" aria-label="Deployment status" className="flex flex-wrap gap-1">
+            {(["all", ...ACTIVITY_STATUSES] as const).map((value) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={status === value}
+                onClick={() => setStatus(value)}
+                className="inline-flex items-center gap-1.5 rounded-full px-2 py-1.5 text-xs capitalize text-[var(--color-fg-muted)] hover:bg-[var(--color-surface-hover)] aria-pressed:bg-[var(--color-brand-soft)] aria-pressed:text-[var(--color-brand)]"
+              >
+                {value !== "all" && <span aria-hidden className="size-1.5 rounded-full" style={{ backgroundColor: STATUS_COLORS[value] }} />}
+                {value}
+              </button>
+            ))}
+          </div>
+        </div>
 
         {error && <p role="alert" className="border-b border-[var(--color-border)] px-6 py-3 text-xs text-[var(--color-danger)]">{error}</p>}
         <div className="flex-1 overflow-y-auto px-4 py-3">

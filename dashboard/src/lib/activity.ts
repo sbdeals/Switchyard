@@ -84,12 +84,20 @@ export function sortActivity(entries: readonly ActivityEntry[]): ActivityEntry[]
 
 export function filterActivity(
   entries: readonly ActivityEntry[],
-  filters: { projectId?: string; status?: ActivityStatus | "all" },
+  filters: { projectId?: string; serviceId?: string; status?: ActivityStatus | "all"; query?: string },
 ): ActivityEntry[] {
-  return entries.filter((entry) =>
-    (!filters.projectId || entry.projectId === filters.projectId) &&
-    (!filters.status || filters.status === "all" || entry.status === filters.status),
-  );
+  const terms = filters.query?.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return entries.filter((entry) => {
+    if (filters.projectId && entry.projectId !== filters.projectId) return false;
+    if (filters.serviceId && entry.serviceId !== filters.serviceId) return false;
+    if (filters.status && filters.status !== "all" && entry.status !== filters.status) return false;
+    if (!terms?.length) return true;
+    const text = [
+      entry.title, entry.projectName, entry.environmentName, entry.serviceName,
+      entry.serviceKind, entry.status, entry.deploymentId,
+    ].join(" ").toLowerCase();
+    return terms.every((term) => text.includes(term));
+  });
 }
 
 export function formatActivityDuration(

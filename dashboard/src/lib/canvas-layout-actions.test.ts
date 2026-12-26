@@ -3,6 +3,8 @@ import type { Node } from "@xyflow/react";
 import {
   createCanvasLayoutActions,
   loadPositions,
+  offerCanvasPlacement,
+  placeCanvasGroup,
   positionsForCanvasSync,
   savePositions,
 } from "./canvas-layout-actions";
@@ -79,6 +81,26 @@ describe("canvas layout actions", () => {
     expect(storage.setItem).not.toHaveBeenCalled();
     expect(storage.removeItem).not.toHaveBeenCalled();
     expect(frames.size).toBe(0);
+  });
+
+  it("places a blueprint below existing cards and moves already-polled resources with the group", () => {
+    savePositions({ hidden: { x: 120, y: 90 } });
+    const place = vi.fn();
+    const release = offerCanvasPlacement({
+      getPositions: () => ({ existing: { x: 0, y: 190 }, database: { x: 0, y: 980 } }),
+      place,
+    });
+    try {
+      placeCanvasGroup({ database: { x: 0, y: 0 }, app: { x: 380, y: 180 } });
+      const group = { database: { x: 0, y: 430 }, app: { x: 380, y: 610 } };
+      expect(place).toHaveBeenCalledWith(group);
+      expect(loadPositions()).toEqual({ hidden: { x: 120, y: 90 }, ...group });
+    } finally {
+      release();
+    }
+    placeCanvasGroup({ third: { x: 900, y: 350 } });
+    expect(place).toHaveBeenCalledOnce();
+    expect(loadPositions().third).toEqual({ x: 900, y: 350 });
   });
 
   it("restores saved positions after hydration instead of keeping server defaults", () => {

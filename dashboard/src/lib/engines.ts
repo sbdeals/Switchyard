@@ -1,4 +1,5 @@
-import type { Engine } from "@/lib/dokploy";
+export const ENGINES = ["postgres", "mysql", "mariadb", "mongo", "redis"] as const;
+export type Engine = (typeof ENGINES)[number];
 
 export interface EngineMeta {
   id: Engine;

@@ -2,13 +2,15 @@
 
 import { apiFetch } from "@/lib/api-client";
 
-import { useEffect, useRef, useState } from "react";
-import { ChevronDown, Loader2, RefreshCw, Search } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, Loader2, RefreshCw } from "lucide-react";
+import { LogQueryBar } from "@/components/LogQueryBar";
 import type { ProjectNode } from "@/lib/dokploy";
 import {
   filterLogs,
   formatLogJson,
   LOG_LEVELS,
+  parseLogQuery,
   type LogEntry,
   type LogLevel,
   type LogSource,
@@ -27,13 +29,14 @@ interface Snapshot {
   fetchedAt: number;
 }
 
-export function ProjectLogs({ projects, selectedProjectId }: {
+export function ProjectLogs({ projects, selectedProjectId, selectedEnvironmentId }: {
   projects: ProjectNode[];
   /** The workspace supplies its shared project filter; standalone callers keep the local selector. */
   selectedProjectId?: string | null;
+  selectedEnvironmentId?: string;
 }) {
   const [projectId, setProjectId] = useState("");
-  const [environmentId, setEnvironmentId] = useState("");
+  const [environmentId, setEnvironmentId] = useState(selectedEnvironmentId ?? "");
   const project = selectedProjectId === undefined
     ? projects.find((p) => p.projectId === projectId) ?? projects[0]
     : projects.find((p) => p.projectId === selectedProjectId);
@@ -122,10 +125,11 @@ function ScopedLogs({ projectId, environmentId }: { projectId: string; environme
     if (stick.current && scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
   }, [data]);
 
+  const query = useMemo(() => parseLogQuery(search), [search]);
   const shown = filterLogs(data?.lines ?? [], {
     serviceIds: selectedServices,
     levels: level === "all" ? undefined : [level],
-    search,
+    query,
   });
   const sources = data?.sources ?? [];
 
@@ -138,61 +142,65 @@ function ScopedLogs({ projectId, environmentId }: { projectId: string; environme
 
   return (
     <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-elevated)]">
-      <div className="flex flex-wrap items-center gap-2 border-b border-[var(--color-border)] p-3">
-        <details className="relative">
-          <summary className={cn(controlCls, "flex cursor-pointer list-none items-center gap-2")}>
-            Services · {selectedServices === undefined ? "All" : selectedServices.length}
-            <ChevronDown className="size-3.5" />
-          </summary>
-          <div className="absolute left-0 top-full z-20 mt-2 w-72 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] p-3 shadow-xl">
-            <div className="mb-2 flex gap-3 text-xs text-[var(--color-brand)]">
-              <button type="button" onClick={() => setSelectedServices(undefined)}>All services</button>
-              <button type="button" onClick={() => setSelectedServices([])}>Clear</button>
-            </div>
-            <div className="max-h-56 space-y-2 overflow-auto">
-              {sources.map((source) => (
-                <label key={source.id} className="flex items-center gap-2 text-xs">
-                  <input
-                    type="checkbox"
-                    checked={selectedServices === undefined || selectedServices.includes(source.id)}
-                    onChange={(e) => toggleService(source.id, e.target.checked)}
-                    className="accent-[var(--color-brand)]"
-                  />
-                  <span className="break-all">{source.name}</span>
-                </label>
-              ))}
-              {sources.length === 0 && <p className="text-xs text-[var(--color-fg-muted)]">No services found.</p>}
-            </div>
-          </div>
-        </details>
-        <select aria-label="Log level" value={level} onChange={(e) => setLevel(e.target.value as typeof level)} className={controlCls}>
-          <option value="all">All levels</option>
-          {LOG_LEVELS.map((value) => <option key={value} value={value}>{value}</option>)}
-          <option value="unknown">unknown</option>
-        </select>
-        <div className="relative min-w-48 flex-1">
-          <Search className="absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-[var(--color-fg-subtle)]" />
-          <input aria-label="Search project logs" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search log text…" className={cn(controlCls, "w-full pl-8")} />
-        </div>
-        <select aria-label="Log time range" value={range} onChange={(e) => setRange(e.target.value as TimeRange)} className={controlCls}>
-          {Object.entries(rangeOptions).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-        </select>
-        <button
-          type="button"
-          aria-pressed={live}
-          onClick={() => {
-            liveRef.current = !live;
-            setLive(!live);
-            poller.current?.setLive(!live);
-          }}
-          className={cn(controlCls, "inline-flex items-center gap-2", live && "text-[var(--color-ok)]")}
+      <div className="border-b border-[var(--color-border)] p-3">
+        <LogQueryBar
+          label="Search project logs"
+          projectId={projectId}
+          value={search}
+          onChange={setSearch}
+          error={query.error}
         >
-          <span aria-hidden="true" className={cn("size-1.5 rounded-full", live ? "bg-[var(--color-ok)]" : "bg-[var(--color-idle)]")} />
-          Live tail {live ? "on" : "off"}
-        </button>
-        <button type="button" aria-label="Refresh project logs" onClick={() => poller.current?.refresh()} className={controlCls}>
-          <RefreshCw className="size-3.5" />
-        </button>
+          <details className="relative">
+            <summary className={cn(controlCls, "flex cursor-pointer list-none items-center gap-2")}>
+              Services · {selectedServices === undefined ? "All" : selectedServices.length}
+              <ChevronDown className="size-3.5" />
+            </summary>
+            <div className="absolute left-0 top-full z-20 mt-2 w-72 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] p-3 shadow-xl">
+              <div className="mb-2 flex gap-3 text-xs text-[var(--color-brand)]">
+                <button type="button" onClick={() => setSelectedServices(undefined)}>All services</button>
+                <button type="button" onClick={() => setSelectedServices([])}>Clear</button>
+              </div>
+              <div className="max-h-56 space-y-2 overflow-auto">
+                {sources.map((source) => (
+                  <label key={source.id} className="flex items-center gap-2 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={selectedServices === undefined || selectedServices.includes(source.id)}
+                      onChange={(e) => toggleService(source.id, e.target.checked)}
+                      className="accent-[var(--color-brand)]"
+                    />
+                    <span className="break-all">{source.name}</span>
+                  </label>
+                ))}
+                {sources.length === 0 && <p className="text-xs text-[var(--color-fg-muted)]">No services found.</p>}
+              </div>
+            </div>
+          </details>
+          <select aria-label="Log level" value={level} onChange={(e) => setLevel(e.target.value as typeof level)} className={controlCls}>
+            <option value="all">All levels</option>
+            {LOG_LEVELS.map((value) => <option key={value} value={value}>{value}</option>)}
+            <option value="unknown">unknown</option>
+          </select>
+          <select aria-label="Log time range" value={range} onChange={(e) => setRange(e.target.value as TimeRange)} className={controlCls}>
+            {Object.entries(rangeOptions).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+          <button
+            type="button"
+            aria-pressed={live}
+            onClick={() => {
+              liveRef.current = !live;
+              setLive(!live);
+              poller.current?.setLive(!live);
+            }}
+            className={cn(controlCls, "inline-flex items-center gap-2", live && "text-[var(--color-ok)]")}
+          >
+            <span aria-hidden="true" className={cn("size-1.5 rounded-full", live ? "bg-[var(--color-ok)]" : "bg-[var(--color-idle)]")} />
+            Live tail {live ? "on" : "off"}
+          </button>
+          <button type="button" aria-label="Refresh project logs" onClick={() => poller.current?.refresh()} className={controlCls}>
+            <RefreshCw className="size-3.5" />
+          </button>
+        </LogQueryBar>
       </div>
 
       <div className="flex flex-wrap justify-between gap-2 px-4 py-2 text-[11px] text-[var(--color-fg-muted)]" role="status">

@@ -1,7 +1,9 @@
 "use client";
 
 import { memo, useEffect, useMemo, useRef, useState } from "react";
-import { Copy, Download, Loader2, Search } from "lucide-react";
+import { Copy, Download, Loader2 } from "lucide-react";
+import { LogQueryBar } from "@/components/LogQueryBar";
+import { parseLogLine, parseLogQuery, type SearchableLog } from "@/lib/log-explorer";
 import { DEFAULT_LOG_LINE_LIMIT, LOG_LINE_OPTIONS } from "@/lib/log-export";
 import { copyVisibleLogs, downloadServiceLogs } from "@/lib/log-export-client";
 import { Btn } from "./primitives";
@@ -9,7 +11,7 @@ import { AnsiText } from "@/components/service/AnsiText";
 import { parseAnsi, type ParsedAnsi } from "@/lib/ansi";
 import { logConnectionError } from "@/lib/api-client";
 
-interface Line extends ParsedAnsi {
+interface Line extends ParsedAnsi, SearchableLog {
   id: number;
   ts: number;
   stored?: boolean;
@@ -26,7 +28,12 @@ const LogLine = memo(function LogLine({ line }: { line: Line }) {
   );
 });
 
-export function LogsTab({ appName, active }: { appName: string; active: boolean }) {
+export function LogsTab({ appName, active, serviceName = appName, projectId = appName }: {
+  appName: string;
+  active: boolean;
+  serviceName?: string;
+  projectId?: string;
+}) {
   // Lines carry a monotonic id assigned on arrival: the buffer is trimmed from
   // the front, so array indexes are not stable React keys.
   const [lines, setLines] = useState<Line[]>([]);
@@ -50,7 +57,14 @@ export function LogsTab({ appName, active }: { appName: string; active: boolean 
     es.onmessage = (e) => {
       try {
         const raw = JSON.parse(e.data) as { ts: number; text: string; stored?: boolean };
-        const line: Line = { ...parseAnsi(raw.text), ts: raw.ts, id: nextId.current++, ...(raw.stored ? { stored: true } : {}) };
+        const parsed = parseAnsi(raw.text);
+        // Reuse project-level metadata inference while retaining the entire
+        // ANSI-normalized text for searching, rendering and copying.
+        const { level, json } = parseLogLine(parsed.text, { id: appName, name: serviceName, appName });
+        const line: Line = {
+          ...parsed, level, json, serviceName, sourceId: appName, ts: raw.ts, id: nextId.current++,
+          ...(raw.stored ? { stored: true } : {}),
+        };
         setLines((prev) => {
           const next = prev.length > 2000 ? prev.slice(-1500) : prev;
           return [...next, line];
@@ -69,7 +83,7 @@ export function LogsTab({ appName, active }: { appName: string; active: boolean 
       });
     };
     return () => { probe?.abort(); es.close(); };
-  }, [appName, active]);
+  }, [appName, active, serviceName]);
 
   useEffect(() => {
     if (stick.current && scrollRef.current) {
@@ -77,10 +91,22 @@ export function LogsTab({ appName, active }: { appName: string; active: boolean 
     }
   }, [lines]);
 
-  const shown = useMemo(() => {
-    const query = filter.toLowerCase();
-    return query ? lines.filter((l) => l.text.toLowerCase().includes(query)) : lines;
-  }, [lines, filter]);
+  const query = useMemo(() => {
+    const compiled = parseLogQuery(filter);
+    // SSE appends immutable lines. Evaluate each one only once per query.
+    const cache = new WeakMap<Line, boolean>();
+    return {
+      error: compiled.error,
+      matches(line: Line) {
+        const known = cache.get(line);
+        if (known !== undefined) return known;
+        const matched = compiled.matches(line);
+        cache.set(line, matched);
+        return matched;
+      },
+    };
+  }, [filter]);
+  const shown = useMemo(() => filter.trim() ? lines.filter(query.matches) : lines, [lines, filter, query]);
 
   useEffect(() => {
     if (!notice) return;
@@ -113,24 +139,16 @@ export function LogsTab({ appName, active }: { appName: string; active: boolean 
 
   return (
     <div className="flex h-full flex-col">
-      <div className="mb-3 flex items-center gap-2">
-        <div className="relative min-w-0 flex-1">
-          <Search className="absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--color-fg-subtle)]" />
-          <input
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-            placeholder="Filter logs…"
-            aria-label="Filter logs"
-            className="w-full rounded-lg border border-[var(--color-border-control)] bg-[var(--color-surface)] py-1.5 pl-8 pr-3 text-xs outline-none focus:border-[var(--color-brand)] focus-visible:ring-2 focus-visible:ring-[var(--color-brand)]/50"
-          />
-        </div>
-        <span role="status" className="flex shrink-0 items-center gap-1.5 text-xs text-[var(--color-fg-muted)]">
-          <span
-            aria-hidden="true"
-            className={`size-1.5 rounded-full ${connected ? "bg-[var(--color-ok)]" : "bg-[var(--color-idle)]"}`}
-          />
-          {connected ? "Live" : "Disconnected"}
-        </span>
+      <div className="mb-3">
+        <LogQueryBar label="Filter logs" projectId={projectId} value={filter} onChange={setFilter} error={query.error}>
+          <span role="status" className="flex shrink-0 items-center gap-1.5 text-xs text-[var(--color-fg-muted)]">
+            <span
+              aria-hidden="true"
+              className={`size-1.5 rounded-full ${connected ? "bg-[var(--color-ok)]" : "bg-[var(--color-idle)]"}`}
+            />
+            {connected ? "Live" : "Disconnected"}
+          </span>
+        </LogQueryBar>
       </div>
 
       <div className="mb-3 flex flex-wrap items-center gap-2">

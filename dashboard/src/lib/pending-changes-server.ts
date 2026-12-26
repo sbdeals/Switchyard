@@ -1,41 +1,27 @@
 import "server-only";
 import { unstable_rethrow } from "next/navigation";
-import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import path from "node:path";
+import { exclusive, metadataDirectory, writeMetadata } from "./metadata-file";
 import {
   observePendingChanges, pendingChangeHash, PendingChangesError, pendingChangesSummary, validPendingChangesState,
   type PendingChanges, type PendingChangesState,
 } from "./pending-changes";
 
 const STORAGE_ERROR = "Could not record deployment changes. Check dashboard data storage and try again.";
-const runtime = globalThis as unknown as { __switchyardPendingChangeLocks?: Map<string, Promise<void>> };
-const locks = runtime.__switchyardPendingChangeLocks ??= new Map<string, Promise<void>>();
 
 function metadataPath(type: string, id: string): string {
   const directory = process.env.SWITCHYARD_PENDING_CHANGES_DIR?.trim()
-    || path.join(process.env.SWITCHYARD_AGENT_KEY_FILE?.trim()
-      ? path.dirname(process.env.SWITCHYARD_AGENT_KEY_FILE.trim()) : path.join(process.cwd(), "data"), "pending-changes");
+    || metadataDirectory("pending-changes");
   const identity = pendingChangeHash(JSON.stringify([process.env.DOKPLOY_URL ?? "", type, id]));
-  return path.join(directory, `pending-${identity}.json`);
-}
-
-async function exclusive<T>(file: string, operation: () => Promise<T>): Promise<T> {
-  const previous = locks.get(file) ?? Promise.resolve();
-  let release!: () => void;
-  const current = new Promise<void>((resolve) => { release = resolve; });
-  locks.set(file, current);
-  await previous;
-  try { return await operation(); }
-  finally {
-    release();
-    if (locks.get(file) === current) locks.delete(file);
-  }
+  // Pending change history belongs to the mounted runtime data directory.
+  // Next traces instrumentation separately from the route exclusions.
+  return path.join(/* turbopackIgnore: true */ directory, `pending-${identity}.json`);
 }
 
 async function load(file: string): Promise<PendingChangesState | null> {
   try {
-    const value: unknown = JSON.parse(await readFile(file, "utf8"));
+    const value: unknown = JSON.parse(await readFile(/* turbopackIgnore: true */ file, "utf8"));
     if (!validPendingChangesState(value)) throw new Error();
     return value;
   } catch (error) {
@@ -46,15 +32,10 @@ async function load(file: string): Promise<PendingChangesState | null> {
 }
 
 async function persist(file: string, state: PendingChangesState): Promise<void> {
-  const temporary = `${file}.${randomUUID()}.tmp`;
   try {
-    await mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-    await writeFile(temporary, JSON.stringify(state), { encoding: "utf8", mode: 0o600, flag: "wx" });
-    await rename(temporary, file);
+    await writeMetadata(file, state);
   } catch {
     throw new PendingChangesError(STORAGE_ERROR);
-  } finally {
-    await unlink(temporary).catch(() => undefined);
   }
 }
 
@@ -81,7 +62,7 @@ export async function withPendingChangeTracking<T>(
   type: string,
   id: string,
   readDetail: () => Promise<Record<string, unknown>>,
-  mutate: () => Promise<T>,
+  mutate: (detail: Record<string, unknown>) => Promise<T>,
 ): Promise<T> {
   const file = metadataPath(type, id);
   return exclusive(file, async () => {
@@ -95,7 +76,7 @@ export async function withPendingChangeTracking<T>(
     // Check writability even if the baseline hasn't changed since the last poll.
     const before = observePendingChanges(previous, detail);
     await persist(file, before);
-    const result = await mutate();
+    const result = await mutate(detail);
     try {
       const after = observePendingChanges(before, await readDetail());
       if (JSON.stringify(before) !== JSON.stringify(after)) await persist(file, after);

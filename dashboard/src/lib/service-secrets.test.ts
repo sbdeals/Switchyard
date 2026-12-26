@@ -392,7 +392,7 @@ describe("secret-bearing settings saves", () => {
       { serverId, before = `${engine}:6`, requested = `${engine}:8` }: { serverId?: string; before?: string; requested?: string } = {},
     ) => {
       mocks.fetch.mockImplementation(async (url: string) => url.endsWith(".deploy") ? deploy()
-        : Response.json(url.endsWith("project.all") ? projectsWith(engine) : { appName: "db-app", serverId, dockerImage: before }));
+        : Response.json(url.endsWith("project.all") ? projectsWith(engine) : { appName: "db-app", serverId: serverId ?? null, dockerImage: before }));
       mocks.imageAfterUpdate.mockImplementation(async () => { if (image instanceof Error) throw image; return image; });
       const result = await updateDatabaseAction(engine, "owned-id", { dockerImage: requested, externalPort: 9000 });
       const posts = mocks.fetch.mock.calls.filter(([, init]) => init?.method === "POST").map(([url, init]) => {

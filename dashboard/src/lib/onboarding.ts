@@ -14,15 +14,19 @@ export function getWorkspaceScope(
   services: readonly Service[],
   edges: readonly ServiceEdge[],
   selectedProjectId: string | null,
+  selectedEnvironmentId?: string,
 ) {
   const project = projects.find((p) => p.projectId === selectedProjectId) ?? null;
+  const environment = project?.environments.find((e) => e.environmentId === selectedEnvironmentId);
   const scopedServices = project
-    ? services.filter((service) => service.projectId === project.projectId)
+    ? services.filter((service) => service.projectId === project.projectId &&
+        (!environment || service.environmentId === environment.environmentId))
     : services.slice();
   const serviceIds = new Set(scopedServices.map((service) => service.id));
   return {
     project,
-    projects: project ? [project] : projects.slice(),
+    environment,
+    projects: project ? [environment ? { ...project, environments: [environment] } : project] : projects.slice(),
     services: scopedServices,
     edges: edges.filter((edge) => serviceIds.has(edge.source) && serviceIds.has(edge.target)),
   };

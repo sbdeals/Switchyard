@@ -8,7 +8,8 @@
         "DOKPLOY_ORIGIN": "${DOKPLOY_ORIGIN:-}",
         "DOKPLOY_EMAIL": "${DOKPLOY_EMAIL}",
         "DOKPLOY_PASSWORD": "${DOKPLOY_PASSWORD}",
-        "DOCKER_SOCKET": "${DOCKER_SOCKET:-/var/run/docker.sock}"
+        "DOCKER_SOCKET": "${DOCKER_SOCKET:-/var/run/docker.sock}",
+        "SWITCHYARD_MCP_DISABLE_DOCKER": "${SWITCHYARD_MCP_DISABLE_DOCKER:-0}"
       }
     }
   }

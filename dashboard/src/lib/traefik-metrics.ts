@@ -18,9 +18,8 @@
  *
  * Matching rule: Traefik's `service` label embeds the Dokploy appName (e.g.
  * `uptimekuma-uptimekuma-zlgfqm-3001-web@docker`). We store deltas keyed by the
- * raw service label and, at query time, aggregate every label that CONTAINS the
- * requested appName — folding the multiple routers/entrypoints Dokploy creates
- * for one service back into a single series.
+ * raw service label and match only exact route identities for the requested
+ * app. Multiple routers and entrypoints then fold back into a single series.
  */
 import "server-only";
 
@@ -142,7 +141,7 @@ function parseLine(line: string): { name: string; labels: Record<string, string>
     rest = line.slice(braceClose + 1);
   }
   const value = parseFloat(rest.trim().split(/\s+/)[0]);
-  if (Number.isNaN(value)) return null;
+  if (!Number.isFinite(value) || value < 0) return null;
   const labels: Record<string, string> = {};
   if (labelsStr) {
     LABEL_RE.lastIndex = 0;
@@ -209,24 +208,16 @@ function deltaOf(cur: number, prev: number): number {
 async function scrape(state: ScraperState): Promise<void> {
   let text: string;
   try {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), FETCH_TIMEOUT_MS);
-    let res: Response;
-    try {
-      res = await fetch(state.url, { signal: ctrl.signal, cache: "no-store" });
-    } finally {
-      clearTimeout(t);
-    }
+    const res = await fetch(state.url, {
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS), cache: "no-store", redirect: "error",
+    });
     if (!res.ok) throw new Error(`status ${res.status}`);
     text = await res.text();
-  } catch (err) {
+  } catch {
     if (!state.warned) {
       state.warned = true;
-      console.warn(
-        `[traefik-metrics] cannot reach ${state.url} (${
-          err instanceof Error ? err.message : String(err)
-        }); HTTP metrics disabled. Set TRAEFIK_METRICS_URL if Traefik's Prometheus endpoint is elsewhere.`,
-      );
+      // Neither a configured URL nor fetch diagnostics are safe for logs.
+      console.warn("[traefik-metrics] scrape failed. Check TRAEFIK_METRICS_URL and the Prometheus endpoint.");
     }
     return;
   }
@@ -306,7 +297,8 @@ function quantile(buckets: Record<string, number>, q: number): number {
  * a downsampled series over the last `rangeMinutes`. `available:false` means the
  * scraper has never reached the Traefik metrics endpoint.
  */
-export function getHttpMetrics(appName: string, rangeMinutes: number): HttpMetricsResult {
+export function getHttpMetrics(appName: string, rangeMinutes: number, ownedServices?: ReadonlySet<string>): HttpMetricsResult {
+  if (ownedServices?.size === 0) return { available: false, points: [] };
   const state = getState();
   if (!state.everOk) return { available: false, points: [] };
   if (!appName) return { available: true, points: [] };
@@ -317,7 +309,14 @@ export function getHttpMetrics(appName: string, rangeMinutes: number): HttpMetri
   // Gather matching deltas across all routers/entrypoints for this app.
   const matched: RawDelta[] = [];
   for (const [service, ring] of state.rings) {
-    if (!service.includes(appName)) continue;
+    if (ownedServices) {
+      if (!ownedServices.has(service)) continue;
+    } else {
+      // Only standard Dokploy suffixes are unambiguous without a domain
+      // allowlist. A substring or arbitrary suffix can name another tenant.
+      if (!service.startsWith(appName) ||
+          !/^(?:-service-\d+@file|-\d+-(?:web|websecure)@(?:docker|swarm)|@(?:file|docker|swarm))$/.test(service.slice(appName.length))) continue;
+    }
     for (const d of ring) if (d.ts >= cutoff) matched.push(d);
   }
   if (matched.length === 0) return { available: true, points: [] };

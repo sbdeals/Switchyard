@@ -1,3 +1,5 @@
+import type { PreviewLifetime } from "./environment-preview";
+
 /** Pure, allowlisted copy planning. Raw plans stay on the server. */
 export type DuplicateServiceType =
   | "application" | "compose" | "postgres" | "mysql" | "mariadb" | "mongo" | "redis";
@@ -8,7 +10,14 @@ export interface DuplicateOptions {
   name: string;
   copyVariables?: boolean;
   deploy?: boolean;
+  preview?: {
+    serviceIds: string[];
+    label?: string;
+    ttlHours?: PreviewLifetime;
+  };
 }
+
+type ReviewedOptions = Required<Omit<DuplicateOptions, "preview">> & Pick<DuplicateOptions, "preview">;
 
 export interface RawDuplicateService {
   type: DuplicateServiceType;
@@ -32,7 +41,7 @@ export interface DuplicateServicePlan {
 }
 
 export interface DuplicatePlan {
-  options: Required<DuplicateOptions>;
+  options: ReviewedOptions;
   environment?: { env: string };
   services: DuplicateServicePlan[];
   warnings: string[];
@@ -40,7 +49,7 @@ export interface DuplicatePlan {
 }
 
 export interface DuplicateSummary {
-  options: Required<DuplicateOptions>;
+  options: ReviewedOptions;
   environmentVariableCount: number;
   services: {
     sourceId: string;
@@ -111,7 +120,30 @@ function hasDomainRoutes(value: unknown): boolean {
     .test(typeof value === "string" ? value : JSON.stringify(value ?? ""));
 }
 
-function planService(raw: RawDuplicateService, options: Required<DuplicateOptions>): DuplicateServicePlan {
+/** Validate both incoming options and the server-side preflight replay. */
+export function previewOptions(value: unknown): DuplicateOptions["preview"] {
+  if (value === undefined) return;
+  if (!value || typeof value !== "object" || Array.isArray(value)) fail("Invalid preview options.");
+  const { serviceIds, label, ttlHours } = value as Record<string, unknown>;
+  if (!Array.isArray(serviceIds) || serviceIds.length < 1 || serviceIds.length > 500 ||
+      !serviceIds.every((id): id is string => typeof id === "string" && /^[\w-]{1,128}$/.test(id)) ||
+      new Set(serviceIds).size !== serviceIds.length) {
+    fail("Select between 1 and 500 distinct services for the preview.");
+  }
+  if (label !== undefined && (typeof label !== "string" || label.length > 100 || /[\p{Cc}\p{Cf}]/u.test(label))) {
+    fail("Use a branch or PR label of up to 100 printable characters.");
+  }
+  if (ttlHours !== undefined && ttlHours !== 24 && ttlHours !== 72 && ttlHours !== 168) {
+    fail("Choose a preview lifetime of 24 hours, 72 hours or 7 days.");
+  }
+  return {
+    serviceIds: [...serviceIds].sort(),
+    ...(label?.trim() ? { label: label.trim() } : {}),
+    ...(ttlHours !== undefined ? { ttlHours } : {}),
+  };
+}
+
+function planService(raw: RawDuplicateService, options: ReviewedOptions): DuplicateServicePlan {
   const { detail, type } = raw;
   const name = typeof detail.name === "string" ? detail.name : "";
   if (!name.trim()) fail("Every source service must have a name.");
@@ -230,13 +262,20 @@ export function planEnvironmentDuplicate(
     || (input.deploy !== undefined && typeof input.deploy !== "boolean")) {
     fail("Copy variables and deploy after duplicating must be boolean options.");
   }
+  const preview = previewOptions(input.preview);
   const options = {
     projectId: input.projectId, sourceEnvironmentId: input.sourceEnvironmentId, name,
     copyVariables: input.copyVariables ?? true, deploy: input.deploy ?? false,
+    ...(preview ? { preview } : {}),
   };
+  const selection = preview && new Set(preview.serviceIds);
+  const sources = selection ? rawServices.filter((service) => selection.has(service.id)) : rawServices;
+  if (selection && (sources.length !== selection.size || new Set(sources.map((s) => s.id)).size !== selection.size)) {
+    fail("The selected services changed. Review the source environment again.");
+  }
   const names = new Set<string>();
   const ids = new Set<string>();
-  const services = rawServices.map((raw) => {
+  const services = sources.map((raw) => {
     const service = planService(raw, options);
     const normalizedName = service.name.trim().toLowerCase();
     if (names.has(normalizedName)) fail(`Source services share the name ${service.name}. Give them unique names before duplicating.`);
@@ -251,6 +290,7 @@ export function planEnvironmentDuplicate(
       ? { env: project.environments.find((environment) => environment.environmentId === options.sourceEnvironmentId)?.env ?? "" }
       : undefined,
     warnings: [
+      ...(preview ? ["Only selected services are copied. Check references to omitted services before deploying."] : []),
       "Domains are not copied; add domains in the new environment.",
       "Volume data, deployment history and webhook tokens are not copied. Named volume mounts receive fresh names; automatic deploys stay off.",
       "Service names and variable values are preserved. Review any variables that point to source hostnames or IDs before deploying.",

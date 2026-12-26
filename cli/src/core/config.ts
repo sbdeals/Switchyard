@@ -197,13 +197,13 @@ export function coerceConfigValue(key: ConfigKey, raw: string): number | boolean
     try {
       return parsePort(raw);
     } catch {
-      throw new UserError(`${key} must be an integer between 1 and 65535, got: ${raw}`);
+      throw new UserError(`${key} must be an integer between 1 and 65535.`);
     }
   }
   if (kind === "boolean") {
     if (raw === "true" || raw === "1") return true;
     if (raw === "false" || raw === "0") return false;
-    throw new UserError(`${key} must be true or false, got: ${raw}`);
+    throw new UserError(`${key} must be true or false.`);
   }
   return raw;
 }
@@ -391,27 +391,7 @@ export function loadConfig(path = configPath()): LoadedConfig {
 
 export function saveConfig(config: SwitchyardConfig, path = configPath()): void {
   try {
-    const dir = dirname(path);
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const tempPath = join(dir, `.${basename(path)}.${randomUUID()}.tmp`);
-    const fd = openSync(tempPath, "wx", 0o600);
-    try {
-      try {
-        try {
-          fchmodSync(fd, 0o600);
-        } catch (e) {
-          // Windows uses ACLs; POSIX mode enforcement remains best-effort there.
-          if (process.platform !== "win32") throw e;
-        }
-        writeFileSync(fd, JSON.stringify(config, null, 2) + "\n", "utf8");
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
-      }
-      renameSync(tempPath, path);
-    } finally {
-      rmSync(tempPath, { force: true });
-    }
+    writePrivateFile(path, JSON.stringify(config, null, 2) + "\n");
   } catch (e) {
     const code = (e as NodeJS.ErrnoException).code ?? "error";
     throw new UserError(
@@ -420,5 +400,30 @@ export function saveConfig(config: SwitchyardConfig, path = configPath()): void 
           ? "Run with sudo: needs to write /etc/switchyard."
           : "Check the directory permissions, or point SWITCHYARD_CONFIG at a writable path."),
     );
+  }
+}
+
+/** Atomically replace a config file that can contain credentials. */
+export function writePrivateFile(path: string, contents: string): void {
+  const dir = dirname(path);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const tempPath = join(dir, `.${basename(path)}.${randomUUID()}.tmp`);
+  const fd = openSync(tempPath, "wx", 0o600);
+  try {
+    try {
+      try {
+        fchmodSync(fd, 0o600);
+      } catch (e) {
+        // Windows uses ACLs; POSIX mode enforcement remains best-effort there.
+        if (process.platform !== "win32") throw e;
+      }
+      writeFileSync(fd, contents, "utf8");
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(tempPath, path);
+  } finally {
+    rmSync(tempPath, { force: true });
   }
 }

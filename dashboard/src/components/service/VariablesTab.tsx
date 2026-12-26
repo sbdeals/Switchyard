@@ -9,12 +9,30 @@ import {
   saveComposeEnvAction,
 } from "@/lib/client-actions";
 import { useSharedVariableKeys } from "@/components/use-shared-variables";
-import { sharedReference, sharedReferences, type SharedScope } from "@/lib/shared-variables";
+import { sharedReference, type SharedScope } from "@/lib/shared-variables";
+import { buildReferenceCandidates, referenceDiagnostics, type ReferenceDiagnostic } from "@/lib/variable-references";
+import { ReferenceField } from "./ReferenceField";
 import { useDirtyGuard } from "@/components/DirtyGuard";
 import { createEditorState, dotenvEditorReducer, editVariableRow } from "@/lib/dotenv-editor";
 import { appendDotenvKey, diffDotenvRaw, parseDotenvRaw } from "@/lib/dotenv-raw";
 import { managedAppPort } from "@/lib/app-port-env";
 import { Btn, inputCls, RemoveBtn, SaveRow, useSavedFlash } from "@/components/service/primitives";
+
+function ReferenceStatus({ items, newKey }: { items?: ReferenceDiagnostic[]; newKey?: string }) {
+  if (!items?.length) return null;
+  return (
+    <ul aria-label={items.every(ref => ref.nativeShared) ? "Shared reference status" : "Variable reference status"} className="mt-1 space-y-1 text-xs">
+      {items.map((ref, index) => (
+        <li key={`${ref.variable}:${index}`} className={ref.warning
+          ? "w-fit break-all rounded border border-[var(--color-border-control)] px-1.5 py-0.5 text-[var(--color-danger)]"
+          : "break-all text-[var(--color-fg-muted)]"}>
+          <code>{ref.variable || newKey || "New variable"}{ref.reference && `: ${ref.reference}`}</code> — {ref.warning ?? "Defined"}
+          {ref.preview && <code className="ml-1" aria-label={`Resolved preview ${ref.preview}`}>{ref.preview}</code>}
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 export function VariablesTab({ service }: { service: Service }) {
   const serviceType = service.kind === "database" ? service.engine : service.kind;
@@ -61,7 +79,17 @@ export function VariablesTab({ service }: { service: Service }) {
 
   const availableKeys = shared?.keys?.[scope] ?? [];
   const selectedKey = availableKeys.includes(referenceKey) ? referenceKey : (availableKeys[0] ?? "");
-  const references = shared?.keys ? sharedReferences(editor.text, shared.keys) : [];
+  const candidates = shared?.keys ? buildReferenceCandidates(shared.keys, shared.catalog) : [];
+  const references = shared?.keys && !reviewing
+    ? referenceDiagnostics(newValue && editor.mode === "rows" ? { ...parsed.variables, "": newValue } : parsed.variables, candidates, shared.catalog)
+    : [];
+
+  const byVariable = new Map<string, ReferenceDiagnostic[]>();
+  for (const reference of references) {
+    const existing = byVariable.get(reference.variable);
+    if (existing) existing.push(reference);
+    else byVariable.set(reference.variable, [reference]);
+  }
 
   function insertReference() {
     if (pending || reviewing || invalid || !selectedKey) return;
@@ -194,8 +222,8 @@ export function VariablesTab({ service }: { service: Service }) {
           : "Saved variables take effect with the next deployment."}
       </p>
       <p className="text-xs text-[var(--color-fg-muted)]">
-        Reference a managed database in this project and environment with <code>{"${{Postgres.DATABASE_URL}}"}</code> or its app name, such as <code>{"${{postgres-zd9k.DATABASE_URL}}"}</code>.
-        {" "}Service names ignore case. References are checked on save and refreshed before each Switchyard deploy or redeploy.
+        Type <code>{"${{"}</code> for shared variables or sibling services, such as <code>{"${{Postgres.DATABASE_URL}}"}</code>.
+        {" "}Service names and app names ignore case. Switchyard checks references on save and refreshes them before each deploy or redeploy.
       </p>
       {providedPort !== undefined && (
         <p className="text-xs text-[var(--color-fg-muted)]">
@@ -209,6 +237,7 @@ export function VariablesTab({ service }: { service: Service }) {
         </button>
         {!shared && <p role="status" className="text-xs text-[var(--color-fg-muted)]">Checking shared variables…</p>}
         {shared?.error && <p role="alert" className="text-xs text-[var(--color-danger)]">{shared.error}</p>}
+        {shared?.catalogError && <p role="status" className="text-xs text-[var(--color-fg-muted)]">{shared.catalogError}</p>}
         {addingReference && !reviewing && shared?.keys && (
           <div className="space-y-2 rounded-lg border border-[var(--color-border)] p-3">
             <p className="text-xs text-[var(--color-fg-muted)]">Manage shared values in Projects → the project&apos;s Shared variables button (sliders icon).</p>
@@ -226,45 +255,37 @@ export function VariablesTab({ service }: { service: Service }) {
             <button type="button" onClick={insertReference} disabled={pending || invalid || !selectedKey} className="rounded-lg bg-[var(--color-brand-strong)] px-3 py-2 text-xs text-white disabled:opacity-40">Insert reference</button>
           </div>
         )}
-        {references.length > 0 && (
-          <ul aria-label="Shared reference status" className="space-y-1 text-xs">
-            {references.map((ref, index) => (
-              <li key={`${ref.variable}:${index}`} className={ref.defined ? "text-[var(--color-fg-muted)]" : "text-[var(--color-danger)]"}>
-                <code>{ref.variable}: {ref.reference}</code> — {ref.defined ? "Defined" : "Missing — deployment will fail"}
-              </li>
-            ))}
-          </ul>
-        )}
       </div>
       {!reviewing && (editor.mode === "raw" ? (
-        <textarea
-          value={editor.text}
-          onChange={(e) => edit(e.target.value)}
-          disabled={pending}
-          spellCheck={false}
-          autoCapitalize="off"
-          autoCorrect="off"
-          placeholder={"DATABASE_URL=postgres://…\nLOG_LEVEL=info"}
-          aria-label="Environment variables, one KEY=value per line"
-          aria-invalid={invalid}
-          aria-describedby={invalid ? "dotenv-errors" : undefined}
-          className="min-h-64 flex-1 resize-y rounded-lg border border-[var(--color-border-control)] bg-[var(--color-code-bg)] p-3 font-mono text-xs leading-relaxed text-[var(--color-fg)] outline-none focus:border-[var(--color-brand)] focus-visible:ring-2 focus-visible:ring-[var(--color-brand)]/50"
-        />
+        <>
+          <ReferenceField
+            mode="raw"
+            label="Environment variables, one KEY=value per line"
+            value={editor.text}
+            onChange={edit}
+            disabled={pending}
+            invalid={invalid}
+            candidates={candidates}
+          />
+          <ReferenceStatus items={references} />
+        </>
       ) : (
         <div className="space-y-2">
           {Object.entries(parsed.variables).map(([key, value]) => (
-            <div key={key} className="flex items-center gap-2">
-              <span className="w-1/3 break-all font-mono text-xs">{key}</span>
-              <textarea
-                aria-label={`Value for ${key}`}
-                value={value}
-                rows={1}
-                disabled={pending}
-                spellCheck={false}
-                onChange={(e) => change(() => editVariableRow(editor.text, key, e.target.value, service.kind === "application"))}
-                className={`${inputCls} min-w-0 flex-1 font-mono`}
-              />
-              <RemoveBtn label={`Remove ${key}`} pending={pending} onClick={() => edit(editVariableRow(editor.text, key, null, service.kind === "application"))} />
+            <div key={key}>
+              <div className="flex items-center gap-2">
+                <span className="w-1/3 break-all font-mono text-xs">{key}</span>
+                <ReferenceField
+                  mode="row"
+                  label={`Value for ${key}`}
+                  value={value}
+                  disabled={pending}
+                  candidates={candidates}
+                  onChange={(next) => change(() => editVariableRow(editor.text, key, next, service.kind === "application"))}
+                />
+                <RemoveBtn label={`Remove ${key}`} pending={pending} onClick={() => edit(editVariableRow(editor.text, key, null, service.kind === "application"))} />
+              </div>
+              <ReferenceStatus items={byVariable.get(key)} />
             </div>
           ))}
           <form className="flex flex-wrap gap-2" onSubmit={(event) => {
@@ -278,9 +299,10 @@ export function VariablesTab({ service }: { service: Service }) {
             setNewValue("");
           }}>
             <input aria-label="New variable key" placeholder="KEY" required pattern="[A-Za-z_][A-Za-z0-9_]*" value={newKey} disabled={pending} onChange={(e) => setNewKey(e.target.value)} className={`${inputCls} min-w-0 flex-1 font-mono`} />
-            <input aria-label="New variable value" placeholder="value" value={newValue} disabled={pending} onChange={(e) => setNewValue(e.target.value)} className={`${inputCls} min-w-0 flex-1 font-mono`} />
+            <ReferenceField mode="new" label="New variable value" value={newValue} disabled={pending} onChange={setNewValue} candidates={candidates} />
             <button type="submit" disabled={pending} className="rounded-lg border border-[var(--color-border-control)] px-3 py-2 text-xs disabled:opacity-40">Add variable</button>
           </form>
+          <ReferenceStatus items={byVariable.get("")} newKey={newKey} />
         </div>
       ))}
       {invalid && (

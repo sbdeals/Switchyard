@@ -11,6 +11,13 @@ export type Shortcut = {
 // DOM key values are shared with handlers where practical. Canvas gestures also
 // document React Flow's enabled defaults in FlowCanvas (not service actions).
 export const SHORTCUTS = {
+  commandPalette: {
+    group: "Global",
+    label: "Open command palette",
+    context: "Find projects, services, tabs and actions",
+    keys: ["K"],
+    modifier: "primary",
+  },
   help: {
     group: "Global",
     label: "Keyboard shortcuts",
@@ -214,4 +221,11 @@ export function shouldOpenShortcuts(event: ShortcutEvent): boolean {
     !event.ctrlKey && !event.metaKey && !event.altKey &&
     !event.defaultPrevented && !event.repeat && !event.isComposing &&
     !isTypingTarget(event.target);
+}
+
+/** Listen on the bubble phase so an editor can consume its own key binding. */
+export function shouldOpenCommandPalette(event: ShortcutEvent & Pick<KeyboardEvent, "shiftKey">): boolean {
+  return event.key.toUpperCase() === SHORTCUTS.commandPalette.keys[0] &&
+    (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey &&
+    !event.defaultPrevented && !event.repeat && !event.isComposing;
 }

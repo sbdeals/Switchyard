@@ -4,6 +4,7 @@ import {
   SHORTCUTS,
   formatShortcutKeys,
   isTypingTarget,
+  shouldOpenCommandPalette,
   shouldOpenShortcuts,
   type Shortcut,
 } from "./shortcuts";
@@ -64,11 +65,13 @@ describe("shortcut registry", () => {
   });
 
   it.each(["MacIntel", "Macintosh", "MacARM"])("uses Command on %s", (platform) => {
+    expect(formatShortcutKeys(SHORTCUTS.commandPalette, platform)).toEqual(["⌘ + K"]);
     expect(formatShortcutKeys(SHORTCUTS.runQuery, platform)).toEqual(["⌘ + Enter"]);
     expect(formatShortcutKeys(SHORTCUTS.multiSelect, platform)).toEqual(["⌘ + Click"]);
   });
 
   it.each(["Win32", "Linux x86_64", ""])("uses Control on %s", (platform) => {
+    expect(formatShortcutKeys(SHORTCUTS.commandPalette, platform)).toEqual(["Ctrl + K"]);
     expect(formatShortcutKeys(SHORTCUTS.runQuery, platform)).toEqual(["Ctrl + Enter"]);
   });
 
@@ -83,6 +86,19 @@ describe("shortcut registry", () => {
       .toEqual(["Space + Drag", "Space + Scroll"]);
     const unknown: Shortcut = { group: "Global", label: "Test", keys: ["F2"] };
     expect(formatShortcutKeys(unknown, "Linux")).toEqual(["F2"]);
+  });
+});
+
+describe("command palette binding", () => {
+  const key = { key: "k", shiftKey: false, ctrlKey: true, target: element("textarea") };
+  it("works inside inputs unless the editor handled the key first", () => {
+    expect(shouldOpenCommandPalette(keyEvent(key))).toBe(true);
+    expect(shouldOpenCommandPalette(keyEvent({ ...key, ctrlKey: false, metaKey: true, key: "K" }))).toBe(true);
+    expect(shouldOpenCommandPalette(keyEvent({ ...key, ctrlKey: false }))).toBe(false);
+    expect(shouldOpenCommandPalette(keyEvent({ ...key, key: "m" }))).toBe(false);
+  });
+  it.each(["altKey", "shiftKey", "defaultPrevented", "repeat", "isComposing"] as const)("ignores %s", (flag) => {
+    expect(shouldOpenCommandPalette(keyEvent({ ...key, [flag]: true }))).toBe(false);
   });
 });
 

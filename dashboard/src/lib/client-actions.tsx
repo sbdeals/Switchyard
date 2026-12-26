@@ -149,8 +149,8 @@ export const createSecurityAction = guardShownAction(serverActions.createSecurit
 export const deleteSecurityAction = guardShownAction(serverActions.deleteSecurityAction);
 export const updateGitDeployAction = guardAction(serverActions.updateGitDeployAction);
 const guardedRollback = guardAction(serverActions.rollbackDeploymentAction);
-export function rollbackDeploymentAction(rollbackId: string, serviceId: string) {
-  return runServiceLifecycle(serviceId, "rollback", () => guardedRollback(rollbackId));
+export function rollbackDeploymentAction(deploymentId: string, serviceId: string, currentDeploymentId?: string) {
+  return runServiceLifecycle(serviceId, "rollback", () => guardedRollback(deploymentId, serviceId, currentDeploymentId));
 }
 export const listSchedulesAction = guardRead(serverActions.listSchedulesAction);
 export const createScheduleAction = guardAction(serverActions.createScheduleAction);
@@ -158,6 +158,7 @@ export const updateScheduleAction = guardAction(serverActions.updateScheduleActi
 export const deleteScheduleAction = guardAction(serverActions.deleteScheduleAction);
 export const runScheduleAction = guardAction(serverActions.runScheduleAction);
 export const saveServiceNotesAction = guardAction(serverActions.saveServiceNotesAction);
+export const saveServiceRoleAction = guardAction(serverActions.saveServiceRoleAction);
 export const listScheduleExecutionsAction = guardRead(serverActions.listScheduleExecutionsAction);
 export const createComposeAction = guardAction(serverActions.createComposeAction);
 export const composeLifecycleAction = guardLifecycleAction(serverActions.composeLifecycleAction, (serviceId, action) => ({
@@ -179,6 +180,7 @@ export const runDatabaseBackupAction = guardAction(serverActions.runDatabaseBack
 export const listBackupFilesAction = guardRead(serverActions.listBackupFilesAction);
 export const restoreBackupAction = guardAction(serverActions.restoreBackupAction);
 export const listTemplatesAction = guardRead(serverActions.listTemplatesAction);
+export const quickDeployCuratedTemplateAction = guardAction(serverActions.quickDeployCuratedTemplateAction);
 export const quickDeployTemplateAction = guardAction(serverActions.quickDeployTemplateAction);
 export const listMountsAction = guardRead(serverActions.listMountsAction);
 export const createMountAction = guardAction(serverActions.createMountAction);

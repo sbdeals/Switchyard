@@ -6,6 +6,8 @@ import {
   MAX_LOG_LINES,
   mergeLogs,
   parseLogLine,
+  parseLogQuery,
+  MAX_LOG_QUERY_LENGTH,
   type LogSource,
 } from "./log-explorer";
 
@@ -189,5 +191,93 @@ describe("formatLogJson", () => {
     const value: { self?: unknown } = {};
     value.self = value;
     expect(formatLogJson(value)).toContain("circular reference");
+  });
+});
+
+describe("RailQL", () => {
+  const api = { id: "application:123", name: "API", appName: "api-main" };
+  const worker = { id: "compose:456", name: "Queue / Worker", appName: "queue" };
+  const entries = [
+    parseLogLine('{"level":"error","status":503,"message":"Upstream request failed for /v1/items"}', api),
+    parseLogLine('{"level":40,"res":{"statusCode":"429"},"message":"Request failed, retry in 500 ms"}', api),
+    parseLogLine("WARN status=502 Request failed, retry", worker),
+    parseLogLine('10.0.0.1 - "GET /index HTTP/1.1" 404 100', api),
+    parseLogLine("INFO cached request, failed lookup after 500 ms", api),
+    parseLogLine('{"level":"info","status_code":"201","message":"status=500"}', worker),
+    parseLogLine("ERROR offline", worker),
+  ];
+  const matches = (search: string) => filterLogs(entries, { search }).map((entry) => entries.indexOf(entry));
+
+  it("ANDs structured filters, negated terms, quoted phrases and free text in any order", () => {
+    expect(matches('@level:warn|error @service:api "request failed" -retry')).toEqual([0]);
+    expect(matches('  failed   request  -@level:error -@service:"Queue / Worker"  ')).toEqual([1, 4]);
+    expect(matches('request failed')).toEqual([0, 1, 2, 4]);
+    expect(matches('"request failed"')).toEqual([0, 1, 2]);
+    expect(matches('request -"request failed"')).toEqual([4]);
+    expect(matches('@level:error')).toEqual([0, 6]);
+    expect(matches('@level:unknown')).toEqual([3]);
+    expect(matches('@service:application:123')).toEqual([0, 1, 3, 4]);
+    expect(matches('@service:ap')).toEqual([]);
+    expect(matches('"/v1/items"')).toEqual([0]);
+    expect(matches('/v1/items')).toEqual([0]);
+  });
+
+  it.each([
+    ["status:>=500", [0, 2]],
+    ["status:4xx", [1, 3]],
+    ["status:5XX", [0, 2]],
+    ["status:>502", [0]],
+    ["status:<404", [5]],
+    ["status:<=404", [3, 5]],
+    ["status:429", [1]],
+    ["@status:=201", [5]],
+    ["-status:5xx", [1, 3, 4, 5, 6]],
+  ] as const)("checks HTTP status for %s without treating unrelated numbers as status codes", (query, indexes) => {
+    expect(matches(query)).toEqual(indexes);
+  });
+
+  it("uses structured status codes from common loggers and skips malformed fields", () => {
+    const query = parseLogQuery("status:5xx");
+    for (const data of [{ statusCode: 500 }, { DownstreamStatus: 502 }, { http: { status_code: "500" } }, { response: { status: 505 } }]) {
+      expect(query.matches(parseLogLine(JSON.stringify(data), api))).toBe(true);
+    }
+    for (const status of [null, [500], "500 ms", 500.5, 600, "invalid"]) {
+      expect(query.matches(parseLogLine(JSON.stringify({ status }), api))).toBe(false);
+    }
+  });
+
+  it("supports regexes with spaces, escaped slashes, groups, classes, optional i and exclusions", () => {
+    expect(matches('/request (failed|timeout)/')).toEqual([0]);
+    expect(matches('/request (failed|timeout)/i -/retry/')).toEqual([0]);
+    expect(matches(String.raw`/\/v\d+\/items/`)).toEqual([0]);
+    expect(matches(String.raw`status:>=400 /[45]\d{2}/ @service:"Queue / Worker"`)).toEqual([2]);
+    expect(matches('/^WARN.*retry$/')).toEqual([2]);
+    expect(matches('/error/i')).toEqual([0, 6]);
+    expect(parseLogQuery(String.raw`"said \"hello\""`).matches(parseLogLine('said "hello"', api))).toBe(true);
+  });
+
+  it("matches native single-repeat regex semantics without repeated scans of long lines", () => {
+    const data = ["", "a", "foo abc", "0123abc", "ccc", "foo aaaaz", "🪐🪐b", "foo123z foo456b", "123a5", "a".repeat(8190) + "z"];
+    for (const source of ["a+b", "a{2,}z", "^.*?b$", "🪐+b", "[0-9]*a", "foo\\d+[ab]", "(?:foo|bar).*z", "a+a$", ".*"]) {
+      const regex = new RegExp(source, "u");
+      const query = parseLogQuery(`/${source}/`);
+      expect(query.error).toBeNull();
+      for (const text of data) expect(query.matches(parseLogLine(text, api))).toBe(regex.test(text));
+    }
+  });
+
+  it.each([
+    "status:", "status:>=abc", "status:0xx", "@level:missing", "@level:warn|", "@service:",
+    '"unterminated phrase', "/[/", "-/(/", "/(a+)+$/", "/.*x.*x/", "/(a|aa)*/", "/a{999999}/",
+    String.raw`/(a)\1/`, "/a{0,}b{0,}/", "x".repeat(MAX_LOG_QUERY_LENGTH + 1),
+  ])("returns an actionable error and fails closed for %s", (search) => {
+    expect(parseLogQuery(search).error).toBeTruthy();
+    expect(matches(search)).toEqual([]);
+  });
+
+  it("continues to honor explicit service, time and level selectors with a compiled query", () => {
+    expect(filterLogs(entries, { query: parseLogQuery("status:>=400"), serviceIds: [api.id], levels: ["warn", "info"] }))
+      .toEqual([entries[1]]);
+    expect(filterLogs([parseLogLine(line(0, "ERROR offline"), api)], { query: parseLogQuery("offline"), since: start + 1 })).toEqual([]);
   });
 });

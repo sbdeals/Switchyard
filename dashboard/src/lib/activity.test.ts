@@ -117,6 +117,16 @@ describe("filterActivity", () => {
     expect(filterActivity(entries, { projectId: "project-1", status: "running" })).toEqual([entries[2]]);
     expect(filterActivity(entries, { projectId: "project-2", status: "done" })).toEqual([]);
   });
+
+  it("combines the service id with case-insensitive terms across deployment fields", () => {
+    const worker = entry({ serviceId: "worker", serviceName: "Worker", serviceKind: "compose", status: "running" });
+    const all = [...entries, worker];
+    expect(filterActivity(all, { query: "  prod   DEMO sign  ", status: "running", serviceId: "worker" })).toEqual([worker]);
+    expect(filterActivity(all, { query: "compose worker" })).toEqual([worker]);
+    expect(filterActivity(all, { query: "deploy-1", projectId: "project-2", status: "error" })).toEqual([entries[1]]);
+    expect(filterActivity(all, { query: "unknown" })).toEqual([]);
+    expect(filterActivity(all, { query: "  ", serviceId: "" })).toEqual(all);
+  });
 });
 
 describe("formatActivityDuration", () => {

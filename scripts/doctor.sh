@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Check that the prerequisites for Dokploy and Claude Code are present.
+# Check Dokploy prerequisites and optional coding agents.
 #   Usage: scripts/doctor.sh
 
 set -uo pipefail
@@ -8,8 +8,17 @@ pass() { printf '\033[0;32m  ok \033[0m %s\n' "$*"; }
 fail() { printf '\033[0;31m FAIL\033[0m %s\n' "$*"; }
 info() { printf '\033[0;34m info\033[0m %s\n' "$*"; }
 
-echo "== Claude Code =="
-if command -v claude >/dev/null 2>&1; then pass "claude: $(claude --version 2>&1 | head -1)"; else fail "claude not installed (npm i -g @anthropic-ai/claude-code)"; fi
+echo "== Coding agents =="
+check_agent() {
+  local version
+  if version=$("$1" --version 2>/dev/null); then
+    if [[ "$version" =~ [0-9]+\.[0-9]+\.[0-9]+ ]]; then pass "$1: ${BASH_REMATCH[0]}"; else pass "$1"; fi
+  else
+    info "$1 not installed (npm install -g $2)"
+  fi
+}
+check_agent codex @openai/codex
+check_agent claude @anthropic-ai/claude-code
 if command -v node >/dev/null 2>&1;   then pass "node: $(node --version)"; else fail "node not installed"; fi
 
 echo "== Host commands used by the launch scripts =="

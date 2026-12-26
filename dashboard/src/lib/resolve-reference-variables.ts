@@ -40,6 +40,7 @@ function availableServices(services: ReferenceTarget[]): string {
 export function resolveReferenceVariables(source: string, context: ReferenceContext): string {
   const local = variableValues(source);
   const shared = { project: variableValues(context.project), environment: variableValues(context.environment) };
+  const sharedTokens = new Map<string, string>();
   const active = new Set<string>();
   const appNames = new Map([[local, context.appNames]]);
   const scopes = new WeakMap<Record<string, string>, number>();
@@ -89,6 +90,12 @@ export function resolveReferenceVariables(source: string, context: ReferenceCont
       if (++replacements > 1000) throw new ReferenceVariableError("Too many variable references. Simplify the variables before deploying.");
       // Vaults are resolved by Dokploy with its own access controls.
       if (expression.startsWith("vault.")) return token;
+      // Only the destination service may materialize its sealed AI keys, in
+      // their original slots. Never expand them into other variables.
+      if (expression.startsWith("switchyard-ai-key:")) {
+        if (own !== local || active.size) throw new ReferenceVariableError("AI keys cannot be used in variable references.");
+        return token;
+      }
       for (const scope of ["project", "environment"] as const) {
         if (expression.startsWith(`${scope}.`)) {
           return lookup(shared[scope], expression.slice(scope.length + 1), scope, false, own);
@@ -103,6 +110,17 @@ export function resolveReferenceVariables(source: string, context: ReferenceCont
       const key = expression.slice(separator + 1).trim();
       const named = (alias: string) => context.services.filter((service) =>
         [service.name, service.appName].some((own) => own.toLowerCase() === alias.toLowerCase()));
+      // Railway's shared alias resolves environment overrides first. Preserve
+      // existing links to a service named Shared, even if access was revoked.
+      if (expression.startsWith("shared.") && !named("shared").length && !appNames.get(own)?.has("shared")) {
+        const sharedKey = expression.slice("shared.".length);
+        const scope = Object.hasOwn(shared.environment, sharedKey) ? "environment" : "project";
+        // Keep direct shared values out of the service's stored variables.
+        // Dokploy understands the explicit scope and resolves it at runtime.
+        if (own === local && !active.size) sharedTokens.set(token, "${{" + scope + "." + sharedKey + "}}");
+        else crossService = true;
+        return lookup(shared[scope], sharedKey, scope, false, own);
+      }
       let candidates = named(name);
       // Renamed since the last save, or another service got the same name.
       const remembered = appNames.get(own);
@@ -124,6 +142,7 @@ export function resolveReferenceVariables(source: string, context: ReferenceCont
   for (const [key, value] of Object.entries(local)) {
     crossService = false;
     cycle = false;
+    sharedTokens.clear();
     let result: string;
     try { result = expand(value, local); }
     catch (error) {
@@ -137,7 +156,8 @@ export function resolveReferenceVariables(source: string, context: ReferenceCont
     }
     // Keep native project/environment/self values live in Dokploy, including
     // its one-pass behavior, unless this assignment depends on another service.
-    if (crossService && result !== value) {
+    if (!crossService && sharedTokens.size) result = value.replace(tokens, token => sharedTokens.get(token) ?? token);
+    if ((crossService || sharedTokens.size) && result !== value) {
       try { resolved = setVariable(resolved, key, result); }
       catch { throw new ReferenceVariableError(`Variable "${key}" cannot be represented safely in Dokploy's dotenv format. Use an encoded connection URL.`); }
     }

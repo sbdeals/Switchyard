@@ -1,12 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ execute: vi.fn() }));
+const mocks = vi.hoisted(() => ({ execute: vi.fn(), role: vi.fn(), selection: vi.fn() }));
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/dokploy", () => ({
   verifySessionForRequest: vi.fn(async () => ({ tree: [{ projectId: "project", environments: [{ environmentId: "source" }] }] })),
+  withVerifiedSession: (_principal: unknown, run: () => Promise<void>) => run(),
+  roleForSession: mocks.role,
 }));
 vi.mock("@/lib/environment-duplicate-server", () => ({
   executeEnvironmentDuplicate: mocks.execute,
+  previewSelection: mocks.selection,
   duplicateOptions: (input: unknown) => {
     if (!input) throw new Error("Invalid options");
     return input;
@@ -29,6 +32,26 @@ beforeEach(() => {
 });
 
 describe("duplicate environment stream", () => {
+  it("requires a visible service selection and edit access before forking a preview", async () => {
+    const preview = { serviceIds: ["app"], label: "PR #42", ttlHours: 72 };
+    const fork = () => POST(new Request("http://dashboard.test/api/environments/duplicate", {
+      method: "POST", headers: { origin: "http://dashboard.test", "content-type": "application/json" },
+      body: JSON.stringify({
+        options: { projectId: "project", sourceEnvironmentId: "source", name: "review", preview },
+        fingerprint: "a".repeat(64),
+      }),
+    }));
+    mocks.selection.mockReturnValueOnce(undefined).mockReturnValue(new Map([["app", "application"]]));
+    mocks.role.mockResolvedValueOnce("member").mockResolvedValueOnce("editor");
+    expect((await fork()).status).toBe(403);
+    expect((await fork()).status).toBe(403);
+    expect(mocks.execute).not.toHaveBeenCalled();
+    const response = await fork();
+    expect(response.status).toBe(200);
+    await response.text();
+    expect(mocks.execute.mock.calls[0][0].preview).toEqual(preview);
+  });
+
   it.each<Record<string, string>>([
     {}, { origin: "https://other.test" }, { origin: "null" }, { origin: "invalid" },
     { "sec-fetch-site": "cross-site", origin: "http://dashboard.test" },

@@ -34,6 +34,7 @@ type EnvironmentSummary = {
 } & Partial<Record<(typeof resourceTypes)[number][0], ResourceSummary[]>>;
 interface ProjectSummary {
   projectId: string;
+  organizationId?: string;
   name: string;
   description?: string | null;
   environments: EnvironmentSummary[];
@@ -124,13 +125,28 @@ async function removeServices(services: ProjectResource[]): Promise<void> {
 }
 
 /** `reviewed` holds the ids of the services that the user agreed to delete. */
-export async function deleteProjectEnvironment(environmentId: string, reviewed: string[]): Promise<void> {
+export async function deleteProjectEnvironment(environmentId: string, reviewed: string[], preview?: {
+  projectId: string;
+  organizationId?: string;
+  name: string;
+  services: { kind: string; id: string }[];
+}): Promise<void> {
   const hasEnvironment = (project: Pick<ProjectSummary, "environments">) =>
     project.environments.some((candidate) => candidate.environmentId === environmentId);
-  const owner = (await request<ProjectSummary[]>("project.all")).find(hasEnvironment);
+  const owners = (await request<ProjectSummary[]>("project.all")).filter(hasEnvironment);
+  const owner = owners[0];
+  if (preview && (owners.length !== 1 || owner.projectId !== preview.projectId || owner.organizationId !== preview.organizationId)) {
+    throw new Error("Preview project changed.");
+  }
   const project = owner && await getProjectSettings(owner.projectId);
   const environment = project?.environments.find((candidate) => candidate.environmentId === environmentId);
   if (!environment) throw new Error("Environment not found in this workspace.");
+  if (preview && (!project?.canDelete || project.projectId !== preview.projectId || environment.name !== preview.name ||
+      project.environments.filter((e) => e.environmentId === environmentId).length !== 1 ||
+      environment.name.trim().toLowerCase() === "production" ||
+      environment.services.some((service) => !preview.services.some((s) => s.id === service.id && s.kind === service.kind)))) {
+    throw new Error("Preview inventory or access changed.");
+  }
   if (environment.isDefault) {
     throw new Error("A project keeps its default environment. Delete the services in it, or the whole project.");
   }
@@ -142,6 +158,15 @@ export async function deleteProjectEnvironment(environmentId: string, reviewed: 
     throw new Error(`Nothing was deleted: the environment also contains "${unseen.name}", which wasn't on this page. Reload it, or delete that service in Dokploy first.`);
   }
   await removeServices(environment.services);
+  if (preview) {
+    // A new service may have arrived while Dokploy was removing the fork.
+    const remaining = await getProjectSettings(preview.projectId);
+    const matches = remaining.environments.filter((e) => e.environmentId === environmentId);
+    if (!remaining.canDelete || remaining.projectId !== preview.projectId || matches.length !== 1 ||
+        matches[0].name !== preview.name || matches[0].isDefault || matches[0].services.length) {
+      throw new Error("Preview changed during teardown.");
+    }
+  }
   await request("environment.remove", { method: "POST", body: { environmentId } });
 }
 

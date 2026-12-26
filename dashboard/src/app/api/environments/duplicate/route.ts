@@ -1,8 +1,10 @@
-import { verifySessionForRequest } from "@/lib/dokploy";
+import { roleForSession, verifySessionForRequest, withVerifiedSession } from "@/lib/dokploy";
 import { authorizationFailure } from "@/lib/api-auth";
 import { OTHER_PAGE_MESSAGE } from "@/lib/action-call";
 import { isDashboardMutation } from "@/lib/request-origin";
-import { duplicateError, duplicateOptions, executeEnvironmentDuplicate } from "@/lib/environment-duplicate-server";
+import { duplicateError, duplicateOptions, executeEnvironmentDuplicate, previewSelection } from "@/lib/environment-duplicate-server";
+import { canEditWorkspace } from "@/lib/workspace-access";
+import { readJson } from "@/lib/platform/api";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -11,10 +13,13 @@ export async function POST(request: Request) {
   if (!isDashboardMutation(request)) {
     return Response.json({ error: OTHER_PAGE_MESSAGE, code: "forbidden" }, { status: 403 });
   }
-  let options;
+  let options: ReturnType<typeof duplicateOptions>;
   let fingerprint: string;
   try {
-    const body = await request.json();
+    const body = await readJson(request);
+    if (!body || typeof body !== "object" || !("options" in body) || !("fingerprint" in body)) {
+      return Response.json({ error: "Review a preflight before duplicating." }, { status: 400 });
+    }
     options = duplicateOptions(body.options);
     if (typeof body.fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(body.fingerprint)) {
       return Response.json({ error: "Review a preflight before duplicating." }, { status: 400 });
@@ -24,12 +29,20 @@ export async function POST(request: Request) {
     return Response.json({ error: duplicateError(error) }, { status: 400 });
   }
   // Authenticate and authorize before opening a stream or starting mutations.
+  let principal: Awaited<ReturnType<typeof verifySessionForRequest>>;
+  let organizationId: string | undefined;
   try {
-    const { tree } = await verifySessionForRequest(request);
-    const project = tree.find((p) => p.projectId === options.projectId);
-    if (!project?.environments.some((e) => e.environmentId === options.sourceEnvironmentId)) {
+    principal = await verifySessionForRequest(request);
+    const project = principal.tree.find((p) => p.projectId === options.projectId);
+    const source = project?.environments.find((e) => e.environmentId === options.sourceEnvironmentId);
+    if (!project || !source || (source.projectId !== undefined && source.projectId !== project.projectId)) {
       return Response.json({ error: "Unknown project or environment.", code: "forbidden" }, { status: 403 });
     }
+    if (options.preview && (!isDashboardMutation(request, { requireMatchingOrigin: true }) ||
+        !previewSelection(source, options.preview.serviceIds) || !canEditWorkspace(await roleForSession(principal)))) {
+      return Response.json({ error: "Cannot fork this selection.", code: "forbidden" }, { status: 403 });
+    }
+    organizationId = project.organizationId;
   } catch (error) {
     return authorizationFailure(error);
   }
@@ -41,7 +54,7 @@ export async function POST(request: Request) {
         if (connected) controller.enqueue(encoder.encode(`${JSON.stringify(event)}\n`));
       };
       try {
-        await executeEnvironmentDuplicate(options, fingerprint, emit);
+        await withVerifiedSession(principal, () => executeEnvironmentDuplicate(options, fingerprint, emit, { organizationId }));
       } catch (error) {
         emit({ type: "error", error: duplicateError(error) });
       } finally {

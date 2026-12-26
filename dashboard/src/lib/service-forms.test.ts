@@ -7,10 +7,12 @@ import { ResourceSettings } from "@/components/service/ResourceSettings";
 import { ServiceDrawer } from "@/components/service/ServiceDrawer";
 import { ServiceNotes } from "@/components/service/ServiceNotes";
 import type { Application, Database } from "./dokploy";
+import { serializeServiceDescription } from "./service-notes";
 
 const mocks = vi.hoisted(() => ({
   useState: vi.fn(), useRef: vi.fn(), useEffect: vi.fn(), useDirtyGuard: vi.fn(), started: [] as unknown[],
   updateDatabase: vi.fn(async () => ({ ok: true })),
+  saveRole: vi.fn(async (): Promise<{ ok: boolean; error?: string }> => ({ ok: true })),
 }));
 vi.mock("react", async (importOriginal) => ({
   ...await importOriginal<typeof import("react")>(),
@@ -30,6 +32,7 @@ vi.mock("@/lib/client-actions", () => {
   return {
     updateApplicationAction: ok, updateAppGitBranchAction: ok, saveAppBuildTypeAction: ok,
     setAppDockerSourceAction: ok, updateDatabaseAction: mocks.updateDatabase, updateResourcesAction: ok, saveServiceNotesAction: ok,
+    saveServiceRoleAction: mocks.saveRole,
   };
 });
 vi.mock("@/app/deploy-trigger-actions", () => ({ updateDeployTriggersAction: async () => ({ ok: true }) }));
@@ -210,6 +213,59 @@ describe("a form of a service", () => {
 
 describe("the notes of a service", () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it("guards a modified notes draft in the drawer's active scope until cancelled", () => {
+    vi.stubGlobal("requestAnimationFrame", vi.fn());
+    expect(drawer().some((node) => node.props.scope === "db" &&
+      elements(node.props.children as ReactNode).some((component) => typeof component.type === "function" && component.type.name === "Header")
+    )).toBe(true);
+    const render = mount(ServiceNotes, { id: "app", description: "Initial" });
+    const edit = render().find((item) => item.props["aria-label"] === "Edit service notes")!;
+    (edit.props.onClick as () => void)();
+    field(0, "textarea")(render()).type("Edited");
+    expect(mocks.useDirtyGuard).toHaveBeenLastCalledWith("Service notes", false);
+    const cancel = render().find((item) => item.props.children === "Cancel")!;
+    expect(mocks.useDirtyGuard).toHaveBeenLastCalledWith("Service notes", true);
+    (cancel.props.onClick as () => void)();
+    render();
+    expect(mocks.useDirtyGuard).toHaveBeenLastCalledWith("Service notes", false);
+  });
+
+  it("labels the role control, hides metadata and saves an override or reset separately from notes", async () => {
+    mocks.started.length = 0;
+    const notes = "Ask Kim\nOnly on weekdays";
+    const description = serializeServiceDescription({ notes, role: "ai" });
+    const render = mount(ServiceNotes, { id: "app", description, inferredRole: "worker" });
+    const select = () => field(0, "select")(render());
+    const control = render().find((item) => item.type === "select")!;
+    expect(control.props["aria-label"]).toBe("Service role");
+    expect(control.props["aria-describedby"]).toBeTruthy();
+    expect(render().filter((item) => item.type === "option").map((item) => item.props.value))
+      .toEqual(["auto", "input", "ai", "worker", "database", "dashboard", "trigger"]);
+    expect(select().value).toBe("ai");
+    select().type("input");
+    await Promise.all(mocks.started);
+    expect(mocks.saveRole).toHaveBeenLastCalledWith("app", "input");
+    expect(select().value).toBe("input");
+    select().type("auto");
+    await Promise.all(mocks.started);
+    expect(mocks.saveRole).toHaveBeenLastCalledWith("app", null);
+    expect(select().value).toBe("auto");
+    const edit = render().find((item) => item.props["aria-label"] === "Edit service notes")!;
+    expect(edit.props.children).toBe(notes);
+    (edit.props.onClick as () => void)();
+    expect(field(0, "textarea")(render()).value).toBe(notes);
+  });
+
+  it("retains the saved role and announces a failure when a role change is rejected", async () => {
+    mocks.started.length = 0;
+    mocks.saveRole.mockResolvedValueOnce({ ok: false, error: "No access" });
+    const render = mount(ServiceNotes, { id: "app", description: null, inferredRole: "ai" });
+    field(0, "select")(render()).type("worker");
+    await Promise.all(mocks.started);
+    expect(field(0, "select")(render()).value).toBe("auto");
+    expect(render().find((item) => item.props.role === "alert")?.props.children).toBe("No access");
+  });
 
   it("are shown and edited as they were saved, also while the page still has the old ones", async () => {
     vi.stubGlobal("requestAnimationFrame", vi.fn());

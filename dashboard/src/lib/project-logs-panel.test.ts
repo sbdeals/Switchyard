@@ -18,6 +18,16 @@ describe("project logs shared workspace filter", () => {
     expect(html).toContain('aria-label="Project runtime logs"');
   });
 
+  it("starts the query bar in the environment chosen from the command palette", () => {
+    const project = { ...projects[0], environments: [...projects[0].environments, { environmentId: "preview", name: "Preview" }] };
+    const html = renderToStaticMarkup(createElement(ProjectLogs, {
+      projects: [project], selectedProjectId: project.projectId, selectedEnvironmentId: "preview",
+    }));
+    expect(html).toContain('<option value="preview" selected="">Preview</option>');
+    expect(html).toContain('aria-label="Search project logs"');
+    expect(html).toContain('aria-label="Log filters"');
+  });
+
   it("asks for a project when the workspace shows all projects instead of silently reading the first", () => {
     const html = renderToStaticMarkup(createElement(ProjectLogs, { projects, selectedProjectId: null }));
     expect(html).not.toContain('aria-label="Log project"');

@@ -27,6 +27,9 @@ import {
   type Engine,
 } from "@/lib/dokploy";
 import { readRecentLogs, runExec, sampleStatsOnce, type Sample } from "@/lib/docker";
+import { serviceLogSecrets } from "@/lib/deployment-log-secrets";
+import { redactDeploymentLog } from "@/lib/deployment-log-redaction";
+import { canEditWorkspace } from "@/lib/workspace-access";
 import { randomServiceName, randomPassword } from "@/lib/names";
 import { ENGINE_META } from "@/lib/engines";
 import type { StagedChange } from "./store";
@@ -50,14 +53,10 @@ async function resolveTargetEnv(environmentId?: string): Promise<string> {
 export async function resolveService(idOrName: string): Promise<Service | null> {
   const { services } = await loadWorkspace({ includeRuntime: false });
   const needle = idOrName.trim().toLowerCase();
-  return (
-    services.find((s) => s.id === idOrName) ??
-    services.find(
-      (s) => s.name.toLowerCase() === needle || s.appName.toLowerCase() === needle
-    ) ??
-    services.find((s) => s.name.toLowerCase().includes(needle)) ??
-    null
-  );
+  const ids = services.filter(s => s.id === idOrName);
+  const exact = ids.length ? ids : services.filter(s => s.name.toLowerCase() === needle || s.appName.toLowerCase() === needle);
+  const matches = exact.length ? exact : services.filter(s => s.name.toLowerCase().includes(needle));
+  return matches.length === 1 ? matches[0] : null;
 }
 
 /** Compact workspace listing for the model. */
@@ -240,28 +239,34 @@ export async function lifecycle(
   return composeAction(svc.id, act);
 }
 
-export async function recentLogs(svc: Service, tail = 100) {
-  return readRecentLogs(svc.appName, Math.min(tail, 300));
+function requireLocal(svc: Service) {
+  if (svc.serverId !== null || !svc.appName) throw new Error("Local service unavailable.");
 }
 
-/**
- * Run one command inside a service's running container and return its captured
- * output — the diagnostic power behind "why is this deployment broken?". Same
- * mechanism (and 15s/1MB caps) as the dashboard's Console tab; the container is
- * resolved by the service's own appName, so the agent can only reach services
- * it can already see. For a compose stack this hits the first matching
- * container; target a specific one by passing its full container name as the
- * service (it resolves by name prefix).
- */
+export async function recentLogs(svc: Service, tail = 100) {
+  requireLocal(svc);
+  const secrets = serviceLogSecrets(svc);
+  const lines = await readRecentLogs(svc.appName, Math.min(tail, 300), undefined, values => secrets.push(...values));
+  return lines.map(line => ({ ...line, text: redactDeploymentLog(line.text, secrets) }));
+}
+
 export async function execInService(
   svc: Service,
   command: string
 ): Promise<{ stdout: string; stderr: string; exitCode: number | null; truncated: boolean } | null> {
-  return runExec(svc.appName, command);
+  requireLocal(svc);
+  if (!canEditWorkspace((await request<{ role?: unknown }>("user.get"))?.role)) {
+    throw new Error("Access denied.");
+  }
+  const secrets = serviceLogSecrets(svc);
+  const result = await runExec(svc.appName, command, { onSecrets: values => secrets.push(...values) });
+  if (!result) return null;
+  return { ...result, stdout: redactDeploymentLog(result.stdout, secrets), stderr: redactDeploymentLog(result.stderr, secrets) };
 }
 
 /** One CPU/memory sample for a running service (null if it isn't running). */
 export async function serviceMetrics(svc: Service): Promise<Sample | null> {
+  requireLocal(svc);
   return sampleStatsOnce(svc.appName);
 }
 

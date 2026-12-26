@@ -194,6 +194,22 @@ describe("service shared reference rendering", () => {
     expect(html).not.toContain('aria-label="Shared reference status"');
   });
 
+  it.each(["rows", "raw"] as const)("shows masked references and warnings in the %s editor", (mode) => {
+    Object.assign(mocks.editorState, dotenvEditorReducer(mocks.editorState, {
+      type: "loaded", env: "URL=${{Postgres.DATABASE_URL}}\nBAD=${{missing.URL}}\nKEY=${{shared.TOKEN}}",
+    }), { mode });
+    mocks.useSharedVariableKeys.mockReturnValue({
+      keys: { project: ["TOKEN"], environment: [] },
+      catalog: { services: [{ name: "Postgres", appName: "db-1", engine: "postgres", keys: ["DATABASE_URL"] }] },
+    });
+    const html = renderToStaticMarkup(createElement(DirtyGuardProvider, null, createElement(VariablesTab, { service })));
+    expect(html).toContain('aria-autocomplete="list"');
+    expect(html).toContain("Unresolved reference");
+    expect(html).toContain("Resolved preview postgresql://••••••••@db-1:5432/••••••••");
+    expect(html).toContain('aria-label="Resolved preview ••••••••"');
+    expect(html).not.toContain("service-prop-must-not-be-read");
+  });
+
   it("does not mark references missing while shared variables are still loading", () => {
     mocks.useSharedVariableKeys.mockReturnValue(null);
     const html = renderToStaticMarkup(createElement(DirtyGuardProvider, null, createElement(VariablesTab, { service })));
