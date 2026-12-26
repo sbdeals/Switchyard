@@ -813,10 +813,14 @@ export async function getSharedVariables(
   const { project, environment } = await sharedVariableTarget(projectId, environmentId);
   // v0.30.10 project.all includes project.env, but trims environment columns.
   const detail = environment
-    ? await request<{ env: string | null }>(
+    ? await request<{ env: string | null; environmentId?: string; projectId?: string }>(
       `environment.one?environmentId=${encodeURIComponent(environment.environmentId)}`
     )
     : null;
+  if ((detail?.environmentId !== undefined && detail.environmentId !== environmentId)
+    || (detail?.projectId !== undefined && detail.projectId !== projectId)) {
+    throw Object.assign(new Error("Environment does not belong to this project."), { status: 403 });
+  }
   return { project: project.env ?? "", environment: detail?.env ?? "" };
 }
 
@@ -3282,14 +3286,20 @@ async function suggestImagePorts(services: Service[]): Promise<void> {
   }));
 }
 
-export async function loadWorkspace({ includeRuntime = true, serviceIds }: {
+export async function loadWorkspace({ includeRuntime = true, serviceIds, scope }: {
   includeRuntime?: boolean;
   serviceIds?: readonly string[];
+  scope?: { projectId: string; environmentId?: string };
 } = {}): Promise<{
   services: Service[];
   projects: ProjectNode[];
 }> {
-  const tree = await rawTree();
+  // Narrow the caller's authorized tree before any per-service RPC or runtime lookup.
+  const visible = await rawTree();
+  const tree = scope ? visible.filter((p) => p.projectId === scope.projectId).map((p) => ({
+    ...p, environments: p.environments.filter((e) =>
+      scope.environmentId === undefined || e.environmentId === scope.environmentId),
+  })) : visible;
   const selected = serviceIds ? new Set(serviceIds) : undefined;
   const [databases, applications, compose] = await Promise.all([
     listDatabases(tree, selected),

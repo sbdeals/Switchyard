@@ -11,6 +11,8 @@
  */
 import Docker from "dockerode";
 import type { ContainerStats } from "dockerode";
+import { addAbortSignal, Readable } from "node:stream";
+import { MAX_LOG_LINES } from "../dist/context/context-graph/redact.js";
 
 const socketPath = process.env.DOCKER_SOCKET ?? "/var/run/docker.sock";
 const docker = new Docker({ socketPath });
@@ -62,6 +64,38 @@ export async function scaleService(appName: string, replicas: number): Promise<v
 export interface LogsResult {
   running: boolean;
   lines: string[];
+}
+
+/** Graph evidence requires an exact owner label. Never use a prefix match or
+ * buffer an arbitrary Docker response, even for a small requested line count. */
+export async function readContextLogs(appName: string) {
+  const abortSignal = AbortSignal.timeout(5_000);
+  const containers = await docker.listContainers({ all: false, abortSignal });
+  const owner = ["com.docker.swarm.service.name", "com.docker.compose.project", "com.docker.stack.namespace"];
+  const id = containers.find((c) => owner.some((key) => c.Labels?.[key] === appName))?.Id;
+  if (!id) return { lines: [] };
+  const info = await docker.getContainer(id).inspect({ abortSignal });
+  if (!owner.some((key) => info.Config?.Labels?.[key] === appName)) return { lines: [] };
+  const stream = await new Promise<Readable>((resolve, reject) => {
+    docker.modem.dial({
+      path: `/containers/${encodeURIComponent(id)}/logs?`,
+      method: "GET", isStream: true, abortSignal,
+      options: { follow: false, stdout: true, stderr: true, tail: MAX_LOG_LINES + 1 },
+      statusCodes: { 200: true, 404: "container unavailable", 500: "log read failed" },
+    }, (error, data) => {
+      if (error || !(data instanceof Readable)) reject(new Error("Container logs unavailable."));
+      else resolve(data);
+    });
+  });
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of addAbortSignal(abortSignal, stream)) {
+    if (!Buffer.isBuffer(chunk) || (size += chunk.length) > 128 * 1024) return { lines: [] };
+    chunks.push(chunk);
+  }
+  const lines = demux(Buffer.concat(chunks)).split(/\r?\n/).filter(Boolean);
+  const secrets = (info.Config?.Env ?? []).map((entry) => entry.slice(entry.indexOf("=") + 1));
+  return { lines, secrets };
 }
 
 /** Read a bounded tail of a container's logs (stdout+stderr, with timestamps). */

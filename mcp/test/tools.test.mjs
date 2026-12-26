@@ -9,6 +9,7 @@ import { TOOLS } from "../dist/tools.js";
 
 const EXPECTED = [
   "list_projects",
+  "get_project_context_graph",
   "list_services",
   "deploy_image",
   "deploy_repo",

@@ -1,7 +1,8 @@
 import { DEFAULT_SCHEMA, load } from "js-yaml";
 import type { Service } from "./dokploy";
 import { parseEnvironment } from "./validation";
-import { entryLogSecrets, isSecretLogKey, storedLogSecrets, urlLogSecrets, type StoredVariables } from "./log-secret-policy";
+import { entryLogSecrets, isSecretLogKey, storedLogSecrets, urlLogSecrets } from "./log-secret-policy";
+import type { ContextDetail } from "./context-graph/project";
 import { linkedAppNames } from "./reference-environment";
 
 function record(value: unknown): Record<string, unknown> {
@@ -57,11 +58,16 @@ function collectMalformedComposeValues(file: string, add: (value: unknown) => vo
 
 /** Dokploy's stored variables, with the references to other services filled in. Kept
  * beside the service, not in it: a service is also sent to the browser. */
-const filledInVariables = new WeakMap<Service, StoredVariables>();
+const filledInVariables = new WeakMap<Service, ContextDetail>();
 
-export function rememberFilledInVariables<T extends Service>(service: T, stored: StoredVariables): T {
+export function rememberFilledInVariables<T extends Service>(service: T, stored: ContextDetail): T {
   filledInVariables.set(service, stored);
   return service;
+}
+
+/** Server-only input for the context projector. Never serialize this detail. */
+export function storedServiceDetail(service: Service): ContextDetail | undefined {
+  return filledInVariables.get(service);
 }
 
 /** The app name behind each name that the service's variables link to. */

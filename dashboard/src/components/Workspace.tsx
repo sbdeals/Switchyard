@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import type { ServiceReferenceGraph } from "@/lib/service-references";
-import { Activity, Boxes, RefreshCw, Network, LayoutGrid, FolderGit2, Search, ScrollText } from "lucide-react";
+import { Activity, Bot, Boxes, RefreshCw, Network, LayoutGrid, FolderGit2, Search, ScrollText } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import type { Service, ProjectNode} from "@/lib/dokploy";
 import { ServiceCard } from "@/components/ServiceCard";
@@ -11,6 +11,7 @@ import { BulkActionDialog } from "@/components/BulkActionDialog";
 import { QuickDeployMenu } from "@/components/QuickDeployMenu";
 import { ProjectsPanel } from "@/components/ProjectsPanel";
 import { ActivityPanel } from "@/components/ActivityPanel";
+import { AgentWorkbench } from "@/components/agent-runtime/AgentWorkbench";
 import { FlowCanvas } from "@/components/canvas/FlowCanvas";
 import { ServiceDrawer } from "@/components/service/ServiceDrawer";
 import { DuplicateServiceDialog } from "@/components/service/DuplicateServiceDialog";
@@ -67,6 +68,7 @@ function WorkspaceContent({
   const [deployOpen, setDeployOpen] = useState(false);
   const [deployment, setDeployment] = useState<DeploymentEvent | null>(null);
   const [activityOpen, setActivityOpen] = useState(false);
+  const [agentOpen, setAgentOpen] = useState(false);
   const { services, projects, graph } = useWorkspacePolling({
     services: initialServices,
     projects: initialProjects,
@@ -219,6 +221,15 @@ function WorkspaceContent({
               <ScrollText className="size-3.5" /> Logs
             </ViewToggle>
           </div>
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            aria-expanded={agentOpen}
+            onClick={() => navigate(() => { drawer.close(); setAgentOpen(true); })}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-strong)] px-3 py-2 text-xs font-medium hover:bg-[var(--color-surface)]"
+          >
+            <Bot className="size-3.5 text-[var(--color-brand)]" /> Agent
+          </button>
           <button
             onClick={openProjects}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-strong)] px-3 py-2 text-xs font-medium text-[var(--color-fg-muted)] hover:bg-[var(--color-surface)] hover:text-[var(--color-fg)] max-lg:min-h-10"
@@ -376,6 +387,7 @@ function WorkspaceContent({
         </div>
       )}
       <ProjectsPanel open={projectsOpen} onClose={() => setProjectsOpen(false)} projects={projects} services={services} selectedProjectId={activeProjectId ?? currentProject ?? selectedProjectId} />
+      {agentOpen && <AgentWorkbench projects={projects} selectedProjectId={currentProject} onClose={() => setAgentOpen(false)} />}
       {activityOpen && (
         <ActivityPanel
           projects={projects}

@@ -110,6 +110,26 @@ describe("readDeploymentRuntimeLogs", () => {
     ]);
   });
 
+  it("limits context evidence to running tasks and masks ordinary and short resolved values", async () => {
+    docker.inspect.mockResolvedValue({ ...info, Config: {
+      Labels: owned.Labels, Env: ["PORT=8080", "PIN=2", "STRING=a=b", "UNSET", "EMPTY="],
+    } });
+    const result = await readDeploymentRuntimeLogs("owned", window, allowed, undefined, "context-graph");
+    expect(docker.listContainers).toHaveBeenCalledWith(expect.objectContaining({ all: false }));
+    expect(docker.dial).toHaveBeenCalledTimes(1);
+    expect(result.secrets).toEqual(["8080", "2", "a=b"]);
+  });
+
+  it("requires a container ownership label for context even when the legacy name matches", async () => {
+    docker.listContainers.mockResolvedValueOnce([{ ...owned, Labels: {} }]);
+    const read = () => readDeploymentRuntimeLogs("owned", window, allowed, undefined, "context-graph");
+    expect((await read()).containers).toBe(0);
+    expect(docker.inspect).not.toHaveBeenCalled();
+    docker.inspect.mockResolvedValueOnce({ ...info, Config: { Labels: {} } });
+    expect((await read()).containers).toBe(0);
+    expect(docker.dial).not.toHaveBeenCalled();
+  });
+
   it("bounds bytes and drops a truncated credential-bearing log line", async () => {
     docker.dial.mockImplementation((_options, callback) => callback(null, Readable.from([
       Buffer.from(`2026-11-01T10:00:01Z TOKEN=${"secret".repeat(DEPLOYMENT_RUNTIME_BYTE_LIMIT)}`),

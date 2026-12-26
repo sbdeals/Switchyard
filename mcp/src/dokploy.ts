@@ -11,7 +11,9 @@
  *   DOKPLOY_URL, DOKPLOY_ORIGIN (optional), DOKPLOY_EMAIL, DOKPLOY_PASSWORD.
  */
 
-import { scaleService } from "./docker.js";
+import { readContextLogs, scaleService } from "./docker.js";
+import { projectContext, type ContextDetail, type ContextService } from "../dist/context/context-graph/project.js";
+import type { ContextGraphOptions } from "../dist/context/context-graph/types.js";
 
 const BASE = process.env.DOKPLOY_URL ?? "http://localhost:3000";
 // Origin header for better-auth's CSRF check. Dokploy only trusts its
@@ -146,7 +148,9 @@ export async function ping(): Promise<void> {
 
 interface RawEnvironment {
   environmentId: string;
+  projectId?: string;
   name: string;
+  env?: string | null;
   isDefault?: boolean;
   postgres?: { postgresId: string }[];
   mysql?: { mysqlId: string }[];
@@ -159,6 +163,7 @@ interface RawEnvironment {
 interface RawProject {
   projectId: string;
   name: string;
+  env?: string | null;
   environments: RawEnvironment[];
 }
 
@@ -231,14 +236,15 @@ export async function resolveTargetEnv(environmentId?: string): Promise<string> 
 
 // --- detail shapes ----------------------------------------------------------
 
-interface RawDetail {
+interface RawDetail extends ContextDetail {
   name?: string;
   appName?: string;
   applicationStatus?: string;
   composeStatus?: string;
-  env?: string | null;
-  buildArgs?: string | null;
-  buildSecrets?: string | null;
+  deployments?: ContextService["deployments"];
+  domains?: ContextService["domains"];
+  dockerImage?: string | null;
+  sourceType?: string | null;
   createEnvFile?: boolean | null;
   serverId?: string | null;
   replicas?: number | null;
@@ -271,8 +277,10 @@ export interface ServiceRef {
  * Includes raw env for manage_env; discovery responses must project metadata only.
  */
 export async function listServices(): Promise<ServiceSummary[]> {
-  const tree = await rawTree();
+  return servicesIn(await rawTree());
+}
 
+async function servicesIn(tree: RawProject[], details?: Map<string, RawDetail>): Promise<ServiceSummary[]> {
   const dbRefs = ENGINES.flatMap((engine) =>
     collectIds(tree, (env) =>
       (env[engine] ?? []).map((item) => (item as Record<string, string>)[idKey(engine)]!)
@@ -285,6 +293,7 @@ export async function listServices(): Promise<ServiceSummary[]> {
     Promise.all(
       dbRefs.map(async ({ engine, ...ref }) => {
         const d = await dbDetail(engine, ref.id);
+        details?.set(ref.id, d);
         return {
           kind: "database" as const,
           ...ref,
@@ -299,6 +308,7 @@ export async function listServices(): Promise<ServiceSummary[]> {
     Promise.all(
       appRefs.map(async (ref) => {
         const d = await appDetail(ref.id);
+        details?.set(ref.id, d);
         return {
           kind: "application" as const,
           ...ref,
@@ -312,6 +322,7 @@ export async function listServices(): Promise<ServiceSummary[]> {
     Promise.all(
       composeRefs.map(async (ref) => {
         const d = await composeDetail(ref.id);
+        details?.set(ref.id, d);
         return {
           kind: "compose" as const,
           ...ref,
@@ -325,6 +336,39 @@ export async function listServices(): Promise<ServiceSummary[]> {
   ]);
 
   return [...databases, ...applications, ...compose].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Scope before fetching detail. Dashboard-only pending metadata and runtime
+ * observations stay unavailable here instead of pretending they are healthy. */
+export async function getProjectContextGraph(options: ContextGraphOptions) {
+  const { projectId, environmentId } = options;
+  const project = (await rawTree()).find((item) => item.projectId === projectId);
+  const environments = project?.environments.filter((e) => environmentId === undefined || e.environmentId === environmentId);
+  if (!project || !environments || (environmentId !== undefined && !environments.length)) {
+    throw new Error("Unknown project or environment.");
+  }
+  const shared = new Map(await Promise.all(environments.map(async (env) => {
+    const detail = env.env === undefined
+      ? await request<RawEnvironment>(`environment.one?environmentId=${encodeURIComponent(env.environmentId)}`)
+      : env;
+    if ((detail.environmentId !== undefined && detail.environmentId !== env.environmentId)
+      || (detail.projectId !== undefined && detail.projectId !== projectId)) {
+      throw new Error("Cannot verify environment.");
+    }
+    return [env.environmentId, { project: project.env ?? "", environment: detail.env ?? "" }] as const;
+  })));
+  const details = new Map<string, RawDetail>();
+  const services = await servicesIn([{ ...project, environments }], details);
+  return projectContext(options, {
+    shared, readLogs: readContextLogs,
+    services: services.map((service) => {
+      const detail = details.get(service.id)!;
+      return {
+        ...service, detail, serverId: detail.serverId, sourceType: detail.sourceType,
+        domains: detail.domains, deployments: detail.deployments, dockerImage: detail.dockerImage,
+      };
+    }),
+  });
 }
 
 /**

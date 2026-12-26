@@ -448,6 +448,7 @@ export function demuxDockerFrames(buf: Buffer): string {
 export function matchServiceContainers(
   containers: Docker.ContainerInfo[],
   appName: string,
+  requireLabel = false,
 ): Docker.ContainerInfo[] {
   if (!appName) return [];
   const ownershipLabels = [
@@ -458,7 +459,7 @@ export function matchServiceContainers(
   const owned = containers.filter((c) =>
     ownershipLabels.some((label) => c.Labels?.[label] === appName),
   );
-  if (owned.length > 0) return owned;
+  if (requireLabel || owned.length > 0) return owned;
 
   const escapedName = appName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const taskName = new RegExp(`^/?${escapedName}\\.\\d+\\.`);
@@ -988,6 +989,7 @@ export async function readDeploymentRuntimeLogs(
   window: DeploymentRuntimeWindow,
   allowed: Set<string>,
   signal?: AbortSignal,
+  audience: "deployment" | "context-graph" = "deployment",
 ): Promise<{ lines: LogLine[]; containers: number; truncated: boolean; secrets?: string[] }> {
   const empty = { lines: [], containers: 0, truncated: false };
   if (!appName || !allowed.has(appName) || !Number.isFinite(window.since)) return empty;
@@ -997,8 +999,9 @@ export async function readDeploymentRuntimeLogs(
   signal?.addEventListener("abort", cancel, { once: true });
   try {
     return await withTimeout((async () => {
-      const listed = await docker.listContainers({ all: true, abortSignal: controller.signal });
-      const candidates = matchServiceContainers(listed, appName)
+      const listed = await docker.listContainers({ all: audience === "deployment", abortSignal: controller.signal });
+      const requireLabel = audience === "context-graph";
+      const candidates = matchServiceContainers(listed, appName, requireLabel)
         // Docker's list rounds creation times to seconds; inspect below checks
         // exact timestamps so an older task in the same second cannot slip in.
         .filter((container) => container.Created * 1000 >= Math.floor(window.since / 1000) * 1000 &&
@@ -1006,7 +1009,7 @@ export async function readDeploymentRuntimeLogs(
         .sort((a, b) => b.Created - a.Created);
       // Oldest first, so that newer containers can use what older ones leave.
       const selected = candidates.slice(0, DEPLOYMENT_RUNTIME_CONTAINER_LIMIT).reverse();
-      let bytesLeft = DEPLOYMENT_RUNTIME_BYTE_LIMIT;
+      let bytesLeft = audience === "context-graph" ? 128 * 1024 : DEPLOYMENT_RUNTIME_BYTE_LIMIT;
       const allLines: LogLine[] = [];
       const secrets = new Set<string>();
       let containers = 0;
@@ -1018,11 +1021,22 @@ export async function readDeploymentRuntimeLogs(
         if (controller.signal.aborted) throw new Error("Log read cancelled.");
         const info = await docker.getContainer(candidate.Id).inspect({ abortSignal: controller.signal }).catch(skipRemoved);
         if (!info || !containerInDeploymentWindow(info.Created, window)) continue;
-        if (!matchServiceContainers([{ ...candidate, Labels: info.Config?.Labels ?? {}, Names: [info.Name] }], appName).length) continue;
+        const inspected = { ...candidate, Labels: info.Config?.Labels ?? {}, Names: [info.Name] };
+        if (!matchServiceContainers([inspected], appName, requireLabel).length) continue;
         // A historical deployment can have different variables from today's
         // service, and shared references are resolved only in the task env.
         // These values stay server-side and are used solely for redaction.
         for (const value of environmentLogSecrets(info.Config?.Env ?? [])) secrets.add(value);
+        // An agent context never receives even ordinary resolved values (e.g.
+        // short PINs or variables supplied by Compose outside the service env).
+        if (audience === "context-graph") {
+          for (const entry of info.Config?.Env ?? []) {
+            const separator = entry.indexOf("=");
+            if (separator < 1) continue;
+            const value = entry.slice(separator + 1);
+            if (value) secrets.add(value);
+          }
+        }
         const byteLimit = Math.floor(bytesLeft / (selected.length - index));
         const read = async (tail: number) => {
           const raw = await new Promise<Duplex>((resolve, reject) => {
@@ -1052,7 +1066,7 @@ export async function readDeploymentRuntimeLogs(
         };
         // Docker needs seconds to send thousands of long lines, and the newest ones can be enough.
         let slice = await read(DEPLOYMENT_RUNTIME_LINE_LIMIT / 10).catch(skipRemoved);
-        if (slice && !slice.full) slice = await read(DEPLOYMENT_RUNTIME_LINE_LIMIT).catch(skipRemoved);
+        if (audience === "deployment" && slice && !slice.full) slice = await read(DEPLOYMENT_RUNTIME_LINE_LIMIT).catch(skipRemoved);
         if (!slice) continue;
         containers++;
         bytesLeft -= slice.bytes.length;
