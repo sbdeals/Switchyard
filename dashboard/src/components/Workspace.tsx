@@ -21,6 +21,7 @@ import { KeyboardShortcuts } from "@/components/KeyboardShortcuts";
 import { ProjectLogs } from "@/components/ProjectLogs";
 import { useServiceDeeplink } from "@/components/use-service-deeplink";
 import { DeployNotifications } from "@/components/DeployNotifications";
+import { DashboardNav } from "@/components/DashboardNav";
 import { useWorkspacePolling } from "@/components/use-workspace-polling";
 import type { DeploymentEvent } from "@/lib/deploy-notifications";
 import { DirtyGuardProvider, useGuardedNavigation } from "@/components/DirtyGuard";
@@ -169,6 +170,7 @@ function WorkspaceContent({
     <MotionConfig reducedMotion="user">
     <SessionExpiredBanner />
     <div className="mx-auto max-w-7xl pt-[max(5rem,env(safe-area-inset-top))] pb-[max(6rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:pt-[max(2rem,env(safe-area-inset-top))] sm:pl-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))]">
+      <DashboardNav current="/" navigate={navigate} />
       <header className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="flex items-center gap-2.5 max-sm:pr-24">

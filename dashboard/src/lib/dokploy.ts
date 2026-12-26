@@ -3328,7 +3328,7 @@ export async function loadWorkspace({ includeRuntime = true, serviceIds }: {
 }
 
 /** Decrypt first, then validate with Dokploy using this request's own cookie. */
-export async function verifySessionForRequest(request: Request) {
+export async function verifySessionForRequest(request: Pick<Request, "headers">) {
   const session = sessionFromRequest(request);
   if (!session) throw Object.assign(new Error("Not signed in."), { status: 401 });
   const tree = await fetchDokploy<RawProject[]>(session.dokployCookie, "project.all");
