@@ -1,0 +1,184 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+
+const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+const canary = /private-fixture/;
+const win = process.platform === "win32";
+
+function fixture(t) {
+  const home = mkdtempSync(join(tmpdir(), "switchyard-agent-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const config = join(home, "config.json");
+  writeFileSync(config, JSON.stringify({ adminEmail: "user@example.test", adminPassword: "private-fixture-password",
+    sessionSecret: "private-fixture-session", storePassword: "private-fixture-store" }));
+  const env = {
+    ...process.env,
+    HOME: home, USERPROFILE: home, SWITCHYARD_CONFIG: config,
+    PATH: home, DOKPLOY_PASSWORD: "private-fixture-env", OPENAI_API_KEY: "private-fixture-key",
+    NO_COLOR: "1",
+  };
+  // Prevent the developer's actual Codex or npm from running, even on Windows.
+  delete env.CODEX_HOME;
+  for (const name of Object.keys(env)) if (name !== "PATH" && name.toUpperCase() === "PATH") delete env[name];
+  function run(...args) {
+    const result = spawnSync(process.execPath, [cli, ...args], { cwd: home, env, encoding: "utf8", timeout: 10_000 });
+    assert.ifError(result.error);
+    assert.doesNotMatch(result.stdout + result.stderr, canary);
+    return result;
+  }
+  function installFake(name = "codex") {
+    const shim = join(home, name + ".cjs");
+    writeFileSync(shim, `
+      const args = process.argv.slice(2);
+      require("node:fs").appendFileSync("calls", JSON.stringify(args) + "\\n");
+      if (args.length === 1 && args[0] === "--version") {
+        console.log("codex-cli 0.177.4");
+        console.error("private-fixture-probe");
+      } else {
+        process.exitCode = 17;
+      }
+    `);
+    const command = `"${process.execPath}" "${shim}"`;
+    writeFileSync(join(home, win ? name + ".cmd" : name),
+      win ? `@echo off\r\n${command} %*\r\n` : `#!/bin/sh\nexec ${command} "$@"\n`, { mode: 0o755 });
+    return () => readFileSync(join(home, "calls"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  }
+  return { run, installFake, env, home, config };
+}
+
+test("switchyard codex fails with an installation hint and never runs npm without a TTY", (t) => {
+  const { run, installFake, home } = fixture(t);
+  installFake("npm");
+  const result = run("codex", "--model", "example");
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Codex CLI not found.*npm install -g @openai\/codex/);
+  assert.doesNotMatch(result.stderr, /\n +at /);
+  assert.equal(existsSync(join(home, "calls")), false);
+});
+
+test("codex probes once, passes flags, spaces and option separators intact and propagates exit status", (t) => {
+  const { run, installFake } = fixture(t);
+  const calls = installFake();
+  const args = ["--model", "example", "exec", "--", "review these files", "--version"];
+  if (!win) args.push("$(echo unsafe) & test", 'literal "quotes"');
+  assert.equal(run("codex", ...args).status, 17);
+  assert.equal(run("codex", "--", "--help").status, 17);
+  assert.deepEqual(calls(), [["--version"], args, ["--version"], ["--help"]]);
+});
+
+test("mcp help, missing and invalid client flags and missing Codex are actionable", (t) => {
+  const { run, home } = fixture(t);
+  assert.match(run("--help").stdout, /codex \[args\.\.\.\][^\n]*OpenAI Codex/);
+  assert.match(run("mcp", "--help").stdout, /--client[\s\S]*--dry-run/);
+  for (const args of [[], ["--client", "private-fixture-invalid"], ["serve", "--client", "codex"]]) {
+    const result = run("mcp", ...args);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /codex\|claude\|cursor/);
+  }
+  const preview = run("mcp", "--client", "codex", "--dry-run");
+  assert.equal(preview.status, 0);
+  assert.match(preview.stdout, /npm install -g @openai\/codex/);
+  assert.match(preview.stdout, /^codex mcp add switchyard -- switchyard mcp serve$/m);
+  assert.match(preview.stdout, /\[mcp_servers\.switchyard\]/);
+  assert.equal(existsSync(join(home, ".codex")), false);
+});
+
+test("Codex setup honors CODEX_HOME, previews safely and avoids rewriting a converged config", (t) => {
+  const { run, installFake, env, home } = fixture(t);
+  const calls = installFake();
+  env.CODEX_HOME = join(home, "custom codex");
+  mkdirSync(env.CODEX_HOME);
+  const path = join(env.CODEX_HOME, "config.toml");
+  const before = '# settings\n[mcp_servers.switchyard.env]\nMY_TOKEN = "private-fixture-token"\n';
+  writeFileSync(path, before);
+  const args = ["mcp", "--client", "codex"];
+  assert.equal(run(...args, "--print").status, 0);
+  assert.equal(readFileSync(path, "utf8"), before);
+  const first = run(...args);
+  assert.equal(first.status, 0, first.stderr);
+  assert.match(first.stdout, /Codex 0.177.4/);
+  assert.match(first.stdout, /^codex mcp add switchyard -- switchyard mcp serve$/m);
+  const result = readFileSync(path, "utf8");
+  assert.equal(result, before + '\n[mcp_servers.switchyard]\ncommand = "switchyard"\nargs = ["mcp", "serve"]\n');
+  const stat = statSync(path);
+  if (!win) assert.equal(stat.mode & 0o777, 0o600);
+  assert.match(run(...args).stdout, /Already configured/);
+  assert.equal(statSync(path).mtimeMs, stat.mtimeMs);
+  assert.equal(readFileSync(path, "utf8"), result);
+  assert.deepEqual(calls(), Array(3).fill(["--version"]));
+});
+
+test("malformed Codex files are left intact and parser diagnostics never reveal their contents", (t) => {
+  const { run, home } = fixture(t);
+  mkdirSync(join(home, ".codex"));
+  const path = join(home, ".codex", "config.toml");
+  const bad = 'token = "private-fixture-broken';
+  writeFileSync(path, bad);
+  const result = run("mcp", "--client", "codex");
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /invalid TOML/);
+  assert.equal(readFileSync(path, "utf8"), bad);
+});
+
+for (const [client, name] of [["claude", ".mcp.json"], ["cursor", ".cursor/mcp.json"]]) {
+  test(`mcp --client ${client} writes only the intended JSON client file`, (t) => {
+    const { run, home } = fixture(t);
+    const path = join(home, name);
+    const args = ["mcp", "--client", client];
+    assert.equal(run(...args, "--dry-run").status, 0);
+    assert.equal(existsSync(path), false);
+    assert.equal(run(...args).status, 0);
+    const text = readFileSync(path, "utf8");
+    assert.deepEqual(JSON.parse(text), { mcpServers: { switchyard: { command: "switchyard", args: ["mcp", "serve"] } } });
+    assert.match(run(...args).stdout, /Already configured/);
+    assert.equal(readFileSync(path, "utf8"), text);
+  });
+}
+
+test("mcp serve discovers tools and authenticates only against the saved endpoint over stdio", async (t) => {
+  const { home, config } = fixture(t);
+  const requests = [];
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    requests.push({ url: req.url, origin: req.headers.origin, body, cookie: req.headers.cookie });
+    res.setHeader("set-cookie", "session=private-fixture-cookie");
+    res.end("[]");
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const endpoint = "http://127.0.0.1:" + server.address().port;
+  const account = { adminEmail: "user@example.test", adminPassword: "private-fixture-password", dokployUrl: endpoint };
+  writeFileSync(config, JSON.stringify(account));
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [cli, "mcp", "serve"],
+    cwd: home,
+    env: { SWITCHYARD_CONFIG: config, DOKPLOY_ORIGIN: "http://127.0.0.1:1", DOKPLOY_URL: "http://127.0.0.1:1" },
+    stderr: "pipe",
+  });
+  let diagnostics = "";
+  transport.stderr.on("data", (chunk) => { diagnostics += chunk; });
+  const client = new Client({ name: "switchyard-test", version: "1.0" });
+  t.after(async () => { await client.close(); server.close(); });
+  await client.connect(transport);
+  const listing = await client.listTools();
+  assert.equal(listing.tools.length, 11);
+  assert.ok(listing.tools.every(({ inputSchema }) => inputSchema.additionalProperties === false));
+  assert.equal(requests.length, 0);
+  const response = await client.callTool({ name: "list_projects", arguments: {} });
+  assert.equal(response.content[0].text, "[]");
+  assert.deepEqual(requests.map((r) => r.url), ["/api/auth/sign-in/email", "/api/project.all"]);
+  assert.equal(requests[0].origin, endpoint);
+  assert.deepEqual(JSON.parse(requests[0].body), { email: account.adminEmail, password: account.adminPassword });
+  assert.equal(requests[1].cookie, "session=private-fixture-cookie");
+  assert.doesNotMatch(diagnostics + JSON.stringify([listing, response]), canary);
+});

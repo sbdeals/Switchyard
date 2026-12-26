@@ -8,7 +8,7 @@ dashboard for running apps and databases on your own server. It's built on
 npx switchyard-cli up
 ```
 
-On Linux, put `sudo` in front of this and the commands below. You need Docker
+On Linux, use `sudo` for host setup. You need Docker
 first, or use the [one-line installer](https://github.com/sbdeals/switchyard#linux-server-or-desktop),
 which adds it for you. On Windows and Mac, start Docker Desktop first.
 
@@ -23,9 +23,12 @@ http://127.0.0.1:3001.
 | `switchyard variables` | Lists, sets and removes an app's variables |
 | `switchyard logs` | Shows the dashboard's logs, or Dokploy's with `switchyard logs dokploy` |
 | `switchyard doctor` | Checks that your computer has what it needs |
+| `switchyard codex` or `switchyard claude` | Launches OpenAI Codex or Claude Code here |
+| `switchyard mcp --client codex` | Connects Codex to the bundled MCP server. Also accepts `claude` or `cursor` |
 
 These work after `npm install -g switchyard-cli`. Without installing, put `npx
-switchyard-cli` where it says `switchyard`.
+switchyard-cli` where it says `switchyard`. For [MCP](https://github.com/sbdeals/switchyard/blob/main/mcp/README.md),
+keep `switchyard` on the agent's PATH and configure it as your own user.
 
 [All commands](https://github.com/sbdeals/switchyard/blob/main/docs/cli.md) ·
 [Source](https://github.com/sbdeals/switchyard) · MIT licence

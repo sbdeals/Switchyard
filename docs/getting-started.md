@@ -55,7 +55,7 @@ The CLI then does everything this guide's manual paths describe:
 4. Runs Switchyard as a managed Docker container (restart policy, health
    checked end to end), bound to **127.0.0.1:3001**. The dashboard asks
    for your Dokploy login but speaks plain HTTP, so it is not exposed by default.
-5. Offers to install Claude Code, and prints where everything lives.
+5. Offers to install Claude Code and prints launch commands for Claude Code and OpenAI Codex.
 
 Re-running `up` is idempotent and doubles as the upgrade path
 (`npx switchyard-cli@latest up`). Settings live in a config file you change
@@ -65,6 +65,7 @@ Re-running `up` is idempotent and doubles as the upgrade path
 npx switchyard-cli@latest config set dashboardPort 3101   # applies by recreating the container
 npx switchyard-cli@latest status                          # services, health, URLs
 npx switchyard-cli@latest claude                          # launch Claude Code
+npx switchyard-cli@latest codex                           # launch OpenAI Codex
 ```
 
 On Linux, put `sudo` in front of the first two. After
@@ -73,6 +74,24 @@ On Linux, put `sudo` in front of the first two. After
 The full command/flag/config reference — including `--headless` for
 cloud-init, `--expose` (and why not to), and migration notes for existing
 installs — is in [cli.md](cli.md).
+
+### Optional agent access
+
+Open **Connect AI agent** in the workspace or desktop tray for setup commands.
+Use a trusted client. The tools can read secrets and remove services.
+Install the CLI on the machine where you run the agent, and use your own
+[Switchyard user config](../mcp/README.md#connect-with-the-switchyard-cli) for the Dokploy account.
+
+```sh
+npm install -g switchyard-cli @openai/codex
+switchyard mcp --client codex
+switchyard codex
+```
+
+Use `/mcp` in Codex to check registration, then try `list_projects`.
+For Claude Code or Cursor, run `switchyard mcp --client claude` or
+`switchyard mcp --client cursor` and restart the client. The server reads
+saved credentials locally, so leave passwords out of the client settings.
 
 ## What gets deployed
 
@@ -105,7 +124,7 @@ Credentials live in two Swarm secrets, `dokploy_postgres_password` and
   one is taken.
 - `curl` — fetches the upstream Dokploy installer.
 - GNU `make` (optional; you can call the scripts directly).
-- Node.js 20+ and `npm` — for Switchyard, and for the Claude Code CLI.
+- Node.js 20+ and `npm` for Switchyard and the optional agent CLIs.
 - Optional: `iproute2` (`ip`) and `jq` — the scripts degrade gracefully
   without them.
 
@@ -199,10 +218,11 @@ deploy every app and database again.
 `dokploy-postgres`, and `dokploy-redis` volumes — a genuinely fresh slate, and
 the safe way to reset before a re-install.
 
-### Optional: launch Claude Code
+### Optional: launch Claude Code or OpenAI Codex
 
 ```bash
 make claude    # requires: npm install -g @anthropic-ai/claude-code
+make codex     # requires: npm install -g @openai/codex
 ```
 
 ## Path B: Windows 11 with Docker Desktop

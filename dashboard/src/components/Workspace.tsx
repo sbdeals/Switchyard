@@ -18,6 +18,7 @@ import { PanelErrorBoundary } from "@/components/PanelErrorBoundary";
 import { GettingStarted } from "@/components/GettingStarted";
 import { getWorkspaceScope, type OnboardingItem } from "@/lib/onboarding";
 import { KeyboardShortcuts } from "@/components/KeyboardShortcuts";
+import { ConnectAgent } from "@/components/ConnectAgent";
 import { ProjectLogs } from "@/components/ProjectLogs";
 import { useServiceDeeplink } from "@/components/use-service-deeplink";
 import { DeployNotifications } from "@/components/DeployNotifications";
@@ -282,6 +283,7 @@ function WorkspaceContent({
           <span role="status" className="text-xs text-[var(--color-fg-muted)]">
             {matches.length} of {visibleServices.length} services
           </span>
+          <ConnectAgent />
         </div>
       </header>
 

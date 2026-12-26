@@ -1,4 +1,6 @@
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { build } from "esbuild";
 import { defineConfig } from "tsup";
 import { httpLogsSource, rotationOnlySource } from "../scripts/http-logs-source.mjs";
 
@@ -8,6 +10,20 @@ export default defineConfig({
   // cli: the bin entry (shebang comes from the source file).
   // lib: pure helpers re-exported for the node:test suite in test/.
   entry: { cli: "src/cli.ts", lib: "src/lib.ts" },
+  // Keep the SDK and Docker out of ordinary CLI startup. Use esbuild directly
+  // so tsup doesn't try to package ssh2's optional platform-specific addon.
+  async onSuccess() {
+    await build({
+      entryPoints: ["../mcp/src/index.ts"],
+      outfile: "dist/mcp-server.cjs",
+      nodePaths: [resolve("node_modules")], // CI installs only cli/ dependencies
+      platform: "node",
+      target: "node20",
+      bundle: true,
+      external: ["*.node"],
+      minify: true,
+    });
+  },
   format: "esm",
   platform: "node",
   target: "node20",

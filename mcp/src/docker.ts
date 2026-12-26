@@ -13,12 +13,18 @@ import Docker from "dockerode";
 import type { ContainerStats } from "dockerode";
 
 const socketPath = process.env.DOCKER_SOCKET ?? "/var/run/docker.sock";
-const docker = new Docker({ socketPath });
+const engine = process.env.SWITCHYARD_MCP_DISABLE_DOCKER === "1" ? null : new Docker({ socketPath });
+
+// A service on a remote Dokploy endpoint can share a name with a local one.
+function localDocker(): Docker {
+  if (!engine) throw new Error("Local Docker access is disabled for this MCP server.");
+  return engine;
+}
 
 /** Resolve a Dokploy appName to its running container id (most recent). */
 async function findContainerId(appName: string): Promise<string | null> {
   if (!appName) return null;
-  const containers = await docker.listContainers({ all: false, filters: { name: [appName] } });
+  const containers = await localDocker().listContainers({ all: false, filters: { name: [appName] } });
   if (containers.length === 0) return null;
   const match =
     containers.find((c) => c.Names.some((n) => n.replace(/^\//, "").startsWith(appName))) ??
@@ -52,7 +58,7 @@ function demux(buf: Buffer): string {
 
 /** Run this many copies of a service. */
 export async function scaleService(appName: string, replicas: number): Promise<void> {
-  const service = docker.getService(appName);
+  const service = localDocker().getService(appName);
   const { Version, Spec } = await service.inspect();
   if (!Spec?.Mode?.Replicated || Spec.Mode.Replicated.Replicas === replicas) return;
   // Without _query and _body, dockerode also puts the app's variables into the address.
@@ -68,7 +74,7 @@ export interface LogsResult {
 export async function readLogs(appName: string, tail = 200): Promise<LogsResult> {
   const id = await findContainerId(appName);
   if (!id) return { running: false, lines: [] };
-  const container = docker.getContainer(id);
+  const container = localDocker().getContainer(id);
   const raw = (await container.logs({
     follow: false,
     stdout: true,
@@ -114,7 +120,7 @@ export async function readMetrics(appName: string): Promise<MetricsSample> {
   if (!id) {
     return { running: false, cpuPercent: 0, memUsedBytes: 0, memLimitBytes: 0, memPercent: 0 };
   }
-  const container = docker.getContainer(id);
+  const container = localDocker().getContainer(id);
   const stats = (await container.stats({ stream: false })) as unknown as ContainerStats;
   return { running: true, ...toSample(stats) };
 }

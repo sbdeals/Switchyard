@@ -77,3 +77,34 @@ test("a failed sign-in is forgotten, and none may take forever", async (t) => {
   assert.equal(signIns.length, 2);
   for (const { signal } of signIns) assert(signal instanceof AbortSignal);
 });
+
+test("sign-in and API calls reject redirects and keep diagnostics free of upstream secrets", async (t) => {
+  const { handler } = TOOLS.find(({ name }) => name === "list_projects");
+  const requests = [];
+  let failure;
+  t.mock.method(globalThis, "fetch", async (input, init) => {
+    requests.push(init);
+    const login = new URL(input).pathname === "/api/auth/sign-in/email";
+    if (login && failure !== 401) {
+      return new Response(null, { headers: { "set-cookie": "session=5" } });
+    }
+    if (failure === "transport") throw new Error("diagnostic-canary");
+    return new Response("diagnostic-canary", { status: failure });
+  });
+
+  for (const [status, expected] of [
+    [401, /sign-in failed \(401\)/],
+    [200, /Could not read the Dokploy project\.all response/],
+    [502, /project\.all failed \(502\)/],
+    ["transport", /Cannot reach Dokploy/],
+  ]) {
+    failure = status;
+    const result = await handler({});
+    assert.equal(result.isError, true);
+    assert.match(result.content[0].text, expected);
+    assert.doesNotMatch(JSON.stringify(result), /diagnostic-canary/);
+  }
+  assert.ok(requests.some((init) => init.body));
+  assert.ok(requests.some((init) => init.headers.Cookie));
+  for (const init of requests) assert.equal(init.redirect, "error");
+});
