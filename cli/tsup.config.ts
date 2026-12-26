@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "tsup";
 import { httpLogsSource, rotationOnlySource } from "../scripts/http-logs-source.mjs";
 
@@ -16,6 +17,10 @@ export default defineConfig({
   // Bundle every dependency into the artifact: `npx switchyard-cli` then
   // installs a package with zero runtime deps, which keeps the one-liner fast.
   noExternal: [/.*/],
+  // Shared dashboard parsers must also bundle when CI installs only cli/.
+  esbuildOptions(options) {
+    options.nodePaths = [fileURLToPath(new URL("./node_modules", import.meta.url))];
+  },
   // CJS deps (commander) require() node builtins at runtime; ESM output needs
   // a real `require` in scope. esbuild keeps the entry's shebang above this.
   banner: {

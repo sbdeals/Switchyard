@@ -36,6 +36,7 @@
     "@clack/prompts": "^0.11.0",
     "@types/node": "^20.19.0",
     "commander": "^14.0.0",
+    "js-yaml": "4.3.3",
     "picocolors": "^1.1.1",
     "tsup": "^8.5.0",
     "typescript": "^5.9.0"
