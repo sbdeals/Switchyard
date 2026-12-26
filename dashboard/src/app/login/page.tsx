@@ -1,3 +1,5 @@
+import Link from "next/link";
+import { Route } from "lucide-react";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 
@@ -9,12 +11,22 @@ import { LoginForm } from "./LoginForm";
 // Reads the session cookie, so it must render per request.
 export const dynamic = "force-dynamic";
 
+export async function generateMetadata({ searchParams }: { searchParams: Promise<{ demo?: string }> }) {
+  return { title: (await searchParams).demo === "flowprint" ? "Flowprint demo · Switchyard" : "Sign in · Switchyard" };
+}
+
 export default async function LoginPage({
   searchParams,
 }: {
-  searchParams: Promise<{ next?: string | string[]; expired?: string | string[] }>;
+  searchParams: Promise<{ next?: string | string[]; expired?: string | string[]; demo?: string }>;
 }) {
   const params = await searchParams;
+  // This public example can only use synthetic data or a browser-local CSV.
+  // Workspace discovery and all Postgres access stay behind the normal gates.
+  if (params.demo === "flowprint") {
+    const { Flowprint } = await import("@/components/flowprint/Flowprint");
+    return <Flowprint publicDemo databases={[]} />;
+  }
   const nextPath = safeNextPath(params.next);
   // Already signed in? Skip the form.
   const store = await cookies();
@@ -46,6 +58,10 @@ export default async function LoginPage({
           </p>
         </div>
         <LoginForm nextPath={nextPath} />
+        <Link href="/login?demo=flowprint" prefetch={false}
+          className="mt-6 flex justify-center items-center gap-2 text-sm text-violet hover:underline">
+          <Route size={16} aria-hidden="true" /> Try the Flowprint demo
+        </Link>
       </div>
     </main>
   );

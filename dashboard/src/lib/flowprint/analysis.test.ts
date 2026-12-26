@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildJourneys, project, summarize } from "./analysis";
+import { buildJourneys, compareGains, project, summarize } from "./analysis";
 import type { FlowEvent } from "./types";
 
 const event = (id: string, stage: string, at: number): FlowEvent => ({ id, stage, at });
@@ -86,4 +86,18 @@ describe("Flowprint handoff projections", () => {
     const journeys = buildJourneys([event("x", "A", 0), event("x", "C", 5), event("x", "B", 9), event("y", "A", 0)]);
     expect(project(journeys, pair, 100, 8)).toEqual({ saved: 0, affected: 0, rescued: 0, median: 4.5, onTime: 1 });
   });
+});
+
+it("identifies the exact rescued cases per handoff, combining multiple occurrences before testing the target", () => {
+  const journeys = buildJourneys(records);
+  for (const target of [0, 5, 15, 20, 100]) {
+    const stats = summarize(journeys, target);
+    for (const cut of [-10, 0, 25, 50, 100, 200, NaN]) {
+      const gains = compareGains(stats, cut, target);
+      for (const handoff of stats.handoffs) {
+        const expected = journeys.filter((item) => project([item], handoff, cut, target).rescued);
+        expect(gains.get(handoff)).toEqual(expected);
+      }
+    }
+  }
 });

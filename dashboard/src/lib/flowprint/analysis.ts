@@ -85,10 +85,12 @@ export function summarize(journeys: Journey[], targetMs: number): FlowStats {
   };
 }
 
+const boundedCut = (percent: number) => Number.isFinite(percent) ? Math.max(0, Math.min(100, percent)) : 0;
+
 /** Shorten just the selected directed intervals. A case crosses the target
  * at most once, even when it took the selected handoff multiple times. */
 export function project(journeys: Journey[], handoff: Handoff, cutPercent: number, targetMs: number) {
-  const cut = Number.isFinite(cutPercent) ? Math.max(0, Math.min(100, cutPercent)) : 0;
+  const cut = boundedCut(cutPercent);
   let saved = 0;
   let affected = 0;
   let onTime = 0;
@@ -111,4 +113,29 @@ export function project(journeys: Journey[], handoff: Handoff, cutPercent: numbe
     return result;
   });
   return { saved, affected, onTime, rescued, median: median(projected) };
+}
+
+/** Which late cases cross the target if each possible handoff is accelerated
+ * in isolation? Index once per case so loops combine and costs scale with the
+ * number of events, even with many distinct handoffs. */
+export function compareGains(stats: FlowStats, cutPercent: number, targetMs: number) {
+  const cut = boundedCut(cutPercent);
+  const index = new Map(stats.handoffs.map((pair) => [JSON.stringify([pair.from, pair.to]), pair]));
+  const gains = new Map(stats.handoffs.map((pair) => [pair, [] as Journey[]]));
+  for (const journey of stats.journeys) {
+    if (journey.duration <= targetMs) continue;
+    const times = new Map<string, number>();
+    journey.events.forEach((event, i, events) => {
+      if (i === 0) return;
+      const prev = events[i - 1];
+      const key = JSON.stringify([prev.stage, event.stage]);
+      times.set(key, (times.get(key) ?? 0) + (event.at - prev.at));
+    });
+    for (const [key, elapsed] of times) {
+      if (journey.duration - elapsed * cut / 100 <= targetMs) {
+        gains.get(index.get(key)!)!.push(journey);
+      }
+    }
+  }
+  return gains;
 }
