@@ -9,6 +9,20 @@ import { WireBusError } from "./validation";
 
 export const storageFailure = () => new WireBusError(503, "WIRE_STORAGE_UNAVAILABLE");
 
+/**
+ * If `directory` already exists as a real directory, return its canonical
+ * path. macOS tmp and home-cache paths are often reached through `/var` →
+ * `/private/var`; directoryStamp compares the lexical path to realpath and
+ * would otherwise fail closed on a usable volume. A symlink root is left
+ * lexical so prepare() still refuses to mkdir through it.
+ */
+export function canonicalExistingDir(directory: string): string {
+  const resolved = path.resolve(directory);
+  const stat = lstatSync(resolved, { throwIfNoEntry: false });
+  if (!stat?.isDirectory()) return resolved;
+  return realpathSync.native(resolved);
+}
+
 // Validate ancestors before creating any children. A recursive mkdir would
 // silently create the project outside the volume through a symlinked parent.
 function prepare(directory: string) {
