@@ -1,11 +1,16 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { Activity, ExternalLink, Globe, Link2 } from "lucide-react";
+import { useDensity } from "@/components/platform/Density";
+import { ToolSection } from "@/components/platform/ToolSection";
 import { serializeDeeplink } from "@/lib/deeplink";
 import type {
   DomainChecklist, Monitor, PublisherDomain, PublisherView, RedirectRule,
 } from "@/lib/site-publisher/model";
 import type { PublisherProps } from "./PublishWizard";
+
+// Until a domain is connected, route these launcher entries to the prerequisite.
+export const domainActions = ["domain-check", "preview", "uptime"] as const;
 
 const certificate = {
   disabled: "Enable HTTPS in domain settings",
@@ -15,15 +20,16 @@ const certificate = {
 };
 
 function Checklist({ check }: { check: DomainChecklist }) {
+  const simple = useDensity().mode === "simple";
   const { dns } = check;
   const records = [dns.a && "A", dns.aaaa && "AAAA", dns.cname && "CNAME"].filter(Boolean);
   const items = [
-    ["DNS records", records.join(", ") || "No public records found"],
+    [simple ? "Public address records" : "DNS records", records.join(", ") || "No public records found"],
     ["Server address", dns.matchesServer === null ? "No address to compare" : dns.matchesServer ? "Matches" : "Does not match"],
-    ["TLS certificate", certificate[check.certificate]],
+    [simple ? "Security certificate" : "TLS certificate", certificate[check.certificate]],
     ["Redirect", check.redirect === "none" ? "Skipped" :
       `${check.redirectFrom} to ${check.redirectTo} (${check.redirectReady ? "verified" : "needs attention"})`],
-    ["Strict HTTPS (HSTS)", `${check.hstsEnabled ? "Enabled" : "Off"}. ${check.hstsReady ? "Checks passed" : "Review settings first"}.`],
+    [simple ? "Require secure connections" : "Strict HTTPS (HSTS)", `${check.hstsEnabled ? "Enabled" : "Off"}. ${check.hstsReady ? "Checks passed" : "Review settings first"}.`],
   ];
   return (
     <>
@@ -101,6 +107,7 @@ function Preview({ link }: { link: NonNullable<PublisherView["preview"]> }) {
 type Props = PublisherProps & { preview?: PublisherView["preview"] };
 
 function DomainActions({ app, send, domain, preview }: Props & { domain: PublisherDomain }) {
+  const simple = useDensity().mode === "simple";
   const [redirect, setRedirect] = useState<RedirectRule>(domain.checklist?.redirect ?? "none");
   const [threshold, setThreshold] = useState(domain.monitor.threshold);
   const [minutes, setMinutes] = useState(30);
@@ -108,49 +115,57 @@ function DomainActions({ app, send, domain, preview }: Props & { domain: Publish
   const released = app.releases.some(release => release.current);
   return (
     <>
-      <section className="sy-card space-y-4" aria-labelledby="readiness-heading">
-        <h2 className="text-lg font-semibold" id="readiness-heading">Domain and TLS checklist</h2>
-        <div className="flex flex-wrap items-end gap-3">
-          <label className="min-w-0 flex-1 basis-44"><span className="sy-label">Redirect to verify</span>
-            <select className="sy-field" value={redirect} onChange={event => setRedirect(event.target.value as RedirectRule)}>
-              <option value="none">Skip redirect</option>
-              <option value="apex">www to root domain</option>
-              <option value="www">Root domain to www</option>
-            </select>
-          </label>
-          <button type="button" className="sy-button" onClick={() => send({ action: "check", ...target, redirect })}>Check domain</button>
-        </div>
-        {domain.checklist ? <Checklist check={domain.checklist} /> :
-          <p className="sy-muted">Check public DNS records, certificate trust and secure redirects without changing your site. Add both domains before checking redirects.</p>}
-      </section>
-      <section className="sy-card space-y-4" aria-labelledby="preview-heading">
-        <h2 id="preview-heading" className="flex items-center gap-2 text-lg font-semibold"><Link2 aria-hidden="true" className="size-5" /> Preview link</h2>
-        <p className="sy-muted">{released ? "This link opens the current domain for your signed-in account until it expires or the release changes." : "Publish a successful release to create a preview."}</p>
-        <div className="flex flex-wrap items-end gap-3">
-          <label className="min-w-0 flex-1 basis-36"><span className="sy-label">Link lifetime</span>
-            <select className="sy-field" value={minutes} onChange={event => setMinutes(Number(event.target.value))}>
-              <option value={5}>5 minutes</option><option value={30}>30 minutes</option>
-              <option value={60}>1 hour</option><option value={1440}>24 hours</option>
-            </select>
-          </label>
-          <button className="sy-button" type="button" disabled={!released}
-            onClick={() => send({ action: "preview", ...target, minutes })}>Create link</button>
-        </div>
-        {released && preview?.url.startsWith(`/api/site-publisher/preview?token=${app.id}.${domain.id}.`) &&
-          <Preview key={preview.url} link={preview} />}
-      </section>
-      <section className="sy-card space-y-4" aria-labelledby="uptime-heading">
-        <h2 id="uptime-heading" className="flex items-center gap-2 text-lg font-semibold"><Activity className="size-5" aria-hidden="true" /> Uptime</h2>
-        <Uptime monitor={domain.monitor} />
-        <div className="flex flex-wrap items-end gap-3">
-          <label className="min-w-0 flex-1 basis-44"><span className="sy-label">Failure threshold</span>
-            <select className="sy-field" value={threshold} onChange={event => setThreshold(Number(event.target.value))}>
-              {Array.from({ length: 10 }, (_, i) => <option key={i}>{i + 1}</option>)}
-            </select>
-          </label>
-          <button type="button" className="sy-button" onClick={() => send({ action: "probe", ...target, threshold })}>Check uptime</button>
-        </div>
-      </section>
+      <ToolSection id="domain-check" title="Check your address and secure connection">
+        <section className="sy-card space-y-4" aria-labelledby="readiness-heading">
+          <h2 className="text-lg font-semibold" id="readiness-heading">
+            {simple ? "Check your web address" : "Domain and TLS checklist"}
+          </h2>
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="min-w-0 flex-1 basis-44"><span className="sy-label">Redirect to verify</span>
+              <select className="sy-field" value={redirect} onChange={event => setRedirect(event.target.value as RedirectRule)}>
+                <option value="none">Skip redirect</option>
+                <option value="apex">www to root domain</option>
+                <option value="www">Root domain to www</option>
+              </select>
+            </label>
+            <button type="button" className="sy-button" onClick={() => send({ action: "check", ...target, redirect })}>Check domain</button>
+          </div>
+          {domain.checklist ? <Checklist check={domain.checklist} /> :
+            <p className="sy-muted">Check that visitors can reach the right server over a secure connection. Add both addresses before checking redirects.</p>}
+        </section>
+      </ToolSection>
+      <ToolSection id="preview" title="Create a temporary preview link" advanced>
+        <section className="sy-card space-y-4" aria-labelledby="preview-heading">
+          <h2 id="preview-heading" className="flex items-center gap-2 text-lg font-semibold"><Link2 aria-hidden="true" className="size-5" /> Preview link</h2>
+          <p className="sy-muted">{released ? "This link opens the current domain for your signed-in account until it expires or the release changes." : "Publish a successful release to create a preview."}</p>
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="min-w-0 flex-1 basis-36"><span className="sy-label">Link lifetime</span>
+              <select className="sy-field" value={minutes} onChange={event => setMinutes(Number(event.target.value))}>
+                <option value={5}>5 minutes</option><option value={30}>30 minutes</option>
+                <option value={60}>1 hour</option><option value={1440}>24 hours</option>
+              </select>
+            </label>
+            <button className="sy-button" type="button" disabled={!released}
+              onClick={() => send({ action: "preview", ...target, minutes })}>Create link</button>
+          </div>
+          {released && preview?.url.startsWith(`/api/site-publisher/preview?token=${app.id}.${domain.id}.`) &&
+            <Preview key={preview.url} link={preview} />}
+        </section>
+      </ToolSection>
+      <ToolSection id="uptime" title="Check if the site is reachable" advanced>
+        <section className="sy-card space-y-4" aria-labelledby="uptime-heading">
+          <h2 id="uptime-heading" className="flex items-center gap-2 text-lg font-semibold"><Activity className="size-5" aria-hidden="true" /> Uptime</h2>
+          <Uptime monitor={domain.monitor} />
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="min-w-0 flex-1 basis-44"><span className="sy-label">Failure threshold</span>
+              <select className="sy-field" value={threshold} onChange={event => setThreshold(Number(event.target.value))}>
+                {Array.from({ length: 10 }, (_, i) => <option key={i}>{i + 1}</option>)}
+              </select>
+            </label>
+            <button type="button" className="sy-button" onClick={() => send({ action: "probe", ...target, threshold })}>Check uptime</button>
+          </div>
+        </section>
+      </ToolSection>
     </>
   );
 }
@@ -161,20 +176,27 @@ export function DomainTools(props: Props & { onDomainChange?: () => void }) {
   const domain = app.domains.find(item => item.id === selected) ?? app.domains[0];
   return (
     <div className="min-w-0 space-y-5">
-      <section className="sy-card space-y-3" aria-labelledby="address-heading">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 id="address-heading" className="flex items-center gap-2 text-lg font-semibold"><Globe aria-hidden="true" className="size-5" /> Site address</h2>
-          <Link className="underline underline-offset-4" href={`/?${serializeDeeplink("", app.id, "domains")}`}>Manage domains</Link>
-        </div>
-        {domain
-          ? <select aria-label="Public domain for previews and checks" className="sy-field" value={domain.id} onChange={event => {
-            setSelected(event.target.value);
-            props.onDomainChange?.();
-          }}>
-            {app.domains.map(item => <option key={item.id} value={item.id}>{item.url}</option>)}
-          </select>
-          : <p className="sy-muted">Add a public domain to enable DNS and TLS checks, preview links and uptime checks.</p>}
-      </section>
+      <ToolSection id="domains" title="Site address" alternateIds={domain ? undefined : domainActions} className="sy-enter">
+        <section className="sy-card space-y-3" aria-labelledby="address-heading">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 id="address-heading" className="flex items-center gap-2 text-lg font-semibold"><Globe aria-hidden="true" className="size-5" /> Site address</h2>
+            <Link className="underline underline-offset-4" href={`/?${serializeDeeplink("", app.id, "domains")}`}>Manage domains</Link>
+          </div>
+          {domain
+            ? <select aria-label="Public domain for previews and checks" className="sy-field" value={domain.id} onChange={event => {
+              setSelected(event.target.value);
+              props.onDomainChange?.();
+            }}>
+              {app.domains.map(item => <option key={item.id} value={item.id}>{item.url}</option>)}
+            </select>
+            : <p className="sy-muted">Choose Manage domains to add the address customers will visit. Then you can check the connection and create preview links.</p>}
+          {domain && (domain.monitor.down || domain.monitor.history[0]?.ok === false) && (
+            <p role="status" className="text-[var(--color-danger)]">
+              {domain.monitor.down ? "This site was down at the last check." : "The last check failed."} Review uptime below.
+            </p>
+          )}
+        </section>
+      </ToolSection>
       {domain && <DomainActions key={domain.id + domain.url} {...props} domain={domain} />}
     </div>
   );

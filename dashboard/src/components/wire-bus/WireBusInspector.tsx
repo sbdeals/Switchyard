@@ -24,9 +24,10 @@ const ProjectWires = dynamic(() => import("./ProjectWires").then((m) => m.Projec
   loading: () => <p role="status">Loading wires…</p>,
 });
 
-export function WireBusInspector({ projects, selectedProjectId, onClose }: {
+export function WireBusInspector({ projects, selectedProjectId, initialPreview, onClose }: {
   projects: WireProject[];
   selectedProjectId: string | null;
+  initialPreview?: boolean;
   onClose: () => void;
 }) {
   const titleId = useId();
@@ -36,13 +37,13 @@ export function WireBusInspector({ projects, selectedProjectId, onClose }: {
 
   return (
     <div className="fixed inset-0 z-[70]">
-      <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
+      <div className="sy-overlay absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
       <aside
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="absolute inset-y-0 right-0 flex w-full max-w-3xl flex-col border-l border-border-strong bg-bg-elevated text-xs shadow-2xl"
+        className="sy-panel absolute inset-y-0 right-0 flex w-full max-w-3xl flex-col border-l border-border-strong bg-bg-elevated text-xs shadow-2xl"
       >
         <header className="flex flex-wrap items-center gap-3 border-b border-border-strong px-4 py-4 sm:px-6">
           <h2 id={titleId} className="mr-auto flex items-center gap-2 text-base font-semibold">
@@ -65,7 +66,7 @@ export function WireBusInspector({ projects, selectedProjectId, onClose }: {
         </header>
         <PanelErrorBoundary key={project?.projectId} role="region" aria-label="Wire inspector details" tabIndex={0}
           className="flex-1 overflow-y-auto overscroll-contain p-4 sm:p-6">
-          {project ? <ProjectWires projectId={project.projectId} /> : (
+          {project ? <ProjectWires projectId={project.projectId} initialPreview={initialPreview} /> : (
             <p role="status" className="py-10 text-center text-fg-muted">
               {projects.length ? "Choose a project to inspect its wires." : "Create a project to start inspecting wires."}
             </p>

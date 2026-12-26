@@ -179,4 +179,35 @@ describe("wire inspector", () => {
       expect(html).toContain(field);
     }
   });
+
+  it("opens the privacy planner from the Compute Router command and preserves the automatic preview", () => {
+    const html = renderToStaticMarkup(createElement(RouterStrip, { projectId: "office", initialPreview: true, router: {
+      policy: { localOnly: ["private", "restricted-pii"] }, workers: [],
+      budget: { budgetMicroUsd: 100, spentMicroUsd: 0, reservedMicroUsd: 0, remainingMicroUsd: 100 },
+    } }));
+    expect(html).toContain('aria-expanded="true"');
+    expect(html).toContain('aria-label="Policy preview"');
+    expect(html).toContain('value="restricted-pii" selected="">Sensitive personal data');
+    expect(html).toContain("1,000,000 µUSD = $1");
+    expect(html).toContain("Compare a privacy goal");
+    expect(html).toContain("This selection requires self-hosted AI.");
+    expect(html).toContain("Inkling 2 Mini");
+    expect(html.match(/<input [^>]*type="radio"[^>]*disabled/g)).toHaveLength(2);
+    expect(html).toContain("Automatic");
+    expect(html).toContain("Preview route");
+  });
+
+  it("rejects unsupported preview grants and describes remote self-hosted workers accurately", () => {
+    const cloud = { allowed: true, worker: { id: "cloud", kind: "cloud-openai", locality: "cloud" } } as const;
+    const peer = { allowed: true, worker: { id: "mesh", kind: "tailscale-cluster", locality: "local" } } as const;
+    const denied = { allowed: false, code: "COMPUTE_UNAVAILABLE", reason: "sensitive", deadLetterRecommended: true } as const;
+    for (const tier of ["tee", "policy", "local"] as const) {
+      expect(() => previewMessage(cloud, "public", tier)).toThrow("Invalid route preview");
+    }
+    expect(previewMessage(peer, "private", "local").message).toContain("another machine");
+    expect(previewMessage(denied, "public", "tee").message).toContain("attestation");
+    expect(previewMessage(denied, "public", "policy").message).toContain("zero-retention");
+    expect(previewMessage(denied, "private", "tee").message).toContain("must stay");
+    expect(previewMessage(denied, "public", "policy").message).not.toContain("sensitive");
+  });
 });

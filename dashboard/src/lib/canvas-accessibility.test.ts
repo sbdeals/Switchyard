@@ -7,6 +7,7 @@ import type { AiNode } from "./ai-node";
 
 const captured = vi.hoisted(() => ({
   flow: {} as ReactFlowProps,
+  mode: "simple" as "simple" | "pro",
   nodes: null as Node[] | null,
   edges: null as Edge[] | null,
   effects: [] as (() => void)[],
@@ -18,6 +19,7 @@ vi.mock("react", async (importOriginal) => ({
 }));
 
 vi.mock("@/components/canvas/CanvasResizeFit", () => ({ CanvasResizeFit: () => null }));
+vi.mock("@/components/platform/Density", () => ({ useDensity: () => ({ mode: captured.mode }) }));
 
 vi.mock("@xyflow/react", () => ({
   ReactFlow: (props: ReactFlowProps) => {
@@ -32,7 +34,7 @@ vi.mock("@xyflow/react", () => ({
     "aria-label": props["aria-label"],
   }),
   Panel: ({ children }: { children: ReactNode }) => createElement("div", null, children),
-  MiniMap: () => null,
+  MiniMap: () => createElement("div", { "data-testid": "minimap" }),
   Handle: () => null,
   Position: { Left: "left", Right: "right" },
   useNodesState: (nodes: Node[]) => {
@@ -98,6 +100,7 @@ describe("service canvas accessibility", () => {
 
   beforeEach(() => {
     onSelect.mockClear();
+    captured.mode = "simple";
     captured.nodes = null;
     captured.edges = null;
     captured.effects = [];
@@ -134,6 +137,27 @@ describe("service canvas accessibility", () => {
   it("keeps the Tidy up action alongside the accessible canvas controls", () => {
     expect(html).toMatch(/<button[^>]*type="button"[^>]*>.*Tidy up<\/button>/);
     expect(captured.flow.nodesDraggable).toBe(true);
+  });
+
+  it("keeps navigation and health in Simple while reserving hints, legend and minimap for Pro", () => {
+    const api = { ...service, id: "api", name: "API" };
+    const render = () => renderToStaticMarkup(createElement(FlowCanvas, {
+      services: [api, service], graph: { edges: [{ source: api.id, target: service.id, kind: "inferred" }], warnings: {} },
+      matchingIds: new Set([api.id, service.id]), onSelect, onDuplicate: vi.fn(), projects: [], onDeployed: vi.fn(),
+      selectedIds: [], onSelectionChange: vi.fn(),
+    }));
+    captured.edges = null;
+    const simple = render();
+    captured.mode = "pro";
+    const pro = render();
+    for (const label of ["Shift-drag", "Connection legend", 'data-testid="minimap"']) {
+      expect(simple).not.toContain(label);
+      expect(pro).toContain(label);
+    }
+    for (const label of ["Canvas controls", "Flow &amp; Health", "Tidy up"]) {
+      expect(simple).toContain(label);
+      expect(pro).toContain(label);
+    }
   });
 
   it("keeps a selected wire live across refreshes and clears its details when the wire disappears", () => {

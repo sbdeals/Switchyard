@@ -1,6 +1,7 @@
 import { useState } from "react";
 import Link from "next/link";
 import { History, Rocket, RotateCcw } from "lucide-react";
+import { useDensity } from "@/components/platform/Density";
 import { serializeDeeplink } from "@/lib/deeplink";
 import {
   detectFramework, presets, staticOutputs,
@@ -30,6 +31,7 @@ const descriptions: Record<Framework, string> = {
 };
 
 export function PublishWizard({ app, send }: PublisherProps) {
+  const simple = useDensity().mode === "simple";
   const [framework, choose] = useState(app.suggestedFramework);
   const [folder, setFolder] = useState<string>(presets.static.output);
   const [detecting, setDetecting] = useState(false);
@@ -38,9 +40,9 @@ export function PublishWizard({ app, send }: PublisherProps) {
 
   return (
     <section className="sy-card space-y-4" aria-labelledby="publish-heading">
-      <h2 id="publish-heading" className="text-lg font-semibold">Publish a release</h2>
+      <h2 id="publish-heading" className="text-lg font-semibold">{simple ? "Publish your site" : "Publish a release"}</h2>
       <p className="sy-muted">
-        Choose how to build the connected source for <strong className="wrap-anywhere">{app.name}</strong>.
+        Choose the site type used by <strong className="wrap-anywhere">{app.name}</strong>.
         Publishing saves these build settings and starts a deployment.
       </p>
       <fieldset disabled={detecting} className="min-w-0">
@@ -51,14 +53,16 @@ export function PublishWizard({ app, send }: PublisherProps) {
               <input type="radio" name="framework" value={key} className="mt-1 size-4 shrink-0 accent-[var(--color-brand-strong)]"
                 checked={framework === key} onChange={() => { choose(key); setHint(""); }} />
               <span>
-                <span className="block font-medium">{presets[key].label}</span>
-                <span className="sy-muted text-xs">{descriptions[key]}</span>
+                <span className="block font-medium">{simple ? descriptions[key] : presets[key].label}</span>
+                <span className="sy-muted text-xs">{simple ? presets[key].label : descriptions[key]}</span>
               </span>
             </label>
           ))}
         </div>
         <details className="mt-3">
-          <summary className="cursor-pointer font-medium underline underline-offset-4">Detect from local files</summary>
+          <summary className="cursor-pointer font-medium underline underline-offset-4">
+            {simple ? "Unsure? Check your site files" : "Detect from local files"}
+          </summary>
           <label className="mt-3 block">
             <span className="sy-muted">Choose package.json, a framework config or index.html. Files stay in your browser.</span>
             <input type="file" multiple className="sy-field mt-2 max-w-full" onChange={async event => {

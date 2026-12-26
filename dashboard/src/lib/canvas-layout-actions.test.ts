@@ -214,9 +214,9 @@ describe("canvas layout actions", () => {
     expect(onAnimating).toHaveBeenLastCalledWith(true);
     expect(onUndoAvailable).toHaveBeenLastCalledWith(true);
 
-    advanceFrame(175);
+    advanceFrame(120);
     expect(positions).toEqual({ a: { x: 200, y: 100 }, b: { x: 450, y: 200 } });
-    advanceFrame(350);
+    advanceFrame(240);
     expect(positions).toEqual(target);
     expect(onAnimating).toHaveBeenLastCalledWith(false);
     expect(onSettled).toHaveBeenCalledTimes(1);
@@ -318,6 +318,22 @@ describe("canvas layout actions", () => {
     expect(positions).toEqual(initial);
     expect(onSettled).toHaveBeenCalledTimes(2);
     expect(onAnimating).toHaveBeenLastCalledWith(false);
+  });
+
+  it("settles immediately if motion is disabled while arranging the canvas", () => {
+    const preference = { matches: false };
+    vi.stubGlobal("window", { matchMedia: () => preference });
+    actions.tidy(target);
+    advanceFrame(50);
+    expect(positions).not.toEqual(target);
+    preference.matches = true;
+    advanceFrame(66);
+    expect(positions).toEqual(target);
+    expect(frames.size).toBe(0);
+    expect(onSettled).toHaveBeenCalledOnce();
+    actions.undo();
+    expect(positions).toEqual(initial);
+    expect(frames.size).toBe(0);
   });
 
   it("continues to animate and Undo when storage is unavailable", () => {

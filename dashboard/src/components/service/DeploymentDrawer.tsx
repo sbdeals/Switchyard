@@ -1,6 +1,8 @@
 "use client";
 
 import { useEffect, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { motion } from "framer-motion";
+import { TabIndicator } from "./TabIndicator";
 import { X } from "lucide-react";
 import type { AppDeployment, Service } from "@/lib/dokploy";
 import { useDialogFocus } from "@/components/use-focus-trap";
@@ -34,8 +36,8 @@ export function DeploymentDrawer({ service, deploymentId, onClose, initialTab = 
 
   return (
     <div className="fixed inset-0 z-[60]">
-      <div className="absolute inset-0 bg-black/50" onClick={onClose} aria-hidden="true" />
-      <div ref={ref} role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} className="absolute inset-y-0 right-0 flex w-full max-w-3xl flex-col border-l border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] shadow-2xl">
+      <div className="sy-overlay absolute inset-0 bg-black/50" onClick={onClose} aria-hidden="true" />
+      <div ref={ref} role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} className="sy-panel absolute inset-y-0 right-0 flex w-full max-w-3xl flex-col border-l border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] shadow-2xl">
         <header className="flex items-start justify-between gap-3 border-b border-[var(--color-border)] p-5">
           <div className="min-w-0">
             <p className="text-xs text-[var(--color-fg-muted)]">{service.name} · Deployment</p>
@@ -44,15 +46,23 @@ export function DeploymentDrawer({ service, deploymentId, onClose, initialTab = 
           </div>
           <button type="button" onClick={onClose} aria-label="Close deployment" className="rounded-lg p-2 hover:bg-[var(--color-surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--color-brand)]"><X className="size-5" /></button>
         </header>
-        <nav role="tablist" aria-label="Deployment sections" className="flex shrink-0 overflow-x-auto border-b border-[var(--color-border)] px-4" onKeyDown={(event) => {
+        <motion.nav layoutScroll role="tablist" aria-label="Deployment sections" className="flex shrink-0 overflow-x-auto border-b border-[var(--color-border)] px-4" onKeyDown={(event) => {
           const next = nextTabIndex(event.key, tab, tabs.length);
           if (next === null) return;
           event.preventDefault();
           setTab(next);
           document.getElementById(`${id}-tab-${next}`)?.focus();
         }}>
-          {tabs.map((label, index) => <button key={label} type="button" role="tab" id={`${id}-tab-${index}`} aria-selected={tab === index} aria-controls={`${id}-panel`} tabIndex={tab === index ? 0 : -1} onClick={() => setTab(index)} className={`shrink-0 border-b-2 px-3 py-3 text-xs font-medium ${tab === index ? "border-[var(--color-brand)] text-[var(--color-fg)]" : "border-transparent text-[var(--color-fg-muted)]"}`}>{label}</button>)}
-        </nav>
+          {tabs.map((label, index) => (
+            <button key={label} type="button" role="tab" id={`${id}-tab-${index}`}
+              aria-selected={tab === index} aria-controls={`${id}-panel`} tabIndex={tab === index ? 0 : -1}
+              onClick={() => setTab(index)}
+              className="relative shrink-0 px-3 py-3 text-xs font-medium text-fg-muted transition-colors hover:text-fg focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand aria-selected:text-fg">
+              {label}
+              {tab === index && <TabIndicator group={id} />}
+            </button>
+          ))}
+        </motion.nav>
         <div role="tabpanel" id={`${id}-panel`} aria-labelledby={`${id}-tab-${tab}`} tabIndex={0} className="min-h-0 flex-1 overflow-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:p-5">
           {!deployment ? <p role="status">This deployment is no longer available to your account.</p> : <>
             {tab === 0 && <DeploymentDetails service={service} deployment={deployment} />}

@@ -110,9 +110,9 @@ export function PlaybookDialog({ preview, busy, onCancel, onConfirm }: {
   const message = useId();
   const ref = useDialogFocus<HTMLDivElement>(onCancel);
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+    <div className="sy-overlay fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
       <div ref={ref} role="dialog" aria-modal="true" aria-labelledby={title} aria-describedby={message}
-        className="sy-card max-h-[85vh] w-full max-w-md space-y-4 overflow-y-auto text-sm shadow-2xl [overflow-wrap:anywhere]">
+        className="sy-card sy-enter max-h-[85vh] w-full max-w-md space-y-4 overflow-y-auto text-sm shadow-2xl [overflow-wrap:anywhere]">
         <h2 id={title} className="text-base font-semibold">{preview.option.label} for {preview.name}</h2>
         <div id={message} className="space-y-2">
           <p className="sy-muted">Service ID <code>{preview.serviceId}</code></p>

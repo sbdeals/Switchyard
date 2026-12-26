@@ -1,3 +1,5 @@
+import type { AiPlan } from "./ai-nodes/catalog";
+
 // Shared API types. Only the write payload ever contains a plaintext key.
 export const aiProviderLabels = {
   ollama: "Ollama",
@@ -31,6 +33,8 @@ export interface AiNode extends AiScope {
   endpointUrl: string;
   defaultModel: string;
   fallbackModel?: string;
+  /** Optional user intent. Never treated as attestation or runtime settings. */
+  plan?: AiPlan;
   hasApiKey: boolean;
   position?: { x: number; y: number };
   connectedServiceIds: string[];

@@ -359,6 +359,21 @@ describe("wire delivery, DLQ and authorization changes", () => {
 });
 
 describe("compute telemetry and policy preview", () => {
+  it("validates optional privacy goals and never grants unsupported cloud guarantees", async () => {
+    const predict = (privacyTier: unknown) => preview(req(writes[2].path, { ...policy, dataClass: "public", privacyTier }));
+    const before = getComputeRouter().getStatus();
+    for (const invalid of [null, "", ["local"], "TEE", "__proto__", { tier: "policy" }]) {
+      await check(await predict(invalid), 400);
+    }
+    expect(await check(await predict("local"))).toMatchObject({ allowed: false, code: "LOCAL_COMPUTE_UNAVAILABLE" });
+    for (const tier of ["tee", "policy"]) {
+      expect(await check(await predict(tier))).toMatchObject({ allowed: false, code: "COMPUTE_UNAVAILABLE" });
+    }
+    expect(await check(await predict(undefined))).toMatchObject({ allowed: true, worker: { locality: "cloud" } });
+    expect(getComputeRouter().getStatus()).toEqual(before);
+    expect(readdirSync(directory)).toEqual([]);
+  });
+
   it("previews policy and budget outcomes without touching slots or funds", async () => {
     const view = async () => check(await status(req("compute-router/status")));
     const before = await view();

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { CalendarClock, Check, KeyRound, Mail, Webhook } from "lucide-react";
+import { useDensity } from "@/components/platform/Density";
 import { validateCron } from "@/lib/platform/cron";
 import type { Trigger, Workflow } from "@/lib/workflows/types";
 
@@ -8,6 +9,54 @@ const triggers = [
   { type: "webhook", name: "Webhook", Icon: Webhook },
   { type: "email", name: "Email forward", Icon: Mail },
 ] as const;
+
+const schedules = [
+  { expression: "0 9 * * 1-5", label: "Weekdays at 09:00 UTC" },
+  { expression: "0 9 * * *", label: "Every day at 09:00 UTC" },
+  { expression: "0 9 * * 1", label: "Mondays at 09:00 UTC" },
+  { expression: "0 * * * *", label: "Every hour, on the hour" },
+];
+
+export function scheduleLabel(expression: string) {
+  return schedules.find(item => item.expression === expression)?.label;
+}
+
+function Schedule({ expression, change }: { expression: string; change: (value: string) => void }) {
+  const { mode } = useDensity();
+  const [custom, setCustom] = useState(false);
+  const preset = !custom && scheduleLabel(expression);
+  const valid = validateCron(expression);
+  return (
+    <>
+      {mode === "simple" && (
+        <label className="sy-label">How often?
+          <select className="sy-field" value={preset ? expression : ""} onChange={e => {
+            const value = e.target.value;
+            setCustom(!value);
+            // Opening the advanced field preserves the current schedule.
+            if (value) change(value);
+          }}>
+            {schedules.map(item => <option key={item.expression} value={item.expression}>{item.label}</option>)}
+            <option value="">Custom schedule (advanced)</option>
+          </select>
+        </label>
+      )}
+      {(mode === "pro" || !preset) && (
+        <div className="sy-enter space-y-2">
+          <label className="sy-label">Cron schedule in UTC
+            <input className="sy-field font-mono" value={expression} maxLength={256}
+              aria-invalid={!valid} aria-describedby="schedule-help"
+              onChange={e => { setCustom(true); change(e.target.value); }} />
+          </label>
+          <p className="sy-muted" id="schedule-help">
+            {!valid && "Check the five schedule fields. "}
+            Minute, hour, day, month, weekday. Use <code>0 9 * * 1-5</code> for weekdays at 09:00 UTC.
+          </p>
+        </div>
+      )}
+    </>
+  );
+}
 
 export function TriggerEditor({ trigger, change }: { trigger: Trigger; change: (trigger: Trigger) => void }) {
   return (
@@ -19,7 +68,7 @@ export function TriggerEditor({ trigger, change }: { trigger: Trigger; change: (
             className={trigger.type === type ? "sy-primary" : "sy-button"}
             onClick={() => {
               if (type === trigger.type) return;
-              change(type === "cron" ? { type, expression: "0 9 * * 1-5" }
+              change(type === "cron" ? { type, expression: schedules[0].expression }
                 : type === "email" ? { type, address: "", allowedSenders: [] } : { type });
             }}>
             <Icon size={16} aria-hidden /> {name}
@@ -28,17 +77,7 @@ export function TriggerEditor({ trigger, change }: { trigger: Trigger; change: (
         ))}
       </div>
       {trigger.type === "cron" ? (
-        <>
-          <label className="sy-label">Cron schedule in UTC
-            <input className="sy-field font-mono" value={trigger.expression} maxLength={256}
-              aria-invalid={!validateCron(trigger.expression)} aria-describedby="schedule-help"
-              onChange={e => change({ ...trigger, expression: e.target.value })} />
-          </label>
-          <p className="sy-muted" id="schedule-help">
-            {!validateCron(trigger.expression) && "Check the five schedule fields. "}
-            Minute, hour, day, month, weekday. Use <code>0 9 * * 1-5</code> for weekdays at 09:00 UTC.
-          </p>
-        </>
+        <Schedule expression={trigger.expression} change={expression => change({ ...trigger, expression })} />
       ) : (
         <>
           {trigger.type === "email" && (

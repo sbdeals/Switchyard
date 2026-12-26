@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AnimatePresence, MotionConfig, motion } from "framer-motion";
+import { AnimatePresence, motion } from "framer-motion";
 import type { ServiceReferenceGraph } from "@/lib/service-references";
 import type { FlowTab } from "@/lib/canvas-flow";
 import { Activity, Bot, Boxes, BrainCircuit, Cable, History, RefreshCw, Network, LayoutGrid, FolderGit2, Search, ScrollText, Workflow } from "lucide-react";
@@ -10,13 +10,13 @@ import { useSearchParams } from "next/navigation";
 import type { Service, ProjectNode } from "@/lib/dokploy";
 import { ServiceCard } from "@/components/ServiceCard";
 import { BulkActionDialog } from "@/components/BulkActionDialog";
-import { QuickDeployMenu } from "@/components/QuickDeployMenu";
+import { QuickDeployMenu, type DeployCommand } from "@/components/QuickDeployMenu";
 import { BlueprintDialog } from "@/components/BlueprintDialog";
 import { ProjectsPanel } from "@/components/ProjectsPanel";
 import { ActivityPanel } from "@/components/ActivityPanel";
 import { AgentWorkbench } from "@/components/agent-runtime/AgentWorkbench";
 import { inspectorScope, WireBusInspector } from "@/components/wire-bus/WireBusInspector";
-import { FlowCanvas } from "@/components/canvas/FlowCanvas";
+import { FlowCanvas, type CanvasCommand } from "@/components/canvas/FlowCanvas";
 import { aiCanvasGraph } from "@/components/canvas/AiModelNode";
 import { AiNodeDialog } from "@/components/AiNodeDialog";
 import { useAiNodes } from "@/components/use-ai-nodes";
@@ -25,7 +25,16 @@ import { ServiceDrawer } from "@/components/service/ServiceDrawer";
 import { DuplicateServiceDialog } from "@/components/service/DuplicateServiceDialog";
 import { PanelErrorBoundary } from "@/components/PanelErrorBoundary";
 import { GettingStarted } from "@/components/GettingStarted";
-import { PlatformNav } from "@/components/platform/PlatformNav";
+import type { AiPlan } from "@/lib/ai-nodes/catalog";
+import { glide } from "@/lib/motion";
+import type { Command } from "@/components/platform/CommandPalette";
+import { useDensity } from "@/components/platform/Density";
+import { ProjectDestination, WorkspaceHandoff } from "@/components/platform/WorkspaceHandoff";
+import {
+  projectTargets, serviceCommands, workspaceTools,
+  type ProjectTarget, type ProjectTool, type WorkspaceTool,
+} from "@/lib/platform/commands";
+import { PlatformNav, visitPlatform } from "@/components/platform/PlatformNav";
 import { getWorkspaceScope, type OnboardingItem } from "@/lib/onboarding";
 import { KeyboardShortcuts } from "@/components/KeyboardShortcuts";
 import { ConnectAgent } from "@/components/ConnectAgent";
@@ -55,7 +64,7 @@ const ReplayView = dynamic(() => import("./replay/ReplayView"), {
 });
 
 type View = "canvas" | "grid" | "logs" | "replay";
-type ProjectPanel = "projects" | "agent" | "wires" | "activity";
+type ProjectPanel = "projects" | "agent" | "wires" | "router" | "activity";
 
 const toolButton = "inline-flex items-center justify-center gap-1.5 rounded-lg border border-border-strong px-3 py-2 text-xs font-medium text-fg-muted enabled:hover:bg-surface enabled:hover:text-fg disabled:cursor-not-allowed disabled:opacity-60 max-lg:min-h-10";
 
@@ -78,11 +87,22 @@ function WorkspaceContent({
   notificationScope,
   userId,
 }: WorkspaceProps) {
+  const { mode } = useDensity();
+  const simple = mode === "simple";
   const [view, setView] = useState<View>("canvas");
   const [duplicateSource, setDuplicateSource] = useState<Service | null>(null);
   const [panel, setPanel] = useState<ProjectPanel | null>(null);
   const [projectId, setProjectId] = useState<string | null>(null);
   const [deployOpen, setDeployOpen] = useState(false);
+  const [deployCommand, setDeployCommand] = useState<DeployCommand>();
+  const [canvasCommand, setCanvasCommand] = useState<CanvasCommand>();
+  const [canUndo, setCanUndo] = useState(false);
+  const [launch, setLaunch] = useState<{ id: "shortcuts" | "connect" | "notifications"; nonce: number }>();
+  const [destination, setDestination] = useState<ProjectTool>();
+  const [projectTarget, setProjectTarget] = useState<ProjectTarget>();
+  const [forceGuide, setForceGuide] = useState(false);
+  const [aiSetup, setAiSetup] = useState<{ plan?: AiPlan }>();
+  const sequence = useRef(0);
   const [deployment, setDeployment] = useState<DeploymentEvent | null>(null);
   const { services, projects, graph, accessDenied } = useWorkspacePolling({
     services: initialServices,
@@ -105,16 +125,23 @@ function WorkspaceContent({
   // A denied poll retains the snapshot for unsaved service edits. Drop scoped
   // tools and their cached data even if the sign-in banner was dismissed.
   if (accessDenied && panel) setPanel(null);
+  if (accessDenied && projectTarget) setProjectTarget(undefined);
+  if (accessDenied && destination) setDestination(undefined);
+  if (accessDenied && launch) setLaunch(undefined);
+  if (accessDenied && aiSetup) setAiSetup(undefined);
   const openPanel = (next: ProjectPanel) => navigate(() => {
     drawer.close();
     setPanel(next);
   });
-  const closePanel = () => setPanel(null);
+  const closePanel = () => {
+    setPanel(null);
+    setProjectTarget(undefined);
+  };
   const browsingServices = !accessDenied && (view === "canvas" || view === "grid");
 
   const scope = useMemo(() => getWorkspaceScope(projects, services, graph.edges, currentProject), [projects, services, graph.edges, currentProject]);
   const visibleServices = scope.services;
-  const [aiDialog, setAiDialog] = useState<{ id?: string; position?: Point; environmentId?: string } | null>(null);
+  const [aiDialog, setAiDialog] = useState<{ id?: string; position?: Point; environmentId?: string; plan?: AiPlan } | null>(null);
   const [blueprint, setBlueprint] = useState<{ environmentId?: string } | null>(null);
   const openBlueprint = (environmentId?: string) => navigate(() => {
     drawer.close();
@@ -125,10 +152,12 @@ function WorkspaceContent({
     [ai.nodes, scope.projects, visibleServices]);
   const inspected = aiGraph.cards.find((card) => card.model.id === aiDialog?.id)?.model;
   if (aiDialog?.id && !inspected) setAiDialog(null);
-  const canAddAi = !accessDenied && ai.canEdit && scope.projects.some((project) => project.environments.length > 0);
-  const openAi = (id?: string, position?: Point, environmentId?: string) => navigate(() => {
+  const hasEnvironment = scope.projects.some((project) => project.environments.length > 0);
+  const canAddAi = !accessDenied && ai.canEdit && hasEnvironment;
+  const openAi = (id?: string, position?: Point, environmentId?: string, plan?: AiPlan) => navigate(() => {
     drawer.close();
-    setAiDialog({ id, position, environmentId });
+    setAiSetup(undefined);
+    setAiDialog({ id, position, environmentId, plan });
   });
   const visibleGraph = useMemo<ServiceReferenceGraph>(() => {
     if (accessDenied) return { edges: [], warnings: {} };
@@ -211,18 +240,136 @@ function WorkspaceContent({
     drawer.open(id, flowTab ?? "overview");
   }, drawer.service?.id === id && drawer.tab === (flowTab ?? "overview"));
 
+  const hasCanvas = visibleServices.length > 0 || aiGraph.cards.length > 0;
+  const empty = browsingServices && !visibleServices.length && (view !== "canvas" || !aiGraph.cards.length);
+  if (canvasCommand && (accessDenied || view !== "canvas" || !hasCanvas)) setCanvasCommand(undefined);
+  const refresh = () => void refreshWorkspace().then((fetched) => {
+    if (!fetched && !isSessionExpired()) window.location.reload();
+  });
+  const chooseProject = (target?: ProjectTarget) => {
+    setDestination(undefined);
+    setProjectTarget(target);
+    setPanel("projects");
+  };
+
+  // Only dispatch a command after the guard has accepted the change. The
+  // existing panels still own access checks, validation and confirmations.
+  function runTool(tool: WorkspaceTool | "tidy" | "undo", plan?: AiPlan) {
+    if (accessDenied) return;
+    navigate(() => {
+      if (drawer.service) drawer.close();
+      const nonce = ++sequence.current;
+      switch (tool) {
+        case "canvas": case "grid": case "logs": case "replay":
+          setView(tool);
+          return;
+        case "projects": case "agent": case "wires": case "router": case "activity":
+          setPanel(tool);
+          return;
+        case "variables": case "compare": case "project-settings": case "duplicate-environment": {
+          const targets = projectTargets(scope.projects, tool);
+          if (targets.length === 1) chooseProject(targets[0].target);
+          else setDestination(tool);
+          return;
+        }
+        case "blueprint":
+          setBlueprint({});
+          return;
+        case "deploy": case "github": case "git": case "templates": case "image": case "compose": case "database":
+          setDeployCommand(tool === "deploy" ? undefined : { id: tool, nonce });
+          setDeployOpen(true);
+          return;
+        case "ai":
+          setView("canvas");
+          if (canAddAi) {
+            setAiSetup(undefined);
+            setAiDialog({ plan });
+          } else setAiSetup({ plan });
+          return;
+        case "shortcuts": case "notifications": case "connect":
+          setLaunch({ id: tool, nonce });
+          return;
+        case "guide":
+          setView("canvas");
+          setForceGuide(true);
+          return;
+        case "fit": case "flowprint": case "tidy": case "undo": case "canvas-create":
+          setView("canvas");
+          if (hasCanvas) setCanvasCommand({ id: tool, nonce });
+          else if (tool === "canvas-create") setDeployOpen(true);
+          else setForceGuide(true);
+          return;
+        case "search":
+          if (!visibleServices.length) {
+            setView("canvas");
+            setForceGuide(true);
+            return;
+          }
+          if (!browsingServices) setView("canvas");
+          requestAnimationFrame(() => searchRef.current?.focus());
+          return;
+      }
+    });
+  }
+  // Build the per-service tab index only while the palette is open.
+  function commands(): Command[] {
+    const items: Command[] = workspaceTools.map(([id, label, hint]) => ({
+      id, label, hint, keywords: id, group: "Workspace", run: () => runTool(id),
+      disabledReason: accessDenied ? "Refresh to check workspace access."
+        : id === "search" && !visibleServices.length ? "Add an app or database to search."
+        : (id === "fit" || id === "flowprint") && !hasCanvas ? "Add an app or AI model first." : undefined,
+    }));
+    items.push({ id: "refresh", group: "Workspace", label: "Refresh workspace", run: refresh });
+    if (!accessDenied) {
+      const canvasTools: Command[] = [
+        { id: "tidy", label: "Tidy up canvas", group: "Canvas", run: () => runTool("tidy"),
+          disabledReason: hasCanvas ? undefined : "Add an app or AI model first." },
+        { id: "undo", label: "Undo tidy up", group: "Canvas", run: () => runTool("undo"),
+          disabledReason: canUndo && view === "canvas" ? undefined : "Available just after tidying." },
+      ];
+      items.push(...canvasTools, ...aiGraph.cards.map(({ model }) => ({
+        id: "ai:" + model.id, label: model.name, hint: "Inspect connection, health and wiring",
+        group: "AI nodes", keywords: "model probe edit remove", run: () => openAi(model.id),
+      })));
+      if (selectedServices.length) {
+        for (const action of Object.keys(BULK_ACTION_LABELS) as BulkAction[]) {
+          items.push({ id: "bulk:" + action, group: "Selection",
+            label: BULK_ACTION_LABELS[action] + " selected services", hint: "Review bulk action",
+            run: () => navigate(() => {
+              if (drawer.service) drawer.close();
+              setBulkRequest({ action, services: selectedServices });
+            }),
+          });
+        }
+        items.push({ id: "clear", group: "Selection", label: "Clear selection", run: () => setBulkSelection(emptySelection) });
+      }
+      items.push(...serviceCommands(visibleServices, (service, tab) => {
+        if (tab === "duplicate") navigate(() => {
+          if (drawer.service) drawer.close();
+          setDuplicateSource(service);
+        });
+        else navigate(() => {
+          setDeployment(null);
+          drawer.open(service.id, tab);
+        }, drawer.service?.id === service.id && drawer.tab === tab);
+      }));
+    }
+    return items;
+  }
+
   return (
-    <MotionConfig reducedMotion="user">
+    <>
     <SessionExpiredBanner />
-    <div className="mx-auto max-w-7xl pt-[max(5rem,env(safe-area-inset-top))] pb-[max(6rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:pt-[max(2rem,env(safe-area-inset-top))] sm:pl-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))]">
+    <div className="mx-auto max-w-7xl pt-[max(5rem,env(safe-area-inset-top))] pb-[max(6rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:pt-[max(1rem,env(safe-area-inset-top))] sm:pl-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))]">
       <a className="sr-only focus:not-sr-only" href="#workspace-main">Skip to content</a>
-      <PlatformNav path="/" navigate={navigate} />
+      <PlatformNav path="/" navigate={navigate} workspaceCommands={commands} />
+      {!accessDenied && <WorkspaceHandoff onOpen={runTool} waitForModels={!!projects.length && !ai.ready} />}
       <header id="workspace-main" tabIndex={-1} className="mb-5 flex flex-wrap items-center gap-x-4 gap-y-3">
         <h1 className="flex items-center gap-2.5 text-xl font-semibold tracking-tight">
           <span className="rounded-lg bg-brand-soft p-2 text-violet"><Boxes aria-hidden="true" className="size-5" /></span>
-          Services
+          {simple ? "Workspace" : "Services"}
         </h1>
-        <div role="group" aria-label="Workspace controls" className="flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full max-lg:[&_button]:min-h-10 max-lg:[&_button]:min-w-10">
+        <div role="group" aria-label="Workspace controls" className={cn("flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full max-lg:[&_button]:min-h-10 max-lg:[&_button]:min-w-10", simple && "max-sm:order-1")}>
           <select
             aria-label="Current project"
             disabled={accessDenied}
@@ -231,11 +378,13 @@ function WorkspaceContent({
               const nextProject = e.target.value || null;
               navigate(() => {
                 setProjectId(nextProject);
+                setDeployCommand(undefined);
+                setCanvasCommand(undefined);
                 setDeployment(null);
                 drawer.close();
               });
             }}
-            className="min-w-28 max-w-40 rounded-lg border border-border-control bg-bg-elevated px-2 py-2 text-xs max-lg:min-h-10 max-sm:flex-1"
+            className="min-w-28 max-w-40 rounded-lg border border-border-control bg-bg-elevated px-2 py-2 text-xs max-lg:min-h-10 max-sm:flex-1 max-[370px]:min-w-24"
           >
             <option value="">All projects</option>
             {!accessDenied && projects.map((p) => <option key={p.projectId} value={p.projectId}>{p.name}</option>)}
@@ -246,24 +395,23 @@ function WorkspaceContent({
             aria-expanded={panel === "projects"}
             disabled={accessDenied}
             onClick={() => openPanel("projects")}
-            className={toolButton}
+            className={cn(toolButton, simple && "max-[370px]:px-2 max-[370px]:[&_svg]:hidden")}
           >
             <FolderGit2 aria-hidden="true" className="size-3.5" /> Projects
           </button>
           <div className="ml-auto flex items-center gap-2">
             <button
               type="button"
-              onClick={() => void refreshWorkspace().then((fetched) => {
-                // The reloaded page says why, for example that Dokploy doesn't answer.
-                if (!fetched && !isSessionExpired()) window.location.reload();
-              })}
+              onClick={refresh}
+              title="Refresh workspace"
               className={toolButton}
             >
-              <RefreshCw className="size-3.5" /> <span className="sr-only sm:not-sr-only">Refresh</span>
+              <RefreshCw className="size-3.5" /> <span className={simple ? "sr-only" : "sr-only sm:not-sr-only"}>Refresh</span>
             </button>
-            <KeyboardShortcuts />
+            <KeyboardShortcuts simple={simple} launch={launch?.id === "shortcuts" ? launch.nonce : 0} />
             {!accessDenied && <DeployNotifications
               key={notificationScope}
+              launch={launch?.id === "notifications" ? launch.nonce : 0}
               services={services}
               projectId={currentProject}
               storageKey={`switchyard:deploy-activity:v1:${notificationScope}`}
@@ -274,8 +422,8 @@ function WorkspaceContent({
             />}
           </div>
         </div>
-        {(!accessDenied || deployOpen) && <div role="group" aria-label="Create resources" className="flex flex-wrap items-center gap-2 sm:ml-auto max-lg:[&_button]:min-h-10">
-          {view === "canvas" && canAddAi && (
+        {(!accessDenied || deployOpen) && <div role="group" aria-label="Create resources" className="ml-auto flex flex-wrap items-center gap-2 max-lg:[&_button]:min-h-10">
+          {!simple && view === "canvas" && canAddAi && (
             <button
               type="button"
               aria-haspopup="dialog"
@@ -288,6 +436,7 @@ function WorkspaceContent({
           <button
             type="button"
             aria-haspopup="dialog"
+            hidden={simple}
             aria-expanded={!!blueprint}
             disabled={accessDenied}
             onClick={() => openBlueprint()}
@@ -295,27 +444,34 @@ function WorkspaceContent({
           >
             <Workflow className="size-4" /> Blueprint
           </button>
-          <QuickDeployMenu key={scope.project?.projectId ?? "all"} projects={scope.projects} onDeployed={onDeployed} onBlueprint={openBlueprint} menuOpen={deployOpen} onMenuOpenChange={setDeployOpen} />
+          <QuickDeployMenu key={scope.project?.projectId ?? "all"} projects={scope.projects} onDeployed={onDeployed}
+            simple={simple} command={deployCommand} onBlueprint={openBlueprint}
+            onAddAi={canAddAi ? (environmentId) => openAi(undefined, undefined, environmentId) : undefined}
+            menuOpen={deployOpen} onMenuOpenChange={(open) => {
+              setDeployOpen(open);
+              if (!open) setDeployCommand(undefined);
+            }} />
         </div>}
-        <div className="flex w-full flex-wrap items-center justify-between gap-3">
-          <div role="group" aria-label="Service views" className="flex flex-wrap rounded-lg border border-border-strong p-0.5 max-sm:w-full max-[400px]:[&_svg]:hidden">
+        <div className={simple ? "max-sm:order-2 max-sm:w-full sm:contents" : "sy-overlay flex w-full flex-wrap items-center justify-between gap-3"}>
+          <div role="group" aria-label="Service views" hidden={simple && empty && !hasCanvas} className="flex flex-wrap rounded-lg border border-border-strong p-0.5 max-sm:w-full max-[400px]:[&_svg]:hidden">
             <ViewToggle active={view === "canvas"} onClick={() => setView("canvas")}>
               <Network className="size-3.5" /> Canvas
             </ViewToggle>
             <ViewToggle active={view === "grid"} onClick={() => setView("grid")}>
               <LayoutGrid className="size-3.5" /> Grid
             </ViewToggle>
-            <ViewToggle active={view === "logs"} onClick={() => setView("logs")}>
+            <ViewToggle hidden={simple && view !== "logs"} active={view === "logs"} onClick={() => setView("logs")}>
               <ScrollText className="size-3.5" /> Logs
             </ViewToggle>
-            <ViewToggle active={view === "replay"} onClick={() => setView("replay")}>
+            <ViewToggle hidden={simple && view !== "replay"} active={view === "replay"} onClick={() => setView("replay")}>
               <History className="size-3.5" /> Replay
             </ViewToggle>
           </div>
-          <div role="group" aria-label="Project tools" className="flex flex-wrap items-center gap-2 max-sm:grid max-sm:w-full max-sm:grid-cols-2">
+          <div role="group" aria-label="Project tools" className={simple ? "contents" : "flex flex-wrap items-center gap-2 max-sm:grid max-sm:w-full max-sm:grid-cols-2"}>
             <button
               type="button"
               aria-haspopup="dialog"
+              hidden={simple}
               aria-expanded={panel === "activity"}
               disabled={accessDenied}
               onClick={() => openPanel("activity")}
@@ -326,6 +482,7 @@ function WorkspaceContent({
             <button
               type="button"
               aria-haspopup="dialog"
+              hidden={simple}
               aria-expanded={panel === "wires"}
               title="Wire Bus &amp; Privacy Router"
               disabled={accessDenied}
@@ -337,6 +494,7 @@ function WorkspaceContent({
             <button
               type="button"
               aria-haspopup="dialog"
+              hidden={simple}
               aria-expanded={panel === "agent"}
               disabled={accessDenied}
               onClick={() => openPanel("agent")}
@@ -344,11 +502,12 @@ function WorkspaceContent({
             >
               <Bot aria-hidden="true" className="size-3.5 text-violet" /> Agent Workbench
             </button>
-            <ConnectAgent />
+            <ConnectAgent simple={simple} launch={launch?.id === "connect" ? launch.nonce : 0} />
           </div>
         </div>
-        {browsingServices && <div className="flex w-full flex-wrap items-center gap-3">
-          <div className="relative w-full sm:w-72">
+        {browsingServices && <div hidden={simple && empty && !filter.q && filter.status === "all"}
+          className={cn("flex flex-wrap items-center gap-3", simple ? "grow max-sm:order-3 max-sm:w-full" : "w-full")}>
+          <div className={cn("relative", simple ? "min-w-32 flex-1" : "w-full sm:w-72")}>
             <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-2.5 size-4 text-[var(--color-fg-subtle)]" />
             <input
               ref={searchRef}
@@ -356,16 +515,26 @@ function WorkspaceContent({
               aria-label="Search services"
               aria-describedby="service-search-hint"
               aria-keyshortcuts="/ Escape"
-              placeholder="Search services…"
+              placeholder={simple ? "Find an app…" : "Search services…"}
               value={filter.q}
               onChange={(event) => updateFilter({ ...filter, q: event.target.value })}
               className="w-full rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] py-2 pl-9 pr-3 text-sm outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-brand)] focus:ring-1 focus:ring-[var(--color-brand)]"
             />
           </div>
-          <span id="service-search-hint" className="text-xs text-[var(--color-fg-subtle)]">
+          <span id="service-search-hint" className={simple ? "sr-only" : "text-xs text-fg-subtle"}>
             / to search · Esc to clear
           </span>
-          <div role="group" aria-label="Filter services by status" className="flex flex-wrap gap-1.5">
+          {simple && <select aria-label="Filter services by status" value={filter.status}
+            className="min-h-10 rounded-lg border border-border-strong bg-surface px-3 text-sm text-fg-muted"
+            onChange={event => {
+              const status = SERVICE_FILTERS.find(item => item.value === event.target.value)?.value;
+              if (status) updateFilter({ ...filter, status });
+            }}>
+            {SERVICE_FILTERS.map(({ value, label }) => <option key={value} value={value}>
+              {value === "all" ? "All statuses" : label} ({counts[value]})
+            </option>)}
+          </select>}
+          <div hidden={simple} role="group" aria-label="Filter services by status" className="flex flex-wrap gap-1.5">
             {SERVICE_FILTERS.map(({ value, label }) => (
               <button
                 key={value}
@@ -383,12 +552,29 @@ function WorkspaceContent({
               </button>
             ))}
           </div>
-          <span role="status" className="text-xs text-[var(--color-fg-muted)]">
+          <span role="status" className={simple ? "sr-only" : "text-xs text-fg-muted"}>
             {matches.length} of {visibleServices.length} services
           </span>
         </div>}
       </header>
 
+      {aiSetup && !accessDenied && (
+        <div className="sy-card mb-4 flex flex-wrap items-center gap-3" role="status">
+          <p className="mr-auto text-sm">{!hasEnvironment ? "Choose a project with an environment to connect AI."
+            : canAddAi ? "Your AI plan is ready for review." : "Check your connection or ask an administrator for AI setup access."}</p>
+          {!hasEnvironment && <button className="sy-button" onClick={() => openPanel("projects")}>Manage projects</button>}
+          {canAddAi && <button className="sy-primary" onClick={() => openAi(undefined, undefined, undefined, aiSetup.plan)}>Review AI setup</button>}
+          <button className="sy-button" onClick={() => setAiSetup(undefined)}>Dismiss</button>
+        </div>
+      )}
+      {!accessDenied && (empty || forceGuide) && (
+        <GettingStarted key={userId} projects={projects} services={services} userId={userId} onNavigate={navigateChecklist}
+          canAddAi={canAddAi} hasEnvironment={hasEnvironment} forceGuide={forceGuide} onDismiss={() => setForceGuide(false)}
+          onLaunch={(goal, plan) => {
+            if (goal === "workflow") visitPlatform("/workflows", navigate);
+            else runTool(goal === "ai" ? "ai" : "templates", plan);
+          }} />
+      )}
       {browsingServices && selection.ids.length > 0 && (
         <div role="region" aria-label="Bulk service actions" className="sticky top-2 z-20 mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] p-3 shadow-lg">
           <span className="mr-auto text-sm font-medium">{selection.ids.length} selected</span>
@@ -445,12 +631,14 @@ function WorkspaceContent({
           <p role="alert" className="sy-card text-sm">Workspace access could not be verified. Refresh or sign in again.</p>
         ) : view === "logs" ? (
           <ProjectLogs key={currentProject ?? "all"} projects={projects} selectedProjectId={currentProject} />
-        ) : scope.services.length === 0 && (view !== "canvas" || !aiGraph.cards.length) ? (
-          <EmptyState key={scope.project?.projectId ?? "all"} projects={scope.projects} projectName={scope.project?.name} onDeployed={onDeployed} />
+        ) : empty ? (
+          <EmptyState simple={simple} key={scope.project?.projectId ?? "all"} projects={scope.projects} projectName={scope.project?.name} onDeployed={onDeployed} />
         ) : view === "canvas" ? (
           <PanelErrorBoundary>
             <FlowCanvas
               key={scope.project?.projectId ?? "all"}
+              command={canvasCommand} onUndoAvailable={setCanUndo}
+              onCommandHandled={nonce => setCanvasCommand(current => current?.nonce === nonce ? undefined : current)}
               services={visibleServices} allServices={services} graph={visibleGraph} matchingIds={matchingIds}
               projects={scope.projects} onDeployed={onDeployed} onSelect={(s, tab) => openService(s.id, tab)}
               selectedIds={selection.ids} onSelectionChange={onCanvasSelection}
@@ -482,7 +670,9 @@ function WorkspaceContent({
         )}
       </div>
 
-      {!accessDenied && view !== "replay" && <GettingStarted key={userId} projects={projects} services={services} userId={userId} onNavigate={navigateChecklist} />}
+      {!accessDenied && !empty && !forceGuide && view !== "replay" && (
+        <GettingStarted key={userId} projects={projects} services={services} userId={userId} onNavigate={navigateChecklist} />
+      )}
       {aiDialog && (!aiDialog.id || inspected) && (
         <AiNodeDialog
           node={inspected ?? null}
@@ -490,7 +680,8 @@ function WorkspaceContent({
           services={visibleServices}
           position={aiDialog.position}
           initialEnvironmentId={aiDialog.environmentId}
-          canEdit={ai.canEdit}
+          initialPlan={aiDialog.plan}
+          canEdit={!accessDenied && ai.canEdit}
           onClose={() => setAiDialog(null)}
           onChange={(node) => {
             const id = node?.id ?? aiDialog.id;
@@ -503,7 +694,7 @@ function WorkspaceContent({
       {blueprint && (
         <BlueprintDialog
           projects={scope.projects} initialEnvironmentId={blueprint.environmentId}
-          aiNodes={ai.canEdit ? ai.nodes : []} onClose={() => setBlueprint(null)}
+          aiNodes={!accessDenied && ai.canEdit ? ai.nodes : []} onClose={() => setBlueprint(null)}
         />
       )}
       {bulkRequest && <BulkActionDialog {...bulkRequest} onClose={() => setBulkRequest(null)} />}
@@ -526,12 +717,15 @@ function WorkspaceContent({
           Service not found
         </div>
       )}
-      {!accessDenied && <ProjectsPanel open={panel === "projects"} onClose={closePanel} projects={projects} services={services} selectedProjectId={activeProjectId ?? currentProject ?? selectedProjectId} />}
+      {!accessDenied && destination && (
+        <ProjectDestination tool={destination} projects={scope.projects} onSelect={chooseProject} onClose={() => setDestination(undefined)} />
+      )}
+      {!accessDenied && <ProjectsPanel key={JSON.stringify(projectTarget)} initialTarget={projectTarget} open={panel === "projects"} onClose={closePanel} projects={projects} services={services} selectedProjectId={activeProjectId ?? currentProject ?? selectedProjectId} />}
       {panel === "agent" && (
         <AgentWorkbench projects={projects} services={services} selectedProjectId={currentProject} onClose={closePanel} />
       )}
-      {panel === "wires" && (
-        <WireBusInspector {...inspectorScope(projects, currentProject)} onClose={closePanel} />
+      {(panel === "wires" || panel === "router") && (
+        <WireBusInspector initialPreview={panel === "router"} {...inspectorScope(projects, currentProject)} onClose={closePanel} />
       )}
       {panel === "activity" && (
         <ActivityPanel
@@ -546,15 +740,17 @@ function WorkspaceContent({
         />
       )}
     </div>
-    </MotionConfig>
+    </>
   );
 }
 
 function ViewToggle({
+  hidden,
   active,
   onClick,
   children,
 }: {
+  hidden?: boolean;
   active: boolean;
   onClick: () => void;
   children: React.ReactNode;
@@ -563,34 +759,37 @@ function ViewToggle({
     <button
       type="button"
       onClick={onClick}
+      hidden={hidden}
       aria-pressed={active}
       className={cn(
-        "inline-flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors max-lg:min-h-10 max-sm:flex-1",
+        "relative isolate inline-flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors max-lg:min-h-10 max-sm:flex-1",
         active
-          ? "bg-[var(--color-surface-hover)] text-[var(--color-fg)]"
+          ? "text-fg"
           : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]"
       )}
     >
+      {active && <motion.span aria-hidden layoutId="workspace-view" transition={glide}
+        className="absolute inset-0 -z-10 rounded-md bg-surface-hover" />}
       {children}
     </button>
   );
 }
 
 function EmptyState({
+  simple,
   projects,
   projectName,
   onDeployed,
 }: {
   projects: ProjectNode[];
+  simple: boolean;
   projectName?: string;
   onDeployed: (id: string) => void;
 }) {
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      className="min-w-0 rounded-2xl border border-dashed border-[var(--color-border-strong)] px-5 py-10 text-center sm:px-10 sm:py-14"
-    >
+    <details open={!simple} className="rounded-xl border border-dashed border-border-strong px-5 text-center">
+      <summary className="cursor-pointer py-4 text-left text-sm font-medium text-fg-muted hover:text-fg">Advanced · Start directly from code, an image or a database</summary>
+      <div className="pb-6">
       <div className="mx-auto flex size-14 items-center justify-center rounded-2xl bg-[var(--color-brand-soft)] text-[var(--color-brand)]">
         <Boxes className="size-7" />
       </div>
@@ -599,6 +798,7 @@ function EmptyState({
         Start with your code, a container image, or a database. We&apos;ll help you get it running.
       </p>
       <QuickDeployMenu variant="cards" projects={projects} onDeployed={onDeployed} />
-    </motion.div>
+      </div>
+    </details>
   );
 }

@@ -36,6 +36,40 @@ afterEach(() => {
 });
 
 describe("hard privacy policy", () => {
+  it("can narrow a public preview to self-hosted workers without changing automatic routing", () => {
+    const router = routerWith(worker(openai), worker(mesh));
+    const input = { ...publicEnvelope, preferredWorkerKind: openai.kind, estimatedCostMicroUsd: 1 };
+    const before = router.getStatus();
+    expect(router.previewRoute({ ...input, privacyTier: "local" })).toEqual({ allowed: true, worker: mesh });
+    expect(router.previewRoute(input)).toEqual({ allowed: true, worker: openai });
+    expect(router.getStatus()).toEqual(before);
+    router.heartbeat(mesh.id, "offline");
+    expect(router.previewRoute({ ...input, privacyTier: "local" })).toMatchObject({
+      allowed: false, code: "LOCAL_COMPUTE_UNAVAILABLE",
+    });
+    expect(router.routeEnvelope(publicEnvelope, input)).toMatchObject({ allowed: true, worker: openai });
+  });
+
+  it.each(["tee", "policy"] as const)("does not infer a %s guarantee from an online provider", privacyTier => {
+    const router = routerWith(worker(openai), worker(mini));
+    const before = router.getStatus();
+    for (const dataClass of ["public", "internal", "private", "restricted-pii"] as const) {
+      expect(router.previewRoute({ dataClass, privacyTier, preferredWorkerKind: openai.kind, estimatedCostMicroUsd: 0 }))
+        .toMatchObject({ allowed: false, code: "COMPUTE_UNAVAILABLE" });
+    }
+    expect(router.getStatus()).toEqual(before);
+  });
+
+  it("rejects unknown privacy tiers and never invokes tier getters", () => {
+    const router = routerWith(worker(openai));
+    const input = { ...publicEnvelope, estimatedCostMicroUsd: 0 };
+    expect(() => router.previewRoute({ ...input, privacyTier: "LOCAL" as "local" })).toThrow("Invalid privacy tier");
+    const get = vi.fn(() => "local");
+    const accessor = Object.defineProperty(input, "privacyTier", { get, enumerable: true });
+    expect(() => router.previewRoute(accessor)).toThrow("Invalid router field");
+    expect(get).not.toHaveBeenCalled();
+  });
+
   it.each(["restricted-pii", "private"] as const)("enforces local-only %s on each route and reservation", dataClass => {
     const router = routerWith(worker(openai), worker(anthropic), worker(mini), worker(gpu), worker(mesh));
     const envelope = { id: "test", dataClass };

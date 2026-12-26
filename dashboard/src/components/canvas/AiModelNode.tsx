@@ -2,6 +2,7 @@ import { memo } from "react";
 import { Handle, Position, type Node, type NodeProps } from "@xyflow/react";
 import { BrainCircuit } from "lucide-react";
 import { aiProviderLabels, type AiNode } from "@/lib/ai-node";
+import { planBadge } from "@/lib/ai-nodes/connection";
 import { aiProbeState, type AiCanvasGraph } from "@/lib/canvas-flow";
 import { HEALTH_META } from "@/lib/canvas-flow-display";
 
@@ -17,11 +18,12 @@ export function aiFlowNode(card: Card, position: Node["position"], canEdit: bool
   const scope = `${card.projectName} / ${card.environmentName}`;
   const probe = model.lastProbe;
   const status = aiProbeState(probe).label;
+  const badge = planBadge(model.plan);
   return {
     id: card.id,
     type: "ai",
     ariaRole: "button",
-    ariaLabel: `${model.name}, AI model, ${scope}, ${aiProviderLabels[model.providerType]}, ${model.defaultModel}, ${status}${probe ? `, ${probe.latencyMs}ms` : ""} — open details`,
+    ariaLabel: `${model.name}, AI model, ${scope}, ${aiProviderLabels[model.providerType]}, ${model.defaultModel}, ${status}${probe ? `, ${probe.latencyMs}ms` : ""}${badge ? ", planned " + badge : ""} — open details`,
     className: "rounded-xl focus-visible:!outline-2 focus-visible:!outline-offset-2 focus-visible:!outline-[var(--color-info)]",
     selectable: false, // Bulk lifecycle controls only apply to deployed services.
     draggable: canEdit ? undefined : false,
@@ -37,6 +39,7 @@ export const AiModelNode = memo(function AiModelNode({ data }: NodeProps<Node<Ai
   const probe = model.lastProbe;
   const status = aiProbeState(probe);
   const health = HEALTH_META[status.health];
+  const badge = planBadge(model.plan);
   return (
     <div className="nokey w-60 cursor-pointer rounded-xl border border-[var(--color-info)] bg-[var(--color-surface)] p-3 transition-colors hover:bg-[var(--color-surface-hover)]">
       <Handle type="target" isConnectable={false} position={Position.Left} style={{ background: AI_ACCENT, border: "none" }} />
@@ -50,11 +53,16 @@ export const AiModelNode = memo(function AiModelNode({ data }: NodeProps<Node<Ai
         </div>
       </div>
       <div className="mt-2 flex items-center justify-between gap-1.5 text-[10px] font-medium">
-        <span className="rounded-md bg-[var(--color-info-soft)] px-1.5 py-0.5 text-[var(--color-info)]">
+        <span className="truncate rounded-md bg-[var(--color-info-soft)] px-1.5 py-0.5 text-[var(--color-info)]"
+          title={aiProviderLabels[model.providerType]}>
           {aiProviderLabels[model.providerType]}
         </span>
+        {badge && (
+          <span className="shrink-0 rounded-md bg-[var(--color-code-bg)] px-1.5 py-0.5 text-fg-muted"
+            title="Planned hardware or privacy goal. The connection test checks reachability only.">{badge}</span>
+        )}
         <span
-          className="rounded-full px-1.5 py-0.5"
+          className="shrink-0 rounded-full px-1.5 py-0.5"
           style={{ color: health.color, backgroundColor: health.soft }}
           title={probe ? `Checked ${new Date(probe.checkedAt).toLocaleString()}` : undefined}
         >

@@ -30,6 +30,18 @@ import { requestDeployment, TemplateCatalogModal, useTemplateCatalog } from "@/c
 import { GithubDeployModal } from "@/components/GithubDeployModal";
 import { useDialogFocus } from "@/components/use-focus-trap";
 import { anchoredMenuPosition, type Point } from "@/lib/canvas-layout";
+import { reveal } from "@/lib/motion";
+
+const setupOptions = [
+  { id: "templates", label: "App catalog", help: "Start with a ready-made template.", Icon: LayoutTemplate },
+  { id: "github", label: "From GitHub", help: "Choose a connected repository.", Icon: GitFork },
+  { id: "git", label: "From a public Git link", help: "Paste a link to your code.", Icon: GitBranch },
+  { id: "database", label: "Add a database", help: "Store data for your app.", Icon: DatabaseIcon },
+  { id: "image", label: "Deploy a Docker image", help: "Run a packaged app.", Icon: Box },
+  { id: "compose", label: "Compose stack", help: "Set up several services together.", Icon: Layers },
+] as const;
+
+export type DeployCommand = { id: typeof setupOptions[number]["id"]; nonce: number };
 
 /**
  * One-click provisioning: pick a database engine (auto name/password/version) or
@@ -46,6 +58,8 @@ export function QuickDeployMenu({
   variant = "menu",
   menuOpen,
   onMenuOpenChange,
+  command,
+  simple = false,
 }: {
   projects: ProjectNode[];
   onDeployed: (id: string) => void;
@@ -56,6 +70,8 @@ export function QuickDeployMenu({
   variant?: "menu" | "cards";
   menuOpen?: boolean;
   onMenuOpenChange?: (open: boolean) => void;
+  command?: DeployCommand;
+  simple?: boolean;
 }) {
   const dialogId = useId();
   const catalogId = useId();
@@ -63,9 +79,10 @@ export function QuickDeployMenu({
   const open = menuOpen ?? localOpen;
   function setOpen(next: boolean) {
     setLocalOpen(next);
+    if (!next && variant === "menu") setSource(null);
     onMenuOpenChange?.(next);
   }
-  const [source, setSource] = useState<"repo" | "image" | "database">("image");
+  const [source, setSource] = useState<DeployCommand["id"] | null>(variant === "cards" ? "image" : null);
   const [githubOpen, setGithubOpen] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -94,6 +111,24 @@ export function QuickDeployMenu({
   const environmentError = envOptions.length
     ? "Select a destination before deploying."
     : "Add an environment in Projects before deploying a service.";
+
+  function chooseSource(id: DeployCommand["id"]) {
+    setSource(id);
+    setError(null);
+    // The GitHub dialog has no environment picker of its own.
+    setGithubOpen(id === "github" && !missingEnvironment && envOptions.length <= 1);
+    catalog.select(id === "templates" ? "switchyard" : null);
+  }
+
+  // Consume each request once. Opening a source never invokes a deploy action.
+  const [handled, setHandled] = useState(0);
+  if (command && command.nonce > 0 && command.nonce !== handled && menuOpen !== false) {
+    setHandled(command.nonce);
+    if (busy === null) {
+      setLocalOpen(true);
+      chooseSource(command.id);
+    }
+  }
 
   function chooseTarget(id: string) {
     setTarget(id);
@@ -145,29 +180,25 @@ export function QuickDeployMenu({
   const deployTemplate = (id: string) =>
     run(`tpl:${catalog.source}:${id}`, () => catalog.deploy(id, targetEnv));
 
-  const cards = variant === "cards";
-  const title = !cards
-    ? "New service"
-    : source === "repo"
-      ? "Deploy from GitHub repo"
-      : source === "image"
-        ? "Deploy a Docker image"
-        : "Add a database";
+  const focused = source !== null;
+  const picker = simple && !focused;
+  const showAll = !simple && !focused;
+  const title = variant === "cards" && source === "git" ? "Deploy from GitHub repo"
+    : setupOptions.find((option) => option.id === source)?.label ?? (simple ? "Add app" : "New service");
 
   const content = (
     <div className="relative max-lg:[&_button]:min-h-10 max-lg:[&_button]:min-w-10 max-lg:[&_input]:min-h-10 max-lg:[&_select]:min-h-10">
-      {cards ? (
-        <div className="grid gap-3 sm:grid-cols-3">
+      {variant === "cards" ? (
+        <div className="sy-stagger grid gap-3 sm:grid-cols-3">
           {([
-            { source: "repo", label: "Deploy from GitHub repo", description: "Build and deploy your code.", Icon: GitBranch },
+            { source: "git", label: "Deploy from GitHub repo", description: "Build and deploy your code.", Icon: GitBranch },
             { source: "image", label: "Deploy a Docker image", description: "Run a ready-to-use container.", Icon: Box },
             { source: "database", label: "Add a database", description: "Give your app a place for its data.", Icon: DatabaseIcon },
           ] as const).map((action) => (
             <button
               key={action.source}
               onClick={() => {
-                setSource(action.source);
-                setError(null);
+                chooseSource(action.source);
                 setOpen(true);
               }}
               aria-haspopup="dialog"
@@ -185,18 +216,20 @@ export function QuickDeployMenu({
       ) : !anchor && <button
         onClick={() => setOpen(!open)}
         aria-haspopup="dialog"
+        aria-label={simple ? "Add app (New service)" : undefined}
         aria-expanded={open}
-        aria-controls={open ? dialogId : undefined}
+        aria-controls={open && !githubOpen ? source === "templates" ? catalogId : dialogId : undefined}
         className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--color-brand-strong)] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[var(--color-brand-deep)]"
       >
-        <Plus className="size-4" /> New service
+        <Plus className="size-4" /> {simple ? "Add app" : "New service"}
       </button>}
 
       <AnimatePresence>
-        {open && !githubOpen && (
+        {open && !githubOpen && source !== "templates" && (
           <>
-            <div className={`fixed inset-0 z-40 ${cards ? "bg-black/50" : ""}`} onClick={close} />
+            <div className={`fixed inset-0 z-40 ${focused ? "sy-overlay bg-black/50" : ""}`} onClick={close} />
             <FocusTrapPanel
+              key={source ?? "menu"}
               id={dialogId}
               onClose={close}
               anchor={anchor}
@@ -206,14 +239,14 @@ export function QuickDeployMenu({
               initial={{ opacity: 0, y: -6, scale: 0.98 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: -6, scale: 0.98 }}
-              transition={{ duration: 0.12 }}
-              className={cards
+              transition={reveal}
+              className={focused
                 ? "fixed left-1/2 top-1/2 z-50 max-h-[90dvh] w-[min(92vw,30rem)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] p-5 shadow-2xl"
                 : `fixed left-[max(1rem,env(safe-area-inset-left))] right-[max(1rem,env(safe-area-inset-right))] top-[max(1rem,env(safe-area-inset-top))] z-50 max-h-[calc(100dvh-max(1rem,env(safe-area-inset-top))-max(1rem,env(safe-area-inset-bottom)))] overflow-y-auto overscroll-contain rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] p-2 shadow-2xl sm:w-80 ${anchor ? "sm:left-[var(--menu-left)] sm:right-auto sm:top-[var(--menu-top)] sm:max-h-[calc(100dvh-1rem)] sm:max-w-[calc(100vw-1rem)]" : "sm:absolute sm:left-auto sm:right-0 sm:top-full sm:mt-2 sm:max-h-[calc(100dvh-8rem)]"}`}
             >
-              {!cards && (
+              {!focused && (
                 <div className="mb-1 flex items-center justify-between pl-2 sm:hidden">
-                  <span className="text-sm font-semibold">New service</span>
+                  <span className="text-sm font-semibold">{title}</span>
                   <button
                     onClick={close}
                     disabled={busy !== null}
@@ -224,7 +257,7 @@ export function QuickDeployMenu({
                   </button>
                 </div>
               )}
-              {cards && (
+              {focused && (
                 <div className="mb-4 flex items-center justify-between gap-3">
                   <h2 className="text-sm font-semibold">{title}</h2>
                   <button
@@ -237,16 +270,42 @@ export function QuickDeployMenu({
                   </button>
                 </div>
               )}
-              {cards && source === "repo" && (
+              {source === "git" && (
                 <p className="mb-3 text-xs text-[var(--color-fg-muted)]">
                   Paste a public repository URL or choose a connected GitHub repository.
                 </p>
               )}
-              {onAddAi && (
+              {source === "database" && (
+                <p className="mb-3 text-xs text-fg-muted">Choose a database to create and start it immediately.</p>
+              )}
+              {source === "compose" && (
+                <p className="mb-3 text-xs text-fg-muted">Create an empty stack, then add your Compose file before deploying.</p>
+              )}
+              {picker && setupOptions.map(({ id, label, help, Icon }) => (
+                <button key={id} type="button" aria-haspopup="dialog" disabled={busy !== null} onClick={() => chooseSource(id)}
+                  className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left hover:bg-surface">
+                  <Icon aria-hidden="true" className="size-4 shrink-0 text-fg-muted" />
+                  <span className="flex-1 text-sm font-medium">{label}
+                    <span className="block text-xs font-normal text-fg-muted">{help}</span>
+                  </span>
+                  <ChevronRight aria-hidden="true" className="size-3.5 text-fg-subtle" />
+                </button>
+              ))}
+              {picker && onBlueprint && (
+                <button type="button" aria-haspopup="dialog" disabled={busy !== null} onClick={openBlueprint}
+                  className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-left hover:bg-surface">
+                  <Workflow aria-hidden="true" className="size-4 shrink-0 text-fg-muted" />
+                  <span className="flex-1 text-sm font-medium">Describe an app
+                    <span className="block text-xs font-normal text-fg-muted">Create or import a Blueprint.</span>
+                  </span>
+                  <ChevronRight aria-hidden="true" className="size-3.5 text-fg-subtle" />
+                </button>
+              )}
+              {onAddAi && !focused && (
                 <button
                   type="button"
                   aria-haspopup="dialog"
-                  aria-label="Add AI Node"
+                  aria-label={simple ? "Connect AI (Add AI Node)" : "Add AI Node"}
                   disabled={busy !== null || !targetEnv}
                   onClick={() => {
                     if (!targetEnv || busy !== null) return;
@@ -255,7 +314,7 @@ export function QuickDeployMenu({
                   }}
                   className="mb-2 flex w-full items-center gap-2 rounded-lg bg-[var(--color-info-soft)] px-2.5 py-2 text-xs font-medium text-[var(--color-info)] hover:bg-[var(--color-surface-hover)]"
                 >
-                  <BrainCircuit className="size-4" aria-hidden="true" /> Add AI Node
+                  <BrainCircuit className="size-4" aria-hidden="true" /> {simple ? "Connect AI" : "Add AI Node"}
                 </button>
               )}
               {(envOptions.length > 1 || (missingEnvironment && envOptions.length > 0)) && (
@@ -275,9 +334,12 @@ export function QuickDeployMenu({
                 </select>
               )}
 
-              {!cards && <SectionLabel>Application</SectionLabel>}
-              {(!cards || source === "image") && <>
-              {cards && (
+              {focused && envOptions.length === 1 && targetEnv && (
+                <p className="mb-3 text-xs text-fg-muted">Destination · {envOptions[0].label}</p>
+              )}
+              {showAll && <SectionLabel>Application</SectionLabel>}
+              {(showAll || source === "image") && <>
+              {focused && (
                 <label className="mb-3 block text-xs text-[var(--color-fg-muted)]">
                   Service name (optional)
                   <input
@@ -298,7 +360,7 @@ export function QuickDeployMenu({
                   disabled={busy !== null}
                   onChange={(e) => setImage(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && image.trim() && busy === null && deployImage()}
-                  data-autofocus={cards || undefined}
+                  data-autofocus={focused || undefined}
                   placeholder="docker image, e.g. nginx:alpine"
                   aria-label="Docker image"
                   className="min-w-0 flex-1 rounded-md border border-[var(--color-border-control)] bg-[var(--color-surface)] px-2 py-1.5 text-xs outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-brand)] focus-visible:ring-2 focus-visible:ring-[var(--color-brand)]/50"
@@ -334,7 +396,7 @@ export function QuickDeployMenu({
                 />
               </label>
               </>}
-              {(!cards || source === "repo") && <>
+              {(showAll || source === "git") && (
               <div className="mb-1 flex items-center gap-1.5 rounded-lg px-1 py-1">
                 <span className="flex size-7 items-center justify-center rounded-md bg-[var(--color-brand-soft)] text-[var(--color-brand)]">
                   <GitBranch className="size-4" />
@@ -344,7 +406,7 @@ export function QuickDeployMenu({
                   disabled={busy !== null}
                   onChange={(e) => setRepo(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && repo.trim() && busy === null && deployRepo()}
-                  data-autofocus={cards || undefined}
+                  data-autofocus={focused || undefined}
                   placeholder="git repo url"
                   aria-label="Git repository URL"
                   className="min-w-0 flex-1 rounded-md border border-[var(--color-border-control)] bg-[var(--color-surface)] px-2 py-1.5 text-xs outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-brand)] focus-visible:ring-2 focus-visible:ring-[var(--color-brand)]/50"
@@ -364,6 +426,8 @@ export function QuickDeployMenu({
                   )}
                 </button>
               </div>
+              )}
+              {(showAll || source === "git" || source === "github") && (
               <button
                 disabled={busy !== null || missingEnvironment}
                 onClick={() => setGithubOpen(true)}
@@ -375,8 +439,8 @@ export function QuickDeployMenu({
                 <span className="flex-1">From GitHub</span>
                 <span className="text-[11px] text-[var(--color-fg-subtle)]">private repos</span>
               </button>
-              </>}
-              {!cards && <>
+              )}
+              {(showAll || source === "compose") && (
               <button
                 onClick={createComposeStack}
                 disabled={busy !== null || missingEnvironment}
@@ -388,10 +452,12 @@ export function QuickDeployMenu({
                 >
                   {busy === "compose" ? <Loader2 className="size-4 animate-spin" /> : <Layers className="size-4" />}
                 </span>
-                <span className="flex-1">Compose stack</span>
+                <span className="flex-1">{focused ? "Create Compose stack" : "Compose stack"}</span>
                 <span className="text-[11px] text-[var(--color-fg-subtle)]">docker-compose</span>
               </button>
+              )}
 
+              {showAll && <>
               <SectionLabel>Templates</SectionLabel>
               {onBlueprint && (
                 <button
@@ -432,8 +498,8 @@ export function QuickDeployMenu({
               </button>
               </>}
 
-              {(!cards || source === "database") && <>
-              {!cards && <SectionLabel>Database</SectionLabel>}
+              {(showAll || source === "database") && <>
+              {!focused && <SectionLabel>Database</SectionLabel>}
               <div className="grid grid-cols-1">
                 {ENGINE_LIST.map((e) => (
                   <button
@@ -486,6 +552,7 @@ export function QuickDeployMenu({
           onClose={() => {
             catalog.select(null);
             setError(null);
+            if (source === "templates") close();
           }}
         />
       )}

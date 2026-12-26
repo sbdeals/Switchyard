@@ -1,5 +1,6 @@
 import { CalendarClock, LockKeyhole } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
+import { useDensity } from "@/components/platform/Density";
 import type { BackupKind, BackupSchedule, ScheduleInput } from "@/lib/dr-backups/types";
 import { validateCron } from "@/lib/platform/cron";
 
@@ -9,6 +10,13 @@ const intervals = [
   ["0 * * * *", "Every hour"],
   ["0 2 * * SUN", "Sundays at 02:00"],
 ];
+
+function ScheduleFrequency({ cron }: { cron: string }) {
+  const { mode } = useDensity();
+  const preset = intervals.find(([value]) => value === cron);
+  if (mode === "pro" || !preset) return <code>{cron}</code>;
+  return <span>{preset[1]} UTC</span>;
+}
 
 export function BackupKindField({ kind, change, fixed }: {
   kind: BackupKind; change: (value: BackupKind) => void; fixed?: boolean;
@@ -111,22 +119,25 @@ export function Schedules({ schedules, scope, save, remove }: {
           <CalendarClock aria-hidden="true" size={19} /> Backup schedules
         </h2>
         <span className="sy-muted inline-flex items-center gap-1.5 text-xs">
-          <LockKeyhole aria-hidden="true" size={14} /> AES-256-GCM encryption · SHA-256 verification
+          <LockKeyhole aria-hidden="true" size={14} /> Encryption and file checks
         </span>
       </div>
+      {!schedules.length && (
+        <p className="text-sm">Choose what to back up, how often to save it and how many copies to keep.</p>
+      )}
       <details className="sy-muted">
-        <summary className="cursor-pointer">Before enabling backups, connect your storage and export source</summary>
+        <summary className="cursor-pointer">Set up storage with your administrator before enabling backups</summary>
         <p className="mt-2">Ask your administrator to register this account, backup type and exact target name on the server. Unregistered targets will fail.</p>
         <p>Account scope for setup <code className="select-all break-all">{scope}</code></p>
+        <p>AES-256-GCM encryption · SHA-256 verification</p>
       </details>
       {selected && <h3 ref={editor} tabIndex={-1} className="break-all font-medium">Editing {selected.target}</h3>}
       <ScheduleForm key={selected?.id ?? "new"} schedule={selected} submit={save} cancel={selected ? () => setEdit(undefined) : undefined} />
-      {!schedules.length && <p className="sy-muted">No schedules yet. Add one to start keeping automatic copies.</p>}
       {schedules.map((s) => (
         <article key={s.id} className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--color-border-strong)] pt-4">
           <div className="min-w-0 space-y-1">
             <h3 className="break-all font-medium">{s.target} · {kinds[s.kind]}</h3>
-            <p className="sy-muted">{s.enabled ? "Enabled" : "Paused"} · {s.status} · {s.retained} of {s.keep} copies kept · <code>{s.cron}</code></p>
+            <p className="sy-muted">{s.enabled ? "Enabled" : "Paused"} · {s.status} · {s.retained} of {s.keep} copies kept · <ScheduleFrequency cron={s.cron} /></p>
             <p className="sy-muted text-xs">Last run {s.lastRun ?? "pending"} · Next run {s.nextRun ?? "unscheduled"}</p>
             {s.status === "failed" && <p className="text-[var(--color-danger)]">Check the registered source, encryption settings and free space.</p>}
             {s.latest && (

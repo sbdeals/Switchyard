@@ -3,10 +3,13 @@
 import { useId, useState } from "react";
 import { BrainCircuit, Cable, Check, KeyRound, RefreshCw, Trash2, X } from "lucide-react";
 import { aiNodesUrl, aiProviderLabels, type AiNode, type AiProbe, type AiProviderType, type AiWirePreview } from "@/lib/ai-node";
+import { DEFAULT_AI_PLAN, encodeAiPlan, findAiPreset, PRIVACY_TIERS, type AiPlan } from "@/lib/ai-nodes/catalog";
+import { plannedConnection, type AiConnection } from "@/lib/ai-nodes/connection";
 import { ApiError, apiFetch } from "@/lib/api-client";
 import type { ProjectNode, Service } from "@/lib/dokploy";
 import { hasDirtyFields } from "@/lib/dirty-guard";
 import { useDialogFocus } from "./use-focus-trap";
+import { AiPlanner } from "./AiPlanner";
 
 const presets = [
   { label: "Mac mini / Local Ollama", name: "Local Ollama", providerType: "ollama",
@@ -26,9 +29,7 @@ const presets = [
     hint: "Set your provider’s HTTPS base URL and enter the API key separately." },
 ] as const;
 
-type Draft = Pick<AiNode, "name" | "providerType" | "endpointUrl" | "defaultModel" | "fallbackModel">;
-
-function draftFor({ name, providerType, endpointUrl, defaultModel, fallbackModel }: Draft) {
+function draftFor({ name, providerType, endpointUrl, defaultModel, fallbackModel }: AiConnection) {
   return { name, providerType, endpointUrl, defaultModel, fallbackModel: fallbackModel ?? "" };
 }
 
@@ -38,6 +39,7 @@ interface Props {
   node: AiNode | null;
   position?: AiNode["position"];
   initialEnvironmentId?: string;
+  initialPlan?: AiPlan;
   canEdit: boolean;
   onChange: (node: AiNode | null) => void;
   onWired: () => void;
@@ -56,7 +58,7 @@ async function mutate<T>(url: string, method = "POST", body?: unknown): Promise<
   return response.json();
 }
 
-export function AiNodeDialog({ projects, services, node, position, initialEnvironmentId, canEdit, onClose, onChange, onWired }: Props) {
+export function AiNodeDialog({ projects, services, node, position, initialEnvironmentId, initialPlan, canEdit, onClose, onChange, onWired }: Props) {
   const title = useId();
   const list = useId();
   const destinations = projects.flatMap((p) => p.environments.map((e) => ({
@@ -67,7 +69,13 @@ export function AiNodeDialog({ projects, services, node, position, initialEnviro
     : initialEnvironmentId ? destinations.find((d) => d.environmentId === initialEnvironmentId)?.id : destinations[0]?.id);
   const scope = destinations.find((d) => d.id === target);
   const [preset, setPreset] = useState(0);
-  const [draft, setDraft] = useState(() => draftFor(node ?? presets[0]));
+  const [plan, setPlan] = useState(() => node ? node.plan : plannedConnection(initialPlan) ? initialPlan : undefined);
+  const [planning, setPlanning] = useState(false);
+  const [proposal, setProposal] = useState(plan ?? DEFAULT_AI_PLAN);
+  const planned = plannedConnection(plan);
+  const [draft, setDraft] = useState(() => draftFor(node ?? planned ?? presets[0]));
+  const tier = PRIVACY_TIERS.find(item => item.id === plan?.tier);
+  const localModel = plan?.tier === "local" ? findAiPreset(plan.presetId) : undefined;
   const [key, setKey] = useState("");
   const [clearKey, setClearKey] = useState(false);
   const [busy, setBusy] = useState("");
@@ -77,7 +85,8 @@ export function AiNodeDialog({ projects, services, node, position, initialEnviro
   const [includeKey, setIncludeKey] = useState(false);
   const [preview, setPreview] = useState<AiWirePreview>();
   const [wired, setWired] = useState(false);
-  const dirty = !!key || clearKey || hasDirtyFields(draft, draftFor(node ?? presets[preset]));
+  const changedPlan = node && (plan && encodeAiPlan(plan)) !== (node.plan && encodeAiPlan(node.plan));
+  const dirty = !!key || clearKey || !!changedPlan || hasDirtyFields(draft, draftFor(node ?? planned ?? presets[preset]));
   const connectionChanged = !!node && (node.endpointUrl !== draft.endpointUrl.trim() || node.providerType !== draft.providerType);
   const needsKeyChoice = connectionChanged && node.hasApiKey && !key && !clearKey;
   const probe = connectionChanged ? undefined : node?.lastProbe;
@@ -104,6 +113,17 @@ export function AiNodeDialog({ projects, services, node, position, initialEnviro
     setDraft({ ...draft, ...next });
   }
 
+  function applyProposal() {
+    const connection = plannedConnection(proposal);
+    if (!connection) return;
+    resetReview();
+    if (plan?.tier !== proposal.tier || plan.presetId !== proposal.presetId) {
+      edit(draftFor(connection));
+    }
+    setPlan(proposal);
+    setPlanning(false);
+  }
+
   async function run(action: string, fn: () => Promise<void>) {
     if (!canEdit || busy) return;
     setBusy(action);
@@ -122,10 +142,11 @@ export function AiNodeDialog({ projects, services, node, position, initialEnviro
   }
 
   async function save() {
-    if (!scope || needsKeyChoice) return;
+    if (!scope || needsKeyChoice || planning) return;
     const { node: saved } = await mutate<{ node: AiNode }>(aiNodesUrl(scope, node?.id), node ? "PATCH" : "POST", {
       ...draft, name: draft.name.trim(), endpointUrl: draft.endpointUrl.trim(),
       defaultModel: draft.defaultModel.trim(), fallbackModel: draft.fallbackModel.trim() || null,
+      plan: plan ?? (node?.plan ? null : undefined),
       apiKey: clearKey ? null : key || undefined, position: node ? undefined : position,
     });
     setKey("");
@@ -133,6 +154,7 @@ export function AiNodeDialog({ projects, services, node, position, initialEnviro
     setIncludeKey(false);
     resetReview();
     setDraft(draftFor(saved));
+    setPlan(saved.plan);
     onChange(saved);
     if (!saved.lastProbe) await test(saved);
   }
@@ -151,9 +173,9 @@ export function AiNodeDialog({ projects, services, node, position, initialEnviro
   }
 
   return (
-    <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-3 backdrop-blur-sm">
+    <div className="sy-overlay fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-3 backdrop-blur-sm">
       <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby={title}
-        className="flex max-h-[94dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] text-xs shadow-2xl">
+        className="sy-enter flex max-h-[94dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] text-xs shadow-2xl">
         <header className="flex items-center gap-3 border-b border-[var(--color-border-strong)] p-4">
           <span className="rounded-xl bg-[var(--color-info-soft)] p-2 text-[var(--color-info)]"><BrainCircuit className="size-5" /></span>
           <div className="min-w-0 flex-1">
@@ -195,17 +217,62 @@ export function AiNodeDialog({ projects, services, node, position, initialEnviro
                   </label>
                   <div className="space-y-2 rounded-xl bg-[var(--color-info-soft)] p-3">
                     <label className="block font-semibold text-[var(--color-info)]">Quick connect
-                      <select data-autofocus className={field + " font-normal"} value={preset} onChange={(event) => {
+                      <select data-autofocus className={field + " font-normal"} value={plan ? -1 : preset} onChange={(event) => {
                         const index = Number(event.target.value);
+                        if (!presets[index]) return;
+                        setPlan(undefined);
+                        setPlanning(false);
                         setPreset(index);
                         edit(draftFor(presets[index]));
                       }}>
+                        {plan && <option value={-1} disabled>Using AI plan</option>}
                         {presets.map((p, index) => <option key={p.label} value={index}>{p.label}</option>)}
                       </select>
                     </label>
-                    <p className={muted}>{presets[preset].hint}</p>
+                    {!plan && <p className={muted}>{presets[preset].hint}</p>}
                   </div>
                 </>}
+                {(canEdit || plan) && (
+                  <div className="space-y-3 rounded-xl border border-border-strong p-3">
+                    {tier && (
+                      <div className="space-y-1 leading-5">
+                        <p className="font-semibold">{tier.label} · goal only</p>
+                        {localModel && <>
+                          <p>{localModel.name} · {localModel.hardware}</p>
+                          <p>{localModel.requirements}</p>
+                          <p className={muted}>Use your server’s actual address and loaded model ID. The suggested alias is editable.</p>
+                        </>}
+                        {plan?.turboQuant && <p>TurboQuant requested. Enable it separately on a supported model server.</p>}
+                        <p className={muted}>{tier.note}</p>
+                        <p className="text-warn">Check the address and fallbacks before testing. This goal does not control where data goes.</p>
+                      </div>
+                    )}
+                    {canEdit && (
+                      <div className="flex flex-wrap gap-2">
+                        <button type="button" className={secondary} aria-expanded={planning} onClick={() => {
+                          if (plan) setProposal(plan);
+                          setPlanning(!planning);
+                        }}>{planning ? "Close planner" : "Choose hardware & privacy"}</button>
+                        {node && plan && <button type="button" className={secondary} onClick={() => {
+                          resetReview();
+                          setPlan(undefined);
+                          setPlanning(false);
+                        }}>Remove plan</button>}
+                      </div>
+                    )}
+                    {planning && (
+                      <div className="sy-enter space-y-3">
+                        <AiPlanner value={proposal} onChange={setProposal} />
+                        {plannedConnection(proposal) && (
+                          <>
+                            <p className={muted}>Changing the model or privacy goal replaces the connection fields and clears any typed key.</p>
+                            <button type="button" className={secondary} onClick={applyProposal}>Use in connection</button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
                 <div className="grid gap-3 sm:grid-cols-2">
                   <label>Name
                     <input required className={field} maxLength={100} value={draft.name} onChange={(event) => edit({ name: event.target.value })} />
@@ -218,6 +285,7 @@ export function AiNodeDialog({ projects, services, node, position, initialEnviro
                 </div>
                 <label className="block">Endpoint URL
                   <input type="url" required spellCheck={false} className={field + " font-mono"} maxLength={2048} value={draft.endpointUrl}
+                    placeholder={plan && !localModel ? "Your provider’s HTTPS address" : undefined}
                     onChange={(event) => edit({ endpointUrl: event.target.value })} />
                 </label>
                 <div className="grid gap-3 sm:grid-cols-2">
@@ -255,7 +323,8 @@ export function AiNodeDialog({ projects, services, node, position, initialEnviro
                     <RefreshCw className={busy === "test" ? "size-3.5 animate-spin" : "size-3.5"} />
                     {busy === "test" ? "Testing…" : "Test Connection & Refresh Models"}
                   </button>}
-                  <button type="submit" className={primary} disabled={!scope || needsKeyChoice || (!!node && !dirty)}>
+                  {planning && <p className="mr-auto self-center text-fg-muted">Use the plan or close the planner first.</p>}
+                  <button type="submit" className={primary} disabled={!scope || planning || needsKeyChoice || (!!node && !dirty)}>
                     {busy === "save" ? "Saving…" : node ? "Save changes" : "Add AI Node & Test"}
                   </button>
                 </div>}

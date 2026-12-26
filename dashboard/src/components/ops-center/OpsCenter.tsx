@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { RefreshCw } from "lucide-react";
+import { ToolSection } from "@/components/platform/ToolSection";
 import { ApiError, apiFetch } from "@/lib/api-client";
 import type { OpsAction, OpsOverview, PlaybookResult } from "@/lib/ops-center/model";
 import { ActionHistory, HealthFilters, PlaybookDialog, ServiceHealth, type Filter, type Preview } from "./Health";
@@ -118,27 +120,41 @@ export function OpsCenter() {
       {notice && <p role="status" className="text-sm text-[var(--color-ok)]">{notice}</p>}
       {data && (
         <>
-          <HealthFilters cards={data.cards} filter={filter} onSelect={setFilter} />
+          <ToolSection id="health" title="Service health">
+            <HealthFilters cards={data.cards} filter={filter} onSelect={setFilter} />
+          </ToolSection>
           <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1.8fr)_minmax(20rem,1fr)]">
             <section aria-label="Last 24 hours" className="min-w-0 space-y-4">
               <div>
                 <h2 className="text-lg font-semibold">Last 24 hours</h2>
                 <p className="sy-muted text-sm">Urgent issues appear first. Select an action to preview it before you confirm.</p>
               </div>
-              {!cards.length && (
-                <p role="status" className="sy-card text-sm">
-                  {data.cards.length ? "No services match this filter." : "There are no services in this workspace yet."}
-                </p>
+              {cards.length ? (
+                <div className="sy-stagger space-y-4">
+                  {cards.map((card) => (
+                    <ServiceHealth key={card.serviceId} card={card} busy={busy}
+                      onPreview={(option) => request({ action: "playbook", serviceId: card.serviceId, playbook: option.id, dryRun: true })} />
+                  ))}
+                </div>
+              ) : (
+                <div className="sy-card sy-enter space-y-3 text-sm">
+                  <p role="status">{data.cards.length ? "No services match this filter." : "Add an app or database to see how it’s running."}</p>
+                  {data.cards.length
+                    ? <button type="button" className="sy-button" onClick={() => setFilter("all")}>Show all services</button>
+                    : <Link className="sy-button" href="/?tool=deploy" prefetch={false}>Add a service</Link>}
+                </div>
               )}
-              {cards.map((card) => (
-                <ServiceHealth key={card.serviceId} card={card} busy={busy}
-                  onPreview={(option) => request({ action: "playbook", serviceId: card.serviceId, playbook: option.id, dryRun: true })} />
-              ))}
-              <ActionHistory cards={data.cards} audit={data.audit} />
+              <ToolSection id="actions" title="Review recent actions" advanced>
+                <ActionHistory cards={data.cards} audit={data.audit} />
+              </ToolSection>
             </section>
             <div className="min-w-0 space-y-5">
-              <Goals alerts={data.alerts} budgets={data.budgets} busy={busy} onChange={request} />
-              <Digest digest={data.digest} />
+              <ToolSection id="goals" title="Service goals and alerts">
+                <Goals alerts={data.alerts} budgets={data.budgets} busy={busy} onChange={request} />
+              </ToolSection>
+              <ToolSection id="digest" title="Read or copy today’s report" advanced>
+                <Digest digest={data.digest} />
+              </ToolSection>
             </div>
           </div>
         </>

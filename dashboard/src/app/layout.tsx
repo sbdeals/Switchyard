@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
+import { MotionProvider } from "@/components/MotionProvider";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import { THEME_INIT_SCRIPT } from "@/lib/theme";
 import { POPSTATE_GUARD_SCRIPT } from "@/lib/popstate-guard";
@@ -41,7 +42,9 @@ export default function RootLayout({
         <script id="switchyard-popstate-guard" dangerouslySetInnerHTML={{ __html: POPSTATE_GUARD_SCRIPT }} />
       </head>
       <body className="min-h-full font-sans">
-        <ThemeProvider>{children}</ThemeProvider>
+        <MotionProvider>
+          <ThemeProvider>{children}</ThemeProvider>
+        </MotionProvider>
       </body>
     </html>
   );

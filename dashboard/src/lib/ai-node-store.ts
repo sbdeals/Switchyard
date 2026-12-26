@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { normalizeAiEndpoint } from "./ai-endpoint";
 import { aiProviderLabels, isAiModel, type AiNode, type AiProviderType, type AiScope } from "./ai-node";
+import { findAiPreset, parseAiPlan } from "./ai-nodes/catalog";
 import { openAiSecret, sealAiSecret } from "./ai-secret";
 import { exclusive, metadataDirectory, writeMetadata } from "./metadata-file";
 
@@ -62,13 +63,21 @@ function configuration(data: Record<string, unknown>) {
   } catch {
     throw new AiNodeError("Use a valid HTTP(S) base URL without credentials, query, fragment or metadata hosts.");
   }
+  const plan = parseAiPlan(data.plan);
+  if (data.plan != null && (!plan || !findAiPreset(plan.presetId)?.modelId)) {
+    throw new AiNodeError("Choose a chat model or clear the AI plan.");
+  }
+  if (plan && plan.tier !== "local" && !endpointUrl.startsWith("https://")) {
+    throw new AiNodeError("Use an HTTPS address for a cloud privacy goal.");
+  }
   return {
     name: name.trim(), providerType: providerType as AiProviderType, endpointUrl,
+    ...(plan && { plan }),
     defaultModel, fallbackModel: fallbackModel || undefined, position: position(data.position),
   };
 }
 
-const fields = ["name", "providerType", "endpointUrl", "defaultModel", "fallbackModel", "position", "apiKey"];
+const fields = ["name", "providerType", "endpointUrl", "defaultModel", "fallbackModel", "position", "apiKey", "plan"];
 export function editAiNode(scope: AiScope, data: Record<string, unknown>, previous?: AiRecord): AiRecord {
   if (!Object.keys(data).length || Object.keys(data).some((key) => !fields.includes(key))) {
     throw new AiNodeError("Provide only editable AI node fields.");

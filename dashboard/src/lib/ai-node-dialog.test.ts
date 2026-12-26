@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AiNodeDialog } from "../components/AiNodeDialog";
 import type { AiNode } from "./ai-node";
+import { DEFAULT_AI_PLAN, type AiPlan } from "./ai-nodes/catalog";
 import type { Service } from "./dokploy";
 
 // Keep state across server renders and exercise the handlers on the real form.
@@ -44,11 +45,11 @@ const saved: AiNode = {
   lastProbe: { status: "degraded", checkedAt: "2026-01-02T00:00:00Z", latencyMs: 42, reachable: true,
     models: ["qwen"], error: "Default model not found.", hint: "Pick a loaded model." },
 };
-function render(node: AiNode | null = saved, canEdit = true, initialEnvironmentId?: string) {
+function render(node: AiNode | null = saved, canEdit = true, initialEnvironmentId?: string, initialPlan?: AiPlan) {
   ui.index = 0;
   ui.controls = [];
   return renderToStaticMarkup(createElement(AiNodeDialog, {
-    node, canEdit, initialEnvironmentId, onClose: vi.fn(), onChange: ui.change, onWired: ui.wired,
+    node, canEdit, initialEnvironmentId, initialPlan, onClose: vi.fn(), onChange: ui.change, onWired: ui.wired,
     projects: [{ projectId: "project", name: "Demo", environments: [
       { environmentId: "prod", name: "Production" }, { environmentId: "dev", name: "Development" },
     ] }],
@@ -84,6 +85,60 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe("AI node dialog", () => {
+  it("opens a handoff as an editable draft without contacting a server or overwriting an existing node", () => {
+    const plan = { ...DEFAULT_AI_PLAN, presetId: "loyal-6gb", turboQuant: true };
+    const html = render(null, true, "prod", plan);
+    expect(html).toContain("8GB Laptop");
+    expect(html).toContain("patched llama.cpp");
+    expect(html).toContain("TurboQuant requested");
+    expect(control("input", "type", "url").value).toBe("http://host.docker.internal:8080/v1");
+    expect(control("input", "value", "loyal-6gb").required).toBe(true);
+    ui.states = [];
+    render(saved, true, "prod", plan);
+    expect(control("input", "type", "url").value).toBe(saved.endpointUrl);
+    expect(ui.fetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps plans separate until applied and clears prior credentials on a cloud handoff", async () => {
+    render();
+    change(control("input", "type", "password"), { value: "old-key" });
+    render();
+    await click("Choose hardware & privacy");
+    render();
+    change(control("input", "value", "tee"), { checked: true });
+    expect(render()).toContain("independently verify");
+    expect(control("input", "type", "url").value).toBe(saved.endpointUrl);
+    expect(control("button", "type", "submit").disabled).toBe(true);
+    await click("Use in connection");
+    expect(render()).toContain("Replace or clear the key");
+    expect(control("input", "type", "url").value).toBe("");
+    expect(control("input", "type", "password").value).toBe("");
+    expect(ui.fetch).not.toHaveBeenCalled();
+  });
+
+  it("filters by hardware, chooses a cache goal and saves only the selected metadata on explicit submit", async () => {
+    render(null);
+    await click("Choose hardware & privacy");
+    render(null);
+    change(control("select", "value", ""), { value: "8GB Laptop" });
+    expect(render(null)).toContain("6.16GB GGUF");
+    change(control("input", "type", "checkbox"), { checked: true });
+    render(null);
+    await click("Use in connection");
+    render(null);
+    expect(ui.fetch).not.toHaveBeenCalled();
+    const plan = { ...DEFAULT_AI_PLAN, presetId: "loyal-6gb", turboQuant: true };
+    ui.fetch.mockResolvedValueOnce(Response.json({ node: { ...saved, plan } }));
+    const form = ui.controls.find(c => c.tag === "form")!;
+    (form.props.onSubmit as (event: { preventDefault: () => void }) => void)({ preventDefault: vi.fn() });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ui.fetch).toHaveBeenCalledOnce();
+    expect(JSON.parse(ui.fetch.mock.calls[0][1].body)).toEqual({
+      name: "Loyal 6GB", providerType: "openai-compatible", endpointUrl: "http://host.docker.internal:8080/v1",
+      defaultModel: "loyal-6gb", fallbackModel: null, plan,
+    });
+  });
+
   it("carries over the selected environment and clears credentials on a destination change", () => {
     render(null, true, "dev");
     change(control("input", "type", "password"), { value: "dev-key" });

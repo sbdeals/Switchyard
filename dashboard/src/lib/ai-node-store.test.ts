@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { aiKey, editAiNode, readAiNodes, updateAiNodes } from "./ai-node-store";
+import { DEFAULT_AI_PLAN } from "./ai-nodes/catalog";
 
 vi.mock("server-only", () => ({}));
 const scope = { projectId: "project", environmentId: "staging" };
@@ -28,6 +29,31 @@ afterEach(async () => {
 });
 
 describe("AI node metadata", () => {
+  it("round trips validated planning metadata without changing credentials or legacy records", async () => {
+    const legacy = editAiNode(scope, draft);
+    expect(legacy.node).not.toHaveProperty("plan");
+    const plan = { ...DEFAULT_AI_PLAN, turboQuant: true };
+    const record = editAiNode(scope, { plan }, legacy);
+    expect(record.sealedKey).toBe(legacy.sealedKey);
+    await updateAiNodes(scope, records => records.push(record));
+    const [saved] = await readAiNodes(scope);
+    expect(saved.node.plan).toEqual(plan);
+    expect(aiKey(saved)).toBe(draft.apiKey);
+    expect(editAiNode(scope, { plan: null }, saved).node).toEqual(legacy.node);
+  });
+
+  it("never accepts extra plan fields, companion endpoints or insecure cloud plan URLs", () => {
+    for (const plan of [
+      { ...DEFAULT_AI_PLAN, apiKey: "hidden" }, { ...DEFAULT_AI_PLAN, tier: "unknown" },
+      { ...DEFAULT_AI_PLAN, presetId: "deskdive" }, { ...DEFAULT_AI_PLAN, turboQuant: 1 },
+    ]) expect(() => editAiNode(scope, { ...draft, plan })).toThrow(/chat model/);
+    for (const tier of ["tee", "policy"]) {
+      const plan = { ...DEFAULT_AI_PLAN, tier };
+      expect(() => editAiNode(scope, { ...draft, plan })).toThrow(/HTTPS/);
+      expect(editAiNode(scope, { ...draft, plan, endpointUrl: "https://model.test" }).node.plan).toEqual(plan);
+    }
+  });
+
   it("keeps server-only envelopes durable, private and scoped across hosts and environments", async () => {
     const record = editAiNode(scope, draft);
     expect(record.node.endpointUrl).toBe("http://host.docker.internal:8000/v1");

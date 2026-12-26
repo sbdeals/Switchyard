@@ -1,5 +1,6 @@
 import { useId, useRef, useState, type FormEvent } from "react";
 import { Copy, Download, FileCode, LockKeyhole, ShieldCheck, X } from "lucide-react";
+import { useDensity } from "@/components/platform/Density";
 import { useDialogFocus } from "@/components/use-focus-trap";
 import { ApiError, apiFetch } from "@/lib/api-client";
 import type { StackBlueprint, StackVariable, VerticalStack } from "@/lib/vertical-stacks/types";
@@ -10,12 +11,13 @@ export function StackSetup({ stack, canConfigure, onClose }: {
   onClose: () => void;
 }) {
   const titleId = useId();
+  const { mode } = useDensity();
   const dialogRef = useDialogFocus<HTMLDivElement>(onClose);
   return (
     <>
-      <div aria-hidden="true" className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-sm" onClick={onClose} />
+      <div aria-hidden="true" className="sy-overlay fixed inset-0 z-[60] bg-black/50 backdrop-blur-sm" onClick={onClose} />
       <div ref={dialogRef} aria-labelledby={titleId} role="dialog" aria-modal="true"
-        className="sy-platform fixed inset-y-0 right-0 z-[70] flex w-full max-w-2xl flex-col border-l border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] shadow-2xl">
+        className="sy-platform sy-panel fixed inset-y-0 right-0 z-[70] flex w-full max-w-2xl flex-col border-l border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] shadow-2xl">
         <div className="flex items-start justify-between gap-3 border-b border-[var(--color-border-strong)] p-5">
           <h2 id={titleId} className="text-lg font-semibold">{stack.name}</h2>
           <button type="button" data-autofocus aria-label="Close stack setup" className="sy-button shrink-0" onClick={onClose}>
@@ -30,6 +32,9 @@ export function StackSetup({ stack, canConfigure, onClose }: {
               {stack.hardLocalAiOnly ? "Hard Local AI Only" : "Network and privacy"}
             </h3>
             <p>{stack.privacy.egress}</p>
+            {stack.hardLocalAiOnly && (
+              <p className="sy-muted">This stack stays local even if you choose a cloud model for a separate workspace connection.</p>
+            )}
           </div>
           <div>
             <h3 className="mb-3 text-base font-semibold">Setup guide</h3>
@@ -37,8 +42,8 @@ export function StackSetup({ stack, canConfigure, onClose }: {
               {stack.guide.map((step, index) => <li key={index} className="pl-1">{step}</li>)}
             </ol>
           </div>
-          <div>
-            <h3 className="text-base font-semibold">Included services</h3>
+          <details open={mode === "pro"} className="rounded-lg border border-border-strong p-3">
+            <summary className="font-medium">Included services ({stack.services.length}){mode === "pro" && " · images and ports"}</summary>
             <ul className="divide-y divide-[var(--color-border-strong)]">
               {stack.services.map((service) => (
                 <li key={service.name} className="py-3">
@@ -51,7 +56,7 @@ export function StackSetup({ stack, canConfigure, onClose }: {
                 </li>
               ))}
             </ul>
-          </div>
+          </details>
           <Settings stack={stack} canConfigure={canConfigure} />
         </div>
       </div>

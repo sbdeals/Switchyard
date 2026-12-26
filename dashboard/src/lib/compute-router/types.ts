@@ -1,3 +1,4 @@
+import type { PrivacyTier } from "../ai-nodes/catalog";
 import type { DataClassification } from "../wire-bus/types";
 
 export const WORKER_LOCALITY = Object.freeze({
@@ -72,6 +73,8 @@ export interface RouteRequest {
 
 export interface RouteInput extends RouteRequest {
   readonly dataClass: DataClassification;
+  /** Optional restriction for a dry run. Omitting it previews the live policy. */
+  readonly privacyTier?: PrivacyTier;
 }
 
 export interface RouteDenial {

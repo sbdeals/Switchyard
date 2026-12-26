@@ -22,7 +22,7 @@ export async function PlatformPage({ path, children }: {
   }
   const { icon: Icon, title } = destinations[path];
   return (
-    <div className="sy-platform mx-auto max-w-7xl px-4 pb-20 pt-[max(5rem,env(safe-area-inset-top))] sm:px-6 sm:pt-[max(2rem,env(safe-area-inset-top))]">
+    <div className="sy-platform mx-auto max-w-7xl px-4 pb-20 pt-[max(5rem,env(safe-area-inset-top))] sm:px-6 sm:pt-[max(1rem,env(safe-area-inset-top))]">
       <a className="sr-only focus:not-sr-only" href="#platform-main">Skip to content</a>
       <LogoutButton />
       <SessionExpiredBanner />

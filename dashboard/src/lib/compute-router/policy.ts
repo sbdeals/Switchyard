@@ -1,3 +1,4 @@
+import { isPrivacyTier } from "../ai-nodes/catalog";
 import { isDataClass, isWireId } from "../wire-bus/validation";
 import { WORKER_LOCALITY, type RouteInput, type RoutePreview, type RouterStatus, type WorkerKind, type WorkerRef } from "./types";
 
@@ -44,12 +45,23 @@ export function selectRoute({ workers, budget }: RouterStatus, input: RouteInput
   const dataClass = ownField(input, "dataClass");
   const estimatedCostMicroUsd = ownField(input, "estimatedCostMicroUsd");
   const preferredWorkerKind = optionalField(input, "preferredWorkerKind");
+  const privacyTier = optionalField(input, "privacyTier");
   const remaining = ownField(budget, "remainingMicroUsd");
   if (!isDataClass(dataClass)) throw new Error("Invalid data class.");
-  const localOnly = !allowsCloud(dataClass);
+  if (privacyTier !== undefined && !isPrivacyTier(privacyTier)) throw new Error("Invalid privacy tier.");
+  const localOnly = !allowsCloud(dataClass) || privacyTier === "local";
   if (preferredWorkerKind !== undefined && !isWorkerKind(preferredWorkerKind)) throw new Error("Invalid worker kind.");
   assertMicroUsd(estimatedCostMicroUsd);
   assertMicroUsd(remaining);
+
+  // Enrollment supplies neither a verified attestation nor a reviewed retention
+  // policy. Even a healthy cloud worker cannot satisfy these specific goals.
+  if (privacyTier === "tee" || privacyTier === "policy") {
+    return {
+      allowed: false, code: "COMPUTE_UNAVAILABLE", deadLetterRecommended: true,
+      reason: localOnly ? "This data class must stay local." : "The requested cloud privacy goal cannot be verified.",
+    };
+  }
 
   // Use the same validated identity for filtering, ranking and dispatch.
   // Telemetry must not be able to change locality after passing the gate.

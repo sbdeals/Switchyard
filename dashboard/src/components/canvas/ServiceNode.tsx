@@ -35,7 +35,7 @@ function ServiceNodeBase({ data, selected }: NodeProps & { data: ServiceNodeData
       className="nokey w-60 cursor-pointer rounded-xl border bg-[var(--color-surface)] p-3 transition-colors hover:bg-[var(--color-surface-hover)]"
       style={{
         borderColor: selected ? accent : "var(--color-border-strong)",
-        boxShadow: selected ? `0 0 0 1px ${accent}, 0 8px 30px -12px color-mix(in srgb, ${accent} 50%, transparent)` : undefined,
+        boxShadow: selected ? `0 0 0 1px ${accent}, var(--lift-shadow)` : undefined,
       }}
     >
       <Handle type="target" position={Position.Left} style={{ background: accent, border: "none" }} />
@@ -77,11 +77,12 @@ function ServiceNodeBase({ data, selected }: NodeProps & { data: ServiceNodeData
           {role.label}
         </span>
         <span
-          className="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5"
+          key={status.label}
+          className="sy-status inline-flex items-center gap-1 rounded-full px-1.5 py-0.5"
           style={{ color: status.color, backgroundColor: status.soft }}
           title={status.detail ?? status.label}
         >
-          <span aria-hidden="true" className={`size-1.5 rounded-full bg-current ${status.pulse ? "motion-safe:animate-pulse" : ""}`} />
+          <span aria-hidden="true" className={`size-1.5 rounded-full bg-current ${status.pulse ? "sy-pulse" : ""}`} />
           {status.label}
         </span>
       </div>

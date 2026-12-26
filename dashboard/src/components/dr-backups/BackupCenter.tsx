@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { RefreshCw } from "lucide-react";
+import { ToolSection } from "@/components/platform/ToolSection";
 import { ApiError, apiFetch } from "@/lib/api-client";
 import type { RecoverySnapshot, RestoreInput, RestoreReport, RotationInput, ScheduleInput } from "@/lib/dr-backups/types";
 import { Schedules } from "./Schedules";
@@ -109,24 +110,32 @@ export function BackupCenter() {
           )}
           <fieldset key={snapshot.scope} disabled={pending || !snapshot.auditIntact} className="min-w-0 space-y-5">
             <legend className="sr-only">Recovery controls</legend>
-            <Schedules schedules={snapshot.schedules} scope={snapshot.scope}
-              save={(input) => perform(() => save("schedules", input), "Backup schedule saved.")}
-              remove={(id) => perform(() => apiFetch(`${endpoint}/schedules?id=${encodeURIComponent(id)}`, {
-                method: "DELETE", redirect: "error",
-              }), "Backup schedule removed.")}
-            />
+            <ToolSection id="schedules" title="Backup schedules" className="sy-enter">
+              <Schedules schedules={snapshot.schedules} scope={snapshot.scope}
+                save={(input) => perform(() => save("schedules", input), "Backup schedule saved.")}
+                remove={(id) => perform(() => apiFetch(`${endpoint}/schedules?id=${encodeURIComponent(id)}`, {
+                  method: "DELETE", redirect: "error",
+                }), "Backup schedule removed.")}
+              />
+            </ToolSection>
             <div className="grid items-start gap-5 lg:grid-cols-2">
-              <RestoreVerifier report={pending ? undefined : report} clear={() => setReport(undefined)}
-                verify={(input) => perform(async () => {
-                  setReport(await (await save("pitr", input)).json());
-                }, "Restore check finished. No data was changed.")}
-              />
-              <Rotations rotations={snapshot.rotations}
-                advance={(input) => perform(() => save("rotations", input), "Key rotation updated.")}
-              />
+              <ToolSection id="verify" title="Check a restore plan" advanced>
+                <RestoreVerifier report={pending ? undefined : report} clear={() => setReport(undefined)}
+                  verify={(input) => perform(async () => {
+                    setReport(await (await save("pitr", input)).json());
+                  }, "Restore check finished. No data was changed.")}
+                />
+              </ToolSection>
+              <ToolSection id="rotations" title="Replace signing keys" advanced>
+                <Rotations rotations={snapshot.rotations}
+                  advance={(input) => perform(() => save("rotations", input), "Key rotation updated.")}
+                />
+              </ToolSection>
             </div>
           </fieldset>
-          <AuditLog key={"audit-" + snapshot.scope} audit={snapshot.audit} intact={snapshot.auditIntact} />
+          <ToolSection id="audit" title="Review backup and security activity" advanced={snapshot.auditIntact}>
+            <AuditLog key={"audit-" + snapshot.scope} audit={snapshot.audit} intact={snapshot.auditIntact} />
+          </ToolSection>
         </>
       )}
     </div>

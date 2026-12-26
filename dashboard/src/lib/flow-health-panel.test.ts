@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { FlowHealthPanel } from "../components/canvas/FlowHealthPanel";
+import { FlowHealthPanel, type FlowHealthHandle } from "../components/canvas/FlowHealthPanel";
 import { aiCanvasGraph, buildCanvasFlow, type CanvasFlow } from "./canvas-flow";
 import type { AiNode, AiProbe } from "./ai-node";
 import type { Service } from "./dokploy";
@@ -31,6 +31,9 @@ vi.mock("react", async (original) => ({
     return [ui.state[i] ?? initial, (next: boolean) => { ui.state[i] = next; }];
   },
   useRef: () => ({ current: { focus: ui.focus } }),
+  useImperativeHandle: (ref: { current: FlowHealthHandle | null } | undefined, create: () => FlowHealthHandle) => {
+    if (ref) ref.current = create();
+  },
 }));
 vi.mock("react/jsx-runtime", async (original) => {
   const runtime = await original<typeof import("react/jsx-runtime")>();
@@ -83,6 +86,17 @@ describe("Flow & Health", () => {
     ui.focus.mockClear();
     ui.onJump.mockClear();
     ui.onSelectAi.mockClear();
+  });
+
+  it("reveals and focuses Flowprint from the launcher even when already open", () => {
+    const ref = { current: null as FlowHealthHandle | null };
+    ui.index = 0;
+    renderToStaticMarkup(createElement(FlowHealthPanel, { ref, flow, onJump: ui.onJump }));
+    ref.current!.open();
+    expect(render()).toContain("Flowprint");
+    ref.current!.open();
+    expect(render()).toContain("Missing.PORT");
+    expect(ui.focus).toHaveBeenCalledTimes(2);
   });
 
   it("links the collapsed issue count to a keyboard-scrollable region and restores focus on Escape", () => {

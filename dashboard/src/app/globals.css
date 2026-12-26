@@ -5,20 +5,19 @@
  * Tailwind v4 is configured in CSS via @theme.
  */
 @theme {
-  --color-bg: #0a0a0f;
-  --color-bg-elevated: #12121a;
-  --color-surface: #16161f;
-  --color-surface-hover: #1d1d28;
-  --color-border: #26263340;
-  --color-border-strong: #34344a;
+  --color-bg: #0c0e11;
+  --color-bg-elevated: #12151a;
+  --color-surface: #171a20;
+  --color-surface-hover: #1c1f26;
+  --color-border: #282d35;
+  --color-border-strong: #353b46;
   /* Form-control boundaries need >=3:1 against surface (WCAG 1.4.11). */
-  --color-border-control: #65658e;
-  --color-fg: #ededf2;
-  --color-fg-muted: #9a9aae;
-  /* >=4.5:1 on bg/surface/elevated — do not darken below #8888a0 (WCAG 1.4.3). */
-  --color-fg-subtle: #8888a0;
+  --color-border-control: #697485;
+  --color-fg: #f0f2f5;
+  --color-fg-muted: #abb3c1;
+  --color-fg-subtle: #919aaa;
 
-  --color-brand: #a06bff;
+  --color-brand: #b79bff;
   /* White button text needs >=4.5:1: brand-strong is the fill, brand-deep the
    * hover. Bare --color-brand fails behind white text — never use it there. */
   --color-brand-strong: #7c3aed;
@@ -32,12 +31,12 @@
   --color-danger: #ff5c5c;
   --color-danger-soft: #ff5c5c1a;
   /* >=4.5:1 on idle-soft over surface-hover (idle service badges). */
-  --color-idle: #8e8ea6;
+  --color-idle: #9395ab;
   --color-idle-soft: #8888a01a;
 
-  --color-code-bg: #0b0b10;
-  --color-canvas-dots: #ffffff2b;
-  --color-canvas-mask: #0a0a0fcc;
+  --color-code-bg: #0a0c0f;
+  --color-canvas-dots: #c7d1e537;
+  --color-canvas-mask: #0c0e11cc;
   --color-info: #4a9eff;
   --color-info-soft: #4a9eff1a;
   --color-teal: #2dd4bf;
@@ -46,27 +45,39 @@
   --color-violet-soft: #a78bfa1a;
   --color-chart-cursor: #ffffff08;
   --color-shadow: #000;
-  --color-glow-brand: #6d28d918;
-  --color-glow-info: #4f46e514;
+  --color-glow-brand: #a9c4e609;
 
   --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-geist-mono), ui-monospace, monospace;
 
-  --radius-card: 14px;
+  --radius-card: 12px;
+  --default-transition-duration: var(--motion-fast);
+  --default-transition-timing-function: var(--ease-out);
+  /* Settle on the busy glyph while the status or disabled action remains. */
+  --animate-spin: sy-wait var(--motion-panel) var(--ease-out);
+  @keyframes sy-wait {
+    from { rotate: -90deg; }
+  }
 }
 
 html {
   color-scheme: dark;
+  --motion-fast: 120ms;
+  --motion-base: 180ms;
+  --motion-panel: 240ms;
+  --ease-out: cubic-bezier(.2, .75, .25, 1);
+  --card-shadow: 0 1px 2px color-mix(in srgb, var(--color-shadow) 14%, transparent);
+  --lift-shadow: 0 6px 18px -6px color-mix(in srgb, var(--color-shadow) 54%, transparent);
 }
 
 [data-theme="light"] {
   color-scheme: light;
-  --color-bg: #faf9fc;
+  --color-bg: #f8f9fb;
   --color-bg-elevated: #ffffff;
-  --color-surface: #f4f3f8;
-  --color-surface-hover: #eae8f1;
-  --color-border: #ded9e8;
-  --color-border-strong: #c2b9d1;
+  --color-surface: #f2f4f8;
+  --color-surface-hover: #e9edf4;
+  --color-border: #dee2e9;
+  --color-border-strong: #c9cfd9;
   --color-border-control: #81778f;
   --color-fg: #24212f;
   --color-fg-muted: #575363;
@@ -88,7 +99,7 @@ html {
 
   --color-code-bg: #f0eef5;
   --color-canvas-dots: #655e7240;
-  --color-canvas-mask: #faf9fccc;
+  --color-canvas-mask: #f8f9fbcc;
   --color-info: #225fa6;
   --color-info-soft: #225fa60f;
   --color-teal: #0f6b63;
@@ -97,19 +108,14 @@ html {
   --color-violet-soft: #6e45bb0f;
   --color-chart-cursor: #655e720d;
   --color-shadow: #21132d26;
-  --color-glow-brand: #6d28d908;
-  --color-glow-info: #4f46e506;
+  --color-glow-brand: #38547a08;
 }
 
 body {
   background-color: var(--color-bg);
   color: var(--color-fg);
-  /* Subtle radial glow, the Railway look. */
-  background-image:
-    radial-gradient(60rem 60rem at 80% -10%, var(--color-glow-brand), transparent 60%),
-    radial-gradient(50rem 50rem at -10% 10%, var(--color-glow-info), transparent 55%),
-    linear-gradient(to bottom, transparent, var(--color-bg));
-  background-attachment: fixed;
+  background-image: linear-gradient(var(--color-glow-brand), transparent 18rem);
+  background-repeat: no-repeat;
 }
 
 /* Thin scrollbars to match the theme. */
@@ -147,6 +153,24 @@ textarea::placeholder {
 }
 .react-flow__edge-path {
   stroke-linecap: round;
+  transition: stroke var(--motion-base) var(--ease-out), stroke-width var(--motion-fast) var(--ease-out);
+}
+
+/* React Flow owns the transform of the outer node, including while dragging. */
+.react-flow__node > .nokey {
+  box-shadow: var(--card-shadow);
+  transition: background-color var(--motion-fast), border-color var(--motion-fast),
+    box-shadow var(--motion-fast) var(--ease-out), translate var(--motion-fast) var(--ease-out);
+}
+@media (hover: hover) {
+  .react-flow__node:not(.dragging):hover > .nokey {
+    box-shadow: var(--lift-shadow);
+  }
+}
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .react-flow__node:not(.dragging):hover > .nokey {
+    translate: 0 -1px;
+  }
 }
 
 /* React Flow's selected stroke is overridden by the wire's health color. */
@@ -158,20 +182,23 @@ textarea::placeholder {
   display: none;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .flow-highlight {
+  .react-flow__edge:is(:hover, :focus-visible, .selected) .flow-highlight {
     display: inline;
-    stroke-dasharray: 3 33;
-    animation: flow-highlight 1.8s linear infinite;
+    stroke-dasharray: 5 31;
+    animation: flow-highlight var(--motion-panel) var(--ease-out) forwards;
   }
 }
 @keyframes flow-highlight {
-  to { stroke-dashoffset: -36; }
+  from { opacity: 0; }
+  40% { opacity: .8; }
+  to { opacity: 0; stroke-dashoffset: -18; }
 }
 
 @layer components {
   .sy-card {
     @apply min-w-0 rounded-card border border-border-strong bg-bg-elevated p-4 sm:p-5;
     overflow-wrap: anywhere;
+    box-shadow: var(--card-shadow);
   }
   .sy-label {
     @apply mb-1.5 block text-sm font-medium text-fg;
@@ -185,6 +212,7 @@ textarea::placeholder {
   .sy-button,
   .sy-primary {
     @apply inline-flex min-h-10 items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium;
+    transition: background-color var(--motion-fast), border-color var(--motion-fast), color var(--motion-fast);
   }
   .sy-button {
     @apply border border-border-control bg-surface text-fg enabled:hover:bg-surface-hover;
@@ -204,5 +232,55 @@ textarea::placeholder {
   }
   .sy-platform :is(a, button, input, textarea, select, summary, [tabindex="0"]):focus-visible {
     @apply outline-2 outline-offset-2 outline-violet;
+  }
+}
+
+@keyframes sy-fade {
+  from { opacity: 0; }
+}
+@keyframes sy-rise {
+  from { opacity: 0; transform: translateY(4px); }
+}
+@keyframes sy-slide {
+  from { opacity: 0; transform: translateX(16px); }
+}
+@keyframes sy-settle {
+  from { opacity: .6; }
+}
+@keyframes sy-pulse {
+  from { box-shadow: 0 0 0 0 currentColor; }
+  to { box-shadow: 0 0 0 4px transparent; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .sy-overlay {
+    animation: sy-fade var(--motion-base) var(--ease-out);
+  }
+  .sy-panel {
+    animation: sy-slide var(--motion-panel) var(--ease-out);
+  }
+  .sy-enter,
+  .sy-stagger > * {
+    animation: sy-rise var(--motion-base) var(--ease-out) backwards;
+  }
+  /* Cap the full entrance at 252ms, even on a long list. */
+  .sy-stagger > :nth-child(2) { animation-delay: 24ms; }
+  .sy-stagger > :nth-child(3) { animation-delay: 48ms; }
+  .sy-stagger > :nth-child(n+4) { animation-delay: 72ms; }
+  .sy-status,
+  .sy-skeleton {
+    animation: sy-settle var(--motion-base) var(--ease-out);
+  }
+  .sy-pulse {
+    animation: sy-pulse var(--motion-panel) var(--ease-out);
+  }
+}
+
+/* Include utility animations, SVGs, pseudo-elements and library controls. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
   }
 }

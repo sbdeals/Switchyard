@@ -44,9 +44,9 @@ export function AgentWorkbench({ projects, services = [], selectedProjectId, onC
 
   return (
     <div className="fixed inset-0 z-[70]">
-      <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
+      <div className="sy-overlay absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
       <aside ref={panel} role="dialog" aria-modal="true" aria-labelledby={title}
-        className="absolute inset-y-0 right-0 flex w-full max-w-xl flex-col border-l border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] shadow-2xl">
+        className="sy-panel absolute inset-y-0 right-0 flex w-full max-w-xl flex-col border-l border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] shadow-2xl">
         <header className="flex items-center justify-between border-b border-[var(--color-border-strong)] px-4 pt-[max(.75rem,env(safe-area-inset-top))] pb-3 sm:px-6">
           <h2 id={title} className="flex items-center gap-2 text-base font-semibold">
             <Bot aria-hidden className="size-5 text-[var(--color-brand)]" /> Agent Workbench
@@ -110,7 +110,7 @@ function ScopedWorkbench({ project, environmentId }: { project: ProjectNode; env
           {session?.turns.length ? <Conversation session={session} drivers={data.drivers} /> : (
             <div className="grid flex-1 place-content-center gap-2 py-8 text-center">
               <h3 className="text-sm font-medium">What would you like to inspect?</h3>
-              <p className="text-xs text-[var(--color-fg-muted)]">Each turn reads the current project graph. Changes wait for your approval.</p>
+              <p className="text-xs text-[var(--color-fg-muted)]">Each reply uses the latest view of your apps and how they connect. Changes wait for your approval.</p>
             </div>
           )}
           {queue.length > 0 && (

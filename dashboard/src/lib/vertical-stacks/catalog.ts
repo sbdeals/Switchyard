@@ -1,3 +1,4 @@
+import { stackNames } from "./names";
 import { N8N_IMAGE } from "../blueprint/images";
 import type { Definition, Service, StackVariable } from "./types";
 
@@ -48,7 +49,7 @@ const access = "Keep web ports private. Connect your sign-in gateway to the proj
 const close = "Back up the named storage and private settings separately. Restore a sample in a test project before going live.";
 
 const law: Definition = {
-  id: "law-firm", name: "Law Firm Case & Discovery Vault", category: "Regulated",
+  id: "law-firm", name: stackNames["law-firm"], category: "Regulated",
   summary: "Keep matter files searchable and review selected excerpts with a model running inside your office.",
   hardLocalAiOnly: true,
   privacy: { ai: "local", egress: "No external connections. Every service uses an isolated network. Only local Ollama can answer model requests." },
@@ -83,7 +84,7 @@ const law: Definition = {
 };
 
 const finance: Definition = {
-  id: "personal-finance", name: "Personal Finance & Receipt Vault", category: "Home",
+  id: "personal-finance", name: stackNames["personal-finance"], category: "Home",
   summary: "Match budget entries to scanned receipts without sending account activity to outside services.",
   hardLocalAiOnly: false, privacy: { ai: "none", egress: "Offline by default. Import statements from files. Bank syncing is unavailable." },
   env: [zone, databaseKey, archiveKey],
@@ -105,7 +106,7 @@ const finance: Definition = {
 };
 
 const analytics: Definition = {
-  id: "saas-analytics", name: "SaaS Analytics & Status Page", category: "Business",
+  id: "saas-analytics", name: stackNames["saas-analytics"], category: "Business",
   summary: "Count visits and give customers a status page that shows interruptions and service recovery.",
   hardLocalAiOnly: false,
   privacy: { ai: "none", egress: "Only the status monitor has internet access. Restrict its outbound traffic to approved public checks at the firewall." },
@@ -139,7 +140,7 @@ const analytics: Definition = {
 };
 
 const media: Definition = {
-  id: "family-media", name: "Family Photo & Media Cloud", category: "Home",
+  id: "family-media", name: stackNames["family-media"], category: "Home",
   summary: "Back up phone photos with Immich and give each family member a Jellyfin library.",
   hardLocalAiOnly: false, privacy: { ai: "local", egress: "Internal network only. Preload search models and media artwork offline." },
   env: [zone, databaseKey],
@@ -177,7 +178,7 @@ const media: Definition = {
 };
 
 const homeNetwork: Definition = {
-  id: "home-network", name: "Home Network & Ad-Block/VPN Stack", category: "Home",
+  id: "home-network", name: stackNames["home-network"], category: "Home",
   summary: "Filter unwanted domains with AdGuard Home and use the same protection away from home through WireGuard.",
   hardLocalAiOnly: false,
   privacy: { ai: "none", egress: "The filter can fetch lists and look up names. VPN clients can reach the internet. Only WireGuard UDP port 51820 is published." },
@@ -211,7 +212,7 @@ const homeNetwork: Definition = {
 };
 
 const git: Definition = {
-  id: "git-ci", name: "Self-Hosted Git + CI Runner", category: "Business",
+  id: "git-ci", name: stackNames["git-ci"], category: "Business",
   summary: "Keep source code in Gitea and test trusted changes on a dedicated, offline runner.",
   hardLocalAiOnly: false,
   privacy: { ai: "none", egress: "The runner can reach Gitea only. No Docker socket, external downloads or public registration." },
@@ -296,7 +297,7 @@ function inbox(
 }
 
 export const definitions: Definition[] = [
-  inbox("medical-intake", "Medical/Dental Intake & Reminder Bot",
+  inbox("medical-intake", stackNames["medical-intake"],
     "Turn appointment references into private staff reminders. Keep clinical details in your existing patient system.",
     ["Intake review", "Reminder call", "Reschedule"], 2, [
       "Give the reception team access. Use a reference from your scheduling system. Leave names and health details out of the form.",
@@ -304,19 +305,19 @@ export const definitions: Definition[] = [
       "Ask your privacy lead to review access, records handling and retention before use.",
     ]),
   law,
-  inbox("real-estate", "Real Estate Lead & Showing Router",
+  inbox("real-estate", stackNames["real-estate"],
     "Route buyer and seller inquiries by task type and give agents a one-hour follow-up target.",
     ["Buyer inquiry", "Seller inquiry", "Showing request"], 1, [
       "Assign a lead agent and a showing agent. In Kanboard add automatic actions that assign each task tag to the right agent.",
       "Enter the lead number and task type. Confirm the property is available before offering a time. Close the card after updating your calendar.",
     ]),
-  inbox("ecommerce", "E-Commerce Order & Support Desk",
+  inbox("ecommerce", stackNames["ecommerce"],
     "Track orders, delivery problems and returns with an owner and a four-hour response deadline.",
     ["Order review", "Delivery issue", "Return request"], 4, [
       "Set up Incoming, Waiting for store and Resolved columns. Assign returns and shipping tags to separate team members.",
       "Submit an order number only. Leave payment data in the checkout system. Match the number against the store before approving a refund.",
     ]),
-  inbox("restaurant", "Restaurant/Cafe Catering & Review Responder",
+  inbox("restaurant", stackNames["restaurant"],
     "Sort catering inquiries and review replies into a shift queue with a six-hour follow-up deadline.",
     ["Catering quote", "Review reply", "Manager follow-up"], 6, [
       "Set up Kitchen, Front desk and Manager review columns. Assign catering quotes to the kitchen lead.",

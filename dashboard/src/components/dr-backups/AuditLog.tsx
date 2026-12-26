@@ -60,7 +60,18 @@ export function AuditLog({ audit, intact }: { audit: AuditEvent[]; intact: boole
               </select>
             </label>
           </div>
-          <p role="status" className="sy-muted">Showing {events.length} of {audit.length} recent events.</p>
+          <p role="status" className="sy-muted">
+            {!audit.length ? "Your first schedule, restore check or key change will appear here."
+              : !events.length ? "No events match these filters."
+              : `Showing ${events.length} of ${audit.length} recent events.`}
+          </p>
+          {audit.length > 0 && !events.length && (
+            <button className="sy-button" type="button" onClick={() => {
+              setQuery("");
+              setAction("");
+              setOutcome("");
+            }}>Clear filters</button>
+          )}
           {events.length > 0 && (
             <div className="max-h-96 overflow-auto" tabIndex={0} role="region" aria-label="Security events">
               <table className="w-full text-left text-sm">

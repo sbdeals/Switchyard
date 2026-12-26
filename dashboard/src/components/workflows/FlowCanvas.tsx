@@ -1,13 +1,14 @@
 import { useLayoutEffect, useRef } from "react";
 import { ArrowDown, ArrowUp, Bell, Bot, GitBranch, Globe, Plus, SquareCheck, X } from "lucide-react";
+import { useDensity } from "@/components/platform/Density";
 import type { OutputType, Step } from "@/lib/workflows/types";
 
 const actions = {
-  internal: { label: "Internal action", Icon: SquareCheck },
-  http: { label: "HTTP request", Icon: Globe },
-  notification: { label: "Notification", Icon: Bell },
-  ai: { label: "AI prompt", Icon: Bot },
-  condition: { label: "Condition", Icon: GitBranch },
+  internal: { label: "Internal action", simple: "Copy or check a value", Icon: SquareCheck },
+  http: { label: "HTTP request", simple: "Contact a web service", Icon: Globe },
+  notification: { label: "Notification", simple: "Send a notification", Icon: Bell },
+  ai: { label: "AI prompt", simple: "Ask AI", Icon: Bot },
+  condition: { label: "Condition", simple: "Choose between two paths", Icon: GitBranch },
 };
 
 export function newStep(type: Step["type"]): Step {
@@ -56,6 +57,7 @@ function SchemaEditor({ schema, change }: {
 }
 
 function StepFields({ step, change }: { step: Step; change: (step: Step) => void }) {
+  const simple = useDensity().mode === "simple";
   switch (step.type) {
     case "http":
     case "notification":
@@ -110,8 +112,8 @@ function StepFields({ step, change }: { step: Step; change: (step: Step) => void
             <label className="sy-label">Action
               <select className="sy-field" value={step.action}
                 onChange={e => change({ ...step, action: e.target.value as typeof step.action })}>
-                <option value="record">Copy to recorded</option>
-                <option value="require-field">Require a value</option>
+                <option value="record">{simple ? "Copy into the “recorded” field" : "Copy to recorded"}</option>
+                <option value="require-field">{simple ? "Stop if empty" : "Require a value"}</option>
               </select>
             </label>
           )}
@@ -130,6 +132,7 @@ interface FlowProps {
 
 /** Nested ordered lists keep both sides of a branch traversable with a keyboard. */
 export function FlowCanvas({ steps, change, prefix = "", depth = 0, remaining }: FlowProps) {
+  const { mode } = useDensity();
   // Reordering changes which step occupies an index. Keep focus with the
   // user's action instead of leaving it on a different step's remove button.
   const list = useRef<HTMLOListElement>(null);
@@ -147,7 +150,7 @@ export function FlowCanvas({ steps, change, prefix = "", depth = 0, remaining }:
       <ol ref={list} aria-label={prefix ? `Actions for ${prefix}` : "Workflow steps"}>
         {steps.map((step, i) => {
           const path = prefix + (i + 1);
-          const { label, Icon } = actions[step.type];
+          const { label, simple, Icon } = actions[step.type];
           const replace = (next: Step) => change?.(steps.map((s, j) => j === i ? next : s));
           const move = (delta: number) => {
             const next = steps.slice();
@@ -157,13 +160,13 @@ export function FlowCanvas({ steps, change, prefix = "", depth = 0, remaining }:
             change?.(next);
           };
           return (
-            <li key={path} className="min-w-0">
+            <li key={path} className="sy-enter min-w-0">
               <div aria-hidden className="ml-5 h-4 border-l-2 border-border-control" />
               <div role="group" aria-label={`Step ${path} · ${label}`} tabIndex={-1}
                 className="space-y-3 rounded-xl border border-border-strong bg-bg-elevated p-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet sm:p-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <Icon size={18} aria-hidden className="text-violet" />
-                  <strong className="mr-auto break-all">{path} · {label}</strong>
+                  <strong className="mr-auto break-words">{path} · {mode === "simple" ? simple : label}</strong>
                   {change && (
                     <>
                       <button type="button" aria-label={`Move step ${path} up`} className="sy-button" disabled={i === 0}
@@ -200,8 +203,10 @@ export function FlowCanvas({ steps, change, prefix = "", depth = 0, remaining }:
               change([...steps, newStep(e.target.value as Step["type"])]);
             }}>
             <option disabled value="">{remaining <= 0 ? "24 steps reached" : "Add a step"}</option>
-            {Object.entries(actions).map(([type, { label }]) => (
-              <option key={type} value={type} disabled={type === "condition" && (depth >= 4 || remaining < 2)}>{label}</option>
+            {Object.entries(actions).map(([type, { label, simple }]) => (
+              <option key={type} value={type} disabled={type === "condition" && (depth >= 4 || remaining < 2)}>
+                {mode === "simple" ? simple : label}
+              </option>
             ))}
           </select>
         </div>

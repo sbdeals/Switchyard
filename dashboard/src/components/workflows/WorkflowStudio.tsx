@@ -1,12 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FlaskConical, Pause, Pencil, Play, Plus, Save, Trash2, Workflow as WorkflowIcon } from "lucide-react";
+import { useDensity } from "@/components/platform/Density";
+import { ToolSection } from "@/components/platform/ToolSection";
 import { ApiError, apiFetch } from "@/lib/api-client";
 import { signInHref } from "@/lib/action-call";
 import type { Workflow, WorkflowInput, WorkflowRun } from "@/lib/workflows/types";
 import { FlowCanvas, countSteps, newStep } from "./FlowCanvas";
-import { TriggerEditor, WebhookSetup } from "./TriggerEditor";
+import { scheduleLabel, TriggerEditor, WebhookSetup } from "./TriggerEditor";
 import { RunHistory, RunTrace } from "./RunHistory";
 
 interface Library { scope: string; workflows: Workflow[] }
@@ -44,10 +46,12 @@ export function WorkflowStudio() {
 }
 
 function Editor({ onAccessLost }: { onAccessLost: (status: number) => void }) {
+  const simple = useDensity().mode === "simple";
   const [library, setLibrary] = useState<Library>();
   const [id, setId] = useState("");
   const [draft, setDraft] = useState<WorkflowInput | null>(null);
   const [payload, setPayload] = useState(example);
+  const sampleData = useRef<HTMLDetailsElement>(null);
   const [result, setResult] = useState<WorkflowRun>();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
@@ -57,6 +61,7 @@ function Editor({ onAccessLost }: { onAccessLost: (status: number) => void }) {
   const editor = draft ?? active ?? initial;
   const editing = !!draft || !active;
   const total = countSteps(editor.steps);
+  const showExample = simple && library?.workflows.length === 0;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -134,7 +139,14 @@ function Editor({ onAccessLost }: { onAccessLost: (status: number) => void }) {
     try {
       input = JSON.parse(payload);
       if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error();
-    } catch { setError("Enter one valid JSON object in the simulator."); return; }
+    } catch {
+      setError("Enter one valid JSON object in the input data field.");
+      if (sampleData.current) {
+        sampleData.current.open = true;
+        sampleData.current.querySelector("textarea")?.focus();
+      }
+      return;
+    }
     if (!dryRun && (editing || active?.paused ||
       !window.confirm("Run the saved workflow now? This can contact services and send notifications."))) return;
     void perform(async () => {
@@ -157,15 +169,24 @@ function Editor({ onAccessLost }: { onAccessLost: (status: number) => void }) {
       <fieldset className="min-w-0 space-y-4" disabled={busy || !library} aria-busy={busy}>
         <legend className="sr-only">Workflow controls</legend>
         <div className="flex flex-wrap items-end gap-3">
-          <label className="sy-label min-w-0 flex-1">Saved workflows
-            <select className="sy-field" value={id} onChange={e => select(e.target.value)}>
-              <option value="">New workflow</option>
-              {library?.workflows.map(flow => (
-                <option key={flow.id} value={flow.id}>{flow.name} · {flow.paused ? "Paused" : "Active"}</option>
-              ))}
-            </select>
-          </label>
-          <button type="button" className="sy-button" onClick={() => select("")}><Plus size={16} aria-hidden /> New</button>
+          {showExample ? (
+            <p className="sy-enter min-w-44 flex-1 text-fg-muted">
+              <strong className="block font-medium text-fg">Try your first automation.</strong>
+              Choose when it starts, add a step and use Dry run to test it before you activate it.
+            </p>
+          ) : (
+            <label className="sy-label mb-0 min-w-0 flex-1">{simple ? "Saved automations" : "Saved workflows"}
+              <select className="sy-field" value={id} onChange={e => select(e.target.value)}>
+                <option value="">{simple ? "New automation" : "New workflow"}</option>
+                {library?.workflows.map(flow => (
+                  <option key={flow.id} value={flow.id}>{flow.name} · {flow.paused ? "Paused" : "Active"}</option>
+                ))}
+              </select>
+            </label>
+          )}
+          <button type="button" className="sy-button" onClick={() => select("")}>
+            {showExample ? "Start over" : <><Plus size={16} aria-hidden /> New</>}
+          </button>
           {active && !editing && (
             <>
               <button type="button" className="sy-button" onClick={() => edit(workflowDraft(active))}>
@@ -180,16 +201,16 @@ function Editor({ onAccessLost }: { onAccessLost: (status: number) => void }) {
             </>
           )}
         </div>
-        <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
-          <section className="sy-card min-w-0" aria-label="Flow canvas">
+        <div className="sy-stagger grid items-start gap-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
+          <ToolSection id="workflow-editor" title="Flow canvas" className="sy-card">
             <div className="mb-4 flex flex-wrap items-center gap-2">
               <WorkflowIcon size={18} className="text-violet" aria-hidden />
-              <h2 className="mr-auto font-semibold">Flow canvas</h2>
+              <h2 className="mr-auto font-semibold">{simple ? "Automation steps" : "Flow canvas"}</h2>
               <span className="sy-muted">{total} of 24 steps</span>
             </div>
             {editing ? (
               <div className="space-y-3">
-                <label className="sy-label">Workflow name
+                <label className="sy-label">{simple ? "Automation name" : "Workflow name"}
                   <input className="sy-field" maxLength={80} value={editor.name} onChange={e => edit({ name: e.target.value })} />
                 </label>
                 {active && <p className="sy-muted">For privacy, enter destinations, messages and prompts again when editing.</p>}
@@ -199,7 +220,8 @@ function Editor({ onAccessLost }: { onAccessLost: (status: number) => void }) {
               <div className="space-y-2">
                 <p className="break-words"><strong>{active.name}</strong> · {active.paused ? "Paused" : "Active"}</p>
                 {active.trigger.type === "cron" ? (
-                  <p className="sy-muted">Schedule · {active.trigger.expression} UTC
+                  <p className="sy-muted">
+                    {(simple ? scheduleLabel(active.trigger.expression) : undefined) ?? `Schedule · ${active.trigger.expression} UTC`}
                     {active.nextRun && <> · Next run <time dateTime={active.nextRun}>{new Date(active.nextRun).toLocaleString()}</time></>}
                   </p>
                 ) : (
@@ -208,6 +230,7 @@ function Editor({ onAccessLost }: { onAccessLost: (status: number) => void }) {
                 )}
               </div>
             )}
+            {!total && <p role="status" className="sy-muted mt-3">Add a step to tell Switchyard what to do when this starts.</p>}
             <FlowCanvas steps={editor.steps} remaining={24 - total} change={editing ? steps => edit({ steps }) : undefined} />
             {editing && (
               <div className="mt-5 flex flex-wrap items-center gap-3">
@@ -218,15 +241,20 @@ function Editor({ onAccessLost }: { onAccessLost: (status: number) => void }) {
                 {active && <button type="button" className="sy-button" onClick={() => select(id)}>Cancel</button>}
               </div>
             )}
-          </section>
+          </ToolSection>
           <div className="min-w-0 space-y-4">
-            <section className="sy-card space-y-3" aria-label="Dry-run simulator">
-              <h2 className="flex items-center gap-2 font-semibold"><FlaskConical size={18} aria-hidden /> Simulator</h2>
+            <ToolSection id="simulator" title="Dry-run simulator" className="sy-card space-y-3">
+              <h2 className="flex items-center gap-2 font-semibold">
+                <FlaskConical size={18} aria-hidden /> {simple ? "Test your automation" : "Simulator"}
+              </h2>
               <p className="sy-muted">A dry run traces each step without contacting services. Use sample data without secrets.</p>
-              <label className="sy-label">Input data (JSON)
-                <textarea className="sy-field font-mono" rows={3} spellCheck={false} autoComplete="off" value={payload}
-                  onChange={e => { setPayload(e.target.value); setResult(undefined); setNotice(""); }} />
-              </label>
+              <details ref={sampleData} open={!simple || !editing}>
+                <summary className="font-medium">{payload === example ? "Sample data" : "Custom input"}</summary>
+                <label className="sy-label mt-2">Input data (JSON)
+                  <textarea className="sy-field font-mono" rows={3} spellCheck={false} autoComplete="off" value={payload}
+                    onChange={e => { setPayload(e.target.value); setResult(undefined); setNotice(""); }} />
+                </label>
+              </details>
               <div className="flex flex-wrap gap-2">
                 <button type="button" className="sy-button" onClick={() => run(true)}>Dry run</button>
                 {!editing && <button type="button" className="sy-button" disabled={active.paused} onClick={() => run(false)}>
@@ -234,13 +262,21 @@ function Editor({ onAccessLost }: { onAccessLost: (status: number) => void }) {
                 </button>}
               </div>
               {result && (
-                <div>
+                <div className="sy-enter">
                   <h3 className="font-medium">{result.dryRun ? "Dry run" : "Live run"} · {result.status} · {result.durationMs} ms</h3>
                   <RunTrace run={result} />
                 </div>
               )}
-            </section>
-            {active && <RunHistory key={id} workflowId={id} refresh={result?.id} onAccessLost={onAccessLost} />}
+            </ToolSection>
+            <ToolSection id="run-history" title="Run history" advanced>
+              {active ? <RunHistory key={id} workflowId={id} refresh={result?.id} onAccessLost={onAccessLost} /> : (
+                <p className="sy-card sy-muted">
+                  {library?.workflows.length
+                    ? "Choose a saved automation to see its test and live runs."
+                    : "After you save an automation, its test and live runs appear here."}
+                </p>
+              )}
+            </ToolSection>
           </div>
         </div>
       </fieldset>

@@ -35,7 +35,7 @@ describe("platform navigation", () => {
     expect(nav).toContain('aria-label="Switchyard"');
     for (const path of Object.keys(destinations)) expect(nav).toContain('href="' + path + '"');
     const workspace = readFileSync(new URL("../../components/Workspace.tsx", import.meta.url), "utf8");
-    expect(workspace).toContain('<PlatformNav path="/" navigate={navigate} />');
+    expect(workspace).toContain('<PlatformNav path="/" navigate={navigate} workspaceCommands={commands} />');
     const css = readFileSync(new URL("../../app/globals.css", import.meta.url), "utf8");
     expect(css).toContain(':is(button, input, select, textarea):disabled');
     expect(css).toContain('[tabindex="0"]):focus-visible');

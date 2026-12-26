@@ -139,7 +139,7 @@ describe("onboarding deployment entry points", () => {
     for (const group of ["Workspace controls", "Service views", "Project tools", "Create resources"]) {
       expect(html).toContain(`role="group" aria-label="${group}"`);
     }
-    for (const action of ["Canvas", "Grid", "Logs", "Replay", "Projects", "Activity", "Wire Bus", "Agent Workbench", "Connect AI agent", "Blueprint", "New service"]) {
+    for (const action of ["Canvas", "Grid", "Logs", "Replay", "Projects", "Activity", "Wire Bus", "Agent Workbench", "Connect AI agent", "Blueprint", "Add app"]) {
       expect(html.split(`${action}</button>`)).toHaveLength(2);
     }
     expect(html).not.toContain('role="dialog"');

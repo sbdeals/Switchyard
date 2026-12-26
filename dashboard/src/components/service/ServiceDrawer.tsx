@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useId, useRef, useState, useTransition, type CSSProperties } from "react";
 import { AnimatePresence, motion } from "framer-motion";
+import { reveal, panelDurationMs } from "@/lib/motion";
+import { TabIndicator } from "./TabIndicator";
 import { useDialogFocus } from "@/components/use-focus-trap";
 import { DirtyGuardScope, useDirtyGuard } from "@/components/DirtyGuard";
 import {
@@ -325,12 +327,13 @@ export function ServiceDrawer({ service, services, onSelectService, tab, session
           <ServiceFocusPanel
             onClose={onClose}
             role="dialog"
+            data-service-drawer=""
             aria-modal="true"
             aria-labelledby={titleId}
             initial={{ x: "100%" }}
             animate={{ x: 0 }}
             exit={{ x: "100%" }}
-            transition={{ type: "spring", stiffness: 320, damping: 34 }}
+            transition={{ ...reveal, duration: panelDurationMs / 1000 }}
             // Width is a layout property; the slide-in animates `x` (transform),
             // so resizing and the framer-motion animation never fight. Phones
             // use the full viewport; larger screens retain the resizable width.
@@ -342,7 +345,8 @@ export function ServiceDrawer({ service, services, onSelectService, tab, session
               <Header service={service} onClose={onClose} onDuplicate={() => onDuplicate(service)} titleId={titleId} />
             </DirtyGuardScope>
             <PendingChangesBanner service={service} className="mx-4 my-3 shrink-0" />
-            <nav
+            <motion.nav
+              layoutScroll
               role="tablist"
               aria-label="Service sections"
               onKeyDown={(e) => {
@@ -368,17 +372,18 @@ export function ServiceDrawer({ service, services, onSelectService, tab, session
                   tabIndex={tab === id ? 0 : -1}
                   onClick={() => onTabChange(id)}
                   className={cn(
-                    "flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-2.5 text-xs font-medium transition-colors",
+                    "relative flex shrink-0 items-center gap-1.5 whitespace-nowrap px-3 py-3 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand",
                     tab === id
-                      ? "border-[var(--color-brand)] text-[var(--color-fg)]"
-                      : "border-transparent text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]"
+                      ? "text-fg"
+                      : "text-fg-muted hover:text-fg"
                   )}
                 >
                   {TAB_META[id].icon}
                   {TAB_META[id].label}
+                  {tab === id && <TabIndicator group={titleId} />}
                 </button>
               ))}
-            </nav>
+            </motion.nav>
 
             <DirtyGuardScope key={sessionKey} scope={sessionKey}>
             <PanelErrorBoundary

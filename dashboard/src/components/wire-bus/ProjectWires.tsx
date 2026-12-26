@@ -45,7 +45,7 @@ export async function loadSnapshot(projectId: string, signal: AbortSignal): Prom
   }
 }
 
-export function ProjectWires({ projectId }: { projectId: string }) {
+export function ProjectWires({ projectId, initialPreview }: { projectId: string; initialPreview?: boolean }) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [error, setError] = useState("");
   const [replaying, setReplaying] = useState("");
@@ -141,15 +141,15 @@ export function ProjectWires({ projectId }: { projectId: string }) {
   const pending = page.deadLetters.filter((entry) => entry.status === "pending");
   return (
     <div className="space-y-6">
-      <RouterStrip projectId={projectId} router={router} onAccessDenied={accessDenied} />
+      <RouterStrip projectId={projectId} router={router} initialPreview={initialPreview} onAccessDenied={accessDenied} />
       <section aria-label="Dead-letter queue">
         <h3 className="mb-2 flex items-center gap-2 text-sm font-semibold">
-          <Inbox className="size-4 text-fg-muted" /> Dead-letter queue (DLQ)
+          <Inbox className="size-4 text-fg-muted" /> Failed deliveries · Dead-letter queue (DLQ)
           <span className="rounded bg-surface-hover px-1.5 text-xs tabular-nums">{page.summary.pending}</span>
         </h3>
         <p role="status" className="mb-2 break-words text-fg-muted">{feedback || (replaying && "Replaying delivery…")}</p>
         {page.summary.pending > pending.length && <p className="mb-2 text-fg-muted">Showing the latest {pending.length} pending deliveries.</p>}
-        {pending.length === 0 ? <p className="text-fg-muted">No pending dead letters.</p> : (
+        {pending.length === 0 ? <p className="text-fg-muted">No pending dead letters. Deliveries that need review will appear here.</p> : (
           <ul tabIndex={0} aria-label="Pending deliveries" className="max-h-56 divide-y divide-border-strong overflow-y-auto rounded-xl border border-border-strong">
             {pending.map((entry) => (
               <li key={entry.envelopeId} className="flex flex-wrap items-center justify-between gap-3 p-3">

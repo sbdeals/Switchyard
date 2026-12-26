@@ -1,5 +1,6 @@
 import { CANVAS_POSITIONS_KEY, parsePositions, type Positions } from "./canvas-layout";
-const ANIMATION_MS = 350;
+import { panelDurationMs, reducedMotionQuery } from "./motion";
+
 const UNDO_MS = 10_000;
 
 export function loadPositions(): Positions {
@@ -94,15 +95,16 @@ export function createCanvasLayoutActions({
       onSettled();
     }
 
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+    const preference = window.matchMedia?.(reducedMotionQuery);
+    if (preference?.matches) {
       finish();
       return;
     }
 
     const start = performance.now();
     function step(time: number) {
-      const progress = Math.min(1, Math.max(0, (time - start) / ANIMATION_MS));
-      if (progress === 1) {
+      const progress = Math.min(1, Math.max(0, (time - start) / panelDurationMs));
+      if (preference?.matches || progress === 1) {
         finish();
         return;
       }

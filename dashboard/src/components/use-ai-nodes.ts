@@ -80,5 +80,5 @@ export function useAiNodes(projects: ProjectNode[], currentProject: string | nul
     await next;
     if (moves.current.get(url) === next) moves.current.delete(url);
   }
-  return { ...data, issue, change, move };
+  return { ...data, ready: data !== empty || !!issue, issue, change, move };
 }

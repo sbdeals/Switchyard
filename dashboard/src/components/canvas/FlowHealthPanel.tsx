@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useId, useRef, useState } from "react";
+import { memo, useId, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { Activity, ArrowDown, ArrowUpRight, ChevronDown, CircleAlert, TriangleAlert } from "lucide-react";
 import { canvasItem, type CanvasFlow, type FlowNode, type FlowTab, type FlowWire } from "@/lib/canvas-flow";
 import { CONNECTION_LABEL, HEALTH_META } from "@/lib/canvas-flow-display";
@@ -25,7 +25,9 @@ function jumpTarget(node: FlowNode, { onJump, onSelectAi }: FlowHealthPanelProps
   return { label: target, open: () => onJump(node.service, target) };
 }
 
-export function FlowHealthPanel(props: FlowHealthPanelProps) {
+export type FlowHealthHandle = { open: () => void };
+
+export function FlowHealthPanel({ ref, ...props }: FlowHealthPanelProps & { ref?: Ref<FlowHealthHandle> }) {
   const { flow } = props;
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -33,6 +35,14 @@ export function FlowHealthPanel(props: FlowHealthPanelProps) {
   const issues = flow.issues.length;
   const severity = HEALTH_META[flow.counts.error ? "error" : "degraded"];
   const label = `Flow & Health, ${issues} ${issues === 1 ? "issue" : "issues"}`;
+
+  // The launcher should always reveal this panel, even if already open.
+  useImperativeHandle(ref, () => ({
+    open() {
+      setOpen(true);
+      trigger.current?.focus();
+    },
+  }), []);
 
   return (
     <div
@@ -71,7 +81,7 @@ export function FlowHealthPanel(props: FlowHealthPanelProps) {
         aria-label="Flow & Health"
         hidden={!open}
         tabIndex={0}
-        className="pointer-events-auto absolute top-16 right-4 max-h-[min(36rem,calc(100%-5rem))] w-88 max-w-[calc(100%-2rem)] overflow-y-auto overscroll-contain rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] p-3 shadow-xl focus-visible:outline-2 focus-visible:outline-[var(--color-brand)]"
+        className="sy-enter pointer-events-auto absolute top-16 right-4 max-h-[min(36rem,calc(100%-5rem))] w-88 max-w-[calc(100%-2rem)] overflow-y-auto overscroll-contain rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] p-3 shadow-xl focus-visible:outline-2 focus-visible:outline-[var(--color-brand)]"
       >
         {open && <FlowDetails {...props} />}
       </section>
@@ -88,7 +98,11 @@ const FlowDetails = memo(function FlowDetails(props: FlowHealthPanelProps) {
   const hasModels = [...flow.nodes.values()].some((node) => "card" in node);
   return (
     <>
-      <h3 className="mb-2 font-semibold">{hasModels ? "Service and AI node health" : "Service health"}</h3>
+      <h3 className="mb-1 font-semibold">Flowprint · Service health</h3>
+      <p className="mb-3 leading-relaxed text-fg-muted">
+        Follow connections between {hasModels ? "services and AI models" : "services"}.
+        {issues.length > 0 && " Select an issue to see where to fix it."}
+      </p>
       <dl aria-live="polite" aria-atomic="true" className="grid grid-cols-4 rounded-lg bg-[var(--color-surface)] py-2 text-center">
         {(["healthy", "degraded", "error", "idle"] as const).map((state) => (
           <div key={state} className="flex flex-col-reverse">
@@ -98,11 +112,11 @@ const FlowDetails = memo(function FlowDetails(props: FlowHealthPanelProps) {
         ))}
       </dl>
       {flow.counts.idle > 0 && (
-        <p className="mt-1.5 text-[11px] text-[var(--color-fg-muted)]">Idle services can be stopped, undeployed or missing runtime data.</p>
+        <p className="mt-1.5 text-xs text-fg-muted">Idle services may be stopped, waiting for their first launch or missing runtime data.</p>
       )}
       {hasModels && (
         <p className="mt-1.5 text-[11px] text-[var(--color-fg-muted)]">
-          AI model wires show the latest dashboard probe. Idle models are unchecked. Open an AI node to review or retry its probe.
+          AI connections show the latest check. Idle models are unchecked. Open an AI node to review or retry the check.
         </p>
       )}
       {flow.nodes.size === 0 && <p className="mt-3 text-[var(--color-fg-muted)]">No services in this view.</p>}

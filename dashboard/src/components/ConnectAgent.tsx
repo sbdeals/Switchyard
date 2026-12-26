@@ -1,11 +1,13 @@
 "use client";
 
 import { useId, useRef, useState } from "react";
+import { motion } from "framer-motion";
 import { Bot, Check, Copy, Plug, ShieldAlert, X } from "lucide-react";
 import { useDialogFocus } from "@/components/use-focus-trap";
 import { useSavedFlash } from "@/components/service/primitives";
 import { nextTabIndex } from "@/lib/tab-navigation";
 import { cn } from "@/lib/utils";
+import { glide } from "@/lib/motion";
 
 // Only public commands belong here. The local CLI loads credentials at runtime.
 const jsonConfig = `{
@@ -42,8 +44,10 @@ args = ["mcp", "serve"]`,
   },
 ];
 
-export function ConnectAgent() {
-  const [open, setOpen] = useState(false);
+export function ConnectAgent({ launch = 0, simple = false }: { launch?: number; simple?: boolean }) {
+  const [manual, setManual] = useState(false);
+  const [dismissed, setDismissed] = useState(0);
+  const open = manual || (launch > 0 && launch !== dismissed);
   const id = useId();
 
   return (
@@ -53,13 +57,17 @@ export function ConnectAgent() {
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={open ? id : undefined}
-        onClick={() => setOpen(true)}
+        onClick={() => setManual(true)}
         title="Set up an MCP client"
+        hidden={simple}
         className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-border-strong px-3 py-2 text-xs font-medium text-fg-muted hover:bg-surface hover:text-fg max-lg:min-h-10"
       >
         <Plug aria-hidden="true" className="size-3.5" /> Connect AI agent
       </button>
-      {open && <ConnectDialog id={id} onClose={() => setOpen(false)} />}
+      {open && <ConnectDialog id={id} onClose={() => {
+        setManual(false);
+        setDismissed(launch);
+      }} />}
     </>
   );
 }
@@ -71,7 +79,7 @@ function ConnectDialog({ id, onClose }: { id: string; onClose: () => void }) {
 
   return (
     <div className="fixed inset-0 z-[75] flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
+      <div className="sy-overlay absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
       <div
         ref={ref}
         id={id}
@@ -79,7 +87,7 @@ function ConnectDialog({ id, onClose }: { id: string; onClose: () => void }) {
         aria-modal="true"
         aria-labelledby={`${id}-title`}
         aria-describedby={`${id}-access`}
-        className="relative flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] shadow-2xl max-lg:[&_button]:min-h-10"
+        className="sy-enter relative flex max-h-[90dvh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] shadow-2xl max-lg:[&_button]:min-h-10"
       >
         <div className="flex items-center justify-between gap-3 px-4 pt-4 sm:px-5">
           <h2 id={`${id}-title`} className="flex items-center gap-2 text-base font-semibold">
@@ -113,13 +121,17 @@ function ConnectDialog({ id, onClose }: { id: string; onClose: () => void }) {
               tabIndex={index === selected ? 0 : -1}
               onClick={() => setSelected(index)}
               className={cn(
-                "flex-1 rounded-md px-1 py-2 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand)]",
+                "relative flex-1 rounded-md px-1 py-2 text-xs font-medium focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand)]",
                 index === selected
-                  ? "bg-[var(--color-brand-strong)] text-white"
+                  ? "text-white"
                   : "text-[var(--color-fg-muted)] hover:text-[var(--color-fg)]"
               )}
             >
-              {name}
+              {index === selected && (
+                <motion.span aria-hidden="true" layoutId={`${id}-selection`} transition={glide}
+                  className="absolute inset-0 rounded-md bg-[var(--color-brand-strong)]" />
+              )}
+              <span className="relative">{name}</span>
             </button>
           ))}
         </div>

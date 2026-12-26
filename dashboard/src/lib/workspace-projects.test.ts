@@ -2,6 +2,9 @@ import { Children, isValidElement, type ReactElement, type ReactNode } from "rea
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Service } from "./dokploy";
 import { setSessionExpired } from "./session-expiry";
+import type { Command } from "../components/platform/CommandPalette";
+import { PlatformNav } from "../components/platform/PlatformNav";
+import { QuickDeployMenu } from "../components/QuickDeployMenu";
 import { Workspace } from "../components/Workspace";
 import { FlowCanvas } from "../components/canvas/FlowCanvas";
 import { ProjectsPanel } from "../components/ProjectsPanel";
@@ -30,6 +33,7 @@ vi.mock("react", async (importOriginal) => ({
 }));
 vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams() }));
 vi.mock("@/components/use-service-deeplink", () => ({ useServiceDeeplink: mocks.useServiceDeeplink }));
+vi.mock("@/components/platform/Density", () => ({ useDensity: () => ({ mode: "simple" }) }));
 vi.mock("@/components/DirtyGuard", () => ({
   DirtyGuardProvider: () => null,
   useGuardedNavigation: () => ({ navigate: mocks.navigate }),
@@ -95,6 +99,8 @@ function mount() {
     const nodes = elements(tree);
     return {
       nodes,
+      commands: nodes.find((node) => node.type === PlatformNav)!.props.workspaceCommands as () => Command[],
+      deploy: nodes.find((node) => node.type === QuickDeployMenu)?.props,
       canvas: nodes.find((node) => node.type === FlowCanvas)?.props as Parameters<typeof FlowCanvas>[0],
       projects: nodes.find((node) => node.type === ProjectsPanel)?.props,
       control: (name: string) => nodes.find((node) => Children.toArray(node.props.children).includes(" " + name))!.props,
@@ -225,5 +231,57 @@ describe("the Refresh button", () => {
     mount().render().refresh();
     await Promise.resolve();
     expect(reload).not.toHaveBeenCalled();
+  });
+});
+
+describe("workspace command bindings", () => {
+  it.each(["github", "image", "templates", "compose", "git", "database"])("opens the %s review only after navigation is accepted", id => {
+    const ui = mount();
+    const find = () => ui.render().commands().find(item => item.id === id)!;
+    find().run();
+    expect(ui.render().deploy?.menuOpen).toBe(false);
+    expect(mocks.close).not.toHaveBeenCalled();
+    mocks.navigate.mock.calls[0][0]();
+    expect(ui.render().deploy).toMatchObject({ menuOpen: true, command: { id } });
+  });
+
+  it("routes Shared Variables to its authorized project", () => {
+    const ui = mount();
+    ui.render().commands().find(command => command.id === "variables")!.run();
+    expect(ui.render().projects?.open).toBe(false);
+    mocks.navigate.mock.calls[0][0]();
+    expect(ui.render().projects).toMatchObject({
+      open: true, initialTarget: { id: "variables", projectId: "project" },
+    });
+  });
+
+  it("opens the router preview separately from the wire inspector", () => {
+    const ui = mount();
+    ui.render().commands().find(command => command.id === "router")!.run();
+    mocks.navigate.mock.calls[0][0]();
+    expect(ui.render().nodes.find(node => node.type === WireBusInspector)?.props.initialPreview).toBe(true);
+  });
+
+  it("sends Flowprint to the topology view and consumes its request once", () => {
+    const ui = mount();
+    ui.render().commands().find(command => command.id === "flowprint")!.run();
+    expect(ui.render().canvas.command).toBeUndefined();
+    mocks.navigate.mock.calls[0][0]();
+    const canvas = ui.render().canvas;
+    expect(canvas.command?.id).toBe("flowprint");
+    canvas.onCommandHandled?.(canvas.command!.nonce);
+    expect(ui.render().canvas.command).toBeUndefined();
+  });
+
+  it("uses the guarded drawer and stops offering service detail after access is revoked", () => {
+    const ui = mount();
+    const find = () => ui.render().commands().find(item => item.id === "service:app:build");
+    find()!.run();
+    expect(ui.drawer.open).not.toHaveBeenCalled();
+    mocks.navigate.mock.calls[0][0]();
+    expect(ui.drawer.open).toHaveBeenCalledExactlyOnceWith("app", "build");
+    mocks.accessDenied = true;
+    expect(find()).toBeUndefined();
+    expect(ui.render().commands().filter(command => !command.disabledReason).map(item => item.id)).toEqual(["refresh"]);
   });
 });

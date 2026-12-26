@@ -3,11 +3,14 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { RefreshCw } from "lucide-react";
+import { ToolSection } from "@/components/platform/ToolSection";
 import { signInHref } from "@/lib/action-call";
 import { ApiError, apiFetch } from "@/lib/api-client";
 import type { PublisherCommand, PublisherView } from "@/lib/site-publisher/model";
 import { PublishWizard, Releases } from "./PublishWizard";
-import { DomainTools } from "./DomainTools";
+import { domainActions, DomainTools } from "./DomainTools";
+
+const needsApp = ["releases", "domains", ...domainActions];
 
 export function feedback(command: PublisherCommand, view: PublisherView) {
   if (command.action === "publish") return "Publish requested. Follow the build in deployment history, then refresh here.";
@@ -102,17 +105,21 @@ export function Publisher() {
       {error && <p role="alert" className="text-[var(--color-danger)]">
         {error.message} {error.status === 401 && <a href={signInHref("/publisher")} className="underline">Sign in</a>}
       </p>}
-      {!app && view && <section className="sy-card space-y-2">
+      {!app && view && <ToolSection id="publish" title="Website setup" alternateIds={needsApp} className="sy-card sy-enter space-y-3">
         <h2 className="text-lg font-semibold">Connect your first site</h2>
-        <p>Open the workspace, choose New service and connect your repository. Return here to publish it.</p>
-        <Link className="sy-button" href="/">Open workspace</Link>
-      </section>}
+        <p className="sy-muted max-w-prose">Start with your website’s code in a Git repository. Add it as a service, then return here to publish and connect your web address.</p>
+        <Link className="sy-primary" href="/?tool=deploy" prefetch={false}>Add a website</Link>
+      </ToolSection>}
       {app && <fieldset key={app.id} disabled={pending} aria-busy={pending}
         className="grid min-w-0 gap-5 lg:grid-cols-2">
         <legend className="sr-only">Publish and manage {app.name}</legend>
         <div className="min-w-0 space-y-5">
-          <PublishWizard app={app} send={send} />
-          <Releases app={app} send={send} />
+          <ToolSection id="publish" title="Publish a release" className="sy-enter">
+            <PublishWizard app={app} send={send} />
+          </ToolSection>
+          <ToolSection id="releases" title="View or restore an earlier release" advanced>
+            <Releases app={app} send={send} />
+          </ToolSection>
         </div>
         <DomainTools app={app} send={send} preview={view?.preview} onDomainChange={clearFeedback} />
       </fieldset>}
