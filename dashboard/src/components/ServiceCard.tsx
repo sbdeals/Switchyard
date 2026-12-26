@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { motion } from "framer-motion";
+import { glide, reveal } from "@/lib/motion";
 import { Rocket, Play, ChevronRight } from "lucide-react";
 import type { Service } from "@/lib/dokploy";
 import { lifecycleAction, appLifecycleAction, composeLifecycleAction } from "@/lib/client-actions";
@@ -53,17 +54,13 @@ export function ServiceCard({
   return (
     <motion.div
       layout
-      initial={{ opacity: 0, y: 12 }}
+      initial={{ opacity: 0, y: 4 }}
       animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, scale: 0.97 }}
-      transition={{ type: "spring", stiffness: 320, damping: 28 }}
-      className="group relative overflow-hidden rounded-[var(--radius-card)] border border-[var(--color-border)] bg-[var(--color-surface)] p-4 transition-colors hover:bg-[var(--color-surface-hover)]"
-      style={selected ? { borderColor: "var(--color-brand)" } : undefined}
+      exit={{ opacity: 0, y: -4 }}
+      transition={{ ...reveal, layout: glide }}
+      className="group relative overflow-hidden rounded-card border border-border-strong bg-bg-elevated p-4 shadow-[var(--card-shadow)] transition-[background-color,border-color,box-shadow] hover:bg-surface hover:shadow-[var(--lift-shadow)]"
+      style={selected ? { borderColor: accent, boxShadow: `0 0 0 1px ${accent}` } : undefined}
     >
-      <span
-        className="absolute inset-x-0 top-0 h-px opacity-60"
-        style={{ background: `linear-gradient(90deg, transparent, ${accent}, transparent)` }}
-      />
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         {onToggleSelection && (
           <input
@@ -119,7 +116,7 @@ export function ServiceCard({
             {action === "start" ? "Start" : "Deploy"}
           </button>
         ) : (
-          <ChevronRight className="size-4 shrink-0 text-[var(--color-fg-subtle)] transition-transform group-hover:translate-x-0.5" />
+          <ChevronRight className="size-4 shrink-0 text-[var(--color-fg-subtle)] motion-safe:transition-transform motion-safe:group-hover:translate-x-0.5" />
         )}
       </div>
 

@@ -26,6 +26,8 @@ import { redirect, unstable_rethrow } from "next/navigation";
 
 import { normalizeDeploymentMetadata, type DeploymentMetadata } from "./deployment-metadata";
 import { SESSION_COOKIE, openSession, sessionFromRequest } from "./session";
+import { REPLAY_SERVICE_LIMIT } from "./replay/types";
+import type { ReplayIdentity } from "./store";
 import { randomServiceName } from "./names";
 import { buildDeployOptionsPayload, getDeployOptionsState, type DeployOptionsRequest } from "./deploy-options";
 import { environmentAppPort, parseAppPort, resolveAppPort } from "./app-port";
@@ -38,15 +40,22 @@ import { isGitSource, parseDeployTriggers, type DeployTriggerKind } from "./depl
 import { hasPublicLetsEncryptEmail } from "./domain-https";
 import { sortEnvironments } from "./project-settings";
 import type { ComposeVolumesResult } from "./compose-volumes";
+import type { ServiceIntegrationHint } from "./service-integration-hints";
 import { variableValues, type SharedScope, type SharedVariables, type SharedVariableKeys } from "./shared-variables";
 import { readReferenceEnvironment, ReferenceVariableError } from "./reference-environment";
-import { keepOutsideChanges } from "./variable-merge";
+import { mergeEditorSource } from "./ai-service-key";
+import { exclusive } from "./metadata-file";
 import { rememberFilledInVariables } from "./deployment-log-secrets";
+import { canEditWorkspace } from "./workspace-access";
+import { publicRequest } from "./platform/network";
+import { storedLogSecrets } from "./log-secret-policy";
+import { secretFragments, variableSecrets, composeSecrets } from "./context-graph/secret-fragments";
+import { CONTEXT_ID, MAX_CONTEXT_SERVICES, type ContextDetail } from "./context-graph/project";
 import { prepareReferenceDeployment, prepareReferenceEnvironment } from "./reference-variables-server";
 import { readPendingChanges, withPendingChangeTracking } from "./pending-changes-server";
 import { hasDeploySetting, PendingChangesError, type PendingChanges } from "./pending-changes";
 import { formatBackupError, validateS3Endpoint } from "./backup-errors";
-import { newVersionDidNotStart } from "./engines";
+import { ENGINES, type Engine, newVersionDidNotStart } from "./engines";
 import { parseImageReference } from "./image-ref";
 import { redactErrorMessage } from "./error-redaction";
 import {
@@ -113,8 +122,7 @@ const DATABASE_TIMEOUT_MS = Math.max(DOKPLOY_TIMEOUT_MS, 90_000);
 // note in the Deploys tab. Trailing slashes trimmed so URL joins stay clean.
 const HOST_ORIGIN = (process.env.DOKPLOY_ORIGIN ?? BASE).replace(/\/+$/, "");
 
-export const ENGINES = ["postgres", "mysql", "mariadb", "mongo", "redis"] as const;
-export type Engine = (typeof ENGINES)[number];
+export { ENGINES, type Engine };
 
 /** Dokploy hasn't answered in time. It may still be working on it. */
 const timedOut = (error: unknown): error is Error =>
@@ -151,6 +159,8 @@ export interface ServiceBase {
   env: string | null;
   /** Server-derived onboarding milestone; contains no variable names or values. */
   hasVariables?: boolean;
+  /** Recognized integration families and safe key hints, never environment values. */
+  integrationHints?: ServiceIntegrationHint[];
   /** Hash-derived summary only; configuration values stay on the server. */
   pendingChanges?: PendingChanges;
   createdAt: string | null;
@@ -169,6 +179,8 @@ export interface ServiceBase {
    * Undefined when the Docker socket wasn't reachable at load time.
    */
   runtime?: ServiceRuntime;
+  /** Server time of this Docker snapshot. A partial poll may leave it unchanged. */
+  runtimeObservedAt?: number;
 }
 
 export interface Database extends ServiceBase {
@@ -399,13 +411,15 @@ async function authFetch(
       method: "POST",
       headers: { "Content-Type": "application/json", Origin: origin, ...extraHeaders },
       body: JSON.stringify(payload),
+      redirect: "error",
       cache: "no-store",
-      signal,
+      signal: signal ?? AbortSignal.timeout(DOKPLOY_TIMEOUT_MS),
     });
     if (await isInvalidOrigin(res)) continue;
     workingOrigin = origin;
     break;
   }
+  if (res && await isInvalidOrigin(res)) throw new Error("Dokploy rejected the request origin.");
   // Non-null: ORIGIN_CANDIDATES always contains at least BASE.
   return res!;
 }
@@ -422,8 +436,7 @@ export async function signInToDokploy(email: string, password: string): Promise<
     res = await authFetch("/api/auth/sign-in/email", { email, password });
   }
   if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`Dokploy sign-in failed (${res.status}): ${body.slice(0, 200)}`);
+    throw new Error(`Dokploy sign-in failed (${res.status}).`);
   }
   const setCookie = res.headers.get("set-cookie");
   if (!setCookie) throw new Error("Dokploy sign-in returned no session cookie");
@@ -464,8 +477,7 @@ export async function signUpToDokploy(
 ): Promise<void> {
   const res = await authFetch("/api/auth/sign-up/email", { name, email, password });
   if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`Dokploy sign-up failed (${res.status}): ${body.slice(0, 200)}`);
+    throw new Error(`Dokploy sign-up failed (${res.status}).`);
   }
 }
 
@@ -477,8 +489,25 @@ export async function signUpToDokploy(
  */
 // Opt-in only from the background collector; never inferred from missing cookies.
 const systemSession = new AsyncLocalStorage<string>();
+type VerifiedSession = Awaited<ReturnType<typeof verifySessionForRequest>>;
+const requestSession = new AsyncLocalStorage<VerifiedSession>();
+
+/** Keep nested RPCs on the exact credentials that authorized the API request.
+ * The framework cookie store can choose a different duplicate cookie. */
+export function withVerifiedSession<T>(principal: VerifiedSession, run: () => Promise<T>): Promise<T> {
+  return requestSession.run(principal, run);
+}
+
+function preserveRequestDenial(error: unknown) {
+  if (requestSession.getStore() && error && typeof error === "object" && "status" in error &&
+      (error.status === 401 || error.status === 403)) {
+    throw Object.assign(new Error("Access denied."), { status: error.status });
+  }
+}
 
 async function userCookie(): Promise<string> {
+  const verified = requestSession.getStore();
+  if (verified) return verified.session.dokployCookie;
   const system = systemSession.getStore();
   if (system) return system;
   const store = await cookies();
@@ -521,6 +550,7 @@ export async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
       return await requestDokploy<T>(path, init);
     } catch (error) {
       unstable_rethrow(error);
+      preserveRequestDenial(error);
       if (error instanceof ReferenceVariableError || error instanceof PendingChangesError) throw error;
       if (secrets) throw new Error(deployErrorMessage(error, secrets), timedOut(error) ? { cause: error.cause } : undefined);
       // Saved and generated env values can appear in upstream error bodies.
@@ -638,8 +668,9 @@ async function fetchDokploy<T>(cookie: string, path: string, init: ReqInit = {})
           Cookie: cookie,
         },
         body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
-        // A 307/308 can forward the entire environment and build secrets.
-        redirect: init.body !== undefined ? "error" : "follow",
+        // Both authorization reads and secret-bearing writes must stay on
+        // the configured API. A redirected response cannot establish access.
+        redirect: "error",
         cache: "no-store",
         // Bound the call so an unresponsive Dokploy backend can't hang the caller
         // indefinitely.
@@ -647,7 +678,8 @@ async function fetchDokploy<T>(cookie: string, path: string, init: ReqInit = {})
           ? AbortSignal.any([init.signal, AbortSignal.timeout(timeoutMs)])
           : AbortSignal.timeout(timeoutMs),
       });
-      if (await isInvalidOrigin(attempt)) continue;
+      // Origin discovery is safe on reads. Never retry an agent mutation.
+      if ((!requestSession.getStore() || init.method !== "POST") && await isInvalidOrigin(attempt)) continue;
       workingOrigin = origin;
       break;
     }
@@ -712,6 +744,8 @@ export async function ping(): Promise<void> {
     fetch(`${BASE}/api/project.all`, {
       method: "GET",
       headers: { "Content-Type": "application/json", Origin: workingOrigin, Cookie: cookie },
+      redirect: "error",
+      signal: AbortSignal.timeout(DOKPLOY_TIMEOUT_MS),
       cache: "no-store",
     });
   let res = await doFetch(adminCookieCache ?? (await adminSignIn()));
@@ -720,8 +754,7 @@ export async function ping(): Promise<void> {
     res = await doFetch(await adminSignIn());
   }
   if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`Dokploy project.all failed (${res.status}): ${body.slice(0, 300)}`);
+    throw new Error(`Dokploy project.all failed (${res.status}).`);
   }
 }
 
@@ -730,6 +763,7 @@ export async function ping(): Promise<void> {
 // The raw project.all tree (only the parts we use).
 interface RawEnvironment {
   environmentId: string;
+  projectId?: string;
   name: string;
   isDefault?: boolean;
   postgres: { postgresId: string }[];
@@ -742,13 +776,63 @@ interface RawEnvironment {
 }
 interface RawProject {
   projectId: string;
+  organizationId?: string;
   name: string;
   env?: string | null;
   environments: RawEnvironment[];
 }
 
 async function rawTree(): Promise<RawProject[]> {
-  return request<RawProject[]>("project.all");
+  const tree = await request<RawProject[]>("project.all");
+  const grant = requestSession.getStore()?.tree;
+  if (grant) {
+    // A second read can reflect a different active organization. Newly created
+    // services may appear, but they must still be in an authorized environment.
+    for (const project of tree) {
+      const matches = grant.filter(p => p.projectId === project.projectId);
+      if (matches.length !== 1 || project.organizationId !== matches[0].organizationId ||
+          project.environments.some(env =>
+            (env.projectId !== undefined && env.projectId !== project.projectId) ||
+            !matches[0].environments.some(e => e.environmentId === env.environmentId))) {
+        throw Object.assign(new Error("Cannot verify project scope."), { status: 403 });
+      }
+    }
+  }
+  return tree;
+}
+
+/** Validate the scoped tree before fan-out to detail, pending storage or Docker.
+ * A later project.all response must not expand the request's initial grant. */
+function checkContextTree(tree: RawProject[]) {
+  const denied = () => { throw Object.assign(new Error("Cannot verify project scope."), { status: 403 }); };
+  const verified = requestSession.getStore();
+  if (tree.length !== 1) denied();
+  const [project] = tree;
+  const original = verified?.tree.find((p) => p.projectId === project.projectId);
+  if (verified && (!original || original.organizationId !== project.organizationId)) denied();
+  const ids = new Set<string>();
+  const environments = new Set<string>();
+  if (project.environments.length > MAX_CONTEXT_SERVICES) denied();
+  for (const env of project.environments) {
+    if (typeof env.environmentId !== "string" || !CONTEXT_ID.test(env.environmentId) || environments.has(env.environmentId)
+      || (env.projectId !== undefined && env.projectId !== project.projectId)) denied();
+    environments.add(env.environmentId);
+    const grant = original?.environments.find((e) => e.environmentId === env.environmentId);
+    if (verified && !grant) denied();
+    for (const type of ["application", "compose", ...ENGINES] as const) {
+      const collection = type === "application" ? "applications" : type;
+      const key = type + "Id";
+      const entries: Record<string, string>[] = env[collection] ?? [];
+      if (ids.size + entries.length > MAX_CONTEXT_SERVICES) denied();
+      const allowed: Record<string, string>[] = grant?.[collection] ?? [];
+      for (const entry of entries) {
+        const id = entry?.[key];
+        if (typeof id !== "string" || !CONTEXT_ID.test(id) || ids.has(id)
+          || (grant && !allowed.some((s) => s[key] === id))) denied();
+        ids.add(id);
+      }
+    }
+  }
 }
 
 /** The project/environment scope every service carries. */
@@ -765,6 +849,9 @@ function collectIds(
   const out: ({ id: string } & Scope)[] = [];
   for (const p of tree) {
     for (const env of p.environments) {
+      if (env.projectId !== undefined && env.projectId !== p.projectId) {
+        throw Object.assign(new Error("Service unavailable."), { status: 403 });
+      }
       for (const id of ids(env)) {
         out.push({
           id,
@@ -797,10 +884,14 @@ export async function listProjects(): Promise<ProjectNode[]> {
 
 async function sharedVariableTarget(projectId: string, environmentId?: string) {
   const project = (await rawTree()).find((p) => p.projectId === projectId);
-  if (!project) throw new Error("Project not found or access denied.");
+  if (!project) throw Object.assign(new Error("Project not found or access denied."), { status: 403 });
+  const verified = requestSession.getStore();
+  if (verified && !verified.tree.some((p) => p.projectId === projectId && p.organizationId === project.organizationId)) {
+    throw Object.assign(new Error("Project access changed."), { status: 403 });
+  }
   const environment = project.environments.find((e) => e.environmentId === environmentId);
   if (environmentId !== undefined && !environment) {
-    throw new Error("Environment does not belong to this project.");
+    throw Object.assign(new Error("Environment does not belong to this project."), { status: 403 });
   }
   return { project, environment };
 }
@@ -813,10 +904,14 @@ export async function getSharedVariables(
   const { project, environment } = await sharedVariableTarget(projectId, environmentId);
   // v0.30.10 project.all includes project.env, but trims environment columns.
   const detail = environment
-    ? await request<{ env: string | null }>(
+    ? await request<{ env: string | null; environmentId?: string; projectId?: string }>(
       `environment.one?environmentId=${encodeURIComponent(environment.environmentId)}`
     )
     : null;
+  if ((detail?.environmentId !== undefined && detail.environmentId !== environmentId)
+    || (detail?.projectId !== undefined && detail.projectId !== projectId)) {
+    throw Object.assign(new Error("Environment does not belong to this project."), { status: 403 });
+  }
   return { project: project.env ?? "", environment: detail?.env ?? "" };
 }
 
@@ -856,7 +951,9 @@ export async function saveSharedVariables(
 }
 
 /** Check the current user's workspace before reading or editing secret fields. */
-export async function requireServiceOwnership(type: MountServiceType, id: string): Promise<void> {
+export async function requireServiceOwnership(
+  type: MountServiceType, id: string, scope?: Pick<Scope, "projectId" | "environmentId">,
+): Promise<Scope> {
   if (typeof type !== "string" || !["application", "compose", ...ENGINES].includes(type) ||
       typeof id !== "string" || !id.trim()) {
     throw new Error("Invalid service.");
@@ -867,15 +964,42 @@ export async function requireServiceOwnership(type: MountServiceType, id: string
     if (type === "compose") return (env.compose ?? []).map((c) => c.composeId);
     return ((env[type] ?? []) as Record<string, string>[]).map((item) => item[idKey(type)]);
   });
-  if (!refs.some((ref) => ref.id === id)) throw new Error("Service unavailable.");
+  const matches = refs.filter((ref) => ref.id === id);
+  if (matches.length !== 1 || (scope &&
+      (matches[0].projectId !== scope.projectId || matches[0].environmentId !== scope.environmentId))) {
+    throw new Error("Service unavailable.");
+  }
+  return matches[0];
+}
+
+// Older Dokploy versions omit some scope columns. Reject any supplied
+// identity that disagrees with the tree used to authorize this read.
+function checkServiceDetail(
+  type: MountServiceType, id: string, scope: Pick<Scope, "projectId" | "environmentId">, detail: object,
+) {
+  const denied = () => Object.assign(new Error("Service unavailable."), { status: 403 });
+  const object = (value: unknown) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) throw denied();
+    return value as Record<string, unknown>;
+  };
+  const row = object(detail);
+  const env = row.environment == null ? undefined : object(row.environment);
+  const project = env?.project == null ? undefined : object(env.project);
+  const key = type + "Id";
+  if ((key in row && row[key] !== id) ||
+      [row, env].some(item => item && "environmentId" in item && item.environmentId !== scope.environmentId) ||
+      [row, env, project].some(item => item && "projectId" in item && item.projectId !== scope.projectId)) {
+    throw denied();
+  }
 }
 
 /** Read env only after finding the service in the current user's workspace. */
 export async function getServiceEnvironment(type: MountServiceType, id: string): Promise<string> {
-  await requireServiceOwnership(type, id);
+  const scope = await requireServiceOwnership(type, id);
   const detail = await request<{ env?: string | null }>(
     `${type}.one?${type}Id=${encodeURIComponent(id)}`
   );
+  checkServiceDetail(type, id, scope, detail);
   return readReferenceEnvironment(detail.env ?? "");
 }
 
@@ -884,18 +1008,20 @@ function workspaceEnvironment(env: string | null | undefined): string | null {
 }
 
 export async function getServiceWebhook(id: string): Promise<string | null> {
-  await requireServiceOwnership("application", id);
+  const scope = await requireServiceOwnership("application", id);
   const detail = await request<{ refreshToken?: string | null }>(
     `application.one?applicationId=${encodeURIComponent(id)}`
   );
+  checkServiceDetail("application", id, scope, detail);
   return detail.refreshToken ? `${HOST_ORIGIN}/api/deploy/${detail.refreshToken}` : null;
 }
 
 export async function getServiceComposeFile(id: string): Promise<string> {
-  await requireServiceOwnership("compose", id);
+  const scope = await requireServiceOwnership("compose", id);
   const detail = await request<{ composeFile?: string | null }>(
     `compose.one?composeId=${encodeURIComponent(id)}`
   );
+  checkServiceDetail("compose", id, scope, detail);
   return detail.composeFile ?? "";
 }
 
@@ -903,10 +1029,11 @@ export async function getServiceCommands(type: MountServiceType, id: string): Pr
   command: string | null;
   healthCheckSwarm: HealthCheckSwarm | null;
 }> {
-  await requireServiceOwnership(type, id);
+  const scope = await requireServiceOwnership(type, id);
   const detail = await request<{ command?: string | null; healthCheckSwarm?: HealthCheckSwarm | null }>(
     `${type}.one?${type}Id=${encodeURIComponent(id)}`
   );
+  checkServiceDetail(type, id, scope, detail);
   return {
     command: detail.command ?? null,
     healthCheckSwarm: type === "application" ? detail.healthCheckSwarm ?? null : null,
@@ -922,10 +1049,11 @@ export async function getApplicationSource(id: string): Promise<{
   password: string | null;
   hasManagedPort: boolean;
 }> {
-  await requireServiceOwnership("application", id);
+  const scope = await requireServiceOwnership("application", id);
   const detail = await request<RawApplicationDetail>(
     `application.one?applicationId=${encodeURIComponent(id)}`
   );
+  checkServiceDetail("application", id, scope, detail);
   return {
     gitUrl: detail.customGitUrl ?? null,
     dockerImage: detail.dockerImage ?? null,
@@ -943,8 +1071,10 @@ interface DatabaseImage {
 }
 
 export async function getDatabaseImage(engine: Engine, id: string): Promise<DatabaseImage> {
-  await requireServiceOwnership(engine, id);
-  const { appName, serverId, dockerImage } = await getDetail(engine, id);
+  const scope = await requireServiceOwnership(engine, id);
+  const detail = await getDetail(engine, id);
+  checkServiceDetail(engine, id, scope, detail);
+  const { appName, serverId, dockerImage } = detail;
   return { appName, serverId, dockerImage: dockerImage ?? null };
 }
 
@@ -1006,9 +1136,10 @@ export async function getDatabasePassword(engine: Engine, id: string): Promise<s
   const tree = await rawTree();
   const owned = collectIds(tree, (env) =>
     ((env[engine] ?? []) as Record<string, string>[]).map((item) => item[idKey(engine)])
-  ).some((ref) => ref.id === id);
-  if (!owned) throw new Error("Database unavailable.");
+  ).filter((ref) => ref.id === id);
+  if (owned.length !== 1) throw new Error("Database unavailable.");
   const detail = await getDetail(engine, id);
+  checkServiceDetail(engine, id, owned[0], detail);
   if (typeof detail.databasePassword !== "string") throw new Error("Password unavailable.");
   return detail.databasePassword;
 }
@@ -1034,13 +1165,14 @@ async function listDatabases(tree: RawProject[], serviceIds?: ReadonlySet<string
   const detailed = await Promise.all(
     summaries.map(async (s) => {
       const d = await getDetail(s.engine, s.id);
+      checkServiceDetail(s.engine, s.id, s, d);
       return rememberFilledInVariables({
         ...s,
         kind: "database",
         name: d.name ?? s.id,
         description: d.description ?? null,
         appName: d.appName ?? "",
-        serverId: d.serverId ?? null,
+        serverId: d.serverId,
         status: d.applicationStatus ?? "idle",
         dockerImage: d.dockerImage ?? null,
         databaseName: d.databaseName ?? null,
@@ -1158,7 +1290,7 @@ export async function deployDatabaseImage(
   engine: Engine, id: string, dockerImage: string, before: DatabaseImage,
 ): Promise<void> {
   // Only the local Swarm can be inspected through this dashboard's socket.
-  if (before.serverId || !before.appName || !before.dockerImage || before.dockerImage === dockerImage) {
+  if (before.serverId !== null || !before.appName || !before.dockerImage || before.dockerImage === dockerImage) {
     return databaseAction(engine, id, "deploy");
   }
   let failure: unknown;
@@ -1333,6 +1465,7 @@ async function listApplications(tree: RawProject[], serviceIds?: ReadonlySet<str
       const d = await request<RawApplicationDetail>(
         `application.one?applicationId=${encodeURIComponent(id)}`
       );
+      checkServiceDetail("application", id, scope, d);
       const suggestedDomainPort = resolveAppPort({
         port: primaryApplicationDomain(d)?.port,
         env: d.env, image: d.sourceType === "docker" ? d.dockerImage : null,
@@ -1817,9 +1950,10 @@ function applicationPortEnvironment(detail: RawApplicationDetail, env: string, p
 
 async function readApplicationPortSettings(id: string): Promise<RawApplicationDetail> {
   try {
-    await requireServiceOwnership("application", id);
+    const scope = await requireServiceOwnership("application", id);
     const detail = await request<RawApplicationDetail>(`application.one?applicationId=${encodeURIComponent(id)}`);
     if (!detail || typeof detail !== "object" || Array.isArray(detail)) throw new Error();
+    checkServiceDetail("application", id, scope, detail);
     return detail;
   } catch (error) {
     unstable_rethrow(error);
@@ -1829,13 +1963,12 @@ async function readApplicationPortSettings(id: string): Promise<RawApplicationDe
   }
 }
 
-async function writeApplicationEnvironment(
+function applicationEnvironmentBody(
   id: string,
   env: string,
   current: RawApplicationDetail,
   settings: { buildArgs?: string; buildSecrets?: string; createEnvFile?: boolean } = {},
-  automatic = false,
-): Promise<void> {
+) {
   // Dokploy requires build fields even for a runtime-only environment change.
   const buildArgs = settings.buildArgs ?? current.buildArgs;
   const buildSecrets = settings.buildSecrets ?? current.buildSecrets;
@@ -1845,10 +1978,18 @@ async function writeApplicationEnvironment(
       (typeof createEnvFile !== "boolean" && createEnvFile !== null)) {
     throw new Error("Could not load application port settings.");
   }
+  return { applicationId: id, env, buildArgs: buildArgs ?? "", buildSecrets: buildSecrets ?? "", createEnvFile: createEnvFile ?? false };
+}
+
+async function writeApplicationEnvironment(
+  id: string,
+  env: string,
+  current: RawApplicationDetail,
+  settings: { buildArgs?: string; buildSecrets?: string; createEnvFile?: boolean } = {},
+  automatic = false,
+): Promise<void> {
+  const init: ReqInit = { method: "POST", body: applicationEnvironmentBody(id, env, current, settings) };
   try {
-    const init: ReqInit = { method: "POST", body: {
-      applicationId: id, env, buildArgs: buildArgs ?? "", buildSecrets: buildSecrets ?? "", createEnvFile: createEnvFile ?? false,
-    } };
     if (automatic) {
       init.body = { ...(init.body as object), env: await prepareReferenceEnvironment(requestDokploy, "application", id, env) };
       // v0.30.10 returns 401 for denied role permissions as well as expired
@@ -1862,6 +2003,7 @@ async function writeApplicationEnvironment(
     }
   } catch (error) {
     unstable_rethrow(error);
+    preserveRequestDenial(error);
     if (automatic && error && typeof error === "object" && "status" in error &&
         (error.status === 401 || error.status === 403)) return;
     if (error instanceof ReferenceVariableError || error instanceof PendingChangesError) throw error;
@@ -1872,22 +2014,45 @@ async function writeApplicationEnvironment(
 // saveEnvironment replaces the complete environment. Serialize dashboard
 // readers and writers per application so a late automatic edit cannot restore
 // an earlier secret or undo an explicit user change.
-const applicationPortWrites = new Map<string, Promise<void>>();
-
-async function withApplicationPortLock<T>(id: string, operation: () => Promise<T>): Promise<T> {
-  const previous = applicationPortWrites.get(id) ?? Promise.resolve();
-  const result = previous.then(operation);
-  const done = result.then(() => {}, () => {});
-  applicationPortWrites.set(id, done);
-  try {
-    return await result;
-  } finally {
-    if (applicationPortWrites.get(id) === done) applicationPortWrites.delete(id);
-  }
+// Server actions and API handlers may be in different Next.js bundles.
+function withApplicationPortLock<T>(id: string, operation: () => Promise<T>): Promise<T> {
+  return exclusive(`application-port:${id}`, operation);
 }
 
 const withVariablesLock = <T>(id: string, operation: () => Promise<T>) =>
   withApplicationPortLock(`variables:${id}`, operation);
+
+/**
+ * For a reviewed patch, use the same locks, reference handling and pending
+ * baseline as a full Variables save. Compute the patch INSIDE the pending lock
+ * so a concurrent save cannot be lost. Only patch the requested assignments.
+ */
+export async function patchServiceEnvironment<T>(
+  type: "application" | "compose", id: string, scope: Pick<Scope, "projectId" | "environmentId">,
+  apply: boolean, patch: (source: string) => { env?: string; result: T },
+): Promise<T> {
+  await requireServiceOwnership(type, id, scope);
+  const read = async () => {
+    const detail = await requestDokploy<Record<string, unknown>>(`${type}.one?${type}Id=${encodeURIComponent(id)}`);
+    // Validate every read before recording its pending-change snapshot.
+    if (detail[`${type}Id`] !== id || detail.environmentId !== scope.environmentId ||
+        ("projectId" in detail && detail.projectId !== scope.projectId) ||
+        (typeof detail.env !== "string" && detail.env !== null)) throw new Error("Service unavailable.");
+    return detail;
+  };
+  const plan = (detail: Record<string, unknown>) => patch(readReferenceEnvironment(typeof detail.env === "string" ? detail.env : ""));
+  if (!apply) return plan(await read()).result;
+  return withApplicationPortLock(id, () => withVariablesLock(id, () =>
+    withPendingChangeTracking(type, id, read, async (detail) => {
+      const { env: source, result } = plan(detail);
+      if (source !== undefined) {
+        const env = await prepareReferenceEnvironment(requestDokploy, type, id, source);
+        const body = type === "application" ? applicationEnvironmentBody(id, env, detail) : { composeId: id, env };
+        await requestDokploy(`${type}.saveEnvironment`, { method: "POST", body });
+      }
+      return result;
+    })));
+}
 
 async function syncApplicationPort(id: string, current: RawApplicationDetail, port?: number): Promise<void> {
   if (!current.buildType && current.sourceType !== "docker" && current.sourceType !== "drop" && !isGitSource(current.sourceType)) return;
@@ -1939,7 +2104,7 @@ async function saveSwarmRules(id: string, current: RawApplicationDetail, wanted:
 async function syncApplicationSettings(id: string, current: RawApplicationDetail, now = false): Promise<void> {
   const holds = holdsServerPort(current.ports);
   // Docker can't be asked about another server.
-  const taken = holds && current.appName && !current.serverId
+  const taken = holds && current.appName && current.serverId === null
     ? await findPortOwner(current.appName, (current.ports ?? []).filter((port) => holdsServerPort([port]))).catch(() => null) : null;
   // With our rules the old version would stop for a new one that never gets the port.
   if (taken && now) throw new ReferenceVariableError(`Port ${taken.port} of the server is used by another service (${taken.owner}). Stop that one, or choose another port under Networking.`);
@@ -1960,7 +2125,7 @@ export async function saveApplicationEnvironment(
 ): Promise<string> {
   return withApplicationPortLock(id, async () => {
     const current = await readApplicationPortSettings(id);
-    const wanted = loaded === undefined ? env : keepOutsideChanges(loaded, readReferenceEnvironment(current.env ?? ""), env);
+    const wanted = mergeEditorSource(loaded, readReferenceEnvironment(current.env ?? ""), env);
     const savedEnv = applicationPortEnvironment(current, wanted);
     await writeApplicationEnvironment(id, savedEnv, current, settings);
     return savedEnv;
@@ -1987,7 +2152,7 @@ export async function applicationAction(id: string, action: Action): Promise<voi
 async function startAllCopies(id: string): Promise<void> {
   try {
     const { appName, serverId, replicas } = await readApplicationPortSettings(id);
-    if (appName && !serverId && replicas && replicas > 1) await scaleService(appName, replicas);
+    if (appName && serverId === null && replicas && replicas > 1) await scaleService(appName, replicas);
   } catch {
     // The app runs. The next deployment starts the other copies.
   }
@@ -2423,7 +2588,7 @@ export async function correctImagePort(applicationId: string, guess: number, min
       const detail = await readApplicationPortSettings(applicationId);
       const { sourceType, dockerImage: image, serverId, env } = detail;
       // An app on another server never has its image here.
-      if (sourceType !== "docker" || !image || serverId) return;
+      if (sourceType !== "docker" || !image || serverId !== null) return;
       const exposedPorts = await readLocalImagePorts(image);
       if (!exposedPorts) continue;
       const port = resolveAppPort({ env, image, exposedPorts });
@@ -2771,6 +2936,7 @@ async function listCompose(tree: RawProject[], serviceIds?: ReadonlySet<string>)
       const d = await request<RawComposeDetail>(
         `compose.one?composeId=${encodeURIComponent(id)}`
       );
+      checkServiceDetail("compose", id, scope, d);
       return rememberFilledInVariables({
         ...scope,
         pendingChanges: await workspacePendingChanges("compose", id, { ...d }, observedAt),
@@ -2801,19 +2967,29 @@ async function listCompose(tree: RawProject[], serviceIds?: ReadonlySet<string>)
   );
 }
 
+function checkCreatedCompose(created: { composeId: string; environmentId?: unknown }, environmentId: string) {
+  const id = created?.composeId;
+  if (typeof id !== "string" || !/^[\w-]{1,256}$/.test(id) || Object.hasOwn(Object.prototype, id) ||
+      (created.environmentId !== undefined && created.environmentId !== environmentId)) {
+    throw new Error("Could not verify the new Compose service. Refresh the workspace before retrying.");
+  }
+}
+
 /** Create a raw docker-compose stack and seed its file. Returns the new id. */
 export async function createCompose(
   name: string,
   environmentId: string,
-  composeFile = STARTER_COMPOSE
+  composeFile = STARTER_COMPOSE,
+  options?: { description: string; isolatedDeployment: boolean },
 ): Promise<string> {
   const created = await request<{ composeId: string }>("compose.create", {
     method: "POST",
     body: { name, environmentId },
   });
+  checkCreatedCompose(created, environmentId);
   await request("compose.update", {
     method: "POST",
-    body: { composeId: created.composeId, sourceType: "raw", composeFile },
+    body: { composeId: created.composeId, sourceType: "raw", composeFile, ...options },
   });
   return created.composeId;
 }
@@ -2828,10 +3004,17 @@ export async function updateComposeFile(id: string, composeFile: string): Promis
  * `env` is not part of `compose.update`'s input schema — it has a dedicated
  * `compose.saveEnvironment` procedure (mirrors application/database env saves).
  */
-export async function saveComposeEnvironment(id: string, env: string): Promise<void> {
-  await request("compose.saveEnvironment", {
-    method: "POST",
-    body: { composeId: id, env },
+export async function saveComposeEnvironment(id: string, env: string, loaded?: string): Promise<string> {
+  // Hold the same outer lock as AI wiring across the read, merge and write.
+  return withApplicationPortLock(id, async () => {
+    const current = loaded !== undefined || env.includes("${{switchyard-ai-saved:")
+      ? await getServiceEnvironment("compose", id) : "";
+    const next = mergeEditorSource(loaded, current, env);
+    await request("compose.saveEnvironment", {
+      method: "POST",
+      body: { composeId: id, env: next },
+    });
+    return next;
   });
 }
 
@@ -3137,6 +3320,7 @@ async function restoreBackupWithLogs(input: RestoreBackupInput): Promise<void> {
   const res = await fetch(url, {
     method: "GET",
     headers: { Accept: "text/event-stream", Origin: workingOrigin, Cookie: await userCookie() },
+    redirect: "error",
     cache: "no-store",
   });
   if (res.status === 401) {
@@ -3209,12 +3393,33 @@ function resolveTemplateLogo(id: string, logo: string | null | undefined): strin
  */
 export async function deployTemplate(
   templateId: string,
-  environmentId: string
+  environmentId: string,
+  reviewedProjectId?: string,
 ): Promise<string> {
   const created = await request<{ composeId: string }>("compose.deployTemplate", {
     method: "POST",
     body: { id: templateId, environmentId },
   });
+  checkCreatedCompose(created, environmentId);
+  let reviewedDetail: { composeFile?: string | null } | undefined;
+  if (reviewedProjectId !== undefined) {
+    // A template approval cannot be used to update a pre-existing stack or
+    // a resource outside the reviewed environment, even on a bad RPC reply.
+    const id = created?.composeId;
+    const existing = requestSession.getStore()?.tree.some((p) =>
+      p.environments.some((env) => env.compose?.some((s) => s.composeId === id)));
+    if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id) || existing !== false) {
+      throw new Error("Cannot verify created service.");
+    }
+    const detail = await request<{ composeId: string; environmentId: string; projectId?: string; composeFile?: string | null }>(
+      `compose.one?composeId=${encodeURIComponent(id)}`
+    );
+    if (detail?.composeId !== id || detail.environmentId !== environmentId
+      || (detail.projectId !== undefined && detail.projectId !== reviewedProjectId)) {
+      throw Object.assign(new Error("Cannot verify created service."), { status: 403 });
+    }
+    reviewedDetail = detail;
+  }
   // Templates default to isolatedDeployment:true, which puts every service on a
   // per-stack network only — never dokploy-network, where Traefik lives. Any
   // domain attached to the stack then 404s (correct labels, unreachable
@@ -3229,7 +3434,7 @@ export async function deployTemplate(
   // known data-dir binds to named volumes before the first deploy. Best-effort
   // — a template the rewriter doesn't recognize deploys unchanged.
   try {
-    const detail = await request<{ composeFile?: string | null }>(
+    const detail = reviewedDetail ?? await request<{ composeFile?: string | null }>(
       `compose.one?composeId=${encodeURIComponent(created.composeId)}`
     );
     const rewrite = rewriteDataBindsToVolumes(detail.composeFile ?? "");
@@ -3240,7 +3445,8 @@ export async function deployTemplate(
         body: { composeId: created.composeId, composeFile: rewrite.compose },
       });
     }
-  } catch {
+  } catch (error) {
+    if (reviewedDetail) throw error;
     // Non-fatal: the stack still deploys with the template's stock binds.
   }
   return created.composeId;
@@ -3276,20 +3482,27 @@ export async function updateServiceNotes(
 async function suggestImagePorts(services: Service[]): Promise<void> {
   await Promise.all(services.map(async (service) => {
     if (service.kind !== "application" || service.sourceType !== "docker" || !service.dockerImage) return;
-    if (service.serverId || service.domains.length) return;
+    if (service.serverId !== null || service.domains.length) return;
     const exposedPorts = await readLocalImagePorts(service.dockerImage);
     if (exposedPorts) service.suggestedDomainPort = resolveAppPort({ env: service.env, image: service.dockerImage, exposedPorts });
   }));
 }
 
-export async function loadWorkspace({ includeRuntime = true, serviceIds }: {
+export async function loadWorkspace({ includeRuntime = true, serviceIds, scope }: {
   includeRuntime?: boolean;
   serviceIds?: readonly string[];
+  scope?: { projectId: string; environmentId?: string };
 } = {}): Promise<{
   services: Service[];
   projects: ProjectNode[];
 }> {
-  const tree = await rawTree();
+  // Narrow the caller's authorized tree before any per-service RPC or runtime lookup.
+  const visible = await rawTree();
+  const tree = scope ? visible.filter((p) => p.projectId === scope.projectId).map((p) => ({
+    ...p, environments: p.environments.filter((e) =>
+      scope.environmentId === undefined || e.environmentId === scope.environmentId),
+  })) : visible;
+  if (scope) checkContextTree(tree);
   const selected = serviceIds ? new Set(serviceIds) : undefined;
   const [databases, applications, compose] = await Promise.all([
     listDatabases(tree, selected),
@@ -3303,9 +3516,12 @@ export async function loadWorkspace({ includeRuntime = true, serviceIds }: {
   // Runtime lookup is best-effort and never substitutes for user authorization.
   if (!includeRuntime || services.length === 0) return { services, projects: projectsFromTree(tree) };
   try {
-    const [runtime] = await Promise.all([listRuntimeStates(), suggestImagePorts(services)]);
+    const [{ runtime, observedAt }] = await Promise.all([
+      listRuntimeStates().then((runtime) => ({ runtime, observedAt: Date.now() })),
+      scope ? undefined : suggestImagePorts(services),
+    ]);
     for (const s of services) {
-      if (s.serverId || !s.appName) continue;
+      if (s.serverId !== null || !s.appName) continue;
       const stack = s.kind === "compose" && s.composeType === "stack";
       if (s.kind === "compose" && !stack) {
         s.runtime = deriveComposeRuntime(runtime.compose.get(s.appName) ?? []);
@@ -3320,6 +3536,7 @@ export async function loadWorkspace({ includeRuntime = true, serviceIds }: {
           s.runtime = deriveSwarmRuntime(absent ? [] : states, replicas);
         }
       }
+      if (s.runtime) s.runtimeObservedAt = observedAt;
     }
   } catch {
     // dockerode unavailable in this deployment — leave runtime undefined.
@@ -3328,15 +3545,128 @@ export async function loadWorkspace({ includeRuntime = true, serviceIds }: {
 }
 
 /** Decrypt first, then validate with Dokploy using this request's own cookie. */
-export async function verifySessionForRequest(request: Request) {
+export async function verifySessionForRequest(request: Request, signal?: AbortSignal) {
   const session = sessionFromRequest(request);
   if (!session) throw Object.assign(new Error("Not signed in."), { status: 401 });
-  const tree = await fetchDokploy<RawProject[]>(session.dokployCookie, "project.all");
+  const tree = await fetchDokploy<RawProject[]>(session.dokployCookie, "project.all", { signal });
   // Invalid upstream responses must never become an authorization success.
   if (!Array.isArray(tree) || tree.some((p) => !p || !Array.isArray(p.environments))) {
     throw new Error("Workspace unavailable.");
   }
   return { session, tree };
+}
+
+/** Some Dokploy versions omit organization fields. Enforce every supplied
+ * binding before applying a membership role to the project tree. */
+export function matchesActiveOrganization(
+  member: { activeOrganizationId?: unknown; organizationId?: unknown } | null,
+  tree: RawProject[],
+): boolean {
+  const org = member?.activeOrganizationId ?? member?.organizationId;
+  if (org !== undefined && (typeof org !== "string" || !CONTEXT_ID.test(org))) return false;
+  if (member?.activeOrganizationId !== undefined && member.activeOrganizationId !== org) return false;
+  if (member?.organizationId !== undefined && member.organizationId !== org) return false;
+  return tree.every((project) => project.organizationId === undefined || project.organizationId === org);
+}
+
+/** Same caller as project.all, including outside a Server Action context. */
+export async function roleForSession({ session, tree }: VerifiedSession): Promise<unknown> {
+  const member = await fetchDokploy<{
+    role?: unknown; organizationId?: unknown; activeOrganizationId?: unknown;
+  } | null>(session.dokployCookie, "user.get");
+  if (!matchesActiveOrganization(member, tree)) return undefined;
+  return member?.role;
+}
+
+/** Resolve the active membership with exactly the cookie checked by project.all. */
+export async function membershipForRequest(request: Request) {
+  const principal = await verifySessionForRequest(request);
+  const member = await fetchDokploy<{
+    role?: string; userId?: string; organizationId?: string; activeOrganizationId?: string;
+  } | null>(principal.session.dokployCookie, "user.get");
+  if (!member || !matchesActiveOrganization(member, principal.tree)) {
+    throw Object.assign(new Error("Cannot verify active membership."), { status: 403 });
+  }
+  const { role, userId, organizationId } = member;
+  return { principal, role, userId, organizationId };
+}
+
+export class ReplayScopeTooLarge extends Error {}
+
+/**
+ * A replay follows the services in one visible environment. Recheck membership
+ * and locality with the request's own session, even on a warm app-name cache.
+ * Details also establish the current app name, so historical rows from a
+ * different deployment target cannot be selected by reusing its service ID.
+ */
+export async function replayIdentitiesForRequest(
+  request: Request, projectId: string, environmentId: string, signal: AbortSignal,
+): Promise<ReplayIdentity[]> {
+  signal.throwIfAborted();
+  const { session, tree } = await verifySessionForRequest(request, signal);
+  const denied = () => Object.assign(new Error("Access denied."), { status: 403 });
+  const projects = tree.filter((p) => p.projectId === projectId);
+  if (projects.length !== 1) throw denied();
+  const environments = projects[0].environments.filter((e) => e.environmentId === environmentId);
+  if (environments.length !== 1) throw denied();
+  const [environment] = environments;
+  if (environment.projectId !== undefined && environment.projectId !== projectId) throw denied();
+
+  const scope = { projectId, environmentId };
+  const kinds = ["application", "compose", ...ENGINES] as const;
+  const refs: { kind: MountServiceType; id: string }[] = [];
+  const ids = new Set<string>();
+  for (const kind of kinds) {
+    const entries = environment[kind === "application" ? "applications" : kind] ?? [];
+    if (!Array.isArray(entries)) throw new Error("Invalid workspace response.");
+    if (refs.length + entries.length > REPLAY_SERVICE_LIMIT) throw new ReplayScopeTooLarge();
+    for (const entry of entries) {
+      const id = (entry as Record<string, unknown>)?.[`${kind}Id`];
+      // IDs on the canvas are unqualified. A collision cannot safely be
+      // associated with one of two different kinds in the history response.
+      if (typeof id !== "string" || !/^[\w-]{1,128}$/.test(id) || ids.has(id)) throw denied();
+      checkServiceDetail(kind, id, scope, entry);
+      ids.add(id);
+      refs.push({ kind, id });
+    }
+  }
+
+  // A service moving between environments may appear twice. Do not attach
+  // its old recording to a new owner even when .one omits scope columns.
+  for (const project of tree) {
+    for (const sibling of project.environments) {
+      if (sibling === environment) continue;
+      if (sibling.environmentId === environmentId) throw denied();
+      for (const kind of kinds) {
+        const entries = sibling[kind === "application" ? "applications" : kind] ?? [];
+        if (!Array.isArray(entries)) throw new Error("Invalid workspace response.");
+        if (entries.some((entry) => ids.has((entry as Record<string, string>)?.[`${kind}Id`]))) throw denied();
+      }
+    }
+  }
+
+  const result: ReplayIdentity[] = [];
+  const concurrency = 4;
+  for (let i = 0; i < refs.length; i += concurrency) {
+    signal.throwIfAborted();
+    const batch = await Promise.all(refs.slice(i, i + concurrency).map(async ({ kind, id }) => {
+      const key = `${kind}Id`;
+      const detail = await fetchDokploy<Record<string, unknown>>(
+        session.dokployCookie, `${kind}.one?${key}=${encodeURIComponent(id)}`, { signal },
+      ).catch((error) => {
+        // A deletion or transfer between project.all and .one invalidates this scope.
+        if (error?.status === 404) throw denied();
+        throw error;
+      });
+      if (detail?.[key] !== id) throw denied();
+      checkServiceDetail(kind, id, scope, detail);
+      const { appName, serverId } = detail;
+      if (serverId !== null || typeof appName !== "string" || !appName.trim()) return null;
+      return { projectId, environmentId, kind, id, appName };
+    }));
+    for (const identity of batch) if (identity) result.push(identity);
+  }
+  return result;
 }
 
 // Cache name resolution, never authorization. At most 500 session/service pairs
@@ -3358,8 +3688,15 @@ function clearSessionAppNames(dokployCookie: string): void {
  * the name cache. Only IDs in that fresh tree can use a cached name, so removal
  * or transfer revokes access immediately. No Docker/store access happens here.
  */
-export async function knownAppNamesForRequest(request: Request): Promise<Set<string>> {
-  const { session, tree } = await verifySessionForRequest(request);
+export async function knownAppNamesForRequest(
+  request: Request, options: { app?: string; requireEditor?: boolean } = {},
+): Promise<Set<string>> {
+  const principal = await verifySessionForRequest(request);
+  if (options.requireEditor && !canEditWorkspace(await roleForSession(principal))) {
+    throw Object.assign(new Error("Access denied."), { status: 403 });
+  }
+  const { session, tree } = principal;
+  const masks = new Map<string, string[]>();
   const sessionHash = createHash("sha256").update(session.dokployCookie).digest("hex");
   const now = Date.now();
   for (const [key, entry] of appNameResolutions) {
@@ -3371,19 +3708,33 @@ export async function knownAppNamesForRequest(request: Request): Promise<Set<str
       const entries = env[type === "application" ? "applications" : type] ?? [];
       return (entries as unknown as Record<string, string>[]).map((entry) => entry[`${type}Id`]);
     });
-    return refs.map(async ({ id }) => {
-      const key = `${sessionHash}:${type}:${id}`;
+    return refs.map(async ({ id, ...scope }) => {
+      const key = `${sessionHash}:${JSON.stringify([scope.projectId, scope.environmentId, type, id])}`;
       const cached = appNameResolutions.get(key);
-      if (cached) {
+      // Revalidate the selected target even on a hit. A service can move to
+      // another server or rotate credentials during the name cache's TTL.
+      if (cached && cached.name !== options.app) {
         // Map insertion order implements LRU eviction.
         appNameResolutions.delete(key);
         appNameResolutions.set(key, cached);
         return cached.name;
       }
-      const detail = await fetchDokploy<{ appName?: string }>(session.dokployCookie,
-        `${type}.one?${type}Id=${encodeURIComponent(id)}`);
-      if (!detail || typeof detail !== "object") throw new Error("Service unavailable.");
+      appNameResolutions.delete(key);
+      const detail = await fetchDokploy<ContextDetail & { appName?: string; serverId?: unknown }>(
+        session.dokployCookie, `${type}.one?${type}Id=${encodeURIComponent(id)}`);
+      checkServiceDetail(type, id, scope, detail);
+      if (detail.serverId !== null) return "";
       const name = typeof detail.appName === "string" ? detail.appName : "";
+      if (name && name === options.app) {
+        const secrets = secretFragments([
+          ...storedLogSecrets(detail, text => Object.entries(variableValues(text))),
+          ...variableSecrets(detail.buildSecrets),
+          ...composeSecrets(detail.composeFile).filter(value => value.length >= 8),
+          ...[detail.password, detail.rootPassword, detail.refreshToken].filter((v): v is string => !!v),
+          session.dokployCookie, ...session.dokployCookie.split(";").map(pair => pair.slice(pair.indexOf("=") + 1)),
+        ]);
+        masks.set(name, [...secrets]);
+      }
       // A missing name may belong to an incomplete service; retry next time.
       if (name) {
         appNameResolutions.delete(key);
@@ -3395,7 +3746,23 @@ export async function knownAppNamesForRequest(request: Request): Promise<Set<str
       return name;
     });
   }));
-  return new Set(names.filter(Boolean));
+  const allowed = new Set<string>();
+  const seen = new Set<string>();
+  for (const name of names) {
+    if (!name) continue;
+    if (seen.has(name)) allowed.delete(name);
+    else allowed.add(name);
+    seen.add(name);
+  }
+  requestMasks.set(allowed, masks);
+  return allowed;
+}
+
+// Only the request that owns the grant can retrieve the selected service's
+// masks. The global name cache never stores credentials or detail objects.
+const requestMasks = new WeakMap<Set<string>, Map<string, string[]>>();
+export function knownAppSecrets(allowed: Set<string>, app: string): string[] {
+  return allowed.has(app) ? requestMasks.get(allowed)?.get(app) ?? [] : [];
 }
 
 // ============================================================================
@@ -3457,13 +3824,12 @@ function customHeaders(raw: unknown): Record<string, string> {
 }
 
 async function postJson(url: string, body: unknown, headers?: Record<string, string>): Promise<void> {
-  const res = await fetch(url, {
+  const { status } = await publicRequest(url, {
     method: "POST",
-    headers: headers ?? { "Content-Type": "application/json" },
+    headers,
     body: JSON.stringify(body),
-    cache: "no-store",
   });
-  if (!res.ok) throw new Error(`webhook ${res.status}: ${(await res.text()).slice(0, 200)}`);
+  if (status < 200 || status >= 300) throw new Error("Webhook delivery failed.");
 }
 
 /** Deliver `text` to one configured channel. Returns the channel type used. */
@@ -3519,8 +3885,8 @@ export async function notifyThroughDokploy(text: string, selector?: string): Pro
   let all: DokployNotification[];
   try {
     all = await listNotifications();
-  } catch (e) {
-    return { sent: false, reason: `could not list Dokploy notifications: ${e instanceof Error ? e.message : e}` };
+  } catch {
+    return { sent: false, reason: "Could not list Dokploy notifications." };
   }
   if (all.length === 0) return { sent: false, reason: "no Dokploy notification channels configured" };
 
@@ -3530,14 +3896,13 @@ export async function notifyThroughDokploy(text: string, selector?: string): Pro
     : all;
   if (ordered.length === 0) return { sent: false, reason: `no Dokploy channel matches "${selector}"` };
 
-  let lastErr = "";
   for (const n of ordered) {
     try {
       const channel = await deliver(n, text);
       return { sent: true, channel, name: n.name };
-    } catch (e) {
-      lastErr = e instanceof Error ? e.message : String(e);
+    } catch {
+      // Try the next configured channel without echoing credentials or URLs.
     }
   }
-  return { sent: false, reason: lastErr || "delivery failed" };
+  return { sent: false, reason: "Webhook delivery failed." };
 }

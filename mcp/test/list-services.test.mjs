@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
-process.env.DOKPLOY_URL = "http://dokploy.test";
+process.env.DOKPLOY_URL = "https://dokploy.test";
 process.env.DOKPLOY_EMAIL = "test@example.test";
 process.env.DOKPLOY_PASSWORD = "test-password";
 
@@ -59,7 +59,7 @@ test("list_services returns only metadata for applications, compose, and every d
   ]);
 });
 
-test("manage_env reads retain values when resolving a service by name, appName, or id", async (t) => {
+test("manage_env reads list only keys when resolving a service by name, appName, or id", async (t) => {
   mockDokploy(t);
   const manageEnv = TOOLS.find((tool) => tool.name === "manage_env");
   for (const [path, detail] of Object.entries(fixture.details)) {
@@ -70,8 +70,66 @@ test("manage_env reads retain values when resolving a service by name, appName, 
       const result = await manageEnv.handler({ service, mode: "read" });
       assert.notEqual(result.isError, true, service);
       assert.deepEqual(JSON.parse(result.content[0].text), {
-        service: detail.name, kind, env: detail.env,
+        service: detail.name, kind, keys: detail.env.split("\n").map((row) => row.split("=")[0]),
       });
     }
   }
+});
+
+test("discovery rejects nested secrets in public metadata and malformed project lists", async (t) => {
+  let projects = fixture.projects;
+  t.mock.method(globalThis, "fetch", async (input) => {
+    const path = new URL(input).pathname;
+    if (path.endsWith("sign-in/email")) return new Response(null, { headers: { "set-cookie": "session=test" } });
+    if (path.endsWith("project.all")) return Response.json(projects);
+    return Response.json({ name: "x", appName: { password: "secret-private" } });
+  });
+  const invoke = (name) => TOOLS.find((tool) => tool.name === name).handler({});
+  const services = await invoke("list_services");
+  assert.equal(services.isError, true);
+  assert.doesNotMatch(JSON.stringify(services), /secret-private/);
+  for (projects of [[{ ...fixture.projects[0], name: { apiKey: "secret-private" } }], { length: 0 }]) {
+    const result = await invoke("list_projects");
+    assert.equal(result.isError, true);
+    assert.doesNotMatch(JSON.stringify(result), /secret-private/);
+  }
+});
+
+test("service resolution checks detail identity and ownership before writes or Docker access", async (t) => {
+  const calls = [];
+  let detail;
+  t.mock.method(globalThis, "fetch", async (input) => {
+    const path = new URL(input).pathname;
+    if (path.endsWith("sign-in/email")) return new Response(null, { headers: { "set-cookie": "session=test" } });
+    if (path.endsWith("project.all")) return Response.json([{ projectId: "shop", name: "Shop",
+      environments: [{ name: "Production", environmentId: "prod", applications: [{ applicationId: "api" }] }],
+    }]);
+    calls.push(path);
+    return Response.json({ appName: "api", name: "canary", serverId: null, ...detail });
+  });
+  for (detail of [
+    { projectId: "foreign" }, { applicationId: "other" }, { environmentId: "dev" },
+    { environment: { project: { projectId: "foreign" } } }, { environment: { environmentId: "dev" } },
+  ]) {
+    for (const name of ["service_action", "get_logs", "get_metrics"]) {
+      const args = name === "service_action" ? { service: "api", action: "remove" } : { service: "api" };
+      const result = await TOOLS.find((tool) => tool.name === name).handler(args);
+      assert.equal(result.isError, true);
+      assert.match(result.content[0].text, /different service or scope/);
+      assert.doesNotMatch(JSON.stringify(result), /canary/);
+    }
+  }
+  assert.deepEqual(calls, Array(15).fill("/api/application.one"));
+});
+
+test("manage_env omits apparent keys inside credentials", async (t) => {
+  const web = fixture.details["application.one?applicationId=app-web"];
+  const previous = web.env;
+  t.after(() => { web.env = previous; });
+  web.env = "KEY=-----BEGIN PRIVATE KEY-----\nCANARYBASE64=\n-----END PRIVATE KEY-----\nPUBLIC=yes\n" +
+    'VALUE="unclosed\nCANARYLINE=secret';
+  mockDokploy(t);
+  const result = await TOOLS.find(({ name }) => name === "manage_env").handler({ service: "app-web", mode: "read" });
+  assert.deepEqual(JSON.parse(result.content[0].text).keys, ["KEY", "PUBLIC"]);
+  assert.doesNotMatch(JSON.stringify(result), /canary/i);
 });

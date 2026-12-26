@@ -1,7 +1,7 @@
 {
   "name": "switchyard-desktop",
   "productName": "Switchyard",
-  "version": "0.3.0",
+  "version": "1.1.0",
   "license": "MIT",
   "description": "One-click desktop app for the Switchyard + Dokploy stack",
   "author": "sbdeals",
@@ -18,6 +18,7 @@
   "scripts": {
     "icons": "node scripts/gen-icon.mjs",
     "build": "npm run icons && tsup",
+    "test": "node --test scripts/tray.test.mjs",
     "typecheck": "tsc --noEmit",
     "start": "npm run build && electron .",
     "smoke": "npm run build && node scripts/smoke.mjs",

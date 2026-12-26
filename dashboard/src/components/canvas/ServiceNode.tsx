@@ -4,9 +4,10 @@ import { memo } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
 import { TriangleAlert } from "lucide-react";
 import type { Service } from "@/lib/dokploy";
-import type { ReferenceWarning } from "@/lib/service-references";
+import { NODE_ROLES, resolveNodeRole, type CanvasNodeRole } from "@/lib/canvas-node-roles";
+import { HEALTH_META, type NodeAlert } from "@/lib/canvas-flow-display";
 import { resolveServiceDisplay, serviceAccent, serviceSubtitle } from "@/lib/service-meta";
-import { serviceNotesSubtitle } from "@/lib/service-notes";
+import { parseServiceDescription, serviceNotesSubtitle } from "@/lib/service-notes";
 import { resolveServiceIcon } from "@/lib/service-icon";
 import { ServiceIcon } from "@/components/ServiceIcon";
 import { PendingChangesBanner } from "@/components/service/PendingChangesBanner";
@@ -15,17 +16,16 @@ export interface ServiceNodeData extends Record<string, unknown> {
   service: Service;
   /** Exact catalog logo match, or null to use the local badge. */
   logo: string | null;
-  referenceWarnings: ReferenceWarning[];
+  role: CanvasNodeRole;
+  alerts: NodeAlert[];
   onSelect: (service: Service) => void;
 }
 
 function ServiceNodeBase({ data, selected }: NodeProps & { data: ServiceNodeData }) {
-  const { service, logo, referenceWarnings = [] } = data;
+  const { service, logo, alerts = [] } = data;
   const accent = serviceAccent(service);
   const status = resolveServiceDisplay(service.status, service.runtime, service);
-  const warningLabel = referenceWarnings.length > 0
-    ? `${referenceWarnings.length} broken ref${referenceWarnings.length === 1 ? "" : "s"}`
-    : null;
+  const role = NODE_ROLES[data.role ?? resolveNodeRole(service)];
   const notesSubtitle = serviceNotesSubtitle(service.description);
 
   // React Flow's nokey class lets Shift-click select a node; Shift-drag on the
@@ -35,7 +35,7 @@ function ServiceNodeBase({ data, selected }: NodeProps & { data: ServiceNodeData
       className="nokey w-60 cursor-pointer rounded-xl border bg-[var(--color-surface)] p-3 transition-colors hover:bg-[var(--color-surface-hover)]"
       style={{
         borderColor: selected ? accent : "var(--color-border-strong)",
-        boxShadow: selected ? `0 0 0 1px ${accent}, 0 8px 30px -12px color-mix(in srgb, ${accent} 50%, transparent)` : undefined,
+        boxShadow: selected ? `0 0 0 1px ${accent}, var(--lift-shadow)` : undefined,
       }}
     >
       <Handle type="target" position={Position.Left} style={{ background: accent, border: "none" }} />
@@ -57,7 +57,7 @@ function ServiceNodeBase({ data, selected }: NodeProps & { data: ServiceNodeData
             </button>
           ) : <div className="truncate text-sm font-medium">{service.name}</div>}
           <div
-            title={notesSubtitle ? service.description ?? undefined : undefined}
+            title={notesSubtitle ? parseServiceDescription(service.description).notes : undefined}
             className="truncate text-[11px] text-[var(--color-fg-muted)]"
           >
             {notesSubtitle || serviceSubtitle(service)}
@@ -66,32 +66,40 @@ function ServiceNodeBase({ data, selected }: NodeProps & { data: ServiceNodeData
             {service.projectName} / {service.environmentName}
           </div>
         </div>
-        {status.attention ? (
-          // Engine truth demands attention — a visible text badge, not just a
-          // colored dot (WCAG: never color alone for state).
-          <span
-            className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium"
-            style={{ backgroundColor: status.soft, color: status.color }}
-            title={status.detail ?? status.label}
-          >
-            {status.label}
-          </span>
-        ) : (
-          <span
-            className={`size-2 shrink-0 rounded-full ${status.pulse ? "animate-pulse" : ""}`}
-            style={{ backgroundColor: status.color }}
-            title={status.label}
-          />
-        )}
       </div>
-      {warningLabel && (
+      <div className="mt-2 flex items-center justify-between gap-1 text-[10px] font-medium">
         <span
-          className="mt-1 flex w-fit items-center gap-1 rounded-md bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-400"
-          title={referenceWarnings.map((ref) => `${ref.serviceName}.${ref.variable}: ${ref.reason === "missing" ? "service not found" : "multiple services match"} in this project/environment`).join("\n")}
+          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5"
+          style={{ color: role.accent, backgroundColor: role.soft }}
+          title={role.description}
         >
-          <TriangleAlert className="size-3" aria-hidden="true" />
-          {warningLabel}
+          <role.icon aria-hidden="true" className="size-3" />
+          {role.label}
         </span>
+        <span
+          key={status.label}
+          className="sy-status inline-flex items-center gap-1 rounded-full px-1.5 py-0.5"
+          style={{ color: status.color, backgroundColor: status.soft }}
+          title={status.detail ?? status.label}
+        >
+          <span aria-hidden="true" className={`size-1.5 rounded-full bg-current ${status.pulse ? "sy-pulse" : ""}`} />
+          {status.label}
+        </span>
+      </div>
+      {alerts.length > 0 && (
+        <div className="mt-1.5 flex flex-wrap gap-1 text-[10px] font-medium">
+          {alerts.map(({ label, detail, health }) => (
+            <span
+              key={label}
+              title={detail}
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5"
+              style={{ color: HEALTH_META[health].color, backgroundColor: HEALTH_META[health].soft }}
+            >
+              <TriangleAlert className="size-3" aria-hidden="true" />
+              {label}
+            </span>
+          ))}
+        </div>
       )}
       <PendingChangesBanner service={service} compact className="mt-2" />
     </div>

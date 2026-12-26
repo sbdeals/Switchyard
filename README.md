@@ -4,11 +4,11 @@
 
 **Switchyard** is an open-source, Railway-style PaaS built on
 [Dokploy](https://dokploy.com). Deploy apps, databases and Compose stacks on
-your own machine or server. The dashboard shows them on one canvas and draws
-connections based on each app's environment variables. The
+your own machine or server. The dashboard shows them on one canvas alongside
+their environment variable references and AI model connections. The
 [MCP server](mcp/README.md) exposes Dokploy operations as Model Context Protocol
-tools so [Claude Code](https://claude.com/claude-code) can manage your services
-directly.
+tools for [OpenAI Codex](https://developers.openai.com/codex/mcp/),
+[Claude Code](https://claude.com/claude-code) and Cursor.
 
 **[Download for Windows](https://github.com/sbdeals/Switchyard/releases/latest/download/Switchyard-Setup-Windows.exe)**
 · **[Download for Mac (Apple Silicon)](https://github.com/sbdeals/Switchyard/releases/latest/download/Switchyard-Mac-AppleSilicon.dmg)**
@@ -22,6 +22,27 @@ https://github.com/user-attachments/assets/60ac31d6-b5f5-452b-a597-b0219133c061
 
 ## What to expect
 
+**[Switchyard 1.1.0](CHANGELOG.md#110)** starts in **Simple**. The
+[three-step guide](docs/dashboard-guide.md#first-run) helps you launch an app,
+connect AI or build an automation. Switch to **Pro** to keep more controls in
+view. In either mode, **More tools** (`Cmd+K` or `Ctrl+K`) finds pages and
+actions. Short transitions follow your system's reduced-motion setting.
+
+- In **Workspace**, inspect connections on the canvas, investigate incidents in
+  [Replay](docs/astra-creation.md), review changes in [Agent Workbench](dashboard/AGENT_RUNTIME.md)
+  and inspect private message routing in [Wire Bus](dashboard/README.md#wire-bus-and-compute-routing).
+- In **Automations → Agents**, check a connection and draft a workflow with
+  Claude Code, OpenAI Codex or a saved provider. You can also copy the prompt
+  and paste your agent's reply for review.
+- In **Website**, open a project's sites and record which teams should have
+  access. Each website still handles visitor authentication and permissions.
+- In **Stacks & AI**, compare 17 [Local AI models and companion tools](docs/ai-nodes.md#plan-hardware-and-privacy)
+  by hardware and privacy goal, or choose a business or home stack.
+- In **Health & Backups**, investigate issues or schedule [backups](docs/BACKUP_STORAGE.md).
+  Each schedule copies one database or volume. **Back up Everything** needs
+  extra setup for settings, workflows and logs outside those sources.
+- Try the [document tracker and home automation kits](kits/README.md) as standalone apps
+  or preview their deployment plans with [Blueprints](docs/blueprints.md).
 - The catalog has more than 850 ready-made apps, including Immich,
   Paperless-ngx, n8n and Plex.
 - On **Linux**, Traefik routes traffic to your apps. You can also manage your
@@ -210,15 +231,46 @@ or redeploy later. See [linking](docs/cli.md#link-a-directory) and
 
 **Manual / contributor path**: `make up` on Linux plus the dev-mode dashboard
 (`npm run dev`); see [docs/getting-started.md](docs/getting-started.md).
-Other targets: `make down` (`PURGE=1` wipes data), `make claude` (launch
-Claude Code here), `make doctor` (check prerequisites).
+Other targets include `make down` (`PURGE=1` wipes data), `make claude` (launch
+Claude Code here), `make codex` (launch OpenAI Codex) and `make doctor` (check prerequisites).
+
+### Connect an AI agent with MCP
+
+Choose **More tools → Connect AI agent** in Workspace or **Connect AI agent**
+in the desktop tray. For Codex, run
+these commands as the user who runs the agent, with a
+[Dokploy account configured locally](mcp/README.md#connect-with-the-switchyard-cli).
+
+```sh
+npm install -g switchyard-cli @openai/codex
+switchyard mcp --client codex
+switchyard codex
+```
+
+Check the tools with `/mcp`. For Claude Code or Cursor, use
+`switchyard mcp --client claude` or `switchyard mcp --client cursor` and restart
+the client. Only connect agents you trust with your Dokploy account. They can
+read secrets and change or remove services. See the [MCP guide](mcp/README.md)
+for the native Codex command, TOML and standalone setup.
 
 ## Switchyard at a glance
 
-- **Unified canvas**: databases, applications, and compose stacks as draggable
-  nodes (React Flow), laid out from left to right, with connection arrows inferred from
-  env vars, a minimap, and per-browser persisted layout. Grid and per-project
-  views included.
+- **Unified canvas** shows databases, applications and Compose stacks as
+  draggable React Flow nodes. See service roles, references and inferred
+  connections. Use **Flow & Health** to trace dependencies and investigate
+  warnings. The canvas includes a left-to-right layout, a minimap in Pro and
+  saved positions per browser. Grid and per-project views are also available.
+- **[Service Overview](docs/dashboard-guide.md#service-connections)** puts the
+  service between its inputs and outputs. Wires follow as you drag nodes.
+  Pan or zoom and press `0` to fit. For apps and Compose, use a role-specific
+  link like **Open API** or jump to Networking with **Add domain / Expose URL**.
+- **[AI model nodes](docs/ai-nodes.md)** connect applications and Compose
+  services to local, tailnet or hosted models. In **Add AI Node**, choose
+  cloud or self-hosted, then a provider or runtime. Check latency,
+  pick a discovered model and review the variables before saving them for deployment.
+- **App catalog** includes curated Switchyard templates for business and home
+  alongside the Dokploy community catalog. To design your own stack, open
+  **[Build with Blueprint](docs/blueprints.md)** and review the plan before deploying.
 - **Databases** (Postgres, MySQL, MariaDB, MongoDB, Redis): one-click deploy,
   connection strings, env editor, resource/version/port settings, and
   **backups** (S3 destinations, cron schedules, back-up-now, restore).
@@ -235,10 +287,14 @@ Claude Code here), `make doctor` (check prerequisites).
   logs, console.
 - **Per-service drawer**: Overview (public URL + private-DNS hostname +
   lifecycle), Variables, **Deploy** (replicas, restart policy, healthcheck),
-  Build, **Networking** (domains, proxy redirects, published ports, HTTP
-  basic-auth), Deploys, Schedules, Volumes, **Metrics** (CPU/memory, live +
+  Build, **Networking** (domains and published ports), Deploys, Schedules,
+  Volumes, **Metrics** (CPU/memory, live +
   history), Logs, **Console** (run commands inside the container), Settings
-  (limits + reservations, danger zone).
+  (app redirects and Basic auth, limits + reservations, danger zone).
+- **[Replay](docs/astra-creation.md)** lets you rewind an incident, compare
+  replica health and resource peaks, trace possible effects on connected
+  services, and rehearse an outage safely. Open **Replay → Try example** to
+  investigate a fictional shop, even on an empty installation.
 - **Live logs & metrics**: straight from the Docker Engine API, plus
   **persisted metric history** and **crash-loop alerts** through Dokploy's
   notification channels.
@@ -254,9 +310,10 @@ Claude Code here), `make doctor` (check prerequisites).
 - **Login required**: users sign in at `/login` with their Dokploy account
   (sign-up supported); every route, Server Action, and log/metric stream is
   gated.
-- **MCP server** (`mcp/`) lets Claude Code drive the platform directly.
+- **MCP server** (`mcp/`) lets Codex, Claude Code and Cursor manage services.
   It can deploy Docker images, Git repos and Compose stacks, provision databases,
   manage environment variables and domains, and read logs and metrics.
+  Use `plan_blueprint` to preview a stack and `apply_blueprint` to create it.
   [`.mcp.json`](.mcp.json) registers the server for `make claude`.
 
 > **Security note:** the dashboard requires a Dokploy login, but a login gate
@@ -270,7 +327,10 @@ Claude Code here), `make doctor` (check prerequisites).
 |---|---|
 | [CLI reference](docs/cli.md) | `switchyard up/config/status/...`: the one-command install, every flag, config keys, migration notes |
 | [Getting started](docs/getting-started.md) | The fast path on all platforms, plus the manual installs (Linux `make up`, Windows Docker Desktop) and the verification checklist |
-| [Dashboard guide](docs/dashboard-guide.md) | Feature tour with screenshots |
+| [Dashboard guide](docs/dashboard-guide.md) | First run, Simple and Pro, keyboard shortcuts and the interactive service diagram |
+| [AI model nodes](docs/ai-nodes.md) | Compare hardware and privacy goals, connect a model and wire it to a service |
+| [Platform guide](docs/PLATFORM.md) | Set up automations, publish sites, review health, schedule backups and choose a stack |
+| [Blueprints](docs/blueprints.md) | Describe a stack, review its wiring and deploy it from the dashboard, CLI or MCP |
 | [Architecture](docs/architecture.md) | The BFF design, data model, live logs and metrics, canvas internals |
 | [Launch tooling](docs/launch-tooling.md) | Every make target and script, and why they exist |
 | [Troubleshooting](docs/troubleshooting.md) | Symptom → cause → fix, for both platforms |
@@ -281,17 +341,18 @@ Claude Code here), `make doctor` (check prerequisites).
 ```
 install.sh             # curl-able bootstrap: Docker + Node if missing, then `npx switchyard-cli up`
 cli/                   # the switchyard CLI (npm: switchyard-cli): up/status/down/config/doctor/...
-Makefile               # up / status / down / claude / doctor
+Makefile               # up / status / down / claude / codex / doctor
 scripts/               # bash launch tooling (Linux hosts; also bundled inside the npm package)
   lib.sh               #   shared helpers: dockerd, mirror, advertise addr, waits
   dokploy-up.sh        #   install + launch Dokploy (idempotent)
   dokploy-status.sh    #   stack status + dashboard URL
   dokploy-down.sh      #   stop the stack (--purge to wipe data)
   claude-up.sh         #   launch Claude Code in this repo
+  codex-up.sh          #   launch OpenAI Codex in this repo
   doctor.sh            #   prerequisite / environment check
   local-ingress.sh     #   opt-in Traefik ingress for Docker Desktop (HTTP-only demo)
 dashboard/             # Switchyard dashboard (Next.js 16 + TypeScript + Tailwind v4) + Dockerfile
-mcp/                   # MCP server: Dokploy ops as tools for Claude Code (.mcp.json registers it)
+mcp/                   # Dokploy tools for Codex, Claude Code (.mcp.json) and Cursor
 docs/                  # documentation (see table above) + screenshots
 ```
 
@@ -320,11 +381,11 @@ can't route service VIPs). Details and symptoms live in
       alerts via Dokploy notifications
 - [x] MCP server so Claude Code drives Dokploy directly (`mcp/`, `.mcp.json`)
 - [x] Private-repo deploys via the Dokploy **GitHub App**
-- [x] Dokploy **template catalog** in the New-service menu
+- [x] Dokploy **template catalog** under Add app (New service in Pro)
 - [x] **Build config**, **cron schedules**, and **volume mounts** per service
 - [x] **Custom-domain management** + opt-in local ingress for Docker Desktop
       (HTTP only, Traefik v3.6.7)
-- [x] Railway-parity drawer: **Networking** (redirects/ports/basic-auth),
+- [x] Service drawer with **Networking** (domains and ports), HTTP settings,
       **Deploy** (replicas/restart/healthcheck), **Console** (in-container
       commands), full **compose parity** (variables/domains/deploys/metrics)
 - [ ] HTTP metrics (traffic / requests / error rate / latency percentiles)

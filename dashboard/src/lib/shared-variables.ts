@@ -36,31 +36,33 @@ export function parseVariables(source: string): VariableEntry[] {
   const characters: string[] = [];
   for (let i = 0; i < source.length; i++) {
     offsets.push(i);
-    characters.push(source[i] === "\r" ? "\n" : source[i]);
+    characters.push(source[i] === "\r" ? "\n" : source[i]!);
     if (source[i] === "\r" && source[i + 1] === "\n") i++;
   }
   offsets.push(source.length);
   const normalized = characters.join("");
-  const line = /(^\s*(?:export\s+)?([\w.-]+)(?:\s*=\s*?|:\s+?))(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?$/gm;
+  // A leading \s* rescans the entire suffix at every blank line. Keep the
+  // declaration prefix on one line while allowing actual multiline values.
+  const line = /(^[^\S\r\n\u2028\u2029]*(?:export[ \t]+)?([\w.-]+)(?:[ \t]*=|:[ \t]))(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?$/gm;
   const entries: VariableEntry[] = [];
   for (const match of normalized.matchAll(line)) {
     const raw = match[3] ?? "";
     const trimmed = raw.trim();
-    const valueOffset = match.index + match[1].length;
+    const valueOffset = match.index + match[1]!.length;
     const valueStart = valueOffset + (trimmed ? raw.length - raw.trimStart().length : 0);
     const valueEnd = valueStart + trimmed.length;
-    const declarationStart = match.index + match[1].search(/\S/);
+    const declarationStart = match.index + match[1]!.search(/\S/);
     const start = normalized.lastIndexOf("\n", declarationStart - 1) + 1;
     const newline = normalized.indexOf("\n", valueEnd);
     let value = trimmed.replace(/^(['"`])([\s\S]*)\1$/m, "$2");
     if (trimmed.startsWith('"')) value = value.replace(/\\n/g, "\n").replace(/\\r/g, "\r");
     entries.push({
-      key: match[2],
+      key: match[2]!,
       value,
-      start: offsets[start],
-      end: offsets[newline < 0 ? normalized.length : newline + 1],
-      valueStart: offsets[valueStart],
-      valueEnd: offsets[valueEnd],
+      start: offsets[start]!,
+      end: offsets[newline < 0 ? normalized.length : newline + 1]!,
+      valueStart: offsets[valueStart]!,
+      valueEnd: offsets[valueEnd]!,
     });
   }
   return entries;
@@ -83,7 +85,7 @@ function serializeValue(value: string): string {
   const candidates = [value, `'${value}'`, `"${value.replace(/\n/g, "\\n").replace(/\r/g, "\\r")}"`, `\`${value}\``];
   for (const candidate of candidates) {
     const entries = parseVariables(`VALUE=${candidate}`);
-    if (entries.length === 1 && entries[0].value === value) return candidate;
+    if (entries.length === 1 && entries[0]!.value === value) return candidate;
   }
   throw new Error("This value cannot be represented losslessly in dotenv format. Try simplifying its quotes or line breaks.");
 }
@@ -120,7 +122,7 @@ export function sharedReferences(source: string, keys: SharedVariableKeys): Shar
     // Dokploy matches the key exactly: whitespace is meaningful, not trimmed.
     for (const match of value.matchAll(/\$\{\{(project|environment)\.(.*?)\}\}/g)) {
       const scope = match[1] as SharedScope;
-      references.push({ variable, scope, key: match[2], reference: match[0], defined: names[scope].has(match[2]) });
+      references.push({ variable, scope, key: match[2]!, reference: match[0], defined: names[scope].has(match[2]!) });
     }
   }
   return references;

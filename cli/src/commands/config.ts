@@ -30,7 +30,7 @@ export interface ConfigFlags {
 function assertKey(key: string): ConfigKey {
   if (!Object.hasOwn(CONFIG_KEY_TYPES, key)) {
     throw new UserError(
-      `Unknown config key: ${key}\nValid keys: ${Object.keys(CONFIG_KEY_TYPES).join(", ")}`,
+      `Unknown config key. Choose one of ${Object.keys(CONFIG_KEY_TYPES).join(", ")}`,
     );
   }
   return key as ConfigKey;
@@ -147,6 +147,6 @@ export async function configCommand(
       return;
     }
     default:
-      throw new UserError(`Unknown config action: ${action} (expected list|get|set)`);
+      throw new UserError("Unknown config action. Use list, get or set.");
   }
 }

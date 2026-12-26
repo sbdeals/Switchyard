@@ -95,16 +95,25 @@ export function inferEdges(services: readonly ReferenceService[]): ServiceEdge[]
   const edges: ServiceEdge[] = [];
   const seen = new Set<string>();
   for (const source of services) {
-    const haystack = assignmentValues(source.env ?? "")
+    const values = assignmentValues(source.env ?? "");
+    const haystack = values
       .join("\n")
       .replace(/\$\{\{[^{}]*\}\}/g, "")
       .toLowerCase();
     if (!haystack) continue;
+    // A short name like "db" is too broad for substring matching. It can
+    // still be an exact private hostname in a connection URL.
+    const hosts = new Set<string>();
+    for (const value of values) {
+      if (/^(?:https?|postgres(?:ql)?|mysql|mongodb|rediss?):\/\//i.test(value) && URL.canParse(value)) {
+        hosts.add(new URL(value).hostname.toLowerCase());
+      }
+    }
     for (const target of services) {
       if (source.id === target.id) continue;
       if (source.projectId !== target.projectId || source.environmentId !== target.environmentId) continue;
       const needles = [target.appName, target.name].filter(Boolean).map((s) => s.toLowerCase());
-      if (needles.some((name) => name.length > 2 && haystack.includes(name))) {
+      if (needles.some((name) => name.length > 2 ? haystack.includes(name) : hosts.has(name))) {
         const key = JSON.stringify([source.id, target.id]);
         if (!seen.has(key)) {
           seen.add(key);

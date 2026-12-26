@@ -9,11 +9,13 @@ export function StatusBadge({ status, runtime, service }: { status: string; runt
   const meta = resolveServiceDisplay(status, runtime, service);
   return (
     <span
-      className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium"
+      key={meta.label}
+      className="sy-status inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium"
       style={{ backgroundColor: meta.soft, color: meta.color }}
     >
       <span
-        className={`size-1.5 rounded-full ${meta.pulse ? "animate-pulse" : ""}`}
+        aria-hidden="true"
+        className={`size-1.5 rounded-full ${meta.pulse ? "sy-pulse" : ""}`}
         style={{ backgroundColor: meta.color }}
       />
       {meta.label}

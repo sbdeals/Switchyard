@@ -83,10 +83,11 @@ beforeEach(async () => {
     expect(new Headers(init.headers).get("cookie")).toBe(dokployCookie);
     if (url.pathname === "/api/auth/sign-out") return signOut(init);
     if (revoked) return new Response(null, { status: 401 });
+    if (url.pathname === "/api/user.get") return Response.json({ role: "owner" });
     if (url.pathname === "/api/project.all") return Response.json([{
-      projectId: "user-project", environments: [{ applications: [{ applicationId: "user-app-id" }] }],
+      projectId: "user-project", environments: [{ environmentId: "user-env", applications: [{ applicationId: "user-app-id" }] }],
     }]);
-    if (url.pathname === "/api/application.one") return Response.json({ appName: "user-app" });
+    if (url.pathname === "/api/application.one") return Response.json({ applicationId: "user-app-id", appName: "user-app", serverId: null });
     throw new Error("Unexpected test endpoint");
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -214,7 +215,7 @@ describe("logoutAction", () => {
     };
     expect(await redirectedTo(actions.logoutAction)).toBe("/login");
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith("http://dokploy.test/api/auth/sign-out", {
-      method: "POST", body: "{}", cache: "no-store", signal: expect.any(AbortSignal),
+      method: "POST", body: "{}", cache: "no-store", redirect: "error", signal: expect.any(AbortSignal),
       headers: { "Content-Type": "application/json", Origin: "http://dokploy.test", Cookie: dokployCookie },
     });
     expectCleared();
@@ -322,7 +323,7 @@ describe("logoutAction", () => {
   it("rejects the old sealed cookie on exec after sign-out, even with a warmed name cache", async () => {
     const token = sealed();
     const request = () => new Request("http://dashboard.test/api/services/exec", {
-      method: "POST", headers: { cookie: `${session.SESSION_COOKIE}=${token}`, "Content-Type": "application/json" },
+      method: "POST", headers: { cookie: `${session.SESSION_COOKIE}=${token}`, origin: "http://dashboard.test", "Content-Type": "application/json" },
       body: JSON.stringify({ app: "user-app", command: "echo test" }),
     });
     expect((await exec(request())).status).toBe(200);

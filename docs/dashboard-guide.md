@@ -12,27 +12,48 @@ The screenshots show a small shop: the apps `storefront`, `api`, `worker` and `a
 
 ## The workspace
 
-Open http://localhost:3001. The header has, from left to right:
+Open http://localhost:3001 and choose **Workspace**. The other four [navigation groups](PLATFORM.md) are **Automations**, **Website**, **Stacks & AI** and **Health & Backups**. On small screens, use the page selector.
 
-- the **project** to show,
-- a **bell** with recent deployments,
-- the views **Canvas**, **Grid** and **Logs** (the logs of all services of a project),
-- **Projects**, **Activity** (all deployments, with filters), **Refresh**, and **?** for keyboard shortcuts,
-- the purple **New service** button.
+The workspace starts in **[Simple](images/dx-simple-mode.png)**, which reveals settings as you choose a task. Switch to **Pro** to keep technical controls in view. Your browser remembers the choice when local storage is available. Permissions stay the same. Tabs, drawers and menus use short transitions that respect your system's reduced-motion setting (`prefers-reduced-motion`).
 
-Below it you can search for services and filter them by status. On a fresh install the workspace says "Bring your first project to life" and shows a New service button; once you have services, the canvas is the default view.
+In either mode, open **More tools** (`Cmd+K` or `Ctrl+K`) to find a page or action. In Workspace, try typing a service name and a tab, such as `storefront logs`. Use ↑ and ↓ to select a result, Enter to open it and Esc to close the launcher.
 
-![Canvas with the seven services of the shop project. Solid, labeled arrows lead from api to orders-db and cache, dashed arrows show guessed connections, and api shows "1 change not deployed" with a Deploy changes button](images/canvas-overview.png)
+### First run
+
+On an empty workspace, **Getting started** guides you through three steps. You can dismiss it and reopen it from **More tools**.
+
+1. **Pick a goal** — choose **Launch an app**, **Run private AI** or **Automate a workflow**.
+2. **Connect or run Local AI** — review a model and privacy goal. For an app or workflow you can **Continue without AI**.
+3. **Launch** — open app templates, AI setup or the workflow editor. Create a project or environment first if prompted. Opening a template or the editor leaves AI setup separate.
+
+Expand **Setup checklist** to track your first project, deployment, domain, variable and second environment. To try the dashboard before deploying anything, choose **More tools → Replay → Try example**.
+
+### Workspace tools
+
+- Select a project or open **Projects** to manage projects and environments. The bell lists recent deployments.
+- Choose **Add app** (**New service** in Pro) for QuickDeploy and templates, or **Blueprint** in More tools to preview a stack.
+- Switch between **Canvas** and **Grid**. Search and status filters apply to both. Open **Project logs** or **Replay** from More tools, or use **Logs** and **Replay** in Pro.
+- **Activity** lists deployments. **[Wire Bus](../dashboard/README.md#wire-bus-and-compute-routing)** shows delivery status, routing and safe retries for failed messages.
+- **[Agent Workbench](../dashboard/AGENT_RUNTIME.md)** opens a project session for analysis and approvals. **Connect AI agent** shows how to set up [MCP](../mcp/README.md) in your own client.
+
+### Other pages
+
+- **Automations → Agents** (`/workflows?tab=agents`) keeps your edits intact as you switch tabs. Check connections and [draft a workflow](PLATFORM.md#workflow-agents) with Claude Code, OpenAI Codex or a saved provider. You can also copy the prompt and paste your own agent's JSON reply.
+- **Website** (`/publisher`) lists **Project sites**. Select a project, then **Open** a site or choose **Manage deployments in Workspace**. [Role & team delegation](PLATFORM.md#role-based-access-directory) records a shared plan. Each website still enforces visitor sign-in and permissions.
+- **Stacks & AI → Plan your AI setup** (`/stacks`) compares 17 [Local AI catalog entries](ai-nodes.md#plan-hardware-and-privacy) with hardware badges. Choose a local, hardware-backed cloud or policy-based cloud privacy goal and verify your setup separately.
+- **Health & Backups** opens **Health** (`/ops`) or **Backups** (`/backups`). Expand **What does this store?** to compare [backup modes](BACKUP_STORAGE.md#choose-a-backup-mode). Each schedule covers one database or volume. **Back up Everything** needs extra setup for anything outside those sources.
 
 ### Canvas view
 
+![Canvas with the seven services of the shop project. Solid, labeled arrows lead from api to orders-db and cache, dashed arrows show guessed connections, and api shows "1 change not deployed" with a Deploy changes button](images/canvas-overview.png)
+
 Each service is a draggable card: an icon and accent color per kind (purple box for applications, engine-colored database icon for databases, teal layers for compose stacks), the service name, a subtitle with its Docker image or kind, and a status dot on the right. Each card also shows its project and environment, such as `shop / production` above. Once an app or a stack has been deployed successfully, its card shows how many saved changes are not in effect yet, and **Deploy changes** ([details](pending-changes.md)).
 
-The solid, labeled arrows from `api` come from variables that name another service, such as `${{orders-db.DATABASE_URL}}`. The dashed arrows are guesses: a variable mentions the name of another service. [How canvas connections work](#how-canvas-connections-work) explains both types and their hover tooltips.
+Each service card shows a role such as **Worker** or **Database**. The arrows from `api` point to its dependencies. Open **Flow & Health** to follow these paths and jump from an issue to **Logs**, **Variables**, **Settings** or an AI node. See [How canvas connections work](#how-canvas-connections-work) for details.
 
-- Click a node to open its drawer.
-- Drag nodes to arrange them, or let **Tidy up** do it; positions are remembered in your browser's localStorage (not on the server), so the layout is per-browser.
-- Zoom controls sit bottom-left; the minimap bottom-right pans and zooms the viewport.
+- Click a service to open its drawer or an [AI model node](ai-nodes.md) to inspect its endpoint and latest check.
+- Drag nodes to arrange them, or let **Tidy up** do it. Your browser remembers your layout.
+- Use the zoom controls on the left. On larger screens in Pro, the minimap at bottom right pans and zooms the viewport.
 
 ### Grid view
 
@@ -41,6 +62,12 @@ Click **Grid** in the header for a flat card list — handy once the canvas gets
 ![Grid of the same seven services as cards with their status, and checkboxes to select several](images/grid-view.png)
 
 Each card shows the same identity, status badge, and project/environment scope; click a card to open the drawer. Services that have never been deployed show a one-click **Deploy** button on the card, stopped ones **Start**. With the checkboxes you can redeploy, restart, stop or start several services at once.
+
+### Replay view
+
+Choose **Replay** to see deployments, observed runtime and possible dependency impact in one environment. Select a turning point to move the map to that interval. **Pin to compare** holds a baseline while you step through later observations. **Simulate loss** lets you explore what depends on one or more services without stopping them. The map uses current connections, including optional name-based hints.
+
+**Try example** opens a five-service shop with a recorded database interruption, even on an empty installation. See the [Replay walkthrough and architecture](astra-creation.md) for sampling limits, history storage and how to share an investigation brief.
 
 ### Projects and environments
 
@@ -55,11 +82,11 @@ Dokploy organizes services under **project → environment** (for example `My Pr
 - The trash icon deletes an environment with all its services. Type its name to confirm. Volumes stay on the server. The environment that a project started with has no trash icon, because it stays as long as the project.
 - The sliders icon holds the project's [shared variables](#managed-database-references).
 
-You don't have to set this up before deploying: if no project exists, the first quick deploy creates "My Project" with a default environment automatically. When more than one environment exists, the New service menu grows a selector at the top so you can pick where the service lands.
+If no project exists, the first quick deploy creates "My Project" with a default environment automatically. When more than one environment exists, choose the destination in **Add app** or **New service**.
 
 ### Statuses and refresh
 
-Every badge and canvas dot uses the same states:
+Service badges and status dots use the following states.
 
 | Badge | Meaning |
 |---|---|
@@ -79,13 +106,15 @@ Badges refresh by themselves while the page is visible: every 20 seconds, and ev
 
 ## Creating services
 
-Click **New service** to open the creation menu. Everything here is one click (or one field) away from a deployed service; all details are editable afterward in the drawer.
+Click **Add app** and pick a source to see its settings. In Pro, **New service** shows the sources together. You can edit deployed services afterward in the drawer.
 
 <img src="images/new-service-menu.png" width="560" alt="New service menu for shop / production: a Docker image with an optional port, a Git URL, From GitHub, Compose stack, App catalog, and the five databases">
 
 - **Application** — from a Docker image, from a public Git URL, from GitHub (including private repositories), or as a Compose stack.
-- **Templates** — the **App catalog** lists Dokploy's templates of ready-made apps.
-- **Database** — the five managed engines with the exact image each would deploy: `postgres:18`, `mysql:8.4`, `mariadb:11`, `mongo:8`, `redis:7`.
+- **App catalog** opens **Switchyard Templates** for curated business and home stacks. Check **Setup details** before deploying. Choose **Community (Dokploy)** to browse Dokploy's ready-made apps.
+- **Describe an app** (**Describe a stack (Blueprint)** in Pro) opens the [blueprint dialog](blueprints.md). You can also choose **Build with Blueprint** in the App catalog. Both entry points carry over your selected environment.
+- **Add a database** lists the five managed engines with their images (`postgres:18`, `mysql:8.4`, `mariadb:11`, `mongo:8` or `redis:7`).
+- **Connect AI** opens [Add AI Node](ai-nodes.md) when you can edit an environment. In Pro, choose **Add AI Node** directly. Start with **Cloud / ChatGPT & Hosted** or **Self-Hosted / Local AI**. Choose a provider or runtime to reveal the connection fields and default model. **Advanced options** starts collapsed for a fresh connection.
 
 ### One-click databases
 
@@ -103,7 +132,7 @@ Type any public image reference into the **docker image** field — `nginx:alpin
 
 <img src="images/deploy-image-filled.png" width="560" alt="New service menu with nginx:alpine in the Docker image field, and Deploy enabled">
 
-Switchyard creates an application named after the image plus a random suffix (for example `nginx-ab12`), points it at the image, and deploys it. The drawer opens on the new service. There are no registry-credential fields in this menu, so the image must be publicly pullable.
+If you leave the optional name blank, Switchyard names the application after the image plus a random suffix (for example `nginx-ab12`). It deploys the image and opens the new service's drawer. There are no registry-credential fields in this menu, so the image must be publicly pullable.
 
 ### Deploy from a Git repository
 
@@ -111,7 +140,7 @@ Paste a public clone URL (for example `https://github.com/you/my-app.git`) into 
 
 The clone-URL field uses a direct public clone without a GitHub App. Builds take longer than image deploys; the service shows **Deploying** meanwhile, and the [Deploys tab](#deployment-history) records the attempt and lets you change the branch.
 
-For **private GitHub repositories**, use **New service → From GitHub**. This requires a GitHub App created and installed in Dokploy with access to the repository. App creation happens in Dokploy's Git-provider settings and requires a public callback URL.
+For **private GitHub repositories**, choose **From GitHub**. This requires a GitHub App created and installed in Dokploy with access to the repository. App creation happens in Dokploy's Git-provider settings and requires a public callback URL.
 
 1. Choose an **Installation** (selected automatically if there is only one).
 2. Choose a **Repository** and **Branch**. Private repositories are marked `(private)`; the repository's default branch is preselected when available.
@@ -121,7 +150,7 @@ If no GitHub App is connected, the modal shows **Connect GitHub App**, linking t
 
 ### Compose stacks
 
-Click **Compose stack** and Switchyard immediately creates the service — again, no form. It appears on the canvas as **Idle** (nothing is running yet) and its drawer opens. On the **Compose** tab you'll find the editor seeded with a starter `docker-compose.yml`. The starter file runs nginx and publishes it on port 8080:
+Choose **Compose stack → Create Compose stack**. In Pro, **Compose stack** creates the service immediately. It appears on the canvas as **Idle** (nothing is running yet) and its drawer opens. The **Compose** tab includes a starter `docker-compose.yml` that runs nginx and publishes it on port 8080.
 
 ```yaml
 services:
@@ -168,7 +197,7 @@ Overview shows lifecycle buttons for the service's current state (see the [lifec
 <img src="images/app-overview.png" width="480" alt="Overview of the app storefront: its public URL, Stop and Redeploy, its private name, source, image, builder and number of containers">
 
 - **Server IP and auto URLs** — compares the server's address with the one in generated URLs ([details](#domains)).
-- **Public URL** — an attached domain, as a clickable link; before you attach one it reads "No domain yet — add one under Networking."
+- **Public URL** — choose **Open** to visit the primary URL in a new tab. The button uses the service's role, for example **Open Site**, **Open API** or **Open Dashboard**. Expand the list for additional URLs. If no valid URL exists, **Add domain / Expose URL** takes you to [Networking](#domains) to configure one.
 - **Private networking** — the name under which other services reach this one.
 - **Source** — where the app comes from (`docker` for image deploys, the Git provider for repo deploys), with the **Image** or **Repository** next to it.
 - **Builder** — how Git deploys are built. It has no effect on apps from a Docker image.
@@ -176,6 +205,17 @@ Overview shows lifecycle buttons for the service's current state (see the [lifec
 - **Image updates** — **Check now** tells you whether a newer image was published under the same tag.
 
 A Compose stack shows **Public URL**, **Type** and **App name**. A managed database shows its image, internal port, database and user names, and resource limits.
+
+### Service connections
+
+In **Overview → Connections**, the selected service sits in the center of the [wire diagram](images/dx-overview-wire-diagram.png). Read it as **Upstream → service → Downstream**. **Needs & receives from** shows inputs, such as public traffic or a model. **Feeds & powers** shows outputs, such as storage or an event destination. The columns stack on narrow screens.
+
+Hover or focus a node for details. Select another service to open its drawer, or select an integration to pin its details. The diagram uses configuration, service references, AI connections and Wire Bus routes. Treat inferred links and directions as hints about data flow.
+
+- Drag any node and the wires follow in real time. Drag the background to pan. These changes stay in the diagram and reset when you switch services.
+- Zoom from **45% to 220%** with **−** and **+**, `Ctrl` or `Cmd` + mouse wheel, or a supported trackpad pinch. Scrolling without a modifier scrolls the drawer.
+- Click the percentage to return to 100% zoom. **Fit and reset layout** also restores the original positions and pan.
+- Press Tab to focus the diagram or a node. Arrow keys pan the diagram or move the focused node. Hold Shift for larger steps. Use `+` or `-` to zoom and `0` to fit and reset. Reduced motion skips the wire pulses.
 
 ### Database connection strings
 
@@ -241,7 +281,7 @@ For custom public hostnames:
 - **DNS** — point the domain's records at the server, as the tab's hint says.
 - **Traefik** — routing requires a proxy. The Linux installer (getting-started Path A) runs Dokploy's Traefik automatically; on the manual Windows path it's an [optional step](getting-started.md#5-traefik-optional). CLI/desktop local ingress is described below.
 
-Attached domains appear as clickable rows above the form; Overview uses the first HTTPS domain as the Public URL, falling back to the first domain if none use HTTPS.
+Attached domains appear above the form. Overview uses the first valid HTTPS URL, falling back to the first valid HTTP URL. Invalid entries stay visible in Networking for repair.
 
 **Auto-URL.** When `SWITCHYARD_HOST_IP` is set (the CLI detects it on Linux), quick-deploying an app attempts to mint a public URL automatically (a Dokploy `*.traefik.me` host, or `<app-name>-<random>-<server-ip>.sslip.io` — both resolve to the server with no DNS to configure) and it shows up as the Public URL on the Overview tab. Docker image quick deploy accepts an optional **Port**; leave it blank to use the app's `PORT` environment variable, then the lowest TCP port that the image exposes (80, 443 or from 1024 up, if it has one), then HTTP port `80`. For MailHog, Mailpit, Portainer and RabbitMQ with its management page, Switchyard takes the port of the web page instead of the lowest one. Until the image has been pulled, its port can be a guess, for example when the image is private. Switchyard corrects the URL's port once the image is there.
 
@@ -314,10 +354,11 @@ Every Settings tab ends in the red **Danger zone**: a **Destroy** button that re
 
 ## How canvas connections work
 
-Switchyard shows two types of connections from the consumer to its dependency. A small legend appears whenever the canvas has edges:
+On the project canvas, arrows point from a consumer to its dependency. The [Overview diagram](#service-connections) shows how data may flow through one service. Each canvas label identifies the connection type, such as **Database**, **HTTP** or **AI**. Color shows health. Hover over or select an arrow to see the reason and any referenced variable names. Values stay hidden. In Pro on larger screens, a legend appears when there are connections.
 
-- **Reference — solid arrow.** An explicit `${{ServiceName.VAR}}` in saved env values creates an edge in the target's accent color. For example, `DATABASE_URL=${{orders-db.DATABASE_URL}}` on `api` draws **api → orders-db**, labeled `DATABASE_URL`. Multiple variables for the same target share one edge; the hover tooltip says "references" and lists their names.
-- **Inferred — muted dashed arrow.** Existing connection strings still produce hints through case-insensitive substring matches against another service's name or internal app name (longer than two characters). For example, a `DATABASE_URL` containing `postgres-xyz` can connect to that service. Inferred edges have no variable label; their tooltip says "inferred" and identifies the heuristic. Tooltips never display env values.
+- **Reference** uses a solid arrow for an explicit `${{ServiceName.VAR}}` in saved variables. For example, `DATABASE_URL=${{orders-db.DATABASE_URL}}` on `api` draws **api → orders-db**. Multiple references to the same target share one arrow. Hover, focus or select a healthy reference for a brief highlight unless reduced motion is on.
+- **Inferred** uses a dashed arrow when a connection string mentions another service's name or internal app name (longer than two characters). The match ignores case. For example, a `DATABASE_URL` containing `postgres-xyz` can connect to that service.
+- **AI model probe** uses a solid arrow for an explicit connection to a model node. The latest discovery result sets the wire's health. Online maps to Healthy, Degraded to Degraded, Offline to Error and Not checked to Idle. Select the arrow and choose **Open AI node** to inspect the model or **Service variables** to check the consumer's configuration. Discovery checks the dashboard's access to the model list. Test inference from the service separately.
 
 Practical consequences:
 
@@ -358,7 +399,7 @@ By status: **Idle** shows Deploy; **Running**, **Degraded** and **Starting... ·
 
 - **A login, but no encryption.** You sign in with your Dokploy account, and the dashboard speaks plain HTTP. Keep it local (the default) or put an HTTPS proxy in front ([details](getting-started.md#set-up-switchyard-both-platforms)).
 - **No two-factor sign-in yet.** Switchyard can't sign in to a Dokploy account that uses it. Turn it off in Dokploy under **Profile**, or use another account.
-- **Canvas layout is per-browser.** Node positions live in your browser's localStorage — another browser or machine sees the default layout, and clearing site data resets yours.
-- **Edges show references and inferred hints.** Solid labeled arrows describe explicit env references; muted dashed arrows come from substring matches and may be false positives. Neither proves runtime connectivity.
-- **Source access.** The New service image and clone-URL fields take public sources; **From GitHub** supports private repositories through an installed GitHub App. The quick-deploy fields have no registry-credential or deploy-key inputs.
+- **Canvas layout is per-browser.** Clearing site data resets your saved positions. Dragging an AI node with edit access also updates its default position for browsers without a saved layout.
+- **Connection health** reflects service status, configuration warnings or model discovery. Dashed arrows are only hints. Verify connectivity from the service itself.
+- **Source access.** The image and clone-URL fields take public sources. **From GitHub** supports private repositories through an installed GitHub App. The quick-deploy fields have no registry-credential or deploy-key inputs.
 - **Not there yet** (per the [dashboard roadmap](../dashboard/README.md#status)): database password rotation. (Backups and dashboard auth shipped — see the Backups tab and `/login`.)

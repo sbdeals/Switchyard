@@ -103,6 +103,24 @@ describe("prepareReferenceDeployment", () => {
     expect(readReferenceEnvironment(queued)).toBe(raw);
   });
 
+  it("rejects ambiguous ownership before reading sibling variables", async () => {
+    const state = fixture();
+    state.tree[1].environments[0].applications.push({ applicationId: "app-1" });
+    await expect(prepareReferenceDeployment(state.request, "application", "app-1")).rejects.toThrow(ReferenceVariableError);
+    expect(state.calls.map((call) => call.path)).toEqual([appPath, "project.all"]);
+  });
+
+  it.each([
+    [databasePath, { environmentId: "moved" }], [databasePath, { postgresId: "another" }],
+    ["environment.one?environmentId=env-owned", { projectId: "other" }],
+    [appPath, { environmentId: "other-env" }],
+  ] as const)("does not resolve stale or mismatched scope metadata from %s", async (path, change) => {
+    const state = fixture();
+    Object.assign(state.responses.get(path) as object, change);
+    await expect(prepareReferenceDeployment(state.request, "application", "app-1")).rejects.toThrow(ReferenceVariableError);
+    expect(state.mutations()).toEqual([]);
+  });
+
   it("only prepares and saves, leaving deployment queuing to its caller", async () => {
     const state = fixture();
 

@@ -11,6 +11,13 @@ export type Shortcut = {
 // DOM key values are shared with handlers where practical. Canvas gestures also
 // document React Flow's enabled defaults in FlowCanvas (not service actions).
 export const SHORTCUTS = {
+  tools: {
+    group: "Global",
+    label: "Open More tools",
+    context: "Search for pages and actions",
+    keys: ["K"],
+    modifier: "primary",
+  },
   help: {
     group: "Global",
     label: "Keyboard shortcuts",

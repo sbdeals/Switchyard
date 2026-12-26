@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { environmentLogSecrets } from "./log-secret-policy";
 import { parseAnsi } from "./ansi";
 import type { Service } from "./dokploy";
 import { redactDeploymentLog } from "./deployment-log-redaction";
@@ -31,6 +32,20 @@ describe("deployment log redaction", () => {
     expect(serviceLogSecrets(service)).toEqual(expect.arrayContaining([
       "fixture-token", "first-line\nsecond-line", "first-line", "second-line", "git-user", "git-password", "webhook-secret",
     ]));
+  });
+
+  it("masks generated values with custom variable names, database credentials and short API keys", () => {
+    const generated = "1234567890abcdef".repeat(2);
+    const service = rememberFilledInVariables({ kind: "database" } as Service, {
+      env: `CUSTOM=part-${generated}-end\nDOKPLOY_API_KEY=0123`, databasePassword: "xyz", databaseRootPassword: "abc",
+    });
+    expect(redactDeploymentLog(`${generated} 0123 xyz abc`, serviceLogSecrets(service))).toBe("*** *** *** ***");
+    expect(environmentLogSecrets([`ALIAS=${generated}`, "SWITCHYARD_BLUEPRINT_LLM_API_KEY=xyz"])).toEqual([generated, "xyz"]);
+  });
+
+  it("removes sealed AI references and encoded source metadata from diagnostic output", () => {
+    const line = "saved ${{switchyard-ai-key:sealed_value-123}}\n# switchyard:reference-source:v1:encoded-source";
+    expect(redactDeploymentLog(line)).toBe("saved ***\n***");
   });
 
   it("collects shared variables, build arguments and build secrets", () => {
@@ -70,6 +85,18 @@ describe("deployment log redaction", () => {
       composeFile: "services:\n  app:\n    environment:\n      TOKEN: compose-token\n    build:\n      args: [BUILD_KEY=build-secret]\nsecrets:\n  private:\n    content: top-level-secret\n",
     } as Service;
     expect(serviceLogSecrets(service)).toEqual(expect.arrayContaining(["compose-token", "build-secret", "top-level-secret"]));
+  });
+
+  it.each([false, true])("includes ordinary and short inline values for graph redaction (malformed: %s)", (malformed) => {
+    const service = {
+      kind: "compose", env: null,
+      composeFile: "services:\n  app:\n    environment:\n      PIN: 42\n      MODE: ordinary-value\n"
+        + "    build:\n      args: [LABEL=tag-value]\nsecrets:\n  file:\n    content: |\n      private-line\n"
+        + (malformed ? "invalid: [\n" : ""),
+    } as Service;
+    expect(serviceLogSecrets(service, "context-graph")).toEqual(expect.arrayContaining([
+      "42", "ordinary-value", "tag-value", expect.stringContaining("private-line"),
+    ]));
   });
 
   it.each([

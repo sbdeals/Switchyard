@@ -125,14 +125,35 @@ describe("onboarding deployment entry points", () => {
     expect(deployButtons.every((button) => button.includes('disabled=""'))).toBe(true);
   });
 
+  it("shows one platform navigation and keeps project tools distinct from service views and creation actions", () => {
+    const html = renderToStaticMarkup(createElement(Workspace, {
+      projects: [project], graph: { edges: [], warnings: {} }, userId: "hashed-user", notificationScope: "viewer", services: [service],
+    }));
+    expect(html.match(/<nav\b/g)).toHaveLength(1);
+    expect(html.match(/aria-current="page"/g)).toHaveLength(1);
+    for (const path of ["/", "/workflows", "/publisher", "/ops", "/backups", "/stacks"]) {
+      expect(html.split(`href="${path}"`)).toHaveLength(2);
+    }
+    expect(html).toContain('href="#workspace-main"');
+    expect(html).toContain('id="workspace-main"');
+    for (const group of ["Workspace controls", "Service views", "Project tools", "Create resources"]) {
+      expect(html).toContain(`role="group" aria-label="${group}"`);
+    }
+    for (const action of ["Canvas", "Grid", "Logs", "Replay", "Projects", "Activity", "Wire Bus", "Agent Workbench", "Connect AI agent", "Blueprint", "Add app"]) {
+      expect(html.split(`${action}</button>`)).toHaveLength(2);
+    }
+    expect(html).not.toContain('role="dialog"');
+  });
+
   it("replaces an empty workspace canvas with onboarding actions, then restores the canvas when populated", () => {
-    const props = { projects: [project], graph: { edges: [], warnings: {} }, userId: "hashed-user" };
+    const props = { projects: [project], graph: { edges: [], warnings: {} }, userId: "hashed-user", notificationScope: "viewer" };
     const empty = renderToStaticMarkup(createElement(Workspace, { ...props, services: [] }));
     expect(empty).toContain("Bring your first project to life");
     expect(empty).toContain("Deploy a Docker image");
     expect(empty).not.toContain("Service canvas");
     expect(empty).toContain("Logs</button>");
     expect(empty).toContain("Activity</button>");
+    expect(empty).toContain("Connect AI agent</button>");
     expect(empty).toContain('aria-label="Keyboard shortcuts"');
     const populated = renderToStaticMarkup(createElement(Workspace, { ...props, services: [service] }));
     expect(populated).toContain("Service canvas");

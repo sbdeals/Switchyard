@@ -1,18 +1,15 @@
 "use client";
 
-import { Copy } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { LayoutGrid, Undo2 } from "lucide-react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { BrainCircuit, Copy, LayoutGrid, Undo2 } from "lucide-react";
 import {
   ReactFlow,
   Background,
   BackgroundVariant,
   Controls,
   MiniMap,
-  MarkerType,
   Panel,
   type Node,
-  type Edge,
   useNodesState,
   useEdgesState,
   type NodeChange,
@@ -21,21 +18,30 @@ import {
 import "@xyflow/react/dist/style.css";
 import type { ServiceReferenceGraph } from "@/lib/service-references";
 import type { ProjectNode, Service } from "@/lib/dokploy";
-import { applySelectionChanges } from "@/lib/bulk-selection";
+import { aiCanvasId, buildCanvasFlow, type AiCanvasGraph, type FlowTab } from "@/lib/canvas-flow";
+import { nodeAlerts } from "@/lib/canvas-flow-display";
+import { NODE_ROLES } from "@/lib/canvas-node-roles";
+import { applySelectionChanges, hasSelectionModifier } from "@/lib/bulk-selection";
+import { canvasEdge, FlowEdge, FlowEdgeDetails, type WireEdge } from "@/components/canvas/FlowEdge";
+import { FlowHealthPanel, type FlowHealthHandle } from "@/components/canvas/FlowHealthPanel";
+import { useDensity } from "@/components/platform/Density";
+import type { AiNode } from "@/lib/ai-node";
 import { resolveServiceDisplay, serviceAccent, serviceSubtitle } from "@/lib/service-meta";
 import { serviceFilterOpacity } from "@/lib/service-filter";
 import { resolveServiceLogo, useTemplateLogos } from "@/lib/service-logo";
 import { ServiceNode, type ServiceNodeData } from "@/components/canvas/ServiceNode";
+import { AI_ACCENT, AI_HEIGHT, AiModelNode, aiFlowNode, type AiModelNodeData } from "@/components/canvas/AiModelNode";
 import { SHORTCUTS } from "@/lib/shortcuts";
+import { reducedMotionQuery, reveal } from "@/lib/motion";
 import { useDialogFocus } from "@/components/use-focus-trap";
 import { pruneCanvasPositions } from "@/lib/canvas-positions";
 import { useTheme } from "@/components/ThemeProvider";
-import { hasSelectionModifier } from "@/lib/bulk-selection";
 import { CanvasResizeFit } from "@/components/canvas/CanvasResizeFit";
 import { canvasAutoLayout, canvasGroupedLayout } from "@/lib/canvas-auto-layout";
 import {
   createCanvasLayoutActions,
   loadPositions,
+  offerCanvasPlacement,
   positionsForCanvasSync,
   savePositions,
 } from "@/lib/canvas-layout-actions";
@@ -50,7 +56,22 @@ import {
   type Positions,
 } from "@/lib/canvas-layout";
 
-const nodeTypes = { service: ServiceNode };
+const nodeTypes = { service: ServiceNode, ai: AiModelNode };
+const emptyAiGraph: AiCanvasGraph = { cards: [], edges: [] };
+const edgeTypes = { flow: FlowEdge };
+
+export type CanvasCommand = {
+  id: "flowprint" | "tidy" | "canvas-create" | "fit" | "undo";
+  nonce: number;
+};
+
+function fitCanvas(flow: ReactFlowInstance<Node, WireEdge> | null) {
+  void flow?.fitView({
+    padding: 0.3,
+    maxZoom: 1,
+    duration: window.matchMedia?.(reducedMotionQuery).matches ? 0 : reveal.duration * 1000,
+  });
+}
 
 export function FlowCanvas({
   services,
@@ -64,29 +85,51 @@ export function FlowCanvas({
   selectionDisabled = false,
   projects,
   onDeployed,
+  aiGraph = emptyAiGraph,
+  allAiNodes = [],
+  onBlueprint,
+  onAddAi,
+  onSelectAi,
+  onMoveAi,
+  command,
+  onCommandHandled,
+  onUndoAvailable,
 }: {
   services: Service[];
   allServices?: Service[];
   graph: ServiceReferenceGraph;
   matchingIds: ReadonlySet<string>;
-  onSelect: (service: Service) => void;
+  onSelect: (service: Service, tab?: FlowTab) => void;
   selectedIds: string[];
   onSelectionChange: (ids: string[]) => void;
   selectionDisabled?: boolean;
   onDuplicate: (service: Service) => void;
   projects: ProjectNode[];
   onDeployed: (id: string) => void;
+  aiGraph?: AiCanvasGraph;
+  allAiNodes?: AiNode[];
+  onBlueprint?: (environmentId?: string) => void;
+  onAddAi?: (position: Point, environmentId: string) => void;
+  onSelectAi?: (id: string) => void;
+  onMoveAi?: (node: AiNode, position: Point) => void;
+  command?: CanvasCommand;
+  onCommandHandled?: (nonce: number) => void;
+  onUndoAvailable?: (canUndo: boolean) => void;
 }) {
   const { theme } = useTheme();
+  const { mode } = useDensity();
   const [menu, setMenu] = useState<{ service: Service; x: number; y: number } | null>(null);
   const menuRef = useDialogFocus<HTMLDivElement>(() => setMenu(null));
   const canvasRef = useRef<HTMLDivElement>(null);
-  const flowRef = useRef<ReactFlowInstance | null>(null);
+  const flowRef = useRef<ReactFlowInstance<Node, WireEdge> | null>(null);
+  const healthRef = useRef<FlowHealthHandle>(null);
+  const [ready, setReady] = useState(false);
   const [creation, setCreation] = useState<{ screen: Point; flow: Point } | null>(null);
   // Keep a just-created position through refreshes, even if storage is disabled.
   const [createdPositions, setCreatedPositions] = useState<Positions>({});
 
   function openAt(screen: Point) {
+    if (selectionDisabled) return;
     const bounds = canvasRef.current?.querySelector(".react-flow")?.getBoundingClientRect();
     const flow = flowRef.current;
     if (!bounds || !flow) return;
@@ -96,8 +139,12 @@ export function FlowCanvas({
 
   // Catalog logos for Railway-style node icons (null while the catalog loads).
   const logos = useTemplateLogos();
-  const [hoveredEdge, setHoveredEdge] = useState<{ id: string; x: number; y: number } | null>(null);
+  const [hoveredEdge, setHoveredEdge] = useState<string | null>(null);
+  const flow = useMemo(() => buildCanvasFlow(services, graph, aiGraph), [services, graph, aiGraph]);
+  const connections = useMemo(() => flow.wires.map((wire) => canvasEdge(wire, flow.nodes)), [flow]);
+
   const selectedIdsRef = useRef(selectedIds);
+  const models = useMemo(() => new Map(aiGraph.cards.map((card) => [card.id, card.model])), [aiGraph.cards]);
 
   useEffect(() => {
     selectedIdsRef.current = selectedIds;
@@ -108,24 +155,36 @@ export function FlowCanvas({
   // renders inside each card (nodes are draggable — a label pinned to the
   // background would stay behind when its services move).
   const { ordered, automatic } = useMemo(() => {
-    const groups = new Map<string, Service[]>();
-    for (const svc of services) {
-      const key = `${svc.projectName} / ${svc.environmentName}`;
-      (groups.get(key) ?? groups.set(key, []).get(key)!).push(svc);
+    const cards = Array.from(flow.nodes.values(), (node) => {
+      if ("card" in node) return { ...node.card, height: AI_HEIGHT };
+      const { service, role } = node;
+      const alerts = nodeAlerts(node);
+      // Reserve room for alert rows and deploy controls before the first measurement.
+      const pending = service.pendingChanges?.count || service.pendingChanges?.unavailable;
+      const height = 108 + 25 * Math.ceil(alerts.length / 2) + (pending ? 112 : 0);
+      return { id: service.id, name: service.name, kind: service.kind, height, service, role, alerts };
+    });
+    const groups = new Map<string, typeof cards>();
+    for (const card of cards) {
+      const item = card.kind === "ai" ? card : card.service;
+      const key = `${item.projectName} / ${item.environmentName}`;
+      (groups.get(key) ?? groups.set(key, []).get(key)!).push(card);
     }
     const blocks = [...groups.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, svcs]) => svcs);
-    return { ordered: blocks.flat(), automatic: canvasGroupedLayout(
-      // A card with undeployed changes is taller, so leave room for it.
-      blocks.map((svcs) => svcs.map((svc) => ({ id: svc.id, name: svc.name, kind: svc.kind, height: svc.pendingChanges?.count || svc.pendingChanges?.unavailable ? 192 : undefined }))),
-      graph.edges
-    ) };
-  }, [services, graph.edges]);
+    return { ordered: blocks.flat(), automatic: canvasGroupedLayout(blocks, flow.wires) };
+  }, [flow]);
 
   const buildNodes = useCallback(
     (overrides: Positions, current: Node[] = []): Node[] => {
       const saved = { ...loadPositions(), ...createdPositions, ...overrides };
-      const nodes = ordered.map((service): Node => {
+      const nodes = ordered.map((card): Node => {
+        if (card.kind === "ai") {
+          if (card.model.position) saved[card.id] ??= card.model.position;
+          return aiFlowNode(card, automatic[card.id], !!onMoveAi);
+        }
+        const { service, role, alerts, height } = card;
         const status = resolveServiceDisplay(service.status, service.runtime, service);
+        const alertLabel = alerts.map((alert) => `, ${alert.ariaLabel}`).join("");
         const pendingChanges = service.pendingChanges?.count ?? 0;
         const pendingLabel = service.pendingChanges?.unavailable ? ", pending changes unavailable"
           : pendingChanges > 0 ? `, ${pendingChanges} ${pendingChanges === 1 ? "change" : "changes"} not deployed` : "";
@@ -135,99 +194,125 @@ export function FlowCanvas({
           // Pending nodes contain independent deploy controls; their wrapper
           // must not turn those controls into descendants of a button.
           ariaRole: pendingChanges > 0 ? "group" : "button",
-          ariaLabel: `${service.name}, ${serviceSubtitle(service)}, ${status.label}${status.detail ? ` (${status.detail})` : ""}${(graph.warnings[service.id]?.length ?? 0) > 0 ? `, ${graph.warnings[service.id].length} broken ref${graph.warnings[service.id].length === 1 ? "" : "s"}` : ""}${pendingLabel}${selectedIds.includes(service.id) ? ", selected" : ""} — open details`,
-          initialHeight: pendingLabel ? 192 : undefined,
+          ariaLabel: `${service.name}, ${serviceSubtitle(service)}, ${status.label}${status.detail ? ` (${status.detail})` : ""}${alertLabel}${pendingLabel}${selectedIds.includes(service.id) ? ", selected" : ""} — open details`,
+          domAttributes: { "aria-roledescription": `${NODE_ROLES[role].label} service node` },
+          initialHeight: height,
           className: "rounded-xl focus-visible:!outline-2 focus-visible:!outline-offset-2 focus-visible:!outline-[var(--color-brand)]",
           selected: selectedIds.includes(service.id),
           position: automatic[service.id],
           data: {
             service,
             logo: resolveServiceLogo(service, logos),
-            referenceWarnings: graph.warnings[service.id] ?? [],
+            role,
+            alerts,
             onSelect,
-          } as ServiceNodeData,
+          } satisfies ServiceNodeData,
         };
       });
       return mergeNodePositions(nodes, saved, current);
     },
-    [ordered, automatic, onSelect, logos, graph.warnings, selectedIds, createdPositions]
+    [ordered, automatic, onSelect, onMoveAi, logos, selectedIds, createdPositions]
   );
 
-  const buildEdges = useCallback(
-    (): Edge[] =>
-      graph.edges.map((e) => {
-        const source = services.find((s) => s.id === e.source);
-        const target = services.find((s) => s.id === e.target);
-        const inferred = e.kind === "inferred";
-        const accent = inferred ? "var(--color-fg-subtle)" : target ? serviceAccent(target) : "var(--color-brand)";
-        const description = e.kind === "reference"
-          ? `${source?.name} references ${target?.name}: ${e.variables.map((v) => `${target?.name}.${v}`).join(", ")}`
-          : `inferred: ${source?.name} mentions ${target?.name} in its env (heuristic)`;
-        return {
-          id: `${e.source}->${e.target}`,
-          source: e.source,
-          target: e.target,
-          ariaLabel: description,
-          label: e.kind === "reference" ? e.variables.join(", ") : undefined,
-          labelStyle: { fill: "var(--color-fg)", fontSize: 11 },
-          labelBgStyle: { fill: "var(--color-surface)", stroke: "var(--color-border-strong)" },
-          labelBgPadding: [6, 4] as [number, number],
-          labelBgBorderRadius: 4,
-          markerEnd: { type: MarkerType.ArrowClosed, color: accent, width: 18, height: 18 },
-          deletable: false,
-          style: { stroke: accent, strokeWidth: 1.5, strokeDasharray: inferred ? "5 5" : undefined },
-        };
-      }),
-    [graph.edges, services]
-  );
-
-  // Saved positions are browser-only. Build nodes in the effect below so server
-  // grid positions cannot hydrate over the user's persisted layout.
+  // Restore the browser's layout after hydration. An AI node's position on the
+  // server is the default until this browser saves a drag or uses Tidy up.
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
-  const [edges, setEdges, onEdgesChange] = useEdgesState(buildEdges());
+  const [edges, setEdges, onEdgesChange] = useEdgesState(connections);
   const layoutActions = useRef<ReturnType<typeof createCanvasLayoutActions> | null>(null);
   const positionsLoaded = useRef(false);
   const [canUndo, setCanUndo] = useState(false);
   const [animating, setAnimating] = useState(false);
+  const reportUndo = useEffectEvent((available: boolean) => onUndoAvailable?.(available));
 
   useEffect(() => {
+    const getPositions = () => Object.fromEntries(
+      (flowRef.current?.getNodes() ?? []).map((node) => [node.id, node.position])
+    );
+    const setPositions = (positions: Positions) => setNodes((current) => current.map((node) => (
+      positions[node.id] ? { ...node, position: positions[node.id] } : node
+    )));
     const actions = createCanvasLayoutActions({
-      getPositions: () => Object.fromEntries(
-        (flowRef.current?.getNodes() ?? []).map((node) => [node.id, node.position])
-      ),
-      setPositions: (positions) => setNodes((current) => current.map((node) => (
-        positions[node.id] ? { ...node, position: positions[node.id] } : node
-      ))),
-      onUndoAvailable: setCanUndo,
-      onAnimating: setAnimating,
-      onSettled: () => {
-        void flowRef.current?.fitView({
-          padding: 0.3,
-          maxZoom: 1,
-          duration: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 200,
-        });
+      getPositions,
+      setPositions,
+      onUndoAvailable: (available) => {
+        setCanUndo(available);
+        reportUndo(available);
       },
+      onAnimating: setAnimating,
+      onSettled: () => fitCanvas(flowRef.current),
     });
     layoutActions.current = actions;
-    return () => actions.dispose();
+    const stopPlacement = offerCanvasPlacement({
+      getPositions,
+      place(positions) {
+        setCreatedPositions((current) => ({ ...current, ...positions }));
+        setPositions(positions);
+      },
+    });
+    return () => {
+      stopPlacement();
+      actions.dispose();
+      reportUndo(false);
+    };
   }, [setNodes]);
 
   const tidyUp = () => {
     const current = flowRef.current?.getNodes();
     if (!current?.length) return;
     const positions = canvasAutoLayout(current.map((node) => {
-      const { service } = node.data as ServiceNodeData;
+      const item = node.type === "ai" ? (node.data as AiModelNodeData).model : (node.data as ServiceNodeData).service;
       return {
         id: node.id,
-        name: service.name,
-        kind: service.kind,
+        name: item.name,
+        kind: "kind" in item ? item.kind : "ai",
         width: node.measured?.width,
         height: node.measured?.height,
       };
-    }), graph.edges);
+    }), connections);
     layoutActions.current?.tidy(positions);
   };
-  const hoveredDescription = edges.find((e) => e.id === hoveredEdge?.id)?.ariaLabel;
+
+  // Switching from another view mounts React Flow asynchronously. Wait for its
+  // viewport and use the latest scope without replaying the command on a poll.
+  const handled = useRef<number | undefined>(undefined);
+  const runCommand = useEffectEvent((nonce: number) => {
+    if (!command || command.nonce !== nonce || handled.current === nonce) return;
+    handled.current = nonce;
+    onCommandHandled?.(nonce);
+    if (selectionDisabled) return;
+    switch (command.id) {
+      case "flowprint":
+        healthRef.current?.open();
+        break;
+      case "canvas-create": {
+        const bounds = canvasRef.current?.querySelector(".react-flow")?.getBoundingClientRect();
+        if (bounds) openAt(canvasCenter(bounds));
+        break;
+      }
+      case "tidy":
+        if (!animating) tidyUp();
+        break;
+      case "fit":
+        fitCanvas(flowRef.current);
+        break;
+      case "undo":
+        layoutActions.current?.undo();
+        break;
+    }
+  });
+  const nonce = command?.nonce;
+  useEffect(() => {
+    if (!ready || nonce === undefined) return;
+    const frame = requestAnimationFrame(() => runCommand(nonce));
+    return () => cancelAnimationFrame(frame);
+  }, [ready, nonce]);
+
+  // A selection rectangle can include wires. Avoid covering a bulk selection
+  // with a detail card for an incidental edge.
+  const detailEdge = edges.find((edge) => edge.id === hoveredEdge)
+    ?? (selectedIds.length === 0 ? edges.find((edge) => edge.selected) : undefined);
+  const detailModel = detailEdge?.selected && models.get(detailEdge.target);
+  const consumer = detailEdge && detailModel && flow.nodes.get(detailEdge.source);
 
   // Re-sync with fresh server data (added/removed services, status changes)
   // while keeping in-session positions, including Tidy/Undo and active drags.
@@ -237,17 +322,23 @@ export function FlowCanvas({
     const preserveCurrent = positionsLoaded.current;
     positionsLoaded.current = true;
     setNodes((curr) => {
-      const current = curr.filter((node) => node.type === "service");
-      return buildNodes(positionsForCanvasSync(current, preserveCurrent), preserveCurrent ? current : []);
+      return buildNodes(positionsForCanvasSync(curr, preserveCurrent), preserveCurrent ? curr : []);
     });
-    setEdges(buildEdges());
-  }, [buildNodes, buildEdges, setNodes, setEdges]);
+  }, [buildNodes, setNodes]);
+
+  // Keep the selected connection's detail open across live status updates.
+  useEffect(() => {
+    setEdges((current) => {
+      const selected = new Set(current.filter((edge) => edge.selected).map((edge) => edge.id));
+      return connections.map((edge) => selected.has(edge.id) ? { ...edge, selected: true } : edge);
+    });
+  }, [connections, setEdges]);
 
   const handleNodesChange = useCallback(
     (changes: NodeChange[]) => {
-      const allowed = selectionDisabled
-        ? changes.filter((change) => change.type !== "select")
-        : changes;
+      const allowed = changes.filter((change) =>
+        change.type !== "select" || (!selectionDisabled && !models.has(change.id))
+      );
       onNodesChange(allowed);
       const selectionChanges = allowed.filter((change) => change.type === "select");
       if (selectionChanges.length > 0) {
@@ -266,15 +357,17 @@ export function FlowCanvas({
         setNodes((curr) => {
           const pos = loadPositions();
           for (const id of draggedIds) {
-            const n = curr.find((n) => n.id === id && n.type === "service");
+            const n = curr.find((n) => n.id === id);
             if (n) pos[id] = n.position;
           }
-          savePositions(pruneCanvasPositions(pos, allServices.map((service) => service.id)));
+          savePositions(pruneCanvasPositions(pos, [
+            ...allServices.map((service) => service.id), ...allAiNodes.map(aiCanvasId),
+          ]));
           return curr;
         });
       }
     },
-    [onNodesChange, setNodes, allServices, onSelectionChange, selectionDisabled]
+    [onNodesChange, setNodes, allServices, allAiNodes, models, onSelectionChange, selectionDisabled]
   );
 
   return (
@@ -294,8 +387,8 @@ export function FlowCanvas({
       }}
       className="relative h-[calc(100dvh-20rem)] min-h-80 w-full overflow-hidden rounded-2xl border border-[var(--color-border)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand)] sm:h-[calc(100dvh-16rem)] lg:h-[calc(100vh-13rem)] max-lg:[&_button]:min-h-10 max-lg:[&_button]:min-w-10"
     >
-      <ReactFlow<Node, Edge>
-        onInit={(flow) => { flowRef.current = flow; }}
+      <ReactFlow<Node, WireEdge>
+        onInit={(flow) => { flowRef.current = flow; setReady(true); }}
         onPaneClick={() => canvasRef.current?.focus()}
         onDoubleClick={(event) => {
           if (!(event.target instanceof Element) || !event.target.classList.contains("react-flow__pane")) return;
@@ -310,17 +403,21 @@ export function FlowCanvas({
         zoomOnDoubleClick={false}
         nodes={nodes.map((node) => ({
           ...node,
-          style: { ...node.style, opacity: serviceFilterOpacity(matchingIds.has(node.id)) },
+          style: { ...node.style, opacity: serviceFilterOpacity(node.type === "ai" || matchingIds.has(node.id)) },
         }))}
         edges={edges.map((edge) => ({
           ...edge,
           style: {
             ...edge.style,
-            opacity: serviceFilterOpacity(matchingIds.has(edge.source), matchingIds.has(edge.target)),
+            opacity: serviceFilterOpacity(matchingIds.has(edge.source), models.has(edge.target) || matchingIds.has(edge.target)),
           },
         }))}
         onNodesChange={handleNodesChange}
         onNodeDragStop={(_, _node, draggedNodes) => {
+          for (const node of draggedNodes) {
+            const model = models.get(node.id);
+            if (model) onMoveAi?.(model, node.position);
+          }
           // A later drag supersedes a quick-deploy placement, including when
           // localStorage is unavailable and only the in-memory placement exists.
           setCreatedPositions((positions) => draggedNodes.reduce((updated, node) =>
@@ -331,13 +428,21 @@ export function FlowCanvas({
         onEdgesChange={onEdgesChange}
         onNodeClick={(e, node) => {
           // Shift/Ctrl/⌘-click toggles bulk selection instead of opening details.
-          if (!hasSelectionModifier(e)) onSelect((node.data as ServiceNodeData).service);
+          if (selectionDisabled || hasSelectionModifier(e)) return;
+          if (node.type === "ai") onSelectAi?.((node.data as AiModelNodeData).model.id);
+          else onSelect((node.data as ServiceNodeData).service);
         }}
         onKeyDown={(e) => {
           if (!SHORTCUTS.openService.keys.some((key) => key === e.key)) return;
-          if (hasSelectionModifier(e)) return;
+          if (selectionDisabled || hasSelectionModifier(e)) return;
           const target = e.target as HTMLElement;
           if (!target.classList.contains("react-flow__node")) return;
+          const model = models.get(target.dataset.id ?? "");
+          if (model) {
+            e.preventDefault();
+            onSelectAi?.(model.id);
+            return;
+          }
           const service = services.find((s) => s.id === target.dataset.id);
           if (!service) return;
           e.preventDefault();
@@ -345,12 +450,17 @@ export function FlowCanvas({
         }}
         ariaLabelConfig={{
           "node.a11yDescription.keyboardDisabled": "Press Enter or Space to open service details. Use arrow keys to move a selected service; Escape clears selection.",
+          "edge.a11yDescription.default": "Press Enter or Space to inspect the connection. Escape clears selection.",
         }}
-        onEdgeMouseEnter={(event, edge) => setHoveredEdge({ id: edge.id, x: event.clientX, y: event.clientY })}
-        onEdgeMouseMove={(event, edge) => setHoveredEdge({ id: edge.id, x: event.clientX, y: event.clientY })}
+        onEdgeMouseEnter={(_, edge) => setHoveredEdge(edge.id)}
         onEdgeMouseLeave={() => setHoveredEdge(null)}
         onNodeContextMenu={(event, node) => {
           event.preventDefault();
+          if (selectionDisabled) return;
+          if (node.type === "ai") {
+            onSelectAi?.((node.data as AiModelNodeData).model.id);
+            return;
+          }
           setMenu({
             service: (node.data as ServiceNodeData).service,
             x: Math.min(event.clientX, window.innerWidth - 200),
@@ -362,10 +472,12 @@ export function FlowCanvas({
           setMenu(null);
         }}
         nodeTypes={nodeTypes}
+        edgeTypes={edgeTypes}
         elementsSelectable={!selectionDisabled}
         multiSelectionKeyCode={["Shift", "Control", "Meta"]}
         selectionKeyCode={selectionDisabled ? null : "Shift"}
         deleteKeyCode={null}
+        nodesConnectable={false}
         nodesDraggable={!animating}
         colorMode={theme}
         fitView
@@ -377,12 +489,12 @@ export function FlowCanvas({
         <CanvasResizeFit />
         <Background variant={BackgroundVariant.Dots} gap={22} size={1.5} color="var(--color-canvas-dots)" bgColor="var(--color-bg)" />
         {/* On a phone, the zoom buttons are in this corner. */}
-        <Panel position="top-left" className="pointer-events-none flex flex-col items-start gap-2 max-sm:!left-12">
-          <p className="rounded-lg bg-[var(--color-surface)] px-2 py-1 text-xs text-[var(--color-fg-muted)] max-sm:hidden">
+        {mode === "pro" && <Panel position="top-left" className="sy-enter pointer-events-none flex max-w-[calc(100%-19rem)] flex-col items-start gap-2 max-sm:!hidden">
+          <p className="rounded-lg bg-[var(--color-surface)] px-2 py-1 text-xs text-[var(--color-fg-muted)] max-md:hidden">
             Shift-drag or Shift/Ctrl/⌘-click to select services
           </p>
           {edges.length > 0 && (
-            <div aria-label="Connection legend" className="flex gap-3 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-[11px] text-[var(--color-fg-muted)]">
+            <div aria-label="Connection legend" className="flex flex-wrap gap-x-3 gap-y-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-[11px] text-[var(--color-fg-muted)]">
               <span className="inline-flex items-center gap-1.5">
                 <span aria-hidden="true" className="w-5 border-t-2 border-[var(--color-fg)]" />
                 Reference
@@ -391,9 +503,15 @@ export function FlowCanvas({
                 <span aria-hidden="true" className="w-5 border-t-2 border-dashed border-[var(--color-fg-subtle)]" />
                 Inferred
               </span>
+              {aiGraph.edges.length > 0 && (
+                <span className="inline-flex items-center gap-1.5">
+                  <BrainCircuit aria-hidden="true" className="size-3.5 text-[var(--color-info)]" />
+                  AI model probe
+                </span>
+              )}
             </div>
           )}
-        </Panel>
+        </Panel>}
         <div role="group" aria-label="Canvas controls">
           <Controls aria-label="" className="!border-[var(--color-border-strong)] !bg-[var(--color-surface)] max-sm:!bottom-auto max-sm:!top-0 max-lg:[&_button]:!h-10 max-lg:[&_button]:!w-10" />
         </div>
@@ -401,7 +519,7 @@ export function FlowCanvas({
           <button
             type="button"
             onClick={tidyUp}
-            disabled={animating || nodes.length === 0}
+            disabled={selectionDisabled || animating || nodes.length === 0}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-3 py-2 text-xs font-medium text-[var(--color-fg-muted)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-fg)] disabled:opacity-50"
           >
             <LayoutGrid className="size-3.5" /> Tidy up
@@ -424,30 +542,25 @@ export function FlowCanvas({
             </div>
           </Panel>
         )}
-        <MiniMap
+        {mode === "pro" && <MiniMap
           pannable
           zoomable
           nodeColor={(n) =>
             n.type === "service"
               ? serviceAccent((n.data as ServiceNodeData).service)
-              : "transparent"
+              : AI_ACCENT
           }
           maskColor="var(--color-canvas-mask)"
           className="!bg-[var(--color-bg-elevated)] max-sm:hidden"
-        />
+        />}
       </ReactFlow>
-      {hoveredEdge && hoveredDescription && (
-        <div
-          role="tooltip"
-          className="pointer-events-none fixed z-50 max-w-xs rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] px-3 py-2 text-xs text-[var(--color-fg)] shadow-lg"
-          style={{
-            left: Math.max(8, Math.min(hoveredEdge.x + 12, window.innerWidth - 332)),
-            top: Math.max(8, Math.min(hoveredEdge.y + 12, window.innerHeight - 100)),
-          }}
-        >
-          {hoveredDescription}
-        </div>
+      {detailEdge && (
+        <FlowEdgeDetails edge={detailEdge} lifted={canUndo} disabled={selectionDisabled}
+          onOpenAi={detailModel && onSelectAi ? () => onSelectAi(detailModel.id) : undefined}
+          onOpenVariables={consumer && "service" in consumer ? () => onSelect(consumer.service, "variables") : undefined}
+        />
       )}
+      <FlowHealthPanel ref={healthRef} flow={flow} onJump={onSelect} onSelectAi={onSelectAi} disabled={selectionDisabled} />
       {menu && (
         <>
           <div className="fixed inset-0 z-30" onClick={() => setMenu(null)} onContextMenu={(event) => {
@@ -479,7 +592,10 @@ export function FlowCanvas({
       {creation && (
         <QuickDeployMenu
           projects={projects}
+          simple={mode === "simple"}
           anchor={creation.screen}
+          onBlueprint={onBlueprint}
+          onAddAi={onAddAi ? (environmentId) => onAddAi(creation.flow, environmentId) : undefined}
           onClose={() => setCreation((current) => current === creation ? null : current)}
           onDeployed={(id) => {
             setCreatedPositions((positions) => placeService(positions, id, creation.flow));

@@ -148,7 +148,7 @@ export function VariablesTab({ service }: { service: Service }) {
 
   if (editor.baseline === null) {
     return (
-      <div role="status" aria-label="Loading environment variables" className="space-y-3 animate-pulse">
+      <div role="status" aria-label="Loading environment variables" className="sy-skeleton space-y-3">
         <span className="sr-only">Loading environment variables…</span>
         <div className="h-4 w-3/4 rounded bg-[var(--color-surface-hover)]" />
         <div className="h-64 rounded-lg bg-[var(--color-surface-hover)]" />

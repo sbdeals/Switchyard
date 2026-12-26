@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { UserError } from "./errors.js";
 
 /** Stable content hash used to fingerprint the rendered container spec. */
 export function sha256(input: string): string {
@@ -40,7 +41,7 @@ export const EMAIL_HINT = "Dokploy needs an email address like you@example.com";
 export function parsePort(value: string): number {
   const n = Number(value);
   if (!Number.isInteger(n) || n < 1 || n > 65535) {
-    throw new Error(`invalid port: ${value}`);
+    throw new UserError("Use a port number between 1 and 65535.");
   }
   return n;
 }

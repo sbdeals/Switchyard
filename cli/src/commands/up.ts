@@ -1,7 +1,7 @@
 import { isPrivateIpv4 } from "../../../dashboard/src/lib/auto-domains.js";
 import type { SwitchyardConfig } from "../core/config.js";
 import { assertHostConfigWritable, assertLocalDokployEndpoint, DATABASE_VOLUMES, hostConfigPath, loadHostConfig, saveConfig } from "../core/config.js";
-import { docker, dockerOk, probeDocker, run, runInherit } from "../core/docker.js";
+import { docker, dockerOk, probeDocker, run } from "../core/docker.js";
 import { DokployAuthError, hasNoAdmin, replaceWeakPassword, signInProbe, signUp, waitHttpReady } from "../core/dokploy-api.js";
 import { UserError } from "../core/errors.js";
 import { refreshHostIp, setHostIp } from "../core/host-ip.js";
@@ -20,6 +20,7 @@ import { EMAIL_HINT, generatePassword, isStrongPassword, isValidEmail, PASSWORD_
 import { detectHostIp, isRoot } from "../platform/linux.js";
 import { platformFor } from "../platform/index.js";
 import { CLI_VERSION, VIA_NPX } from "../version.js";
+import { agentVersion } from "./agent.js";
 
 export interface UpFlags {
   dokployPort?: number;
@@ -345,6 +346,8 @@ export async function upCommand(flags: UpFlags): Promise<void> {
       `Settings     ${sudo}${command} config set dashboardPort 3101`,
       `Upgrade      ${sudo}npx switchyard-cli@latest up`,
       `Claude Code  ${command} claude`,
+      `OpenAI Codex ${command} codex`,
+      `Connect MCP  switchyard mcp --client codex (also claude or cursor)`,
     ].join("\n"),
     sitesDown ? "Dashboard" : "Ready",
   );
@@ -508,10 +511,9 @@ export async function ensureAdmin(
 }
 
 async function claudeStep(): Promise<void> {
-  const isWin = process.platform === "win32";
-  const version = await run("claude", ["--version"], { shell: isWin });
-  if (version.code === 0) {
-    info(`Claude Code detected (${version.stdout.trim()}) — run \`switchyard claude\` to launch it.`);
+  const version = await agentVersion("claude");
+  if (version) {
+    info(`Claude Code detected (${version}) — run \`switchyard claude\` to launch it.`);
     return;
   }
   const install = await askConfirm({
@@ -522,7 +524,8 @@ async function claudeStep(): Promise<void> {
     info("Skipped. Later: npm install -g @anthropic-ai/claude-code");
     return;
   }
-  const code = await runInherit("npm", ["install", "-g", "@anthropic-ai/claude-code"], { shell: isWin });
+  info("Installing Claude Code…");
+  const { code } = await run("npm", ["install", "-g", "@anthropic-ai/claude-code"], { shell: process.platform === "win32" });
   if (code === 0) {
     ok("Claude Code installed. Run `switchyard claude` to launch it — its first run walks you through sign-in.");
   } else {

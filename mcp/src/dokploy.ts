@@ -11,15 +11,34 @@
  *   DOKPLOY_URL, DOKPLOY_ORIGIN (optional), DOKPLOY_EMAIL, DOKPLOY_PASSWORD.
  */
 
-import { scaleService } from "./docker.js";
+import { isIPv4 } from "node:net";
+import { defaultEnvironmentId } from "./blueprint/index.js";
+import { storedLogSecrets } from "./blueprint/log-secret-policy.js";
+import { variableValues } from "./blueprint/shared-variables.js";
+import { ToolError } from "./errors.js";
+import { readContextLogs, scaleService } from "./docker.js";
+import { CONTEXT_ID, MAX_CONTEXT_SERVICES, projectContext, type ContextDetail, type ContextService } from "../dist/context/context-graph/project.js";
+import { composeSecrets, variableSecrets } from "../dist/context/context-graph/secret-fragments.js";
+import type { ContextGraphOptions } from "../dist/context/context-graph/types.js";
 
-const BASE = process.env.DOKPLOY_URL ?? "http://localhost:3000";
-// Origin header for better-auth's CSRF check. Dokploy only trusts its
-// host-facing origins; when reaching it over container service DNS the two
-// diverge. Defaults to BASE, which preserves dev-mode behavior.
-// `||` (not `??`) so an empty DOKPLOY_ORIGIN — which .mcp.json passes when the
-// operator hasn't set one — falls back to BASE instead of an empty Origin header.
-const ORIGIN = process.env.DOKPLOY_ORIGIN || BASE;
+const BASE = (process.env.DOKPLOY_URL ?? "http://localhost:3000").replace(/\/+$/, "");
+// Only allow cleartext credentials over loopback or Dokploy's service DNS.
+// Validate lazily so offline blueprint planning never requires an endpoint.
+function loginOrigin(): string {
+  try {
+    const base = new URL(BASE);
+    const origin = new URL(process.env.DOKPLOY_ORIGIN || BASE);
+    const local = ["localhost", "localhost.", "[::1]", "dokploy"].includes(base.hostname) ||
+      (isIPv4(base.hostname) && base.hostname.startsWith("127."));
+    if ((base.protocol !== "https:" && !local) || [base, origin].some((url) =>
+      !["http:", "https:"].includes(url.protocol) || url.username || url.password || /[?#]/.test(url.href))) {
+      throw new Error();
+    }
+    return origin.origin;
+  } catch {
+    throw new ToolError("Check DOKPLOY_URL and DOKPLOY_ORIGIN. Use HTTPS for remote Dokploy and omit credentials, query and fragment.");
+  }
+}
 const EMAIL = process.env.DOKPLOY_EMAIL ?? "";
 const PASSWORD = process.env.DOKPLOY_PASSWORD ?? "";
 
@@ -50,6 +69,7 @@ export interface ServiceSummary {
   environmentName: string;
   /** Raw env block ("KEY=value\n..."), used by manage_env. */
   env: string | null;
+  serverId?: string | null;
 }
 
 export interface EnvironmentNode {
@@ -69,43 +89,58 @@ let signingIn: Promise<string> | null = null;
 
 function assertConfigured(): void {
   if (!EMAIL || !PASSWORD) {
-    throw new Error(
+    throw new ToolError(
       "Dokploy credentials are not set. Provide DOKPLOY_EMAIL and DOKPLOY_PASSWORD " +
         "(and DOKPLOY_URL if not http://localhost:3000) in the MCP server env."
     );
   }
 }
 
+// Never forward a login body, session cookie or deployment data to a redirect.
+// Fetch exceptions and error bodies can contain credentials or response data.
+async function fetchDokploy(path: string, init: RequestInit): Promise<Response> {
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}/api/${path}`, { signal: AbortSignal.timeout(30_000), ...init, redirect: "error" });
+  } catch {
+    throw new ToolError("Cannot reach Dokploy. Check that the configured URL works without redirects.");
+  }
+  if (!res.ok || path === "auth/sign-in/email") void res.body?.cancel().catch(() => {});
+  return res;
+}
+
 async function signIn(): Promise<string> {
   assertConfigured();
-  const ask = () => fetch(`${BASE}/api/auth/sign-in/email`, {
+  const ask = () => fetchDokploy("auth/sign-in/email", {
     method: "POST",
-    headers: { "Content-Type": "application/json", Origin: ORIGIN },
+    headers: { "Content-Type": "application/json", Origin: loginOrigin() },
     body: JSON.stringify({ email: EMAIL, password: PASSWORD }),
+    redirect: "error",
     signal: AbortSignal.timeout(15_000), // All tools wait for this answer.
   });
   let res = await ask();
   // Dokploy allows three sign-ins in ten seconds, for all people together.
   const seconds = Number(res.headers.get("x-retry-after")) || 10;
-  if (res.status === 429 && seconds <= 15) {
+  if (res.status === 429 && seconds > 0 && seconds <= 15) {
     await new Promise((resolve) => setTimeout(resolve, (seconds + 1) * 1000));
     res = await ask();
   }
   if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`Dokploy sign-in failed (${res.status}): ${body.slice(0, 200)}`);
+    throw new ToolError(`Dokploy sign-in failed (${res.status}).`);
   }
   const setCookie = res.headers.get("set-cookie");
-  if (!setCookie) throw new Error("Dokploy sign-in returned no session cookie");
-  const cookies = setCookie.split(/,(?=[^;]+=[^;]+)/).map((c) => c.split(";")[0]!.trim());
+  if (!setCookie) throw new ToolError("Dokploy sign-in returned no session cookie");
+  const cookies = setCookie.split(/,(?=\s*[^\s=;,]+=)/).map((c) => c.split(";")[0]!.trim())
+    .filter((pair) => /^[^=\s;,]+=[^;\r\n]+$/.test(pair));
+  if (!cookies.length) throw new ToolError("Dokploy sign-in returned no usable session cookie.");
   if (cookies.some((c) => /^[^=]*two_factor=./.test(c))) {
-    throw new Error("This account uses two-factor sign-in in Dokploy, which Switchyard doesn't support yet. Turn it off in Dokploy under Profile, or use another account.");
+    throw new ToolError("This account uses two-factor sign-in in Dokploy, which Switchyard doesn't support yet. Use a compatible account.");
   }
   cookieCache = cookies.join("; ");
   return cookieCache;
 }
 
-/** Claude runs several tools at once. They share one sign-in. */
+/** Concurrent tool calls share one sign-in. */
 async function getCookie(refused?: string): Promise<string> {
   if (cookieCache && cookieCache !== refused) return cookieCache;
   signingIn ??= signIn().finally(() => { signingIn = null; });
@@ -114,13 +149,14 @@ async function getCookie(refused?: string): Promise<string> {
 
 type ReqInit = { method?: "GET" | "POST"; body?: unknown };
 
-async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
+export async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
   const doFetch = async (cookie: string) =>
-    fetch(`${BASE}/api/${path}`, {
+    fetchDokploy(path, {
       method: init.method ?? "GET",
+      redirect: "error",
       headers: {
         "Content-Type": "application/json",
-        Origin: ORIGIN,
+        Origin: loginOrigin(),
         Cookie: cookie,
       },
       body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
@@ -129,12 +165,33 @@ async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
   const cookie = await getCookie();
   let res = await doFetch(cookie);
   if (res.status === 401) res = await doFetch(await getCookie(cookie));
-  if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`Dokploy ${path} failed (${res.status}): ${body.slice(0, 300)}`);
+  const procedure = path.split("?")[0];
+  if (!res.ok) throw new ToolError(`Dokploy ${procedure} failed (${res.status}).`);
+  try {
+    // Bound the decoded body, including chunked and compressed responses.
+    if (!res.body) return null as T;
+    const reader = res.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let bytes = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        if (bytes > 8 * 1024 * 1024) {
+          void reader.cancel().catch(() => {});
+          throw new Error();
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return (bytes ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : null) as T;
+  } catch {
+    // JSON.parse errors can include an excerpt of the original response.
+    throw new ToolError(`Could not read the Dokploy ${procedure} response.`);
   }
-  const text = await res.text();
-  return (text ? JSON.parse(text) : null) as T;
 }
 
 /** Cheapest end-to-end probe: sign in (if needed) and list projects. */
@@ -146,7 +203,9 @@ export async function ping(): Promise<void> {
 
 interface RawEnvironment {
   environmentId: string;
+  projectId?: string;
   name: string;
+  env?: string | null;
   isDefault?: boolean;
   postgres?: { postgresId: string }[];
   mysql?: { mysqlId: string }[];
@@ -159,11 +218,25 @@ interface RawEnvironment {
 interface RawProject {
   projectId: string;
   name: string;
+  env?: string | null;
   environments: RawEnvironment[];
 }
 
 async function rawTree(): Promise<RawProject[]> {
-  return request<RawProject[]>("project.all");
+  const projects = await request<RawProject[]>("project.all");
+  if (!Array.isArray(projects) || projects.some((p) =>
+    typeof p?.projectId !== "string" || !p.projectId.trim() || typeof p.name !== "string" ||
+    !Array.isArray(p.environments) || p.environments.some((e) =>
+      typeof e?.environmentId !== "string" || !e.environmentId.trim() || typeof e.name !== "string" ||
+      (e.projectId !== undefined && e.projectId !== p.projectId)))) {
+    throw new ToolError("Dokploy returned invalid project metadata.");
+  }
+  const environments = projects.flatMap((project) => project.environments);
+  if (new Set(projects.map((p) => p.projectId)).size !== projects.length ||
+      new Set(environments.map((e) => e.environmentId)).size !== environments.length) {
+    throw new ToolError("Dokploy returned ambiguous project metadata.");
+  }
+  return projects;
 }
 
 type Scope = Pick<
@@ -180,7 +253,7 @@ function collectIds(
     for (const env of p.environments) {
       for (const id of ids(env)) {
         out.push({
-          id,
+          id: resourceId(id),
           projectId: p.projectId,
           projectName: p.name,
           environmentId: env.environmentId,
@@ -210,48 +283,79 @@ export async function listProjects(): Promise<ProjectNode[]> {
   }));
 }
 
+// A malformed response must not become a tool payload or be used as
+// a selector for a subsequent write.
+function resourceId(value: unknown): string {
+  if (typeof value !== "string" || !/^[\w-]{1,256}$/.test(value) || Object.hasOwn(Object.prototype, value)) {
+    throw new ToolError("Dokploy returned an invalid resource ID. Check the dashboard before retrying.");
+  }
+  return value;
+}
+
+function createdId(record: Record<string, unknown>, key: string, environmentId: string): string {
+  const id = resourceId(record?.[key]);
+  if (record.environmentId !== undefined && record.environmentId !== environmentId) {
+    throw new ToolError("Dokploy returned a different environment. Check the dashboard before retrying.");
+  }
+  return id;
+}
+
 export async function createProject(name: string): Promise<string> {
   const created = await request<{ projectId: string }>("project.create", {
     method: "POST",
     body: { name },
   });
-  return created.projectId;
+  return resourceId(created?.projectId);
 }
 
 /** Resolve a target environment, creating a default project if none exist. */
 export async function resolveTargetEnv(environmentId?: string): Promise<string> {
-  if (environmentId) return environmentId;
-  const first = (await listProjects()).flatMap((p) => p.environments)[0];
-  if (first) return first.environmentId;
-  await createProject("My Project");
-  const after = (await listProjects()).flatMap((p) => p.environments)[0];
-  if (!after) throw new Error("Could not create a default environment.");
-  return after.environmentId;
+  let projects = await rawTree();
+  if (environmentId === undefined && projects.length === 0) {
+    const id = await createProject("My Project");
+    projects = (await rawTree()).filter((project) => project.projectId === id);
+  }
+  const target = environmentId === undefined
+    ? projects.length === 1 && defaultEnvironmentId(projects[0]!.environments)
+    : defaultEnvironmentId(projects.flatMap((p) => p.environments), environmentId);
+  if (!target) throw new ToolError("Choose one existing environmentId from list_projects.");
+  return target;
 }
 
 // --- detail shapes ----------------------------------------------------------
 
-interface RawDetail {
+interface RawDetail extends ContextDetail {
   name?: string;
   appName?: string;
   applicationStatus?: string;
   composeStatus?: string;
-  env?: string | null;
-  buildArgs?: string | null;
-  buildSecrets?: string | null;
+  deployments?: ContextService["deployments"];
+  domains?: ContextService["domains"];
+  dockerImage?: string | null;
+  sourceType?: string | null;
   createEnvFile?: boolean | null;
   serverId?: string | null;
   replicas?: number | null;
 }
 
-async function dbDetail(engine: Engine, id: string): Promise<RawDetail> {
-  return request<RawDetail>(`${engine}.one?${idKey(engine)}=${encodeURIComponent(id)}`);
-}
-async function appDetail(id: string): Promise<RawDetail> {
-  return request<RawDetail>(`application.one?applicationId=${encodeURIComponent(id)}`);
-}
-async function composeDetail(id: string): Promise<RawDetail> {
-  return request<RawDetail>(`compose.one?composeId=${encodeURIComponent(id)}`);
+// Metadata is forwarded to clients. Fail closed on nested response data,
+// even when it is under an otherwise public field.
+async function detail(type: Engine | "application" | "compose", id: string, scope?: Scope): Promise<RawDetail> {
+  const key = `${type}Id` as const;
+  const value = await request<RawDetail>(`${type}.one?${key}=${encodeURIComponent(id)}`);
+  if (!value || typeof value !== "object" || Array.isArray(value) ||
+      [value.name, value.appName, value.applicationStatus, value.composeStatus, value.env, value.serverId]
+        .some((field) => field != null && typeof field !== "string")) {
+    throw new ToolError("Dokploy returned invalid service metadata.");
+  }
+  const environment = value.environment;
+  if ((value[key] !== undefined && value[key] !== id) || (scope && (
+    [value.environmentId, environment?.environmentId].some((e) => e !== undefined && e !== scope.environmentId) ||
+    [value.projectId, environment?.projectId, environment?.project?.projectId].some((p) => p !== undefined && p !== scope.projectId)
+  ))) {
+    throw new ToolError("Dokploy returned a different service or scope.");
+  }
+  return value;
 }
 
 /** appName + name for a freshly created service, so callers can wire up logs. */
@@ -271,88 +375,128 @@ export interface ServiceRef {
  * Includes raw env for manage_env; discovery responses must project metadata only.
  */
 export async function listServices(): Promise<ServiceSummary[]> {
-  const tree = await rawTree();
+  return (await servicesIn(await rawTree())).map(({ service }) => service);
+}
 
-  const dbRefs = ENGINES.flatMap((engine) =>
-    collectIds(tree, (env) =>
-      (env[engine] ?? []).map((item) => (item as Record<string, string>)[idKey(engine)]!)
-    ).map((ref) => ({ ...ref, engine }))
-  );
-  const appRefs = collectIds(tree, (env) => (env.applications ?? []).map((a) => a.applicationId));
-  const composeRefs = collectIds(tree, (env) => (env.compose ?? []).map((c) => c.composeId));
+async function servicesIn(tree: RawProject[], forContext = false) {
+  const refs = [
+    ...ENGINES.flatMap((engine) =>
+      collectIds(tree, (env) =>
+        (env[engine] ?? []).map((item) => (item as Record<string, string>)[idKey(engine)]!)
+      ).map((ref) => ({ ...ref, kind: "database" as const, engine }))
+    ),
+    ...collectIds(tree, (env) => (env.applications ?? []).map((a) => a.applicationId))
+      .map((ref) => ({ ...ref, kind: "application" as const })),
+    ...collectIds(tree, (env) => (env.compose ?? []).map((c) => c.composeId))
+      .map((ref) => ({ ...ref, kind: "compose" as const })),
+  ];
 
-  const [databases, applications, compose] = await Promise.all([
-    Promise.all(
-      dbRefs.map(async ({ engine, ...ref }) => {
-        const d = await dbDetail(engine, ref.id);
-        return {
-          kind: "database" as const,
-          ...ref,
-          engine,
-          name: d.name ?? ref.id,
-          appName: d.appName ?? "",
-          status: d.applicationStatus ?? "idle",
-          env: d.env ?? null,
-        } satisfies ServiceSummary;
-      })
-    ),
-    Promise.all(
-      appRefs.map(async (ref) => {
-        const d = await appDetail(ref.id);
-        return {
-          kind: "application" as const,
-          ...ref,
-          name: d.name ?? ref.id,
-          appName: d.appName ?? "",
-          status: d.applicationStatus ?? "idle",
-          env: d.env ?? null,
-        } satisfies ServiceSummary;
-      })
-    ),
-    Promise.all(
-      composeRefs.map(async (ref) => {
-        const d = await composeDetail(ref.id);
-        return {
-          kind: "compose" as const,
-          ...ref,
-          name: d.name ?? ref.id,
-          appName: d.appName ?? "",
-          status: d.composeStatus ?? "idle",
-          env: d.env ?? null,
-        } satisfies ServiceSummary;
-      })
-    ),
-  ]);
+  if (forContext) {
+    const ids = refs.map((ref) => ref.id);
+    if (ids.length > MAX_CONTEXT_SERVICES || new Set(ids).size !== ids.length
+      || ids.some((id) => !CONTEXT_ID.test(id))) {
+      throw new Error("Cannot verify context services.");
+    }
+  }
 
-  return [...databases, ...applications, ...compose].sort((a, b) => a.name.localeCompare(b.name));
+  const records = await Promise.all(refs.map(async (ref) => {
+    const d = await detail(ref.kind === "database" ? ref.engine : ref.kind, ref.id, ref);
+    const service: ServiceSummary = {
+      ...ref, name: d.name ?? ref.id, appName: d.appName ?? "",
+      status: (ref.kind === "compose" ? d.composeStatus : d.applicationStatus) ?? "idle",
+      env: d.env ?? null, serverId: d.serverId,
+    };
+    return { service, detail: d };
+  }));
+  return records.sort((a, b) => a.service.name.localeCompare(b.service.name));
+}
+
+function sessionSecrets() {
+  const cookie = cookieCache ?? "";
+  return [PASSWORD, cookie, ...cookie.split(";").map((pair) => pair.slice(pair.indexOf("=") + 1).trim())];
+}
+
+/** Scope before fetching detail. Dashboard-only pending metadata and runtime
+ * observations stay unavailable here instead of pretending they are healthy. */
+export async function getProjectContextGraph(options: ContextGraphOptions) {
+  const { projectId, environmentId } = options;
+  const projects = (await rawTree()).filter((item) => item.projectId === projectId);
+  const project = projects.length === 1 ? projects[0] : undefined;
+  const environments = project?.environments.filter((e) => environmentId === undefined || e.environmentId === environmentId);
+  if (!project || !environments || (environmentId !== undefined && !environments.length)
+    || environments.length > MAX_CONTEXT_SERVICES
+    || new Set(environments.map((e) => e.environmentId)).size !== environments.length
+    || environments.some((e) => typeof e.environmentId !== "string" || !CONTEXT_ID.test(e.environmentId)
+      || (e.projectId !== undefined && e.projectId !== projectId))) {
+    throw new Error("Unknown project or environment.");
+  }
+  const shared = new Map(await Promise.all(environments.map(async (env) => {
+    const detail = env.env === undefined
+      ? await request<RawEnvironment>(`environment.one?environmentId=${encodeURIComponent(env.environmentId)}`)
+      : env;
+    if ((detail.environmentId !== undefined && detail.environmentId !== env.environmentId)
+      || (detail.projectId !== undefined && detail.projectId !== projectId)) {
+      throw new Error("Cannot verify environment.");
+    }
+    return [env.environmentId, { project: project.env ?? "", environment: detail.env ?? "" }] as const;
+  })));
+  const records = await servicesIn([{ ...project, environments }], true);
+  return projectContext(options, {
+    secrets: sessionSecrets(), shared, readLogs: readContextLogs,
+    services: records.map(({ service, detail }) => ({
+      ...service, detail, sourceType: detail.sourceType,
+      secrets: () => composeSecrets(detail.composeFile),
+      domains: detail.domains, deployments: detail.deployments, dockerImage: detail.dockerImage,
+    })),
+  });
 }
 
 /**
- * Resolve a free-text service query (id, exact appName/name, then substring)
+ * Resolve a free-text service query (id or exact appName/name)
  * to a single service. Throws a helpful error when ambiguous or missing.
  */
 export async function findService(query: string): Promise<ServiceSummary> {
+  return selectService(await listServices(), query);
+}
+
+/** A globally unique local app name is the only safe Docker selector. Keep the
+ * selected detail private and prepare its credential masks only for log reads. */
+export async function findLocalService(query: string) {
+  const records = await servicesIn(await rawTree());
+  const services = records.map(({ service }) => service);
+  const service = selectService(services, query);
+  if (service.serverId !== null || !service.appName ||
+      services.some((other) => other !== service && other.appName === service.appName)) {
+    throw new ToolError("Local Docker access is unavailable for remote or unverified services.");
+  }
+  const d = records.find((item) => item.service === service)!.detail;
+  return {
+    service,
+    logSecrets: () => [
+      ...sessionSecrets(), ...storedLogSecrets(d, (text) => Object.entries(variableValues(text))),
+      ...variableSecrets(d.buildSecrets), ...composeSecrets(d.composeFile),
+      d.password ?? "", d.rootPassword ?? "", d.refreshToken ?? "",
+    ],
+  };
+}
+
+function selectService(services: ServiceSummary[], query: string): ServiceSummary {
   const q = query.trim().toLowerCase();
-  const services = await listServices();
   const exactId = services.filter((s) => s.id === query);
   const exactAppName = services.filter((s) => s.appName.toLowerCase() === q);
   const exactName = services.filter((s) => s.name.toLowerCase() === q);
-  const matches =
-    [exactId, exactAppName, exactName].find((matches) => matches.length > 0) ??
-    services.filter(
-      (s) => s.name.toLowerCase().includes(q) || s.appName.toLowerCase().includes(q)
-    );
+  const matches = [exactId, exactAppName, exactName].find((matches) => matches.length > 0) ?? [];
   if (matches.length === 1) return matches[0]!;
   if (matches.length > 1) {
-    throw new Error(
-      `"${query}" matches multiple services:\n` +
+    throw new ToolError(
+      `The query matches multiple services:\n` +
         matches.map((s) =>
           `- ${s.name} (project: ${s.projectName}, environment: ${s.environmentName}, id: ${s.id}, appName: ${s.appName})`
         ).join("\n") +
         "\nPass the id or appName to select a service."
     );
   }
-  throw new Error(`No service matches "${query}". Use list_services to see what exists.`);
+  throw new ToolError(`No service matches. Use list_services to see what exists.`);
 }
 
 // --- lifecycle --------------------------------------------------------------
@@ -370,8 +514,8 @@ export async function applicationAction(id: string, action: Action): Promise<voi
 /** Dokploy starts an app with one copy, even if its settings ask for more. */
 async function startAllCopies(id: string): Promise<void> {
   try {
-    const { appName, serverId, replicas } = await appDetail(id);
-    if (appName && !serverId && replicas && replicas > 1) await scaleService(appName, replicas);
+    const { appName, serverId, replicas } = await detail("application", id);
+    if (appName && serverId === null && replicas && Number.isSafeInteger(replicas) && replicas > 1) await scaleService(appName, replicas);
   } catch {
     // The app runs. The next deployment starts the other copies.
   }
@@ -396,7 +540,7 @@ export async function createApplication(name: string, environmentId: string): Pr
     method: "POST",
     body: { name, environmentId },
   });
-  return created.applicationId;
+  return createdId(created, "applicationId", environmentId);
 }
 
 export async function setAppDockerSource(applicationId: string, dockerImage: string): Promise<void> {
@@ -436,7 +580,12 @@ export async function saveApplicationEnvironment(
   env: string,
   settings: { buildArgs?: string; buildSecrets?: string; createEnvFile?: boolean } = {}
 ): Promise<void> {
-  const current = await appDetail(id);
+  const current = await detail("application", id);
+  if ((typeof current.buildArgs !== "string" && current.buildArgs !== null) ||
+      (typeof current.buildSecrets !== "string" && current.buildSecrets !== null) ||
+      (typeof current.createEnvFile !== "boolean" && current.createEnvFile !== null)) {
+    throw new ToolError("Dokploy did not return the current build settings. Nothing was saved.");
+  }
   await request("application.saveEnvironment", {
     method: "POST",
     body: {
@@ -466,7 +615,7 @@ export async function deployImage(
   const id = await createApplication(name, environmentId);
   await setAppDockerSource(id, image);
   await applicationAction(id, "deploy");
-  const d = await appDetail(id);
+  const d = await detail("application", id);
   return { id, kind: "application", name: d.name ?? name, appName: d.appName ?? "" };
 }
 
@@ -480,7 +629,7 @@ export async function deployRepo(
   const id = await createApplication(name, environmentId);
   await setAppGitSource(id, url, branch);
   await applicationAction(id, "deploy");
-  const d = await appDetail(id);
+  const d = await detail("application", id);
   return { id, kind: "application", name: d.name ?? name, appName: d.appName ?? "" };
 }
 
@@ -496,13 +645,13 @@ export async function deployCompose(
     method: "POST",
     body: { name, environmentId },
   });
-  const id = created.composeId;
+  const id = createdId(created, "composeId", environmentId);
   await request("compose.update", {
     method: "POST",
     body: { composeId: id, sourceType: "raw", composeFile },
   });
   await composeAction(id, "deploy");
-  const d = await composeDetail(id);
+  const d = await detail("compose", id);
   return { id, kind: "compose", name: d.name ?? name, appName: d.appName ?? "" };
 }
 
@@ -530,7 +679,11 @@ export async function createDatabase(input: CreateDatabaseInput): Promise<string
     method: "POST",
     body,
   });
-  return created[idKey(engine)]!;
+  const id = createdId(created, idKey(engine), environmentId);
+  if (id === databasePassword || (databasePassword.length >= 6 && id.includes(databasePassword))) {
+    throw new ToolError("Dokploy returned an invalid database ID.");
+  }
+  return id;
 }
 
 /** Replace a database's environment variables (raw "KEY=value" block). */

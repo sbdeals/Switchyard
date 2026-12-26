@@ -19,7 +19,8 @@ async function openAccessLog() {
   }
   const flags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
   try {
-    return await open(configured || ACCESS_LOG_MOUNT, flags);
+    // The allowlisted log is mounted at runtime and must never be packaged.
+    return await open(/* turbopackIgnore: true */ configured || ACCESS_LOG_MOUNT, flags);
   } catch (error) {
     // Preserve older installs only when the new mount is absent. Permission,
     // symlink and explicit-path errors must fail closed rather than use stale logs.

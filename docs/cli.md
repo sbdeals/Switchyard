@@ -1,8 +1,8 @@
 # The `switchyard` CLI
 
 `switchyard-cli` (npm) is the one-command installer and manager for the whole
-stack: Dokploy + the Switchyard dashboard + the Claude Code handoff. Its command
-is called `switchyard`.
+stack. Its command is called `switchyard`. It can also launch OpenAI Codex
+and Claude Code and connect MCP clients to Dokploy.
 
 > **npm naming note:** the package is `switchyard-cli` — the bare name
 > `switchyard` on npm is an unrelated, abandoned package. Never run
@@ -129,6 +129,10 @@ Starting the dashboard leaves any key saved by the former built-in chat untouche
 |---|---|
 | `switchyard up` | Install/converge/upgrade the whole stack (idempotent) |
 | `switchyard deploy [path]` | Upload and deploy a local directory to Dokploy (see flags below) |
+| `switchyard backup schedules` | List backup schedules, retention and last result |
+| `switchyard backup rotations` | Inspect managed key rotation stages |
+| `switchyard backup pitr --dry-run < manifest.json` | Check restore readiness without changing data. The [backup commands](PLATFORM.md#backups-and-recovery) also accept `dr` in place of `backup` |
+| `switchyard blueprint` | [Validate, plan and apply a blueprint](blueprints.md#cli) from a file or description |
 | `switchyard link` | Remember an existing project, environment, and application for this directory |
 | `switchyard variables [list\|set\|unset]` | List or edit application variables (values are masked by default) |
 | `switchyard status` | Services, container health, URLs, config path |
@@ -140,10 +144,50 @@ Starting the dashboard leaves any key saved by the former built-in chat untouche
 | `switchyard logs [switchyard\|dokploy] [-f]` | Tail the dashboard container or the Dokploy service logs |
 | `switchyard open` | Open the dashboard in a browser |
 | `switchyard claude [args...]` | Launch Claude Code (installs it first if needed) |
+| `switchyard codex [args...]` | Launch OpenAI Codex in the current directory |
+| `switchyard mcp --client codex\|claude\|cursor [--dry-run]` | Register the bundled MCP server with one client |
+| `switchyard mcp serve` | Run the stdio server for an MCP client |
 
 `down --purge` verifies that `switchyard-data` was removed and reports a failure
 if Docker cannot remove it (for example, another container still uses it).
 Plain `down` preserves the volume for the next `up`.
+
+### Connect an MCP client
+
+Install `switchyard-cli` globally so the client can find `switchyard` on its
+`PATH`. Use your own account, without `sudo`. The server reads the
+[Switchyard user config](#configuration) at startup. On Linux the host's
+root credentials stay separate. Set the Dokploy endpoint, email and password
+in your own config if needed. Use `switchyard config set adminPassword --no-restart`
+for a masked prompt.
+
+```sh
+switchyard mcp --client codex --dry-run
+switchyard mcp --client codex
+switchyard codex
+```
+
+`switchyard codex` checks `codex --version` and offers to install
+`@openai/codex` in a terminal. For noninteractive use, install it first with
+`npm install -g @openai/codex`. Codex handles sign-in. Pass flags directly,
+or use `switchyard codex -- --help` to see Codex's own help.
+
+| Client | File updated by `switchyard mcp --client …` |
+|---|---|
+| `codex` | `~/.codex/config.toml` or `$CODEX_HOME/config.toml` |
+| `claude` | `.mcp.json` in the current project directory |
+| `cursor` | `~/.cursor/mcp.json` |
+
+Setup updates the Switchyard command and arguments. It preserves other
+servers, environment settings and approval rules. `--dry-run` (also `--print`)
+shows a credential-free example without writing. For a new registration,
+the equivalent [native Codex command](https://developers.openai.com/codex/mcp/)
+is `codex mcp add switchyard -- switchyard mcp serve`. Check `codex mcp list`
+or restart Codex and use `/mcp`.
+
+Only grant access to trusted clients. Tools can read service logs and
+remove services. The [MCP guide](../mcp/README.md) covers TOML, standalone
+builds and limits on Docker access with remote endpoints.
 
 ### Starting again after `down` on Linux
 
@@ -346,7 +390,7 @@ ACL restricts access to your account.
 
 Linux `up` still manages the host installation and reports
 `Run with sudo: needs to write /etc/switchyard` when root is required.
-Client commands (`deploy`, `link`, `variables`, and API status) can use a
+Client commands (`deploy`, `link`, `variables`, `mcp serve`, and API status) can use a
 separate per-user config without reading or copying root's secrets:
 
 ```bash

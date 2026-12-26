@@ -45,7 +45,7 @@ beforeEach(() => {
     const owner = (options.headers as Record<string, string>).Cookie;
     if (url.endsWith("project.all")) return Response.json(tree(owner));
     const id = [...new URL(url).searchParams.values()][0];
-    return Response.json({ name: id, appName: id, applicationStatus: "done" });
+    return Response.json({ name: id, serverId: null, appName: id, applicationStatus: "done" });
   });
   vi.stubGlobal("fetch", mocks.fetch);
 });
@@ -128,7 +128,7 @@ describe("workspace runtime truth", () => {
   ])("uses aggregated Swarm stack replicas for composeType=stack ($running/$desired)", async ({ running, desired, health }) => {
     mocks.fetch.mockImplementation(async (url: string) => url.endsWith("project.all")
       ? Response.json(tree())
-      : Response.json({ name: "stack", appName: "alice-compose", composeType: "stack", composeStatus: "done" }));
+      : Response.json({ name: "stack", serverId: null, appName: "alice-compose", composeType: "stack", composeStatus: "done" }));
     mocks.runtime.mockResolvedValue({
       compose: new Map([["alice-compose", ["exited"]]]), swarm: new Map(), swarmReplicas: new Map(),
       stackReplicas: new Map([["alice-compose", { running, desired }]]),
@@ -140,7 +140,7 @@ describe("workspace runtime truth", () => {
   it("does not treat absent local stack containers as proof of a stopped cluster stack", async () => {
     mocks.fetch.mockImplementation(async (url: string) => url.endsWith("project.all")
       ? Response.json(tree())
-      : Response.json({ name: "stack", appName: "alice-compose", composeType: "stack", composeStatus: "done" }));
+      : Response.json({ name: "stack", serverId: null, appName: "alice-compose", composeType: "stack", composeStatus: "done" }));
     runtime(undefined);
     expect((await loadWorkspace({ serviceIds: ["alice-compose"] })).services[0].runtime).toBeUndefined();
   });

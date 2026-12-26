@@ -12,7 +12,9 @@ import Docker from "dockerode";
 import { addAbortSignal, type Duplex } from "node:stream";
 import type { DockerVolumeUsage } from "./volume-usage";
 import { parseDockerLogLines, type LogStream } from "./log-export";
-import { environmentLogSecrets } from "./log-secret-policy";
+import { environmentLogSecrets, isSecretLogKey } from "./log-secret-policy";
+import { ownsContextContainer } from "./context-graph/ownership";
+import { secretFragments } from "./context-graph/secret-fragments";
 import type { ImageServiceKind, RunningServiceImage } from "./image-update";
 import { sumContainerSamples, toContainerSample, type ContainerSample } from "./container-stats";
 import { readRegistryImageExposedPorts } from "./image-exposed-ports";
@@ -206,13 +208,14 @@ export async function readServicePortEvidence(
     const containers = await docker.listContainers({
       all: false, filters: { label: [`${swarmOwner}=${appName}`] }, abortSignal: signal,
     });
-    const current = containers.filter((item) => item.Labels?.[swarmOwner] === appName && item.State === "running")
+    const current = containers.filter((item) => item.Labels?.[swarmOwner] === appName &&
+      ownsContextContainer(item.Labels, appName) && item.State === "running")
       .sort((a, b) => b.Created - a.Created)[0];
     signal.throwIfAborted();
     if (!current) return null;
     const container = docker.getContainer(current.Id);
     const isCurrent = (detail: Docker.ContainerInspectInfo) => detail.Id === current.Id && detail.State?.Running &&
-      !detail.State.Paused && detail.Config?.Labels?.[swarmOwner] === appName;
+      !detail.State.Paused && detail.Config?.Labels?.[swarmOwner] === appName && ownsContextContainer(detail.Config.Labels, appName);
     const detail = await container.inspect({ abortSignal: signal });
     if (!isCurrent(detail)) return null;
     const started = Date.parse(detail.State.StartedAt);
@@ -335,11 +338,11 @@ async function readRuntimeStates(): Promise<RuntimeStates> {
     const labels = c.Labels ?? {};
     const state = (c.State ?? "").toLowerCase();
     const project = labels["com.docker.compose.project"];
-    if (project) push(compose, project, state);
     const stack = labels["com.docker.stack.namespace"];
-    if (stack && stack !== project) push(compose, stack, state);
+    const owner = stack ?? project;
+    if (owner && ownsContextContainer(labels, owner)) push(compose, owner, state);
     const swarmService = labels["com.docker.swarm.service.name"];
-    if (swarmService) push(swarm, swarmService, state);
+    if (swarmService && ownsContextContainer(labels, swarmService)) push(swarm, swarmService, state);
   }
   let swarmReplicas: RuntimeStates["swarmReplicas"];
   let stackReplicas: RuntimeStates["stackReplicas"];
@@ -353,7 +356,9 @@ async function readRuntimeStates(): Promise<RuntimeStates> {
       const valid = summary && Number.isSafeInteger(summary.RunningTasks) && summary.RunningTasks >= 0
         && Number.isSafeInteger(summary.DesiredTasks) && summary.DesiredTasks >= 0;
       const replicas: SwarmReplicas | undefined = valid ? { running: summary.RunningTasks, desired: summary.DesiredTasks } : undefined;
-      const own = containersResult.value.filter((c) => c.Labels?.["com.docker.swarm.service.name"] === name);
+      const own = containersResult.value.filter((c) => c.Labels?.[swarmOwner] === name &&
+        c.Labels["com.docker.stack.namespace"] === service.Spec?.Labels?.["com.docker.stack.namespace"] &&
+        (c.Labels["com.docker.compose.project"] === undefined || c.Labels["com.docker.compose.project"] === name));
       if (replicas?.running === 0 && waitsForHealthCheck(own, service.UpdatedAt)) replicas.checking = true;
       swarmReplicas.set(name, replicas);
       const stack = service.Spec?.Labels?.["com.docker.stack.namespace"];
@@ -444,29 +449,27 @@ export function demuxDockerFrames(buf: Buffer): string {
   return Buffer.concat(parts).toString("utf8");
 }
 
+function legacyOwner(container: Pick<Docker.ContainerInfo, "Names" | "Labels">, appName: string): boolean {
+  if ([swarmOwner, "com.docker.stack.namespace", "com.docker.compose.project", "com.docker.compose.service"]
+    .some(label => container.Labels?.[label] !== undefined)) return false;
+  // A task ID is a single alphanumeric component. An additional suffix
+  // indicates another container even if its name starts like a Swarm task.
+  return (container.Names ?? []).some(name => {
+    const bare = name.replace(/^\//, "");
+    return bare === appName || (bare.startsWith(appName) && /^\.\d+\.[a-zA-Z0-9]+$/.test(bare.slice(appName.length)));
+  });
+}
+
 /** Match exact ownership labels, falling back to legacy names only if unlabeled. */
 export function matchServiceContainers(
   containers: Docker.ContainerInfo[],
   appName: string,
+  requireLabel = false,
 ): Docker.ContainerInfo[] {
   if (!appName) return [];
-  const ownershipLabels = [
-    "com.docker.swarm.service.name",
-    "com.docker.stack.namespace",
-    "com.docker.compose.project",
-  ];
-  const owned = containers.filter((c) =>
-    ownershipLabels.some((label) => c.Labels?.[label] === appName),
-  );
-  if (owned.length > 0) return owned;
-
-  const escapedName = appName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const taskName = new RegExp(`^/?${escapedName}\\.\\d+\\.`);
-  return containers.filter((c) =>
-    ownershipLabels.every((label) => c.Labels?.[label] === undefined) &&
-    c.Labels?.["com.docker.compose.service"] === undefined &&
-    c.Names.some((name) => name.replace(/^\//, "") === appName || taskName.test(name)),
-  );
+  const owned = containers.filter((c) => ownsContextContainer(c.Labels, appName));
+  if (requireLabel || owned.length > 0) return owned;
+  return containers.filter((c) => legacyOwner(c, appName));
 }
 
 /**
@@ -507,13 +510,14 @@ export async function inspectServiceImages(
   );
   const images: RunningServiceImage[] = [];
   for (const container of containers) {
-    if (container.Labels?.[ownerLabel] !== appName) continue;
+    if (container.Labels?.[ownerLabel] !== appName || !ownsContextContainer(container.Labels, appName)) continue;
     const inspected = await withTimeout(
       docker.getContainer(container.Id).inspect(),
       DOCKER_OP_TIMEOUT_MS,
       "Inspecting service container",
     );
-    if (!inspected.State.Running || inspected.Config.Labels?.[ownerLabel] !== appName) continue;
+    if (!inspected.State.Running || inspected.Config.Labels?.[ownerLabel] !== appName ||
+        !ownsContextContainer(inspected.Config.Labels, appName)) continue;
     const image = await withTimeout(
       docker.getImage(inspected.Image).inspect(),
       DOCKER_OP_TIMEOUT_MS,
@@ -534,6 +538,25 @@ export interface LogLine {
   stream?: LogStream;
 }
 
+type SecretConsumer = (secrets: string[]) => void;
+
+/** Inspect the same immutable task ID before streaming or executing. Runtime
+ * credentials may differ from the service's saved or pending variables. */
+async function collectRuntimeSecrets(container: Docker.Container, id: string, appName: string, consume: SecretConsumer) {
+  const info = await withTimeout(container.inspect(), DOCKER_OP_TIMEOUT_MS, "Checking runtime credentials");
+  const labels = info.Config?.Labels;
+  if (info.Id !== id || !Array.isArray(info.Config?.Env) ||
+      (!ownsContextContainer(labels, appName) && !legacyOwner({ Names: [info.Name], Labels: labels }, appName))) {
+    throw new Error("Cannot verify runtime credentials.");
+  }
+  const secrets = environmentLogSecrets(info.Config.Env);
+  for (const entry of info.Config.Env) {
+    const separator = entry.indexOf("=");
+    if (separator > 0 && isSecretLogKey(entry.slice(0, separator))) secrets.push(entry.slice(separator + 1));
+  }
+  consume([...secretFragments(secrets)]);
+}
+
 /**
  * Follow a container's logs. Returns an async iterator of demuxed text lines
  * plus a `close()` to detach. Docker multiplexes stdout/stderr on one stream.
@@ -541,11 +564,13 @@ export interface LogLine {
 export async function followLogs(
   appName: string,
   tail = 200,
-  allowed?: Set<string>
+  allowed?: Set<string>,
+  onSecrets?: SecretConsumer,
 ): Promise<{ stream: NodeJS.ReadableStream; close: () => void } | null> {
   const id = await findContainerId(appName, allowed);
   if (!id) return null;
   const container = docker.getContainer(id);
+  if (onSecrets) await collectRuntimeSecrets(container, id, appName, onSecrets);
   const raw = (await container.logs({
     follow: true,
     stdout: true,
@@ -623,17 +648,7 @@ function statsRead<T>(read: (signal: AbortSignal) => Promise<T>): Promise<T> {
 }
 
 function belongsToService(container: Docker.ContainerInfo, appName: string): boolean {
-  const project = container.Labels?.["com.docker.compose.project"];
-  const service = container.Labels?.["com.docker.swarm.service.name"];
-  if (project || service) return project === appName || service === appName;
-  // Legacy tasks may lack labels. Require a whole name or exact Swarm task
-  // identity, never a prefix ("app" must not include "app-other").
-  const escaped = appName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const task = new RegExp(`^${escaped}\\.\\d+\\.[a-z0-9]+$`, "i");
-  return (container.Names ?? []).some((name) => {
-    const bare = name.replace(/^\//, "");
-    return bare === appName || task.test(bare);
-  });
+  return ownsContextContainer(container.Labels, appName) || legacyOwner(container, appName);
 }
 
 /** Read only: GET container list and GET stats?stream=false for owned services. */
@@ -743,12 +758,13 @@ export interface ExecResult {
 export async function runExec(
   appName: string,
   command: string | string[],
-  opts: { timeoutMs?: number; maxBytes?: number } = {}
+  opts: { timeoutMs?: number; maxBytes?: number; onSecrets?: SecretConsumer } = {}
 ): Promise<ExecResult | null> {
   const id = await findContainerId(appName);
   if (!id) return null;
   const { timeoutMs = 15_000, maxBytes = 1_000_000 } = opts;
   const container = docker.getContainer(id);
+  if (opts.onSecrets) await collectRuntimeSecrets(container, id, appName, opts.onSecrets);
 
   const exec = await withTimeout(
     container.exec({
@@ -845,9 +861,10 @@ export async function sampleStatsOnce(appName: string): Promise<Sample | null> {
 
 /** Run this many copies of a service. */
 export async function scaleService(appName: string, replicas: number): Promise<void> {
+  if (!/^[a-zA-Z0-9][\w.-]{0,255}$/.test(appName)) throw new Error("Invalid Docker service name.");
   const service = docker.getService(appName);
   const { Version, Spec } = await withTimeout(service.inspect(), DOCKER_OP_TIMEOUT_MS, "Reading the service");
-  if (!Spec?.Mode?.Replicated || Spec.Mode.Replicated.Replicas === replicas) return;
+  if (Spec?.Name !== appName || !Spec.Mode?.Replicated || Spec.Mode.Replicated.Replicas === replicas) return;
   // Without _query and _body, dockerode also puts the app's variables into the address.
   await withTimeout(
     service.update({ _query: { version: Version.Index }, _body: { ...Spec, Mode: { Replicated: { Replicas: replicas } } } }),
@@ -857,10 +874,12 @@ export async function scaleService(appName: string, replicas: number): Promise<v
 
 /** The image of a service once Docker has finished its update. If the new one didn't start, that's the old one again. */
 export async function imageAfterUpdate(appName: string): Promise<string | undefined> {
+  if (!/^[a-zA-Z0-9][\w.-]{0,255}$/.test(appName)) return undefined;
   const service = docker.getService(appName);
   let started = false;
   for (const from = Date.now(); ; await new Promise((resolve) => setTimeout(resolve, 1000))) {
     const { Spec, UpdateStatus } = await withTimeout(service.inspect(), DOCKER_OP_TIMEOUT_MS, "Reading the service");
+    if (Spec?.Name !== appName) return undefined;
     const waited = Date.now() - from;
     const state = UpdateStatus?.State;
     // During rollback_started the spec can still point at the failed image.
@@ -954,10 +973,13 @@ export async function readCurrentSwarmConfiguration(
 }
 
 /** Read the last `tail` log lines (non-following), demuxed and timestamp-split. */
-export async function readRecentLogs(appName: string, tail = 200, allowed?: Set<string>): Promise<LogLine[]> {
+export async function readRecentLogs(
+  appName: string, tail = 200, allowed?: Set<string>, onSecrets?: SecretConsumer,
+): Promise<LogLine[]> {
   const id = await findContainerId(appName, allowed);
   if (!id) return [];
   const container = docker.getContainer(id);
+  if (onSecrets) await collectRuntimeSecrets(container, id, appName, onSecrets);
   // follow:false returns the whole log slice as one Buffer, so we demux it
   // synchronously, retaining stdout/stderr, rather than through a stream. The
   // daemon call is bounded so a wedged container can't hang the caller.
@@ -988,6 +1010,7 @@ export async function readDeploymentRuntimeLogs(
   window: DeploymentRuntimeWindow,
   allowed: Set<string>,
   signal?: AbortSignal,
+  audience: "deployment" | "context-graph" = "deployment",
 ): Promise<{ lines: LogLine[]; containers: number; truncated: boolean; secrets?: string[] }> {
   const empty = { lines: [], containers: 0, truncated: false };
   if (!appName || !allowed.has(appName) || !Number.isFinite(window.since)) return empty;
@@ -997,8 +1020,9 @@ export async function readDeploymentRuntimeLogs(
   signal?.addEventListener("abort", cancel, { once: true });
   try {
     return await withTimeout((async () => {
-      const listed = await docker.listContainers({ all: true, abortSignal: controller.signal });
-      const candidates = matchServiceContainers(listed, appName)
+      const listed = await docker.listContainers({ all: audience === "deployment", abortSignal: controller.signal });
+      const requireLabel = audience === "context-graph";
+      const candidates = matchServiceContainers(listed, appName, requireLabel)
         // Docker's list rounds creation times to seconds; inspect below checks
         // exact timestamps so an older task in the same second cannot slip in.
         .filter((container) => container.Created * 1000 >= Math.floor(window.since / 1000) * 1000 &&
@@ -1006,7 +1030,7 @@ export async function readDeploymentRuntimeLogs(
         .sort((a, b) => b.Created - a.Created);
       // Oldest first, so that newer containers can use what older ones leave.
       const selected = candidates.slice(0, DEPLOYMENT_RUNTIME_CONTAINER_LIMIT).reverse();
-      let bytesLeft = DEPLOYMENT_RUNTIME_BYTE_LIMIT;
+      let bytesLeft = audience === "context-graph" ? 128 * 1024 : DEPLOYMENT_RUNTIME_BYTE_LIMIT;
       const allLines: LogLine[] = [];
       const secrets = new Set<string>();
       let containers = 0;
@@ -1018,11 +1042,22 @@ export async function readDeploymentRuntimeLogs(
         if (controller.signal.aborted) throw new Error("Log read cancelled.");
         const info = await docker.getContainer(candidate.Id).inspect({ abortSignal: controller.signal }).catch(skipRemoved);
         if (!info || !containerInDeploymentWindow(info.Created, window)) continue;
-        if (!matchServiceContainers([{ ...candidate, Labels: info.Config?.Labels ?? {}, Names: [info.Name] }], appName).length) continue;
+        const inspected = { ...candidate, Labels: info.Config?.Labels ?? {}, Names: [info.Name] };
+        if (!matchServiceContainers([inspected], appName, requireLabel).length) continue;
         // A historical deployment can have different variables from today's
         // service, and shared references are resolved only in the task env.
         // These values stay server-side and are used solely for redaction.
         for (const value of environmentLogSecrets(info.Config?.Env ?? [])) secrets.add(value);
+        // An agent context never receives even ordinary resolved values (e.g.
+        // short PINs or variables supplied by Compose outside the service env).
+        if (audience === "context-graph") {
+          for (const entry of info.Config?.Env ?? []) {
+            const separator = entry.indexOf("=");
+            if (separator < 1) continue;
+            const value = entry.slice(separator + 1);
+            if (value) secrets.add(value);
+          }
+        }
         const byteLimit = Math.floor(bytesLeft / (selected.length - index));
         const read = async (tail: number) => {
           const raw = await new Promise<Duplex>((resolve, reject) => {
@@ -1048,11 +1083,11 @@ export async function readDeploymentRuntimeLogs(
               else resolve(data as Duplex);
             });
           });
-          return readBoundedLogStream(raw, byteLimit, controller.signal);
+          return readBoundedLogStream(raw, byteLimit, controller.signal, requireLabel);
         };
         // Docker needs seconds to send thousands of long lines, and the newest ones can be enough.
         let slice = await read(DEPLOYMENT_RUNTIME_LINE_LIMIT / 10).catch(skipRemoved);
-        if (slice && !slice.full) slice = await read(DEPLOYMENT_RUNTIME_LINE_LIMIT).catch(skipRemoved);
+        if (audience === "deployment" && slice && !slice.full) slice = await read(DEPLOYMENT_RUNTIME_LINE_LIMIT).catch(skipRemoved);
         if (!slice) continue;
         containers++;
         bytesLeft -= slice.bytes.length;
@@ -1079,12 +1114,14 @@ function readBoundedLogStream(
   stream: Duplex,
   maxBytes: number,
   signal: AbortSignal,
+  context = false,
 ): Promise<{ bytes: Buffer; truncated: boolean; full: boolean }> {
   return new Promise((resolve, reject) => {
     const lines: Buffer[] = [];
     // A long line comes in pieces, and those of stdout and stderr can be mixed.
     const unfinished = [0, 1, 2].map(() => ({ pieces: [] as Buffer[], length: 0 }));
     let unread: Buffer = Buffer.alloc(0);
+    let received = 0;
     let tty: boolean | undefined;
     let length = 0;
     let truncated = false;
@@ -1108,7 +1145,11 @@ function readBoundedLogStream(
       signal.removeEventListener("abort", abort);
       if (error) reject(error);
       else {
-        unfinished.forEach(endLine);
+        if (context) {
+          // Do not send a partial credential to the graph when a frame or a
+          // final write is missing its terminator.
+          truncated ||= unread.length > 0 || unfinished.some((line) => line.length > 0);
+        } else unfinished.forEach(endLine);
         resolve({ bytes: Buffer.concat(lines), truncated: truncated || dropped > 0, full: dropped > 1 });
       }
       stream.destroy();
@@ -1116,10 +1157,15 @@ function readBoundedLogStream(
     const abort = () => finish(new Error("Log read cancelled."));
     signal.addEventListener("abort", abort, { once: true });
     stream.on("data", (chunk: Buffer) => {
+      if (done) return;
+      received += chunk.length;
+      // Bound input work as well as retained bytes for the context collector.
+      if (context && received > 4 * 1024 * 1024) return finish(new Error("Log input too large."));
       unread = Buffer.concat([unread, chunk]);
       tty ??= unread[0] > 3; // Without frames, a log starts with the first digit of a time.
       while (unread.length >= (tty ? 1 : 8)) {
         const end = tty ? unread.indexOf(10) + 1 || unread.length : 8 + unread.readUInt32BE(4);
+        if (context && !tty && end > 128 * 1024) return finish(new Error("Log frame too large."));
         if (end > unread.length) break;
         const piece = unread.subarray(0, end);
         unread = unread.subarray(end);

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement, isValidElement, useState, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Application, ComposeService, Database, Service } from "./dokploy";
@@ -95,6 +95,46 @@ function composeEditor(port: number) {
 beforeEach(() => {
   vi.mocked(useState).mockClear();
   onSelectService.mockClear();
+});
+
+describe("drawer overview navigation", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    ["application", "AppOverviewTab", "domains"],
+    ["compose", "ComposeOverviewTab", "domains"],
+    ["database", "OverviewTab", "connect"],
+  ] as const)("routes %s connection actions to the applicable tab", (kind, overviewName, tab) => {
+    const service = {
+      kind, id: "selected", name: "Selected", appName: "selected", status: "idle",
+      domains: [], deployments: [], engine: "postgres", cpuLimit: null, memoryLimit: null,
+    } as Service;
+    const onTabChange = vi.fn();
+    const focus = vi.fn();
+    const getElementById = vi.fn(() => ({ focus }));
+    vi.stubGlobal("document", { getElementById });
+    const drawer = ServiceDrawer({
+      service, services: [service, owner], onSelectService, tab: "overview", sessionKey: service.id,
+      graph: { edges: [], warnings: {} }, onTabChange, onClose: vi.fn(), onDuplicate: vi.fn(),
+    });
+    const overview = shallow(component(drawer, overviewName));
+    const diagram = component(overview, "ServiceWireDiagram");
+    (diagram.props.onSelectService as (id: string) => void)(owner.id);
+    expect(onSelectService).toHaveBeenCalledExactlyOnceWith(owner.id);
+    expect(onTabChange).not.toHaveBeenCalled();
+    (diagram.props.onConnect as () => void)();
+    expect(onTabChange).toHaveBeenCalledExactlyOnceWith(tab);
+    expect(getElementById).toHaveBeenCalledWith("drawer-tab-" + tab);
+    expect(focus).toHaveBeenCalledOnce();
+
+    if (kind !== "database") {
+      const card = shallow(component(overview, "PublicUrlBar")) as Element;
+      expect(card.type).toBe("button");
+      onTabChange.mockClear();
+      (card.props.onClick as () => void)();
+      expect(onTabChange).toHaveBeenCalledExactlyOnceWith("domains");
+    }
+  });
 });
 
 describe("published port warning", () => {

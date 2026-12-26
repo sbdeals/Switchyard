@@ -32,7 +32,7 @@ const STEPS_MID = [
   { id: "dashboard", label: "Switchyard dashboard", status: "pending" },
 ];
 
-const BASE = { version: "0.1.0", logTail: ["[00:00:01] Starting Docker Desktop ...", "[00:00:14] Creating service dokploy-postgres ...", "[00:00:15] Waiting for services to converge (first image pulls take a while) ..."] };
+const BASE = { version: require("../package.json").version, logTail: ["[00:00:01] Starting Docker Desktop ...", "[00:00:14] Creating service dokploy-postgres ...", "[00:00:15] Waiting for services to converge (first image pulls take a while) ..."] };
 
 const STATES = {
   starting: { ...BASE, phase: "starting", steps: STEPS_MID },

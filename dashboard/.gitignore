@@ -13,6 +13,9 @@
 # testing
 /coverage
 /data/pending-changes/
+/data/ai-nodes/
+/data/site-access/
+/data/wire-bus/
 
 # next.js
 /.next/

@@ -30,6 +30,13 @@ source of truth for HOW the stack is provisioned.
    control-plane data (purge + reinstall), start-at-login toggle, update check, quit
    (the stack keeps running — containers are `restart unless-stopped`).
 
+To connect OpenAI Codex, Claude Code or Cursor, choose **Connect AI agent
+(MCP)** in the tray, select your client and click **Copy command**. Run it
+in a terminal with the [Switchyard CLI](../docs/cli.md) installed, then
+restart the client. Desktop and the CLI share the same local configuration.
+The copied command contains no credentials. See the [MCP guide](../mcp/README.md)
+for the tools this makes available.
+
 Stop keeps deployed workloads running and preserves all volumes; ingress
 stops, so app URLs may be unavailable. Reset deletes Dokploy metadata and
 control-plane data, leaving workloads and their volumes orphaned. Remove
@@ -64,10 +71,14 @@ PNGs for docs/design review: `npx electron scripts/ui-shot-main.cjs`.
 
 ## Releasing
 
-Add a section `## X.Y.Z` to [CHANGELOG.md](../CHANGELOG.md), then tag a commit
-on `main` with `vX.Y.Z` (must equal `cli/package.json` AND `desktop/package.json`
-versions — CI enforces both). The release workflow waits until all tests of that
-commit have passed. Then it builds NSIS + DMG/zip on Windows/macOS runners and
+The desktop app, CLI, dashboard, MCP server and both kits share one version.
+Update their manifests and lockfiles, the MCP server version and the
+`## X.Y.Z` section in [CHANGELOG.md](../CHANGELOG.md). From the repo root,
+run `node --test scripts/release/*.test.mjs` to check that they agree.
+
+For a release from `main`, the workflow checks that the `vX.Y.Z` tag matches
+the CLI and desktop versions and waits for all tests of that commit to pass.
+Then it builds NSIS + DMG/zip on Windows/macOS runners and
 uploads them with the auto-update feed to the GitHub release.
 
 ### macOS signing & notarization

@@ -61,7 +61,7 @@ for (const { name, current, settings, expected } of [
   },
   {
     name: "normalizes unset build settings for the required save input",
-    current: { buildArgs: null, buildSecrets: null },
+    current: { buildArgs: null, buildSecrets: null, createEnvFile: null },
     expected: { buildArgs: "", buildSecrets: "", createEnvFile: false },
   },
 ]) {
@@ -148,7 +148,7 @@ for (const { name, database, current, env, expected, error, note = /^Env replace
         return Response.json([{ projectId: "p", name: "P", environments: [{ environmentId: "e", name: "E", ...(database ? { postgres: [{ postgresId: "db-1" }] } : { applications: [{ applicationId: "app-1" }] }) }] }]);
       }
       const type = database ? "postgres" : "application";
-      if (pathname === `/api/${type}.one`) return Response.json({ name: "web", appName: "web-1", env: current });
+      if (pathname === `/api/${type}.one`) return Response.json({ ...existing, name: "web", appName: "web-1", env: current });
       assert.equal(pathname, `/api/${type}.saveEnvironment`);
       saved.push(JSON.parse(init.body).env);
       return new Response("{}");
@@ -166,3 +166,9 @@ for (const { name, database, current, env, expected, error, note = /^Env replace
     assert.match(JSON.parse(result.content[0].text).note, note);
   });
 }
+
+test("a partial build settings response cannot clear existing settings", async (t) => {
+  const { save, requests } = await mockApplication(t, { buildArgs: "", createEnvFile: true });
+  await assert.rejects(save("app-1", "A=1"), /current build settings/);
+  assert.deepEqual(requests.map(({ method }) => method), ["GET"]);
+});
