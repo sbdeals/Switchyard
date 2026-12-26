@@ -4,6 +4,20 @@ What is new in each version, for the people who use it. The text of a version
 also opens its page under [Releases](https://github.com/sbdeals/switchyard/releases),
 where older versions are described too.
 
+## 1.0.0
+
+- Follow typed connections on the service canvas, check local AI nodes and
+  investigate incidents under **Services → Replay**. Try the example without
+  connecting a live workload.
+- Review proposed changes in Agent Workbench. The same scoped project graph
+  is available to Codex through the MCP server.
+- Inspect message delivery in Wire Bus and retry failed deliveries. Private
+  and restricted PII workloads stay on local workers.
+- Preview blueprints in the dashboard, CLI or MCP. The [runnable kits](kits/README.md)
+  include a document tracker and a home automation bridge.
+- Open Workflows, Publisher, Ops, Backups and Stacks from the shared navigation.
+  Review [storage and scheduling requirements](docs/PLATFORM.md) before enabling jobs.
+
 ## 0.5.0
 
 - Build workflows with schedules, signed deliveries, local AI and dry runs.

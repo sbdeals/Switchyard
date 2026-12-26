@@ -5,7 +5,7 @@ import { definitions } from "./catalog";
 
 type Project = {
   networks: Record<string, { internal?: boolean; driver_opts?: Record<string, string> }>;
-  services: Record<string, { networks: string[]; environment: Record<string, string>; volumes?: string[] }>;
+  services: Record<string, { image: string; networks: string[]; environment: Record<string, string>; volumes?: string[] }>;
 };
 
 function compose(id: string) {
@@ -13,6 +13,21 @@ function compose(id: string) {
 }
 
 describe("stack isolation", () => {
+  it("uses the same hardened n8n image in every generated automation stack", () => {
+    const stacks = definitions.filter(stack => stack.services.some(service => service.name === "automation"));
+    expect(stacks.length).toBeGreaterThan(0);
+    for (const { id } of stacks) {
+      expect(compose(id).services.automation).toMatchObject({
+        image: "n8nio/n8n:1.123.112",
+        environment: {
+          N8N_BLOCK_ENV_ACCESS_IN_NODE: "true",
+          N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true",
+          N8N_COMMUNITY_PACKAGES_ENABLED: "false",
+        },
+      });
+    }
+  });
+
   it("keeps Ollama and storage off the ingress network and isolated from one another", () => {
     const { services, networks } = compose("law-firm");
     const peers = (network: string) => Object.keys(services).filter(name => services[name].networks.includes(network)).sort();

@@ -1,3 +1,4 @@
+import { N8N_IMAGE } from "../blueprint/images";
 import type { Definition, Service, StackVariable } from "./types";
 
 const zone: StackVariable = {
@@ -263,13 +264,14 @@ function inbox(
     inbox: { tasks, dueHours },
     services: [
       {
-        name: "automation", image: "docker.n8n.io/n8nio/n8n:3.7.6", port: 5678,
+        name: "automation", image: N8N_IMAGE, port: 5678,
         description: `Creates due dates and routes ${tasks.join(", ").toLowerCase()} tasks.`,
         volumes: ["automation:/home/node/.n8n"], dependsOn: ["db", "board"],
         environment: {
           N8N_ENCRYPTION_KEY: "${CREDENTIAL_KEY:?Set CREDENTIAL_KEY}", GENERIC_TIMEZONE: "${TZ}",
           DB_TYPE: "postgresdb", DB_POSTGRESDB_HOST: "db", DB_POSTGRESDB_DATABASE: "records",
           DB_POSTGRESDB_USER: "records", DB_POSTGRESDB_PASSWORD: dbPassword,
+          N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true",
           N8N_BLOCK_ENV_ACCESS_IN_NODE: "true", N8N_DIAGNOSTICS_ENABLED: "false", N8N_VERSION_NOTIFICATIONS_ENABLED: "false",
           N8N_COMMUNITY_PACKAGES_ENABLED: "false", EXECUTIONS_DATA_SAVE_ON_SUCCESS: "none",
           EXECUTIONS_DATA_SAVE_ON_ERROR: "none", EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS: "false",
