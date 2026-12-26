@@ -101,6 +101,7 @@ describe("service action dispatch", () => {
     database: vi.fn(async (): Promise<BulkActionResult> => ({ ok: true })),
     application: vi.fn(async (): Promise<BulkActionResult> => ({ ok: true })),
     compose: vi.fn(async (): Promise<BulkActionResult> => ({ ok: true })),
+    restart: vi.fn(async (): Promise<BulkActionResult> => ({ ok: true })),
   });
 
   it.each(["database", "application", "compose"] as const)("routes each action for %s through its existing handler", async (kind) => {
@@ -117,31 +118,12 @@ describe("service action dispatch", () => {
     }
   });
 
-  it.each(["database", "application", "compose"] as const)("restarts %s by awaiting stop before start", async (kind) => {
+  it.each([["database", "postgres"], ["application", "application"], ["compose", "compose"]] as const)("restarts %s with a single request, which a closed page can't cut in half", async (kind, type) => {
     const calls = handlers();
-    const stop = deferred();
-    calls[kind].mockImplementationOnce(() => stop.promise);
-    const done = runServiceAction(service(kind), "restart", calls);
-    expect(calls[kind]).toHaveBeenCalledTimes(1);
-    stop.resolve({ ok: true });
-    expect(await done).toEqual({ ok: true });
-    expect(calls[kind].mock.calls.map((args: unknown[]) => args[args.length - 1]))
-      .toEqual(["stop", "start"]);
-  });
-
-  it("does not start a service when its stop fails", async () => {
-    const calls = handlers();
-    calls.compose.mockResolvedValueOnce({ ok: false, error: "Cannot stop" });
-    expect(await runServiceAction(service("compose"), "restart", calls))
-      .toEqual({ ok: false, error: "Cannot stop" });
-    expect(calls.compose).toHaveBeenCalledTimes(1);
-  });
-
-  it("reports a failed start after a successful stop", async () => {
-    const calls = handlers();
-    calls.compose.mockResolvedValueOnce({ ok: true }).mockResolvedValueOnce({ ok: false, error: "Cannot start" });
-    expect(await runServiceAction(service("compose"), "restart", calls))
-      .toEqual({ ok: false, error: "Cannot start" });
+    calls.restart.mockResolvedValueOnce({ ok: false, error: "Cannot start" });
+    expect(await runServiceAction(service(kind), "restart", calls)).toEqual({ ok: false, error: "Cannot start" });
+    expect(calls.restart).toHaveBeenCalledExactlyOnceWith(type, "service-id");
+    for (const other of ["database", "application", "compose"] as const) expect(calls[other]).not.toHaveBeenCalled();
   });
 });
 

@@ -1,19 +1,22 @@
 "use client";
 
 import { useEffect, useState, useTransition } from "react";
-import { Globe, ExternalLink, Plus, Loader2 } from "lucide-react";
+import { Plus, Loader2 } from "lucide-react";
 import type { ComposeService } from "@/lib/dokploy";
 import { isGitSource } from "@/lib/deploy-triggers";
 import { DeployTriggerSettings } from "./DeployTriggerSettings";
 import { DomainHttpsToggle, useDomainHttps } from "@/components/service/DomainHttpsToggle";
 import { validatePort } from "@/lib/validation";
 import { DomainStatus } from "@/components/service/DomainStatus";
+import { PublicUrlBar, ServiceDomainLink } from "./ServiceOpenLink";
+import { AutoDomainNotice } from "@/components/service/AutoDomainNotice";
 import { validateComposeFile } from "@/lib/compose-validation";
 import { getPortWarnings, parseComposePorts } from "@/lib/port-conflicts";
 import { PortConflictWarning, type PortConflictProps } from "@/components/service/PortConflictWarning";
 import { useDirtyGuard } from "@/components/DirtyGuard";
 import { hasDirtyFields } from "@/lib/dirty-guard";
 import { loadClientSecret } from "@/lib/client-secret-loader";
+import { isServiceTransitioning } from "@/lib/service-meta";
 import {
   composeLifecycleAction,
   saveComposeFileAction,
@@ -28,7 +31,6 @@ import {
   LifecycleButtons,
   SaveRow,
   DangerZone,
-  PublicUrlBar,
   GenerateUrlBtn,
   useLifecycle,
   useSavedFlash,
@@ -37,12 +39,18 @@ import {
 const useComposeLifecycle = (c: ComposeService) =>
   useLifecycle((action) => composeLifecycleAction(c.id, action));
 
-export function ComposeOverviewTab({ compose }: { compose: ComposeService }) {
+export function ComposeOverviewTab({ compose, onAddDomain, children }: {
+  compose: ComposeService;
+  onAddDomain: () => void;
+  children: React.ReactNode;
+}) {
   const { pending, error, run } = useComposeLifecycle(compose);
   return (
     <div className="space-y-5">
-      <PublicUrlBar domains={compose.domains} status={compose.status} runtime={compose.runtime} />
-      <LifecycleButtons status={compose.status} runtime={compose.runtime} pending={pending} error={error} run={run} />
+      <PublicUrlBar service={compose} onAddDomain={onAddDomain} />
+      <LifecycleButtons status={compose.status} runtime={compose.runtime} service={compose} pending={pending} error={error} run={run} />
+      {children}
+      <AutoDomainNotice key={compose.id} />
       <p className="text-xs text-[var(--color-fg-muted)]">
         A raw <code className="font-mono">docker-compose</code> stack. Edit the file in the Compose
         tab, then deploy.
@@ -81,6 +89,7 @@ export function ComposeEditorTab({ compose, services, onSelectService }: PortCon
 
   function save(redeploy: boolean) {
     if (baseline === null || loadError) return;
+    if (redeploy && isServiceTransitioning(compose.status, compose.runtime, compose)) return;
     setError(null);
     const issue = validateComposeFile(value, redeploy);
     if (redeploy && issue) {
@@ -88,7 +97,7 @@ export function ComposeEditorTab({ compose, services, onSelectService }: PortCon
       return;
     }
     start(async () => {
-      const res = await saveComposeFileAction(compose.id, value, redeploy);
+      const res = await saveComposeFileAction(compose.id, value, redeploy, baseline);
       if (res.ok) {
         setBaseline(value);
         if (issue) setError(`Saved as draft. ${issue} Fix the YAML before deploying.`);
@@ -125,7 +134,7 @@ export function ComposeEditorTab({ compose, services, onSelectService }: PortCon
         >
           {warnings.length ? "Save anyway" : "Save"}
         </button>
-        <SaveRow saving={pending} saved={saved && !error} error={error} onSave={() => save(true)} label={warnings.length ? "Save anyway & deploy" : "Save & deploy"} />
+        <SaveRow saving={pending} disabled={isServiceTransitioning(compose.status, compose.runtime, compose)} saved={saved && !error} error={error} onSave={() => save(true)} label={warnings.length ? "Save anyway & deploy" : "Save & deploy"} />
       </div>
     </div>
   );
@@ -187,6 +196,7 @@ export function ComposeDomainsTab({ compose }: { compose: ComposeService }) {
 
   return (
     <div className="space-y-4">
+      <AutoDomainNotice key={compose.id} />
       <p className="text-xs text-[var(--color-fg-muted)]">
         Attach a domain to one service in this stack. Point the
         domain&apos;s DNS at this server for it to resolve.
@@ -199,20 +209,7 @@ export function ComposeDomainsTab({ compose }: { compose: ComposeService }) {
               key={d.domainId}
               className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)]"
             >
-              <a
-                href={`${d.https ? "https" : "http"}://${d.host}`}
-                target="_blank"
-                rel="noreferrer"
-                className="flex min-w-0 items-center gap-2 rounded-lg px-3 py-2 text-sm hover:bg-[var(--color-surface-hover)]"
-              >
-                <Globe className="size-3.5 shrink-0 text-[var(--color-brand)]" />
-                <span className="min-w-0 flex-1 truncate">{d.host}</span>
-                {d.serviceName && (
-                  <span className="max-w-24 truncate text-xs text-[var(--color-fg-subtle)]" title={d.serviceName}>→ {d.serviceName}</span>
-                )}
-                {d.port && <span className="text-xs text-[var(--color-fg-subtle)]">:{d.port}</span>}
-                <ExternalLink className="size-3 shrink-0 text-[var(--color-fg-subtle)]" />
-              </a>
+              <ServiceDomainLink domain={d} className="rounded-lg px-3 py-2 hover:bg-surface-hover" />
               <DomainStatus serviceType="compose" serviceId={compose.id} domainId={d.domainId} host={d.host} https={d.https} path={d.path} />
             </div>
           ))}

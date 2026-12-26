@@ -23,20 +23,16 @@ import {
   Copy,
   Check,
   Loader2,
-  Globe,
-  ExternalLink,
   Network,
   Sparkles,
 } from "lucide-react";
-import type { Action, AppDomain, Service, ServiceRuntime, ServiceStatus } from "@/lib/dokploy";
+import type { Action, Service, ServiceRuntime, ServiceStatus } from "@/lib/dokploy";
 import type { ActionResult } from "@/app/actions";
 import { appLifecycleAction, composeLifecycleAction, lifecycleAction } from "@/lib/client-actions";
 import { DeleteConfirmDialog } from "@/components/DeleteConfirmDialog";
 import { serviceDeleteImpact } from "@/lib/delete-impact";
-import { StatusBadge } from "@/components/StatusBadge";
-import { resolveServiceAction } from "@/lib/service-meta";
+import { isServiceTransitioning, resolveServiceAction, resolveServiceState, type ServiceStatusContext } from "@/lib/service-meta";
 import { cn } from "@/lib/utils";
-import { preferredPublicDomain } from "@/lib/domain-https";
 
 export const inputCls =
   "min-w-0 w-full rounded-lg border border-[var(--color-border-control)] bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-fg)] outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-brand)] focus-visible:ring-2 focus-visible:ring-[var(--color-brand)]/50";
@@ -45,15 +41,24 @@ export const inputCls =
 
 /** Run lifecycle actions with shared pending/error handling. */
 export function useLifecycle(runAction: (action: Action) => Promise<ActionResult>) {
-  const [pending, start] = useTransition();
+  const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const run = (action: Action, after?: () => void) => {
+  const [, startTransition] = useTransition();
+  // Not inside a transition: a database can take most of a minute to answer, and
+  // React would hold back the drawer's tabs and close button for that long.
+  const run = async (action: Action, after?: () => void) => {
     setError(null);
-    start(async () => {
+    setPending(true);
+    try {
       const res = await runAction(action);
       if (!res.ok) setError(res.error);
       else after?.();
-    });
+    } catch (failure) {
+      // The panel's error boundary shows it.
+      startTransition(() => { throw failure; });
+    } finally {
+      setPending(false);
+    }
   };
   return { pending, error, run };
 }
@@ -66,6 +71,36 @@ export function useSavedFlash(ms = 1800) {
     setTimeout(() => setSaved(false), ms);
   };
   return [saved, flash] as const;
+}
+
+/** Gives every field that still has its value from `before` the one from `after`. */
+function follow<T extends object>(values: T, before: T, after: T): T {
+  const next = { ...values };
+  for (const field of Object.keys(after) as (keyof T)[]) {
+    if (values[field] === before[field]) next[field] = after[field];
+  }
+  return next;
+}
+
+/**
+ * What a form shows, and what of it is stored. A field that nobody changed here follows the page:
+ * right after saving, the page still has the old values, and others can change them too.
+ */
+export function useFormValues<T extends { [K in keyof T]: string | boolean }>(page: T) {
+  const [state, setState] = useState({ page, stored: page, values: page });
+  let form = state;
+  if ((Object.keys(page) as (keyof T)[]).some((field) => page[field] !== form.page[field])) {
+    form = { page, stored: page, values: follow(form.values, form.stored, page) };
+    setState(form);
+  }
+  const { stored, values } = form;
+  return {
+    stored,
+    values,
+    edit: (changes: Partial<T>) => setState((now) => ({ ...now, values: { ...now.values, ...changes } })),
+    /** After saving. What somebody typed in the meantime stays. */
+    keep: (saved: T) => setState((now) => ({ ...now, stored: saved, values: follow(now.values, values, saved) })),
+  };
 }
 
 // --- primitives ---------------------------------------------------------------
@@ -236,51 +271,6 @@ export function RemoveBtn({
 // --- networking blocks ----------------------------------------------------------
 
 /**
- * Overview header: prefer usable HTTPS, then HTTP, with the health badge. Shared by
- * applications and compose (both carry `domains`).
- */
-export function PublicUrlBar({
-  domains,
-  status,
-  runtime,
-}: {
-  domains: AppDomain[];
-  status: ServiceStatus;
-  runtime?: ServiceRuntime;
-}) {
-  const primary = preferredPublicDomain(domains);
-  const url = primary ? `${primary.https ? "https" : "http"}://${primary.host}` : null;
-  return (
-    <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3.5">
-      <div className="min-w-0">
-        <div className="mb-1 text-[10px] font-medium uppercase tracking-wide text-[var(--color-fg-subtle)]">
-          Public URL
-        </div>
-        {url && primary ? (
-          <a
-            href={url}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex max-w-full items-center gap-1.5 text-sm font-medium text-[var(--color-brand)] hover:underline"
-          >
-            <Globe className="size-3.5 shrink-0" />
-            <span className="truncate">{primary.host}</span>
-            <ExternalLink className="size-3 shrink-0" />
-          </a>
-        ) : (
-          <p className="text-xs text-[var(--color-fg-subtle)]">
-            No domain yet — add one under Networking.
-          </p>
-        )}
-      </div>
-      <div className="shrink-0">
-        <StatusBadge status={status} runtime={runtime} />
-      </div>
-    </div>
-  );
-}
-
-/**
  * Private networking: the service's internal DNS name (its `appName`). Other
  * services on the overlay network reach it at this hostname — the analog of
  * Railway's `*.railway.internal`.
@@ -308,6 +298,7 @@ export function PrivateNetwork({ host }: { host: string }) {
 export function LifecycleButtons({
   status,
   runtime,
+  service,
   pending,
   error,
   run,
@@ -315,12 +306,13 @@ export function LifecycleButtons({
 }: {
   status: ServiceStatus;
   runtime?: ServiceRuntime;
+  service?: ServiceStatusContext;
   pending: boolean;
   error: string | null;
   run: (action: Action) => void;
   deployControl?: React.ReactNode;
 }) {
-  const action = resolveServiceAction(status, runtime);
+  const action = resolveServiceAction(status, runtime, service);
   return (
     <>
       <div className="flex flex-wrap gap-2">
@@ -418,10 +410,16 @@ export function DangerZone({
       <button
         type="button"
         onClick={() => setOpen(true)}
+        disabled={isServiceTransitioning(service.status, service.runtime, service)}
         className="mt-3 inline-flex max-w-full items-center gap-1.5 rounded-lg border border-[var(--color-danger)]/50 px-3 py-2 text-xs font-medium text-[var(--color-danger)] [overflow-wrap:anywhere] hover:bg-[var(--color-danger-soft)] disabled:opacity-50"
       >
         <Trash2 className="size-3.5" /> Destroy {service.name}
       </button>
+      {service.kind !== "database" && resolveServiceState(service.status, service.runtime, service) === "deploying" && (
+        <p className="mt-2 text-xs text-[var(--color-fg-muted)]">
+          You can destroy it after the deployment. If the build hangs, stop it in Dokploy: open this service there, then Deployments, then Kill Build.
+        </p>
+      )}
       {open && (
         <DeleteConfirmDialog
           name={service.name}

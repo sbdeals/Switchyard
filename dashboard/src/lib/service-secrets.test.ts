@@ -15,16 +15,22 @@ import { ENGINES, type DockerRegistryPatch, type MountServiceType } from "./dokp
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
   openSession: vi.fn(),
+  imageAfterUpdate: vi.fn(),
   redirect: new Error("NEXT_REDIRECT"),
 }));
 
 vi.mock("server-only", () => ({}));
-vi.mock("./docker", () => ({}));
+vi.mock("./docker", () => ({ imageAfterUpdate: mocks.imageAfterUpdate }));
+// Persistence and its extra detail reads are covered by pending-change-actions.test.ts.
+// Keep these fixtures focused on the original authorization and secret-handling calls.
+vi.mock("./pending-changes-server", () => ({
+  readPendingChanges: async () => ({ count: 0, revision: "test" }),
+  withPendingChangeTracking: (_type: string, _id: string, _readDetail: unknown, mutate: () => Promise<unknown>) => mutate(),
+}));
 vi.mock("./session", () => ({ SESSION_COOKIE: "test-session", openSession: mocks.openSession }));
 vi.mock("next/headers", () => ({
   cookies: async () => ({ get: () => ({ value: "sealed-test-session" }) }),
 }));
-vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("next/navigation", () => ({
   redirect: () => { throw mocks.redirect; },
   unstable_rethrow: (error: unknown) => {
@@ -254,6 +260,14 @@ describe("secret-bearing settings saves", () => {
     expect(JSON.parse(mocks.fetch.mock.calls[1][1].body)).toEqual({ composeId: "owned-id", composeFile });
   });
 
+  it("doesn't save over a compose file that was changed elsewhere", async () => {
+    mocks.fetch.mockImplementation(async (url) => Response.json(String(url).includes("project.all") ? projectsWith("compose") : { composeFile: "services: { theirs: {} }" }));
+    expect(await saveComposeFileAction("owned-id", "services: { mine: {} }", false, "services: {}"))
+      .toEqual({ ok: false, error: expect.stringContaining("this file was changed somewhere else after you opened it") });
+    expect(mocks.fetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+    expect(await saveComposeFileAction("owned-id", "services: { mine: {} }", false, "services: { theirs: {} }")).toEqual({ ok: true });
+  });
+
   it("does not echo compose content when the save itself fails", async () => {
     mocks.fetch
       .mockResolvedValueOnce(Response.json(projectsWith("compose")))
@@ -274,14 +288,20 @@ describe("secret-bearing settings saves", () => {
   });
 
   it.each([
-    { type: "application" as const, run: () => updateApplicationAction("owned-id", { replicas: -1 }), endpoint: "application.update" },
-    { type: "postgres" as const, run: () => updateDatabaseAction("postgres", "owned-id", "db-app", { cpuLimit: "invalid" }), endpoint: "postgres.update" },
+    { type: "application" as const, run: () => updateApplicationAction("owned-id", { cpuLimit: "invalid" }), endpoint: "application.update" },
+    { type: "postgres" as const, run: () => updateDatabaseAction("postgres", "owned-id", { cpuLimit: "invalid" }), endpoint: "postgres.update" },
   ])("preserves $type scalar validation errors", async ({ type, run, endpoint }) => {
     mocks.fetch
       .mockResolvedValueOnce(Response.json(projectsWith(type)))
       .mockResolvedValueOnce(new Response("Value must be positive", { status: 400 }));
     expect(await run()).toEqual({ ok: false, error: `Dokploy ${endpoint} failed (400): Value must be positive` });
     expect(mocks.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([0, -1, 1.5, "2"])("refuses %j replicas, because Dokploy would wait ten minutes for none", async (replicas) => {
+    expect(await updateApplicationAction("owned-id", { replicas: replicas as number }, true))
+      .toEqual({ ok: false, error: "Use at least 1. To stop the app, press Stop." });
+    expect(mocks.fetch).not.toHaveBeenCalled();
   });
 
   it("preserves local Docker image validation", async () => {
@@ -342,21 +362,115 @@ describe("secret-bearing settings saves", () => {
   });
 
   it("preserves stored database image URL userinfo", async () => {
-    const dockerImage = "https://user:SENTINEL_image@host/postgres:16";
+    const dockerImage = "https://user:SENTINEL_image@host/redis:7";
     mocks.fetch
-      .mockResolvedValueOnce(Response.json(projectsWith("postgres")))
+      .mockResolvedValueOnce(Response.json(projectsWith("redis")))
       .mockResolvedValueOnce(Response.json({ dockerImage }))
-      .mockResolvedValueOnce(Response.json({}))
-      .mockResolvedValueOnce(Response.json({}));
-    expect(await updateDatabaseAction("postgres", "owned-id", "db-app", { dockerImage: "https://host/postgres:16" }))
-      .toEqual({ ok: true });
+      .mockImplementation(async () => Response.json({}));
+    expect(await updateDatabaseAction("redis", "owned-id", { dockerImage: "https://host/redis:7" })).toEqual({ ok: true });
     expect(JSON.parse(mocks.fetch.mock.calls[2][1].body)).toMatchObject({ dockerImage });
+  });
+
+  // Dokploy deploys a new port itself, and its "reload" would start the old image with the old limits again.
+  it.each([
+    { patch: { dockerImage: "redis:6" }, posts: ["redis.update", "redis.deploy"] },
+    { patch: { memoryLimit: "1" }, posts: ["redis.update", "redis.deploy"] },
+    { patch: { externalPort: 16379 }, posts: ["redis.saveExternalPort"] },
+    { patch: { externalPort: null, dockerImage: "redis:6" }, posts: ["redis.update", "redis.deploy", "redis.saveExternalPort"] },
+    { patch: { name: "cache" }, posts: ["redis.update"] },
+  ])("applies $patch to a database with $posts", async ({ patch, posts }) => {
+    mocks.fetch.mockImplementation(async (url: string) =>
+      Response.json(url.endsWith("project.all") ? projectsWith("redis") : { dockerImage: "redis:7", env: "" }));
+    expect(await updateDatabaseAction("redis", "owned-id", patch)).toEqual({ ok: true });
+    expect(mocks.fetch.mock.calls.filter(([, init]) => init?.method === "POST").map(([url]) => String(url).split("/api/")[1])).toEqual(posts);
+  });
+
+  describe("a new version of a database", () => {
+    const timeout = new DOMException("deadline", "TimeoutError");
+    const change = async (
+      engine: "mongo" | "redis", deploy: () => Response, image: string | Error | undefined,
+      { serverId, before = `${engine}:6`, requested = `${engine}:8` }: { serverId?: string; before?: string; requested?: string } = {},
+    ) => {
+      mocks.fetch.mockImplementation(async (url: string) => url.endsWith(".deploy") ? deploy()
+        : Response.json(url.endsWith("project.all") ? projectsWith(engine) : { appName: "db-app", serverId: serverId ?? null, dockerImage: before }));
+      mocks.imageAfterUpdate.mockImplementation(async () => { if (image instanceof Error) throw image; return image; });
+      const result = await updateDatabaseAction(engine, "owned-id", { dockerImage: requested, externalPort: 9000 });
+      const posts = mocks.fetch.mock.calls.filter(([, init]) => init?.method === "POST").map(([url, init]) => {
+        const { dockerImage } = JSON.parse(init.body);
+        return `${String(url).split("/api/")[1]}${dockerImage ? ` ${dockerImage}` : ""}`;
+      });
+      return { result, posts };
+    };
+    const done = () => Response.json({});
+    const oldPin = `redis:6@sha256:${"a".repeat(64)}`;
+    const newPin = `redis:6@sha256:${"b".repeat(64)}`;
+
+    it.each([true, false])("never inspects or rolls back a remote database via the local socket (success: %s)", async (ok) => {
+      const deploy = ok ? done : () => Response.json({ message: "failed" }, { status: 500 });
+      const { result, posts } = await change("redis", deploy, "redis:6", { serverId: "remote" });
+      expect(mocks.imageAfterUpdate).not.toHaveBeenCalled();
+      expect(result.ok).toBe(ok);
+      expect(posts).toEqual(["redis.update redis:8", "redis.deploy", ...(ok ? ["redis.saveExternalPort"] : [])]);
+    });
+
+    it("does not rewrite the image on an unconfirmed rollback", async () => {
+      const { result, posts } = await change("redis", done, undefined);
+      expect(result).toEqual({ ok: false, error: expect.stringContaining("not confirmed") });
+      expect(posts).toEqual(["redis.update redis:8", "redis.deploy"]);
+    });
+
+    it("restores the exact digest Swarm resolved for the old tag", async () => {
+      const image = `docker.io/library/${oldPin}`;
+      const { result, posts } = await change("redis", done, image);
+      expect(result.ok).toBe(false);
+      expect(posts).toEqual(["redis.update redis:8", "redis.deploy", `redis.update ${image}`]);
+    });
+
+    it.each([oldPin, newPin])("distinguishes a rollback from a successful digest-only update to the same tag: %s", async (image) => {
+      const { result, posts } = await change("redis", done, image, { before: oldPin, requested: newPin });
+      expect(result.ok).toBe(image === newPin);
+      expect(posts).toEqual([`redis.update ${newPin}`, "redis.deploy", image === oldPin ? `redis.update ${oldPin}` : "redis.saveExternalPort"]);
+    });
+
+    it("stays when it runs, or when Docker can't be asked", async () => {
+      for (const image of ["redis:8", "redis:8@sha256:123", new Error("no Docker here")]) {
+        mocks.fetch.mockClear();
+        const { result, posts } = await change("redis", done, image);
+        expect(result).toEqual({ ok: true });
+        expect(posts).toEqual(["redis.update redis:8", "redis.deploy", "redis.saveExternalPort"]);
+      }
+    });
+
+    it("is taken back when Docker went back to the old one, or every later change would be undone too", async () => {
+      const { result, posts } = await change("mongo", done, "mongo:6");
+      expect(result).toEqual({ ok: false, error: expect.stringMatching(/^The new version didn't start with this database's data, so the old one runs again\. MongoDB first needs/) });
+      expect(posts).toEqual(["mongo.update mongo:8", "mongo.deploy", "mongo.update mongo:6"]);
+      expect(mocks.imageAfterUpdate).toHaveBeenLastCalledWith("db-app");
+    });
+
+    it("is taken back when it can't be downloaded, but not while Dokploy still works on it", async () => {
+      const refused = await change("redis", () => Response.json({ message: "manifest unknown" }, { status: 500 }), "redis:6");
+      expect(refused.result).toEqual({ ok: false, error: expect.not.stringContaining("so the old one runs again") });
+      expect(refused.posts).toEqual(["redis.update redis:8", "redis.deploy", "redis.update redis:6"]);
+      mocks.fetch.mockClear();
+      const late = await change("redis", () => { throw timeout; }, "redis:6");
+      expect(late.result).toEqual({ ok: false, error: expect.stringContaining("Dokploy has not answered yet") });
+      expect(late.posts).toEqual(["redis.update redis:8", "redis.deploy"]);
+    });
+  });
+
+  it("keeps PostgreSQL on its version, because another one starts empty and loses everything with a restart", async () => {
+    mocks.fetch.mockImplementation(async (url: string) =>
+      Response.json(url.endsWith("project.all") ? projectsWith("postgres") : { dockerImage: "postgres:18" }));
+    expect(await updateDatabaseAction("postgres", "owned-id", { name: "orders", dockerImage: "postgres:16" }))
+      .toEqual({ ok: false, error: expect.stringContaining("PostgreSQL can't open the data of another version.") });
+    expect(mocks.fetch.mock.calls.filter(([, init]) => init?.method === "POST")).toEqual([]);
   });
 
   const sourceMutations = [
     { type: "application" as const, field: "customGitUrl", run: (url: string) => updateGitDeployAction("owned-id", { gitUrl: url, autoDeploy: false }), endpoint: "application.saveGitProvider" },
     { type: "application" as const, field: "dockerImage", run: (url: string) => setAppDockerSourceAction("owned-id", url), endpoint: "application.saveDockerProvider" },
-    { type: "postgres" as const, field: "dockerImage", run: (url: string) => updateDatabaseAction("postgres", "owned-id", "db-app", { dockerImage: url }), endpoint: "postgres.update" },
+    { type: "redis" as const, field: "dockerImage", run: (url: string) => updateDatabaseAction("redis", "owned-id", { dockerImage: url }), endpoint: "redis.update" },
   ];
 
   describe.each(sourceMutations)("$endpoint error redaction", ({ type, field, run, endpoint }) => {
@@ -402,8 +516,8 @@ describe("secret-bearing settings saves", () => {
     { type: "application" as const, run: () => updateGitDeployAction("other-id", { gitUrl: "https://host/repo.git", autoDeploy: false }), error: "Could not save Git deploy settings.", generic: false },
     { type: "application" as const, run: () => setAppDockerSourceAction("other-id", "image:tag"), error: "Could not save Docker source.", generic: false },
     { type: "application" as const, run: () => updateApplicationAction("other-id", { command: "SENTINEL" }), error: "Could not save application settings.", generic: true },
-    { type: "postgres" as const, run: () => updateDatabaseAction("postgres", "other-id", "db-app", { dockerImage: "image:tag" }), error: "Could not save database settings.", generic: false },
-    { type: "postgres" as const, run: () => updateDatabaseAction("postgres", "other-id", "db-app", { name: "renamed-db" }), error: "Could not save database settings.", generic: false },
+    { type: "postgres" as const, run: () => updateDatabaseAction("postgres", "other-id", { dockerImage: "image:tag" }), error: "Could not save database settings.", generic: false },
+    { type: "postgres" as const, run: () => updateDatabaseAction("postgres", "other-id", { name: "renamed-db" }), error: "Could not save database settings.", generic: false },
   ];
 
   it.each(mutations)("rejects unowned $type settings before detail reads or mutation ($error)", async ({ type, run, error, generic }) => {

@@ -116,3 +116,96 @@ for (const failCreate of [false, true]) {
     assert.equal(existsSync(child.envFile), false);
   });
 }
+
+/**
+ * An install on Windows and macOS. `have` is what Docker has already, `inContainer` what the
+ * database's container sees as the password, and `starting` how often the database isn't ready yet.
+ */
+function oldInstall(t, { have, inContainer, starting = 0 }) {
+  const dir = mkdtempSync(join(tmpdir(), "switchyard-old-data-"));
+  const path = process.env.PATH;
+  t.after(() => { process.env.PATH = path; rmSync(dir, { recursive: true, force: true }); });
+  for (const [name, content = ""] of have) writeFileSync(join(dir, name), content);
+  writeFileSync(join(dir, "docker"), `#!/bin/bash
+cd "${dir}"
+case "$1 $2" in
+  "info "*) echo active ;;
+  "volume inspect" | "secret inspect" | "service inspect") [ -e "$1-$3" ] ;;
+  "secret create") cat > "secret-$3"; echo "secret $3" >> calls ;;
+  "service create")
+    while [ "$1" != --name ]; do shift; done
+    echo "service $2" >> calls
+    echo "\${!#}" > "$2.image" ;;
+  "service ls") for name in dokploy dokploy-postgres; do echo "{\\"Name\\":\\"$name\\",\\"Replicas\\":\\"1/1\\"}"; done ;;
+  "ps -q") [ "$4" != label=com.docker.swarm.service.name=dokploy-postgres ] || printf 'database\\r\\n' ;;
+  "exec "*)
+    [ "$3" = database ] || exit 1 # docker exec -i must receive the ID without the Windows CR.
+    # Like WSL's localhost: when the input ends, the connection is over and the answer is lost.
+    "${process.execPath}" -e 'process.stdin.resume().on("end", () => process.exit(1)); setTimeout(process.exit, 300, 0)' || exit 0
+    [ "$2" != -i ] || shift
+    shift 2; "\${@//\\/run\\/secrets\\/dokploy_postgres_password/${inContainer ?? "secret-dokploy_postgres_password"}}" ;;
+esac
+`, { mode: 0o755 });
+  writeFileSync(join(dir, "psql"), `#!/bin/bash
+echo >> tries; [ $(wc -l < tries) -gt ${starting} ] || { echo "the database system is starting up" >&2; exit 2; }
+echo "$* < $(cat)" >> calls
+`, { mode: 0o755 });
+  writeFileSync(join(dir, "sleep"), "#!/bin/sh\n", { mode: 0o755 });
+  process.env.PATH = `${dir}${delimiter}${path}`;
+  const read = (name) => existsSync(join(dir, name)) ? readFileSync(join(dir, name), "utf8") : "";
+  const log = [];
+  t.mock.method(globalThis, "setTimeout", () => assert.fail("Dokploy and Postgres are already running"));
+  return {
+    up: (force = false) => dockerDesktopPlatform.ensureDokploy({ ...defaultConfig("docker-desktop"), store: false }, { force }, (line) => log.push(line)),
+    image: () => read("dokploy.image").trim(),
+    calls: () => read("calls").split("\n").filter(Boolean), password: () => read("secret-dokploy_postgres_password"), log,
+  };
+}
+const setPassword = (password) => `-q -v ON_ERROR_STOP=1 -v pw=${password} -U dokploy -d dokploy < ALTER USER dokploy WITH PASSWORD :'pw'`;
+
+test("--force strips CRLF from the container ID and resets the old database password before Dokploy starts", { skip: process.platform === "win32" }, async (t) => {
+  const { up, calls, password } = oldInstall(t, { have: [["volume-dokploy-postgres"]], starting: 3 });
+  await assert.rejects(up(), (error) => {
+    assert.match(error.message, /^Found Dokploy's data from an earlier install \(the dokploy-postgres volume\), but the database's password is gone\./);
+    // The way that keeps the data comes first.
+    assert.ok(error.message.indexOf("`switchyard up --force`") < error.message.indexOf("--purge"), error.message);
+    return true;
+  });
+  assert.deepEqual(calls(), []);
+
+  await up(true);
+  assert.match(password(), /^[0-9a-f]{48}$/);
+  assert.deepEqual(calls(), ["secret dokploy_postgres_password", "secret dokploy_auth_secret",
+    "service dokploy-postgres", setPassword(password()), "service dokploy-redis", "service dokploy"]);
+});
+
+test("on Windows and macOS, `up` after `down` leaves the database's password as it is", { skip: process.platform === "win32" }, async (t) => {
+  const { up, calls } = oldInstall(t, { have: [["volume-dokploy-postgres"], ["secret-dokploy_postgres_password", "made-in-PowerShell\r\n"], ["secret-dokploy_auth_secret"]] });
+  await up();
+  assert.deepEqual(calls(), ["service dokploy-postgres", setPassword("made-in-PowerShell"), "service dokploy-redis", "service dokploy"]);
+});
+
+test("on Windows and macOS, a password that can't be read isn't set, and the install goes on", { skip: process.platform === "win32" }, async (t) => {
+  for (const inContainer of ["missing", "volume-dokploy-postgres"]) {
+    const { up, calls, log } = oldInstall(t, { have: [["volume-dokploy-postgres"], ["secret-dokploy_postgres_password", "x"], ["secret-dokploy_auth_secret"]], inContainer });
+    await up();
+    assert.deepEqual(calls(), ["service dokploy-postgres", "service dokploy-redis", "service dokploy"]);
+    assert.ok(log.some((line) => line.startsWith("Couldn't set it")), log.join("\n"));
+  }
+});
+
+for (const version of [undefined, "v0.30.10"]) {
+  test(`Docker Desktop installs ${version ?? "the default Dokploy"} without resetting the password or waiting for missing Redis`, { skip: process.platform === "win32" }, async (t) => {
+    const previous = process.env.DOKPLOY_VERSION;
+    t.after(() => {
+      if (previous === undefined) delete process.env.DOKPLOY_VERSION;
+      else process.env.DOKPLOY_VERSION = previous;
+    });
+    if (version === undefined) delete process.env.DOKPLOY_VERSION;
+    else process.env.DOKPLOY_VERSION = version;
+    const { up, calls, image } = oldInstall(t, { have: [] });
+    await up();
+    assert.equal(image(), `dokploy/dokploy:${version ?? "v0.32.0"}`);
+    assert.deepEqual(calls(), ["secret dokploy_postgres_password", "secret dokploy_auth_secret", "service dokploy-postgres", "service dokploy-redis", "service dokploy"]);
+  });
+}

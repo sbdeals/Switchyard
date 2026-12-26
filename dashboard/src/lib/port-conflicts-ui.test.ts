@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement, isValidElement, useState, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { Application, ComposeService, Database, Service } from "./dokploy";
@@ -21,7 +21,7 @@ vi.mock("react", async (importOriginal) => {
   };
 });
 vi.mock("@/app/actions", () => ({}));
-vi.mock("@/lib/client-actions", () => ({}));
+vi.mock("@/lib/client-actions", () => ({ createPortAction: vi.fn(async () => ({ ok: true })) }));
 vi.mock("@/app/db-connect-actions", () => ({}));
 vi.mock("@/app/deploy-trigger-actions", () => ({}));
 vi.mock("@/app/deploy-actions", () => ({ deployOptionsAction: vi.fn() }));
@@ -73,15 +73,16 @@ function appEditor(published: string, protocol = "tcp", target = "80") {
   return renderToStaticMarkup(shallow(ports));
 }
 
-function databaseEditor(externalPort: number | null, proposed: string) {
+function databaseEditor(externalPort: number | null, proposed: string, dockerImage = "redis:7") {
   const db = {
     kind: "database", id: "database", name: "Database", appName: "database",
-    engine: "redis", dockerImage: "redis:7", externalPort, cpuLimit: null,
+    engine: "redis", dockerImage, externalPort, cpuLimit: null,
     memoryLimit: null, databasePassword: null, createdAt: null,
   } as Database;
   draft(650);
   const settings = component(ServiceDrawer({ service: db, services: [db, owner], onSelectService, tab: "settings", sessionKey: db.id, onTabChange: vi.fn(), onClose: vi.fn() }), "SettingsTab");
-  draft(db.name, "7", proposed);
+  const stored = { name: db.name, version: "7", port: externalPort === null ? "" : String(externalPort) };
+  draft({ page: stored, stored, values: { ...stored, port: proposed } });
   return renderToStaticMarkup(shallow(settings));
 }
 
@@ -94,6 +95,46 @@ function composeEditor(port: number) {
 beforeEach(() => {
   vi.mocked(useState).mockClear();
   onSelectService.mockClear();
+});
+
+describe("drawer overview navigation", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    ["application", "AppOverviewTab", "domains"],
+    ["compose", "ComposeOverviewTab", "domains"],
+    ["database", "OverviewTab", "connect"],
+  ] as const)("routes %s connection actions to the applicable tab", (kind, overviewName, tab) => {
+    const service = {
+      kind, id: "selected", name: "Selected", appName: "selected", status: "idle",
+      domains: [], deployments: [], engine: "postgres", cpuLimit: null, memoryLimit: null,
+    } as Service;
+    const onTabChange = vi.fn();
+    const focus = vi.fn();
+    const getElementById = vi.fn(() => ({ focus }));
+    vi.stubGlobal("document", { getElementById });
+    const drawer = ServiceDrawer({
+      service, services: [service, owner], onSelectService, tab: "overview", sessionKey: service.id,
+      graph: { edges: [], warnings: {} }, onTabChange, onClose: vi.fn(), onDuplicate: vi.fn(),
+    });
+    const overview = shallow(component(drawer, overviewName));
+    const diagram = component(overview, "ServiceWireDiagram");
+    (diagram.props.onSelectService as (id: string) => void)(owner.id);
+    expect(onSelectService).toHaveBeenCalledExactlyOnceWith(owner.id);
+    expect(onTabChange).not.toHaveBeenCalled();
+    (diagram.props.onConnect as () => void)();
+    expect(onTabChange).toHaveBeenCalledExactlyOnceWith(tab);
+    expect(getElementById).toHaveBeenCalledWith("drawer-tab-" + tab);
+    expect(focus).toHaveBeenCalledOnce();
+
+    if (kind !== "database") {
+      const card = shallow(component(overview, "PublicUrlBar")) as Element;
+      expect(card.type).toBe("button");
+      onTabChange.mockClear();
+      (card.props.onClick as () => void)();
+      expect(onTabChange).toHaveBeenCalledExactlyOnceWith("domains");
+    }
+  });
 });
 
 describe("published port warning", () => {
@@ -149,6 +190,21 @@ describe("port editor confirmation labels", () => {
     expect(free).not.toContain('role="status"');
   });
 
+  it("refuses a second entry for the same published or the same target port", () => {
+    const add = (published: string, target: string, protocol: string) => {
+      const ports = component(NetworkingTab({ app: { ...app, ports: owner.ports }, services, onSelectService }), "PortsSection");
+      const setError = vi.fn();
+      draft(published, target, protocol);
+      vi.mocked(useState).mockReturnValueOnce([null, setError]);
+      (component(shallow(ports), "AddBtn").props.onClick as () => void)();
+      return setError.mock.calls[0][0];
+    };
+    expect(add("3072", "81", "tcp")).toBe("This app already publishes port 3072/tcp. Remove that entry first.");
+    expect(add("3073", "80", "tcp")).toBe("Docker can publish port 80/tcp of an app only once, and here it's on 3072. Remove that entry first.");
+    expect(add("3073", "80", "udp")).toBeNull();
+    expect(add("3073", "81", "tcp")).toBeNull();
+  });
+
   it("disables saving an out-of-range published or target port", () => {
     for (const html of [appEditor("65536"), appEditor("3073", "tcp", "0")]) {
       expect(html).toContain("Use ports from 1 to 65535.");
@@ -164,6 +220,15 @@ describe("port editor confirmation labels", () => {
     const cleared = databaseEditor(3072, "");
     expect(cleared).toContain("Save changes</button>");
     expect(cleared).not.toContain('role="status"');
+  });
+
+  it("offers a database no version that can't open its data", () => {
+    expect(databaseEditor(null, "").match(/<option[^>]*>redis:.*?<\/option>/g)).toEqual(['<option value="7" selected="">redis:7</option>']);
+  });
+
+  it("keeps the restored tag selected when Swarm pins the image by digest", () => {
+    const pinned = `registry.test:5000/redis:7@sha256:${"a".repeat(64)}`;
+    expect(databaseEditor(null, "", pinned)).toContain(`<option value="7" selected="">${pinned}</option>`);
   });
 
   it("marks both compose save paths and restores their labels for a free port", () => {

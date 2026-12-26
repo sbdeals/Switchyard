@@ -2,6 +2,8 @@ import { safeNextPath } from "./deeplink";
 
 /** Shared contract between the proxy and client-side action callers. */
 export const SESSION_EXPIRED_MESSAGE = "Your session expired. Sign in again.";
+export const OTHER_PAGE_MESSAGE =
+  "Nothing was changed, because this request didn't come from a page of this dashboard. Open the dashboard and try again there. If you use a reverse proxy, check that it forwards the browser's origin information and the public Host header.";
 
 export type SessionExpiredResult = {
   ok: false;

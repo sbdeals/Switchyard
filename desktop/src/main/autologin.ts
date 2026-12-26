@@ -7,14 +7,14 @@
  * itself, then drop it into Electron's cookie jar. The window opens straight
  * into the workspace — no login screen.
  *
- * KEEP IN SYNC with dashboard/src/lib/session.ts (sealSession format) and
- * dashboard/src/lib/dokploy.ts (signInToDokploy cookie extraction).
+ * KEEP IN SYNC with dashboard/src/lib/session.ts (sealSession format).
  */
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
 
 import type { Session } from "electron";
 
 import type { SwitchyardConfig } from "../../../cli/src/core/config.js";
+import { signInCookie } from "../../../cli/src/core/dokploy-api.js";
 import { log } from "./logging.js";
 
 /** Mirror of SESSION_COOKIE / SESSION_MAX_AGE in dashboard/src/lib/session.ts. */
@@ -40,23 +40,6 @@ function sealSession(secret: string, session: SwitchyardSession): string {
 }
 
 /**
- * Sign into Dokploy and keep just the cookie name=value pairs — the same
- * reduction dashboard/src/lib/dokploy.ts#signInToDokploy performs.
- */
-async function dokploySessionCookie(base: string, email: string, password: string): Promise<string> {
-  const res = await fetch(`${base}/api/auth/sign-in/email`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Origin: base },
-    body: JSON.stringify({ email, password }),
-    signal: AbortSignal.timeout(15_000),
-  });
-  if (!res.ok) throw new Error(`Dokploy sign-in failed (${res.status})`);
-  const list = res.headers.getSetCookie();
-  if (list.length === 0) throw new Error("Dokploy sign-in returned no session cookie");
-  return list.map((c) => (c.split(";")[0] ?? "").trim()).join("; ");
-}
-
-/**
  * Mint the dashboard session and store it in the given Electron session's
  * cookie jar for the dashboard origin. Best-effort: on failure the user just
  * sees the normal /login screen (their credentials are in the Ready note).
@@ -68,7 +51,8 @@ export async function establishDashboardSession(
   try {
     if (!cfg.sessionSecret || !cfg.adminEmail || !cfg.adminPassword) return false;
     const base = `http://localhost:${cfg.dokployPort}`;
-    const dokployCookie = await dokploySessionCookie(base, cfg.adminEmail, cfg.adminPassword);
+    const dokployCookie = await signInCookie(base, cfg.adminEmail, cfg.adminPassword);
+    if (!dokployCookie) throw new Error("Dokploy did not accept the stored admin account, or did not answer");
     const token = sealSession(cfg.sessionSecret, {
       dokployCookie,
       email: cfg.adminEmail,

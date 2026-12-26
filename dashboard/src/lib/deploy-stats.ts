@@ -101,6 +101,14 @@ export function formatAbsoluteTime(value: string | null | undefined): string {
   return time === null ? "Time unavailable" : new Date(time).toISOString().replace("T", " ").replace("Z", " UTC");
 }
 
+/** Call after hydration so omitted locale/timezone use the viewer's preferences. */
+export function formatLocalDeploymentTime(value: string | null | undefined, locale?: string, timeZone?: string): string | null {
+  const time = timestamp(value);
+  return time === null ? null : new Intl.DateTimeFormat(locale, {
+    dateStyle: "medium", timeStyle: "long", ...(timeZone ? { timeZone } : {}),
+  }).format(time);
+}
+
 /** Missing timing has no bar height; the UI renders an unavailable marker. */
 export function durationBarHeight(durationMs: number | null, maxDurationMs: number, height = 32): number {
   if (durationMs === null || !Number.isFinite(durationMs) || durationMs < 0 ||

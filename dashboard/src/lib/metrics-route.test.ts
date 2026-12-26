@@ -31,7 +31,7 @@ describe("service metrics route", () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ status: "not-running", sample: null, containers: 0 });
     expect(response.headers.get("Cache-Control")).toBe("no-store");
-    expect(mocks.knownAppNamesForRequest).toHaveBeenCalledWith(expect.any(Request));
+    expect(mocks.knownAppNamesForRequest).toHaveBeenCalledWith(expect.any(Request), { app: "alice-app" });
     expect(mocks.readServiceStats).toHaveBeenCalledWith("alice-app", new Set(["alice-app"]));
   });
 

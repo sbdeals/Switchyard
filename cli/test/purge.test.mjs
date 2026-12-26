@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { closeSync, copyFileSync, cpSync, chmodSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, cpSync, chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
@@ -15,7 +15,7 @@ const credentials = {
   storePassword: "synthetic-store-password",
 };
 
-function fixture(t, platform, failures = {}, extraState = {}) {
+function fixture(t, platform, failures = {}, extraState = {}, extraConfig = {}) {
   const dir = mkdtempSync(join(tmpdir(), "switchyard-purge-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   // Linux's script finder repairs executable bits, so run against isolated copies.
@@ -27,13 +27,18 @@ function fixture(t, platform, failures = {}, extraState = {}) {
   for (const name of ["dokploy-down.sh", "dokploy-up.sh", "lib.sh"]) {
     copyFileSync(join(dirname(script), name), join(scripts, name));
   }
+  const secretCopy = join(dir, "etc-switchyard", "dokploy-auth-secret");
+  const encryptionKey = join(dir, "etc-dokploy", "encryption.key");
+  const down = join(scripts, "dokploy-down.sh");
+  writeFileSync(down, readFileSync(down, "utf8").replaceAll("/etc/switchyard", dirname(secretCopy))
+    .replaceAll("/etc/dokploy", dirname(encryptionKey)));
   const bin = join(dir, "bin");
   mkdirSync(bin);
   copyFileSync(fakeDocker, join(bin, "docker"));
   chmodSync(join(bin, "docker"), 0o755);
   for (const [name, body] of Object.entries({
     id: "printf '0\\n'",
-    sudo: 'exec "$@"',
+    sudo: 'exec env "$@"', // sudo NAME=value command
     sleep: ":",
   })) {
     writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
@@ -42,7 +47,9 @@ function fixture(t, platform, failures = {}, extraState = {}) {
   const timerShim = join(dir, "timers.mjs");
   writeFileSync(timerShim, "const original = globalThis.setTimeout; globalThis.setTimeout = (fn, ms, ...args) => original(fn, Math.min(ms, 1), ...args);\n");
   const configPath = join(dir, "config.json");
-  writeFileSync(configPath, JSON.stringify({ schemaVersion: 1, platform, ...credentials }));
+  writeFileSync(configPath, JSON.stringify({ schemaVersion: 1, platform, ...credentials, ...extraConfig }));
+  const sessionPath = configPath + ".session.json";
+  writeFileSync(sessionPath, "fixture");
   const statePath = join(dir, "docker.json");
   writeFileSync(statePath, JSON.stringify({
     resources: {
@@ -74,9 +81,12 @@ function fixture(t, platform, failures = {}, extraState = {}) {
     }
   }
   return {
-    run: () => run(process.execPath, [localCli, "down", "--purge", "--yes"]),
+    run: (flags = ["--purge", "--yes"]) => run(process.execPath, [localCli, "down", ...flags]),
     runScript: (purge = true) => run("bash", [join(scripts, "dokploy-down.sh"), ...(purge ? ["--purge"] : [])]),
+    runScriptAlone: () => run("setsid", ["bash", join(scripts, "dokploy-down.sh"), "--purge"]), // Ctrl+C reaches a whole group of processes.
+    secretCopy, encryptionKey,
     config: () => JSON.parse(readFileSync(configPath, "utf8")),
+    sessionExists: () => existsSync(sessionPath),
     state: () => JSON.parse(readFileSync(statePath, "utf8")),
   };
 }
@@ -91,12 +101,23 @@ const unix = { skip: process.platform === "win32" };
 // #81 deliberately replaces "fresh slate" with control-plane-only success:
 // deployed workloads survive. Keep #51's retry, survivor, and credential checks.
 for (const platform of ["linux", "docker-desktop"]) {
+  test(`${platform}: a remote client config cannot purge the local installation`, unix, (t) => {
+    const f = fixture(t, platform, {}, {}, { dokployUrl: "https://dokploy.example.test" });
+    const result = f.run();
+    assert.equal(result.status, 1, output(result));
+    assert.match(output(result), /separate host config/);
+    assert.deepEqual(f.state().calls, []);
+    assert.equal(f.config().adminPassword, credentials.adminPassword);
+    assert.ok(f.sessionExists());
+  });
+
   test(`${platform}: in-use volumes fail purge and retain their credentials`, unix, (t) => {
     const f = fixture(t, platform, { "volume/dokploy-postgres": -1, "volume/switchyard-metrics": -1 });
     const result = f.run();
     const text = output(result);
     assert.equal(result.status, 1, text);
     assert.doesNotMatch(text, /Control plane removed/);
+    assert.ok(f.sessionExists());
     assert.match(text, /dokploy-postgres/);
     assert.match(text, /switchyard-metrics/);
     assert.match(text, /(?:retry|re-run).*down --purge/is);
@@ -119,7 +140,9 @@ for (const platform of ["linux", "docker-desktop"]) {
     const first = f.run();
     assert.equal(first.status, 0, output(first));
     assert.match(output(first), /Control plane removed/);
+    assert.doesNotMatch(output(first), /older Dokploy/);
     for (const key of Object.keys(credentials)) assert.equal(f.config()[key], "");
+    assert.equal(f.sessionExists(), false);
     assert.equal(f.state().attempts["volume/dokploy"], 3);
     assert.equal(f.state().attempts["network/dokploy-network"], 10);
     const second = f.run();
@@ -143,6 +166,41 @@ for (const platform of ["linux", "docker-desktop"]) {
     assert.match(text, /dokploy_auth_secret/);
     assert.doesNotMatch(text, /Control plane removed/);
     for (const key of Object.keys(credentials)) assert.equal(f.config()[key], "");
+  });
+
+  test(`${platform}: purge also works without a Swarm, as after an install that couldn't start one`, unix, (t) => {
+    const resources = { network: [], secret: [], volume: ["dokploy-postgres"] };
+    const off = 'This node is not a swarm manager. Use "docker swarm init" or "docker swarm join" to connect this node to swarm and try again.';
+    const f = fixture(t, platform, {}, { resources, noSwarm: off });
+    const result = f.run();
+    assert.equal(result.status, 0, output(result));
+    assert.match(output(result), /Control plane removed/);
+    assert.deepEqual(f.state().resources.volume, []);
+    assert.equal(f.config().adminPassword, "");
+
+    const locked = fixture(t, platform, {}, { resources, noSwarm: "Swarm is encrypted and needs to be unlocked before it can be used." });
+    const failed = locked.run();
+    assert.equal(failed.status, 1, output(failed));
+    assert.match(output(failed), /Could not verify.*Swarm is encrypted/s);
+  });
+
+  test(`${platform}: purge finds the data of an older Dokploy under its old names`, unix, (t) => {
+    const old = { resources: {
+      network: ["dokploy-network"], secret: ["dokploy_postgres_password", "dokploy-auth-secret"], volume: ["dokploy", "dokploy-postgres-database"],
+    } };
+    const stuck = fixture(t, platform, { "volume/dokploy-postgres-database": -1 }, structuredClone(old));
+    const failed = stuck.run();
+    assert.equal(failed.status, 1, output(failed));
+    assert.match(output(failed), /also deletes the database of an older Dokploy \(the dokploy-postgres-database volume\)/);
+    assert.match(output(failed), /still present:\s+volume: dokploy-postgres-database/);
+    assert.equal(stuck.config().adminPassword, credentials.adminPassword);
+    if (platform === "linux") assert.equal(stuck.runScript().status, 1);
+
+    const f = fixture(t, platform, {}, old);
+    const result = f.run();
+    assert.equal(result.status, 0, output(result));
+    assert.deepEqual(f.state().resources, { network: [], secret: [], volume: [] });
+    assert.equal(f.config().adminPassword, "");
   });
 
   for (const [description, attachments] of [
@@ -212,10 +270,95 @@ test("shell purge waits for service/container drain before removing resources", 
   assert.ok(Object.values(resources).every((names) => names.length === 0));
 });
 
+// `up` on Linux can't undo a plain `down` yet, so `down` has to say so first.
+test("linux: down explains that only a forced up can undo it, and needs --yes without a terminal", unix, (t) => {
+  const f = fixture(t, "linux");
+  const refused = f.run([]);
+  assert.equal(refused.status, 1, output(refused));
+  assert.match(output(refused), /switchyard up --force/);
+  assert.match(output(refused), /requires --yes/);
+  assert.deepEqual(f.state().calls, []);
+
+  const result = f.run(["--yes"]);
+  assert.equal(result.status, 0, output(result));
+  assert.match(output(result), /you then have to deploy every app and database again/);
+  assert.doesNotMatch(output(result), /restores management|FORCE=1/);
+  assert.equal(f.state().resources.volume.length, 4);
+});
+
+test("linux: purge says what the next up does to apps that are still running", unix, (t) => {
+  const result = fixture(t, "linux").run();
+  assert.equal(result.status, 0, output(result));
+  assert.match(output(result), /next `switchyard up` also removes the apps and databases/);
+  assert.match(output(result), /except Compose stacks/);
+});
+
+test("docker-desktop: up can undo a plain down, so nothing changes there", unix, (t) => {
+  const result = fixture(t, "docker-desktop").run([]);
+  assert.equal(result.status, 0, output(result));
+  assert.match(output(result), /`switchyard up` restores management/);
+  assert.doesNotMatch(output(result), /--force/);
+});
+
+test("Ctrl+C stops a shell purge", { skip: process.platform !== "linux" }, (t) => {
+  const f = fixture(t, "linux", {}, { ctrlC: "service rm" });
+  const result = f.runScriptAlone();
+  assert.equal(f.state().resources.volume.length, 4, output(result));
+  assert.equal(result.status, 130, output(result));
+});
+
+test("only a purge removes the auth secret copy and encryption keys saved by up --force", unix, (t) => {
+  const f = fixture(t, "linux");
+  for (const file of [f.secretCopy, f.encryptionKey]) {
+    mkdirSync(dirname(file));
+    writeFileSync(file, "fixture");
+  }
+  assert.equal(f.runScript(false).status, 0);
+  assert.ok(existsSync(f.secretCopy));
+  assert.ok(existsSync(f.encryptionKey));
+  const result = f.runScript();
+  assert.equal(result.status, 0, output(result));
+  assert.ok(!existsSync(f.secretCopy), output(result));
+  assert.ok(!existsSync(f.encryptionKey), output(result));
+});
+
+test("a failed purge keeps the encryption key for a surviving database", unix, (t) => {
+  const f = fixture(t, "linux", { "volume/dokploy-postgres": -1 });
+  mkdirSync(dirname(f.encryptionKey));
+  writeFileSync(f.encryptionKey, "fixture");
+  const result = f.runScript();
+  assert.equal(result.status, 1, output(result));
+  assert.equal(readFileSync(f.encryptionKey, "utf8"), "fixture");
+});
+
 test("shell stop without purge leaves all resources alone", unix, (t) => {
   const f = fixture(t, "linux");
   const result = f.runScript(false);
   assert.equal(result.status, 0, output(result));
+  assert.match(output(result), /FORCE=1/);
   assert.deepEqual(f.state().attempts, {});
   assert.equal(f.state().resources.volume.length, 4);
 });
+
+for (const slowService of ["dokploy", "dokploy-traefik"]) { // Dokploy's proxy was a service until 2025.
+  test(`shell stop waits until ${slowService} and its containers are gone, so that their ports are free for the next up`, unix, (t) => {
+    for (const polls of ["servicePolls", "containerPolls"]) {
+      const f = fixture(t, "linux", {}, { services: ["dokploy", "dokploy-traefik", "someones-app"], slowService, [polls]: 2 });
+      const result = f.runScript(false);
+      assert.equal(result.status, 0, output(result));
+      assert.deepEqual(f.state().services, ["someones-app"]);
+      assert.equal(f.state()[polls], 0, "It didn't wait.");
+    }
+  });
+}
+
+for (const purge of [false, true]) {
+  test(`shell ${purge ? "purge" : "stop"} deletes nothing and says so when Dokploy doesn't stop`, unix, (t) => {
+    const f = fixture(t, "linux", {}, { servicePolls: 99 });
+    const result = f.runScript(purge);
+    assert.equal(result.status, 1, output(result));
+    assert.match(output(result), /Dokploy didn't stop/);
+    assert.doesNotMatch(output(result), /stack stopped/);
+    assert.deepEqual(f.state().attempts, {});
+  });
+}

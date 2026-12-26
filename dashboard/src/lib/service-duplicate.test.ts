@@ -78,21 +78,23 @@ describe("application duplication", () => {
 });
 
 describe("mount duplication", () => {
-  it("replaces named, bind and file mounts with empty unique named volumes", () => {
+  it("replaces named and bind mounts with empty unique named volumes, and copies files", () => {
     const source = { mounts: [
       { mountId: "m1", type: "volume", mountPath: "/data", volumeName: "original-data" },
       { mountId: "m2", type: "volume", mountPath: "/same-data", volumeName: "original-data" },
       { type: "bind", mountPath: "/cache", hostPath: "/host/source" },
-      { type: "file", mountPath: "/settings", filePath: "settings", content: "source-data" },
+      { mountId: "m4", applicationId: "original", type: "file", mountPath: "/etc/app.conf", filePath: "app.conf", content: "listen 80", volumeName: null },
+      { type: "file", mountPath: "/empty", filePath: "empty", content: null },
     ] };
     const copy = plan(source);
     expect(copy.mounts).toEqual([
       { type: "volume", mountPath: "/data", volumeName: "api-copy-unique-123-1" },
       { type: "volume", mountPath: "/same-data", volumeName: "api-copy-unique-123-1" },
       { type: "volume", mountPath: "/cache", volumeName: "api-copy-unique-123-2" },
-      { type: "volume", mountPath: "/settings", volumeName: "api-copy-unique-123-3" },
+      { type: "file", mountPath: "/etc/app.conf", filePath: "app.conf", content: "listen 80" },
+      { type: "file", mountPath: "/empty", filePath: "empty", content: "" },
     ]);
-    expect(JSON.stringify(copy)).not.toMatch(/original-data|source-data|host\/source|mountId/);
+    expect(JSON.stringify(copy)).not.toMatch(/original-data|host\/source|mountId/);
     expect(plan(source, undefined, "another-123").mounts[0].volumeName).not.toBe(copy.mounts[0].volumeName);
     expect(source.mounts[0].volumeName).toBe("original-data");
   });
@@ -157,6 +159,29 @@ volumes:
     expect(text).toContain("read_only: true");
     expect(text).not.toMatch(/original|example\.test|traefik|caddy|container_name|external|driver_opts|\/host\//);
     expect(source.composeFile).toBe(composeFile);
+  });
+
+  it("gives a stack from a template its own copy of its files", () => {
+    const copy = plan({
+      composeFile: `services:
+  web:
+    image: grafana/grafana
+    volumes:
+      - ../files/datasource.yml:/etc/grafana/datasource.yml:ro,z
+      - { type: bind, source: ../files/plugins, target: /plugins }
+      - ../files/../../other-stack/files/secret:/secret
+      - "../files/\u0024{NAME}:/named"
+      - ../filesystem:/filesystem
+      - data:/var/lib/grafana
+`,
+      mounts: [{ mountId: "m1", composeId: "original", type: "file", mountPath: "", filePath: "datasource.yml", content: "apiVersion: 1" }],
+    }, composeRef);
+    expect(copy.mounts).toEqual([{ type: "file", mountPath: "/", filePath: "datasource.yml", content: "apiVersion: 1" }]);
+    const text = String(copy.update.composeFile);
+    expect(text).toContain("- ../files/datasource.yml:/etc/grafana/datasource.yml:ro,z");
+    expect(text).toContain("source: ../files/plugins");
+    expect(text).not.toMatch(/other-stack|NAME|filesystem:/);
+    expect(text.match(/source: api-copy-unique-123-/g)).toHaveLength(4);
   });
 
   it("handles YAML merge anchors, interpolation, anonymous mounts and long binds", () => {

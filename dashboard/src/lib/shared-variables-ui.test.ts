@@ -92,12 +92,15 @@ describe("shared variable editor rendering", () => {
     expect(html).toContain('aria-label="Reveal MULTI"');
   });
 
-  it("restores an unsaved draft with saving enabled against the persisted baseline", () => {
+  it.each([
+    ["TOKEN=saved-value\n"],
+    ["TOKEN=draft-value\n"], // Somebody else saved the same meanwhile. The draft still counts as one.
+  ])("restores an unsaved draft with saving enabled against the text it was made from", (initialValue) => {
     const html = renderToStaticMarkup(createElement(SharedVariableEditor, {
       projectId: project.projectId,
       scope: "project",
-      initialValue: "TOKEN=saved-value\n",
-      initialDraft: "TOKEN=draft-value\n",
+      initialValue,
+      initialDraft: { value: "TOKEN=draft-value\n", baseline: "TOKEN=older-value\n" },
     }));
     expect(html).toContain('value="draft-value"');
     expect(html).not.toContain('value="saved-value"');

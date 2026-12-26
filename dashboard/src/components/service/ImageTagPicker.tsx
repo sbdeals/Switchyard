@@ -14,6 +14,7 @@ export function ImageTagPicker({ image, currentImage, onChange }: {
   onChange: (image: string) => void;
 }) {
   const id = useId();
+  const root = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState(false);
@@ -62,8 +63,19 @@ export function ImageTagPicker({ image, currentImage, onChange }: {
       setOpen(false);
       setActive(-1);
     };
+    // After the click, not when the field loses focus: without the list the form moves up,
+    // and a button that moves away under the pressed mouse isn't clicked.
+    const clicked = (event: MouseEvent) => {
+      if (root.current?.contains(event.target as Node)) return;
+      setOpen(false);
+      setActive(-1);
+    };
     window.addEventListener("keydown", close, true);
-    return () => window.removeEventListener("keydown", close, true);
+    window.addEventListener("click", clicked, true);
+    return () => {
+      window.removeEventListener("keydown", close, true);
+      window.removeEventListener("click", clicked, true);
+    };
   }, [open]);
 
   function choose(tag: string) {
@@ -81,9 +93,7 @@ export function ImageTagPicker({ image, currentImage, onChange }: {
     : "No matching recent tags. You can still enter any tag.";
 
   return (
-    <div onBlur={(event) => {
-      if (!event.currentTarget.contains(event.relatedTarget)) { setOpen(false); setActive(-1); }
-    }}>
+    <div ref={root}>
       <Field label="Image" hint="Applies on next deploy">
         <div className="relative">
           <input

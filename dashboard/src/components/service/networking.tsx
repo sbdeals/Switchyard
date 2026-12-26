@@ -1,6 +1,6 @@
 "use client";
 
-/** Application networking and HTTP settings, applied on the next deploy. */
+/** Application networking and HTTP settings. Only ports wait for the next deploy. */
 
 import { useState, useTransition } from "react";
 import { Globe, ArrowRight, Plug, Lock, Plus, Loader2 } from "lucide-react";
@@ -26,7 +26,7 @@ export function NetworkingTab({ app, services, onSelectService }: PortConflictPr
   return (
     <div className="space-y-8">
       <p className="text-[11px] text-[var(--color-fg-subtle)]">
-        Networking changes apply on the service&apos;s next deploy.
+        Domains work right away. Published ports apply on the next deploy.
       </p>
 
       <section className="space-y-3">
@@ -44,7 +44,7 @@ export function AppHttpSettings({ app }: { app: Application }) {
     <div className="space-y-5 border-b border-[var(--color-border)] pb-5">
       <div>
         <h3 className="text-sm font-semibold">HTTP settings</h3>
-        <p className="mt-1 text-xs text-[var(--color-fg-subtle)]">Applies on next deploy.</p>
+        <p className="mt-1 text-xs text-[var(--color-fg-subtle)]">Applies right away.</p>
       </div>
       <RedirectsSection app={app} />
       <SecuritySection app={app} />
@@ -268,7 +268,13 @@ function PortsSection({ app, services, onSelectService }: PortConflictProps & { 
   const validPorts = isValidPort(Number(published)) && isValidPort(Number(target));
 
   function add() {
-    const validationError = validatePort(published, "Published port") || validatePort(target, "Target port");
+    // Docker refuses to deploy an app that has the same port twice. With the same target twice, only one of them works.
+    const others = app.ports.filter((port) => port.protocol === protocol);
+    const twice = others.some((port) => port.publishedPort === Number(published));
+    const sameTarget = others.find((port) => port.publishMode === "host" && port.targetPort === Number(target));
+    const validationError = validatePort(published, "Published port") || validatePort(target, "Target port") ||
+      (twice ? `This app already publishes port ${published}/${protocol}. Remove that entry first.` : null) ||
+      (sameTarget ? `Docker can publish port ${target}/${protocol} of an app only once, and here it's on ${sameTarget.publishedPort}. Remove that entry first.` : null);
     setError(validationError);
     if (validationError) return;
     const p = Number(published);
@@ -287,7 +293,7 @@ function PortsSection({ app, services, onSelectService }: PortConflictProps & { 
     setError(null);
     setRemovingId(id);
     start(async () => {
-      const res = await deletePortAction(id);
+      const res = await deletePortAction(id, app.id);
       if (!res.ok) setError(res.error);
       setRemovingId(null);
     });
@@ -363,6 +369,9 @@ function PortsSection({ app, services, onSelectService }: PortConflictProps & { 
           label={warnings.length ? "Save anyway" : "Add"}
         />
       </div>
+      <p className="text-xs text-[var(--color-fg-muted)]">
+        With a published port, the app is away for a few seconds during each deployment: the new version needs the port that the old one still has.
+      </p>
       <PortConflictWarning warnings={warnings} onSelectService={onSelectService} />
       {((published && !isValidPort(Number(published))) || (target && !isValidPort(Number(target)))) && (
         <p role="alert" className="text-xs text-[var(--color-danger)]">Use ports from 1 to 65535.</p>

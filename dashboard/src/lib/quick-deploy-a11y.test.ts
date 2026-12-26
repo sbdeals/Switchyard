@@ -25,6 +25,8 @@ vi.mock("@/app/actions", () => new Proxy({} as Record<string, unknown>, {
 }));
 vi.mock("@/app/db-connect-actions", () => ({ getDatabaseConnectionAction: vi.fn() }));
 vi.mock("@/app/port-diagnosis-actions", () => ({ applyDetectedApplicationPortAction: vi.fn() }));
+vi.mock("@/app/deploy-actions", () => ({ deployOptionsAction: vi.fn() }));
+vi.mock("@/app/auto-domain-actions", () => ({ getAutoDomainStatusAction: vi.fn(), repairAutoDomainsAction: vi.fn() }));
 vi.mock("@/app/login/actions", () => ({ logoutAction: vi.fn() }));
 vi.mock("@/lib/engines", () => ({ ENGINE_LIST: [] }));
 vi.mock("@/components/GithubDeployModal", () => ({ GithubDeployModal: () => null }));
@@ -68,11 +70,11 @@ describe("quick deploy accessibility", () => {
   ])("announces catalog feedback: $message", ({ loading, error, templates, role, message }) => {
     // Main added the source and image port state before the repo and catalog state.
     // Render the open dialog and catalog without running deployment actions.
-    state.overrides = { 0: true, 9: true, 10: templates, 11: error, 12: loading };
+    state.overrides = { 0: true, 9: "community", 10: templates, 11: error, 12: loading };
     const html = renderMenu();
     const controlledIds = [...html.matchAll(/aria-controls="([^"]+)"/g)].map((match) => match[1]);
-    expect(controlledIds).toHaveLength(2);
-    expect(html).toContain(`id="${controlledIds[1]}"`);
+    expect(controlledIds).toHaveLength(4); // Menu, catalog and two source tabs
+    for (const id of controlledIds) expect(html).toContain(`id="${id}"`);
     expect(html).toMatch(new RegExp(`<div role="${role}"[^>]*>(?:<[^>]+>|[^<])*${message}`));
   });
 });

@@ -1,6 +1,6 @@
 import { join } from "node:path";
 
-import { Menu, nativeImage, Tray } from "electron";
+import { clipboard, dialog, Menu, nativeImage, Tray } from "electron";
 
 import type { Phase } from "./orchestrator.js";
 
@@ -19,6 +19,40 @@ export interface TrayDeps {
 }
 
 let tray: Tray | null = null;
+
+// Keep clipboard writes in the tray. The renderer never supplies command text.
+const mcpClients = [
+  { name: "OpenAI Codex", command: "switchyard mcp --client codex" },
+  { name: "Claude Code", command: "switchyard mcp --client claude" },
+  { name: "Cursor", command: "switchyard mcp --client cursor" },
+];
+
+let setupOpen = false;
+
+async function showMcpSetup({ name, command }: typeof mcpClients[number]): Promise<void> {
+  if (setupOpen) return;
+  setupOpen = true;
+  try {
+    const { response } = await dialog.showMessageBox({
+      type: "info",
+      title: "Switchyard",
+      message: `Connect ${name} to Switchyard`,
+      detail: `Run this command in a terminal with the Switchyard CLI installed, then restart ${name}.\n\n` +
+        `${command}\n\nThis lets ${name} manage services using your Dokploy account.`,
+      buttons: ["Copy command", "Cancel"],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (response === 0) clipboard.writeText(command);
+  } catch {
+    // Native dialogs can fail during shutdown, and OS clipboard access can
+    // be denied. Keep native errors out of the UI and offer a manual fallback.
+    dialog.showErrorBox("Switchyard", `Could not copy the setup command. Run it manually in a terminal.\n\n${command}`);
+  } finally {
+    setupOpen = false;
+  }
+}
 
 export function createTray(deps: TrayDeps): void {
   const image = nativeImage.createFromPath(join(__dirname, "tray.png"));
@@ -45,6 +79,13 @@ export function refreshTray(deps: TrayDeps): void {
       label: "Open Dokploy in browser",
       enabled: phase === "ready",
       click: () => deps.openDokploy(),
+    },
+    {
+      label: "Connect AI agent (MCP)",
+      submenu: mcpClients.map((client) => ({
+        label: `${client.name}…`,
+        click: () => void showMcpSetup(client),
+      })),
     },
     { type: "separator" },
     {

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  deleteProjectEnvironment,
   deleteProjectSettings,
   getProjectSettings,
   updateProjectEnvironment,
@@ -278,6 +279,48 @@ describe("project and environment updates", () => {
     mockApi({ inventories: [data] });
     await expect(updateProjectEnvironment("env-1", " \n")).rejects.toThrow("Enter an environment name.");
     expect(mutations()).toEqual([]);
+  });
+});
+
+describe("environment deletion", () => {
+  function withPreview(resources: Partial<Record<Collection, RawResource[]>> = {}): RawProject {
+    const data = project({ postgres: [service("postgres", { postgresId: "keep-me" })] });
+    data.environments.push({ environmentId: "env-2", name: "preview", isDefault: false, ...resources });
+    return data;
+  }
+
+  it("removes the services that the user saw, keeps their volumes, and then the environment", async () => {
+    mockApi({ inventories: [withPreview({ applications: [service()], compose: [service("compose")], redis: [service("redis")] })] });
+    await deleteProjectEnvironment("env-2", ["redis-1", "compose-1", "application-1", "deleted-meanwhile"]);
+    expect(mutations()).toEqual([
+      ["application.delete", { method: "POST", body: { applicationId: "application-1" } }],
+      ["compose.delete", { method: "POST", body: { composeId: "compose-1", deleteVolumes: false } }],
+      ["redis.remove", { method: "POST", body: { redisId: "redis-1" } }],
+      ["environment.remove", { method: "POST", body: { environmentId: "env-2" } }],
+    ]);
+  });
+
+  it("lets a member remove an empty environment, as far as Dokploy allows it", async () => {
+    mockApi({ inventories: [withPreview()], role: "member" });
+    await deleteProjectEnvironment("env-2", []);
+    expect(mutations().map(([path]) => path)).toEqual(["environment.remove"]);
+  });
+
+  it.each([
+    ["a service the page didn't show", "env-2", "owner", 'also contains "compose service"'],
+    ["services of a member, who may not see all", "env-2", "member", "Only organization owners and admins"],
+    ["the default environment", "env-1", "owner", "keeps its default environment"],
+    ["an environment of somebody else", "env-3", "owner", "Environment not found in this workspace."],
+  ])("deletes nothing: %s", async (_what, id, role, message) => {
+    mockApi({ inventories: [withPreview({ applications: [service()], compose: [service("compose")] })], role });
+    await expect(deleteProjectEnvironment(id, ["application-1", "keep-me"])).rejects.toThrow(message);
+    expect(mutations()).toEqual([]);
+  });
+
+  it("keeps the environment if a service can't be deleted", async () => {
+    mockApi({ inventories: [withPreview({ applications: [service()], redis: [service("redis")] })], failAt: "application.delete" });
+    await expect(deleteProjectEnvironment("env-2", ["application-1", "redis-1"])).rejects.toThrow("Dokploy cleanup failed");
+    expect(mutations().map(([path]) => path)).toEqual(["application.delete"]);
   });
 });
 

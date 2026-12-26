@@ -32,5 +32,16 @@ if [ "$health" = "healthy" ]; then
 else
   warn "Dokploy health: $health"
 fi
-port="${DOKPLOY_PORT:-3000}"
+traefik="$(docker container inspect dokploy-traefik --format '{{.State.Status}}' 2>/dev/null)" || traefik=none
+case "$traefik" in
+  running*) ;;
+  none) if traefik_wanted; then warn "There's no Traefik, so your sites can't be reached, unless another program serves them. 'switchyard up' or 'make up' starts it."; fi ;;
+  created | exited) warn "Traefik is stopped, so your sites can't be reached. 'switchyard up' or 'make up' starts it." ;;
+  *) warn "Traefik isn't running, so your sites can't be reached. 'docker logs dokploy-traefik' says why." ;;
+esac
+# `switchyard up --dokploy-port` moves it.
+port="${DOKPLOY_PORT:-$(docker service inspect dokploy --format '{{range .Endpoint.Ports}}{{if eq .TargetPort 3000}}{{println .PublishedPort}}{{end}}{{end}}' 2>/dev/null | grep . | tail -1 || true)}"
+port="${port:-3000}"
 log "Dashboard: http://${addr:-<server-ip>}:${port}  (also http://localhost:${port} on this host)"
+http_logs="$(docker inspect switchyard --format '{{range .Config.Env}}{{if eq . "SWITCHYARD_NETWORK_LOGS=1"}}on{{end}}{{end}}' 2>/dev/null || true)"
+log "HTTP logs in the dashboard: ${http_logs:-off}"

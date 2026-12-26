@@ -1,29 +1,39 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
-vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+vi.mock("next/server", () => ({ after: vi.fn() }));
 vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => ({ value: "session" }) }) }));
 vi.mock("./session", () => ({
   SESSION_COOKIE: "session", openSession: () => ({ dokployCookie: "test-user-session" }),
 }));
-vi.mock("./docker", () => ({ readImageExposedPorts: vi.fn(async () => []) }));
+vi.mock("./docker", () => ({
+  readImageExposedPorts: vi.fn(async () => []), readLocalImagePorts: vi.fn(async () => null), findPortOwner: vi.fn(async () => null),
+  scaleService: vi.fn(async () => {}),
+  listRuntimeStates: vi.fn(async () => ({ compose: new Map(), swarm: new Map() })),
+}));
 
-import { readImageExposedPorts } from "./docker";
+import { after } from "next/server";
+import { findPortOwner, readImageExposedPorts, readLocalImagePorts, scaleService } from "./docker";
 import { managedAppPort, withManagedAppPort } from "./app-port-env";
 import {
-  applicationAction, createDomain, deleteDomain, ensureAutoDomain, loadWorkspace, saveAppBuildType,
+  applicationAction, applyDeployOptions, createDomain, createPort, deleteDomain, deletePort, ensureAutoDomain, loadWorkspace, saveAppBuildType,
   saveApplicationEnvironment, updateApplication, updateDomain, getApplicationSource, setAppDockerSource,
 } from "./dokploy";
 import { redactServiceForClient } from "./service-redaction";
 import { runTool } from "./agent/tools";
+import { deployOptionsAction } from "../app/deploy-actions";
 import { quickDeployGithubAction, quickDeployImageAction, quickDeployRepoAction, saveApplicationEnvAction } from "../app/actions";
 
-const host = "web.203.0.113.10.traefik.me";
+const host = "web-abcdef.203.0.113.10.traefik.me";
 type Domain = { domainId: string; host: string; port: number; applicationId?: string; uniqueConfigKey?: number; enabled?: boolean; https: boolean; certificateType: "none"; path: string };
 let detail: {
   appName: string; sourceType: string; buildType: string; env: string; dockerImage: string;
-  registryUrl?: string; username?: string;
+  registryUrl?: string; username?: string; serverId?: string | null; replicas?: number;
   domains: Domain[]; buildArgs: string; buildSecrets: string; createEnvFile: boolean;
+  applicationStatus?: string; deployments?: { deploymentId: string; status: string }[];
+  ports?: { portId: string; publishedPort: number; publishMode: string }[];
+  updateConfigSwarm?: Record<string, unknown> | null;
+  rollbackConfigSwarm?: Record<string, unknown> | null;
 };
 let owned: boolean;
 let writes: { procedure: string; body: Record<string, unknown> }[];
@@ -34,7 +44,7 @@ beforeEach(() => {
   vi.stubEnv("SWITCHYARD_HOST_IP", "203.0.113.10");
   vi.mocked(readImageExposedPorts).mockResolvedValue([]);
   detail = {
-    appName: "web", sourceType: "git", buildType: "nixpacks", env: "OTHER=keep-me",
+    appName: "web", serverId: null, sourceType: "git", buildType: "nixpacks", env: "OTHER=keep-me",
     dockerImage: "", domains: [], buildArgs: "BUILD_ARG=keep-me",
     buildSecrets: "BUILD_SECRET=keep-me", createEnvFile: true,
   };
@@ -56,7 +66,12 @@ beforeEach(() => {
         detail.sourceType = "docker"; detail.dockerImage = body.dockerImage; return Response.json({});
       case "application.saveBuildType": detail.buildType = body.buildType; return Response.json({});
       case "application.saveEnvironment": detail.env = body.env; return Response.json({});
-      case "application.update": return Response.json({});
+      case "application.update":
+        for (const rule of ["updateConfigSwarm", "rollbackConfigSwarm"] as const) if (rule in body) detail[rule] = body[rule];
+        return Response.json({});
+      case "port.create": detail.ports = [...(detail.ports ?? []), { portId: "port-new", ...body }]; return Response.json({});
+      case "port.delete": detail.ports = detail.ports?.filter((port) => port.portId !== body.portId); return Response.json({});
+      case "application.start": case "application.stop":
       case "application.deploy":
       case "application.redeploy": return Response.json({});
       case "domain.generateDomain": return Response.json(host);
@@ -97,6 +112,19 @@ describe("new domain port defaults", () => {
     detail.domains = [domain(8000)];
     const { services } = await loadWorkspace({ includeRuntime: false });
     expect(services[0]).toMatchObject({ suggestedDomainPort: 8000 });
+  });
+
+  it.each([
+    ["without a link", {}, 5678],
+    ["with a link", { domains: [domain(8000)] }, 8000],
+    ["with a PORT", { env: "PORT=5006" }, 5006],
+    ["on another server", { serverId: "server-1" }, 80],
+  ])("goes by a pulled image's own port for an app %s", async (_, settings, port) => {
+    // With Docker Desktop, an app gets its first link from this form.
+    Object.assign(detail, { sourceType: "docker", dockerImage: "n8nio/n8n" }, settings);
+    vi.mocked(readLocalImagePorts).mockImplementation(async (image) => image === "n8nio/n8n" ? ["5678/tcp"] : null);
+    const { services } = await loadWorkspace();
+    expect(services[0]).toMatchObject({ suggestedDomainPort: port });
   });
 
   it("keeps malformed existing route metadata from breaking the workspace", async () => {
@@ -151,6 +179,126 @@ describe("port preparation before the first deployment", () => {
     await quickDeployImageAction("example/web", "web", "environment-1", "8080");
     expect(domains()[0].body.port).toBe(8080);
     expect(readImageExposedPorts).not.toHaveBeenCalled();
+    expect(after).not.toHaveBeenCalled();
+  });
+
+  describe("when the registry doesn't tell the image's port", () => {
+    const domainUpdates = () => writes.filter(({ procedure }) => procedure === "domain.update").map(({ body }) => body);
+    const afterResponse = () => (vi.mocked(after).mock.calls[0][0] as () => Promise<void>)();
+
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      vi.mocked(readLocalImagePorts).mockResolvedValue(null);
+      await quickDeployImageAction("quay.io/example/web", "web", "environment-1");
+      expect(domains()[0].body.port).toBe(80);
+    });
+    afterEach(() => vi.useRealTimers());
+
+    it("corrects the guess as soon as the image has been pulled", async () => {
+      const done = afterResponse();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(domainUpdates()).toEqual([]);
+      vi.mocked(readLocalImagePorts).mockResolvedValue(["9090/tcp", "8080/tcp"]);
+      await vi.advanceTimersByTimeAsync(5000);
+      await done;
+      expect(readLocalImagePorts).toHaveBeenLastCalledWith("quay.io/example/web");
+      expect(domainUpdates()).toEqual([{ domainId: "domain-1", host, port: 8080 }]);
+    });
+
+    it.each([[["80/tcp"]], [[]]])("leaves the URL alone when the guess was right (%j)", async (ports) => {
+      vi.mocked(readLocalImagePorts).mockResolvedValue(ports);
+      await afterResponse();
+      expect(domainUpdates()).toEqual([]);
+    });
+
+    it.each([true, false])("keeps a port that somebody has set meanwhile (Dokploy answers: %s)", async (answers) => {
+      const answer = fetchMock.getMockImplementation()!;
+      if (!answers) fetchMock.mockImplementation(async () => new Response("Bad Gateway", { status: 502 }));
+      const done = afterResponse();
+      await vi.advanceTimersByTimeAsync(1000);
+      fetchMock.mockImplementation(answer);
+      detail.domains[0].port = 3000;
+      vi.mocked(readLocalImagePorts).mockResolvedValue(["8080/tcp"]);
+      await vi.advanceTimersByTimeAsync(5000);
+      await done;
+      expect(domainUpdates()).toEqual([]);
+    });
+
+    it.each([
+      ["the image's name has been corrected", { dockerImage: "quay.io/example/right" }, [8080]],
+      ["PORT has been set", { env: "PORT=3000" }, [3000]],
+      ["the app comes from Git", { sourceType: "git" }, []],
+    ])("goes by the app's newest settings when %s meanwhile", async (_, change, ports) => {
+      const done = afterResponse();
+      await vi.advanceTimersByTimeAsync(5000);
+      Object.assign(detail, change);
+      vi.mocked(readLocalImagePorts).mockImplementation(async (image) => image === detail.dockerImage ? ["8080/tcp"] : null);
+      await vi.advanceTimersByTimeAsync(5000);
+      await done;
+      expect(domainUpdates().map(({ port }) => port)).toEqual(ports);
+    });
+
+    it.each([[14, [8080]], [16, []]])("an image that arrives after %i minutes changes the port to %j", async (minutes, ports) => {
+      const done = afterResponse();
+      await vi.advanceTimersByTimeAsync(minutes * 60_000);
+      vi.mocked(readLocalImagePorts).mockResolvedValue(["8080/tcp"]);
+      await vi.advanceTimersByTimeAsync(5000);
+      await done;
+      expect(domainUpdates().map(({ port }) => port)).toEqual(ports);
+    });
+
+    it.each([0, 5])("goes on when Dokploy doesn't answer for a moment, %i seconds after the deploy", async (seconds) => {
+      const answer = fetchMock.getMockImplementation()!;
+      const busy = async () => new Response("Bad Gateway", { status: 502 });
+      if (!seconds) fetchMock.mockImplementation(busy);
+      const done = afterResponse();
+      await vi.advanceTimersByTimeAsync(5000);
+      fetchMock.mockImplementation(busy);
+      await vi.advanceTimersByTimeAsync(10_000);
+      fetchMock.mockImplementation(answer);
+      vi.mocked(readLocalImagePorts).mockResolvedValue(["8080/tcp"]);
+      await vi.advanceTimersByTimeAsync(5000);
+      await done;
+      expect(domainUpdates()).toEqual([{ domainId: "domain-1", host, port: 8080 }]);
+    });
+
+    it("corrects every link that has the guess, also one added meanwhile", async () => {
+      const done = afterResponse();
+      await vi.advanceTimersByTimeAsync(5000);
+      const own = { domainId: "domain-2", host: "www.example.test" };
+      detail.domains.push({ ...domain(80), ...own }, { ...domain(3000), domainId: "domain-3" }, { ...domain(80), domainId: "domain-4", enabled: false });
+      vi.mocked(readLocalImagePorts).mockResolvedValue(["8080/tcp"]);
+      await vi.advanceTimersByTimeAsync(5000);
+      await done;
+      expect(domainUpdates()).toEqual([{ domainId: "domain-1", host, port: 8080 }, { ...own, port: 8080 }]);
+    });
+
+    it("corrects a link that has replaced the first one", async () => {
+      const done = afterResponse();
+      await vi.advanceTimersByTimeAsync(5000);
+      detail.domains = [{ ...domain(80), domainId: "domain-2" }];
+      vi.mocked(readLocalImagePorts).mockResolvedValue(["8080/tcp"]);
+      await vi.advanceTimersByTimeAsync(5000);
+      await done;
+      expect(domainUpdates()).toEqual([{ domainId: "domain-2", host, port: 8080 }]);
+    });
+
+    it("ends when the app has been deleted", async () => {
+      const done = afterResponse();
+      await vi.advanceTimersByTimeAsync(5000);
+      owned = false;
+      await vi.advanceTimersByTimeAsync(5000);
+      await done;
+      const requests = fetchMock.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetchMock.mock.calls.length).toBe(requests);
+    });
+
+    it("doesn't wait for an image on another server", async () => {
+      detail.serverId = "server-1";
+      await afterResponse();
+      expect(readLocalImagePorts).not.toHaveBeenCalled();
+    });
   });
 
   it("uses a configured image PORT without contacting the registry", async () => {
@@ -251,6 +399,84 @@ describe("port preparation before the first deployment", () => {
     expect(writes.filter((w) => w.procedure === "application.deploy")).toHaveLength(1);
     await expect(saveApplicationEnvironment("app-1", "TOKEN=rotated")).rejects.toThrow();
     expect(detail.env).toBe("OTHER=keep-me");
+  });
+});
+
+describe("apps that have been deployed before", () => {
+  const deployment = (status: string) => ({ deploymentId: `deployment-${status}`, status });
+  const deployed = { applicationStatus: "done", deployments: [deployment("done")] };
+
+  it.each([
+    ["runs", deployed],
+    ["was uploaded", { ...deployed, sourceType: "drop" }],
+    ["has been stopped", { ...deployed, applicationStatus: "idle" }],
+    ["failed to deploy the last time", { applicationStatus: "error", deployments: [deployment("error"), deployment("done")] }],
+    ["is being deployed for the first time", { applicationStatus: "running", deployments: [deployment("running")] }],
+    ["has no deployment list any more", { applicationStatus: "done", deployments: [] }],
+    ["has a disabled URL", { ...deployed, domains: [{ ...domain(8080), enabled: false }] }],
+  ])("keeps the variables of an app without a URL that %s", async (_, state) => {
+    Object.assign(detail, state);
+    await applicationAction("app-1", "deploy");
+    await updateApplication("app-1", { name: "new-name" });
+    await saveAppBuildType("app-1", { buildType: "railpack" });
+    expect(envWrites()).toHaveLength(0);
+    await expect(saveApplicationEnvironment("app-1", "OTHER=changed")).resolves.toBe("OTHER=changed");
+    expect(detail.env).toBe("OTHER=changed");
+  });
+
+  it.each(["git", "drop"])("gives a %s app its PORT with its first URL, and keeps it when the URL is removed", async (sourceType) => {
+    Object.assign(detail, deployed, { sourceType });
+    await createDomain("app-1", domain(8080));
+    expect(detail.env).toBe(withManagedAppPort("OTHER=keep-me", 8080));
+    await deleteDomain("domain-1", "app-1");
+    await applicationAction("app-1", "deploy");
+    expect(detail.env).toBe(withManagedAppPort("OTHER=keep-me", 8080));
+  });
+
+  it("gives an app its PORT before an automatic URL", async () => {
+    Object.assign(detail, deployed);
+    await ensureAutoDomain("app-1");
+    expect(detail.env).toBe(withManagedAppPort("OTHER=keep-me", 3000));
+    expect(domains()[0].body).toMatchObject({ port: 3000 });
+  });
+
+  it("gives an app its PORT with the next deploy when the URL was added in Dokploy", async () => {
+    Object.assign(detail, deployed, { domains: [domain(8080)] });
+    await applicationAction("app-1", "deploy");
+    expect(managedAppPort(detail.env)).toBe(8080);
+  });
+
+  it("keeps the PORT of an app whose first deploy failed", async () => {
+    await quickDeployRepoAction("https://example.test/web.git", "main", "environment-1");
+    const { env } = detail;
+    expect(managedAppPort(env)).toBe(3000);
+    Object.assign(detail, { applicationStatus: "error", deployments: [deployment("error")] });
+    await applicationAction("app-1", "deploy");
+    expect(detail.env).toBe(env);
+  });
+
+  it.each([3000, 8080])("keeps an app without a URL on its PORT %i when somebody replaces its variables", async (port) => {
+    Object.assign(detail, deployed, { env: withManagedAppPort("OTHER=keep-me", port) });
+    const replaced = withManagedAppPort("OTHER=changed\nNEW=1", port);
+    await expect(saveApplicationEnvironment("app-1", "OTHER=changed\nNEW=1")).resolves.toBe(replaced);
+    await applicationAction("app-1", "deploy");
+    expect(detail.env).toBe(replaced);
+  });
+
+  it("lets somebody replace or delete a PORT of their own", async () => {
+    Object.assign(detail, deployed, { env: withManagedAppPort("", 3000) });
+    await expect(saveApplicationEnvironment("app-1", "PORT=5006")).resolves.toBe("PORT=5006");
+    await expect(saveApplicationEnvironment("app-1", "OTHER=changed")).resolves.toBe("OTHER=changed");
+    await applicationAction("app-1", "deploy");
+    expect(detail.env).toBe("OTHER=changed");
+  });
+
+  it("leaves a PORT to somebody who has edited it", async () => {
+    Object.assign(detail, deployed, { env: withManagedAppPort("", 3000) });
+    const saved = await saveApplicationEnvironment("app-1", detail.env.replace("PORT=3000", "PORT=5006"));
+    await saveApplicationEnvironment("app-1", saved.replace("5006", "3000"));
+    expect(managedAppPort(detail.env)).toBeUndefined();
+    expect(detail.env.trim()).toBe("PORT=3000");
   });
 });
 
@@ -389,6 +615,31 @@ describe("port synchronization on edits", () => {
     expect(detail.env).toBe("PORT=9000\nTOKEN=rotated");
   });
 
+  it.each(["deploy", "redeploy"] as const)("saves variables only after a %s that has already read them", async (action) => {
+    detail.env = "PORT=9000";
+    let release!: () => void;
+    let started!: () => void;
+    const reading = new Promise<void>((resolve) => { started = resolve; });
+    const delay = new Promise<void>((resolve) => { release = resolve; });
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init: RequestInit) => {
+      if (url.endsWith(`application.${action}`)) {
+        started();
+        await delay;
+      }
+      return base(url, init);
+    });
+    const deploy = applicationAction("app-1", action);
+    await reading;
+    const save = saveApplicationEnvironment("app-1", "PORT=9000\nTOKEN=rotated");
+    // Enough time for a save that doesn't wait. It also writes a file.
+    await new Promise<void>((resolve) => setTimeout(resolve, 100));
+    release();
+    await Promise.all([deploy, save]);
+    expect(writes.map(({ procedure }) => procedure)).toEqual([`application.${action}`, "application.saveEnvironment"]);
+    expect(detail.env).toBe("PORT=9000\nTOKEN=rotated");
+  });
+
   it("keeps aliases on the managed listener while preserving their path and TLS", async () => {
     detail.env = withManagedAppPort("", 3000);
     detail.domains = [domain(3000), { ...domain(3000), domainId: "alias", host: "alias.example.test", https: false, path: "/alias" }];
@@ -454,6 +705,145 @@ describe("port synchronization on edits", () => {
     await expect(saveApplicationEnvironment("app-1", "TOKEN=private")).rejects.toThrow("Service unavailable.");
     expect(fetchMock.mock.calls).toHaveLength(1);
     expect(writes).toHaveLength(0);
+  });
+});
+
+describe("an app with several copies", () => {
+  it("starts all of them, because Dokploy starts one", async () => {
+    await applicationAction("app-1", "start");
+    detail.replicas = 3;
+    await applicationAction("app-1", "stop");
+    await applicationAction("app-1", "deploy");
+    expect(scaleService).not.toHaveBeenCalled();
+    await applicationAction("app-1", "start");
+    expect(vi.mocked(scaleService).mock.calls).toEqual([["web", 3]]);
+  });
+
+  it("counts as started when Docker can't start the others, and leaves other servers alone", async () => {
+    detail.replicas = 3;
+    vi.mocked(scaleService).mockRejectedValueOnce(new Error("no Docker"));
+    await applicationAction("app-1", "start");
+    detail.serverId = "server-2";
+    await applicationAction("app-1", "start");
+    expect(scaleService).toHaveBeenCalledTimes(1);
+    expect(writes.map(({ procedure }) => procedure)).toEqual(["application.start", "application.start"]);
+  });
+
+  it("starts the others of an app that takes longer than we wait for Dokploy, but none if Dokploy refuses", async () => {
+    detail.replicas = 3;
+    const answer = fetchMock.getMockImplementation()!;
+    const start = (result: () => Response) => fetchMock.mockImplementation(async (url: string, init: RequestInit) =>
+      url.endsWith("application.start") ? result() : answer(url, init));
+    start(() => Response.json({ message: "Permission denied", code: "UNAUTHORIZED" }, { status: 401 }));
+    await expect(applicationAction("app-1", "start")).rejects.toMatchObject({ status: 403 });
+    expect(scaleService).not.toHaveBeenCalled();
+    start(() => { throw new DOMException("The operation was aborted due to timeout", "TimeoutError"); });
+    await expect(applicationAction("app-1", "start")).rejects.toThrow("Dokploy has not answered yet.");
+    expect(vi.mocked(scaleService).mock.calls).toEqual([["web", 3]]);
+  });
+});
+
+describe("an app with a published port", () => {
+  // Swarm can't start a second container with the port, so Dokploy's own order, the new version first, never works.
+  // On the way back the old version could wait for the port too, and Dokploy would deploy nothing else for ten minutes.
+  const back = { Parallelism: 1, Order: "stop-first" };
+  const stopFirst = { updateConfigSwarm: { ...back, FailureAction: "rollback" }, rollbackConfigSwarm: back };
+  const none = { updateConfigSwarm: null, rollbackConfigSwarm: null };
+  const own = { Parallelism: 2, Order: "stop-first" };
+  const port = { portId: "port-1", publishedPort: 8080, publishMode: "host" };
+  const rules = () => writes.filter(({ procedure }) => procedure === "application.update").map(({ body: { applicationId, ...rest } }) => (expect(applicationId).toBe("app-1"), rest));
+  const steps = () => writes.map(({ procedure }) => procedure).filter((name) => name !== "application.saveEnvironment");
+  beforeEach(() => Object.assign(detail, { env: "PORT=3000", applicationStatus: "done", deployments: [{ deploymentId: "one", status: "done" }] }));
+
+  it("stops the old version first from the moment it has the port", async () => {
+    await createPort("app-1", { publishedPort: 8080, targetPort: 80, protocol: "tcp", publishMode: "host" });
+    expect(rules()).toEqual([stopFirst]);
+    await createPort("app-1", { publishedPort: 8081, targetPort: 81, protocol: "tcp", publishMode: "host" });
+    expect(rules()).toEqual([stopFirst]);
+  });
+
+  it.each([
+    ["Deploy", () => applicationAction("app-1", "deploy"), "application.deploy"],
+    ["Redeploy", () => applyDeployOptions("app-1", { kind: "redeploy" }), "application.redeploy"],
+  ])("gets the rule before %s if it has the port from an earlier version", async (_, deploy, procedure) => {
+    detail.ports = [port];
+    await deploy();
+    expect(steps()).toEqual(["application.update", procedure]);
+    expect(rules()).toEqual([stopFirst]);
+  });
+
+  it.each([
+    ["a rule of its own", { ports: [port], updateConfigSwarm: own }],
+    ["both rules", { ports: [port], ...stopFirst }],
+    ["a port that Swarm shares out itself", { ports: [{ ...port, publishMode: "ingress" }] }],
+    ["no port", { ports: [] }],
+  ])("changes nothing before a deployment with %s", async (_, settings) => {
+    Object.assign(detail, settings);
+    await applicationAction("app-1", "deploy");
+    expect(steps()).toEqual(["application.deploy"]);
+  });
+
+  it("keeps somebody's own rule for the way back, and adds one that is missing", async () => {
+    Object.assign(detail, { ports: [port], rollbackConfigSwarm: own });
+    await applicationAction("app-1", "deploy");
+    expect(rules()).toEqual([{ updateConfigSwarm: stopFirst.updateConfigSwarm }]);
+    detail.rollbackConfigSwarm = null;
+    await applicationAction("app-1", "deploy");
+    expect(rules().slice(1)).toEqual([{ rollbackConfigSwarm: back }]);
+  });
+
+  it("goes back to Dokploy's order with its last port, unless somebody has set the rules", async () => {
+    detail.ports = [port, { ...port, portId: "port-2" }];
+    Object.assign(detail, { updateConfigSwarm: { FailureAction: "rollback", Order: "stop-first", Parallelism: 1 }, rollbackConfigSwarm: back });
+    await deletePort("port-1", "app-1");
+    expect(rules()).toEqual([]);
+    await deletePort("port-2", "app-1");
+    expect(rules()).toEqual([none]);
+    expect(steps()).toEqual(["port.delete", "application.update", "port.delete"]);
+
+    Object.assign(detail, { ports: [port], updateConfigSwarm: own, rollbackConfigSwarm: own });
+    await deletePort("port-1", "app-1");
+    expect(rules()).toEqual([none]);
+    Object.assign(detail, { ports: [port], updateConfigSwarm: { ...stopFirst.updateConfigSwarm, Delay: 5 }, rollbackConfigSwarm: null });
+    await deletePort("port-1", "app-1");
+    expect(rules()).toEqual([none]);
+    await expect(deletePort("port-1", "app-1")).rejects.toThrow("Port not found in this application.");
+  });
+
+  it("isn't deployed while another service has the port, because the old version would stop for nothing", async () => {
+    Object.assign(detail, { appName: "web-abc", ports: [port, { ...port, portId: "port-2", publishedPort: 9000, publishMode: "ingress" }] });
+    vi.mocked(findPortOwner).mockResolvedValue({ port: 8080, owner: "other-app" });
+    const refused = "Port 8080 of the server is used by another service (other-app). Stop that one, or choose another port under Networking.";
+    await expect(applicationAction("app-1", "deploy")).rejects.toThrow(refused);
+    expect(await deployOptionsAction("app-1", { kind: "redeploy" })).toEqual({ ok: false, error: refused });
+    expect(writes).toEqual([]);
+    expect(findPortOwner).toHaveBeenLastCalledWith("web-abc", [port]);
+    // With Dokploy's order, a push to the repository fails while the old version goes on.
+    await createPort("app-1", { publishedPort: 8081, targetPort: 81, protocol: "tcp", publishMode: "host" });
+    expect(detail.ports).toHaveLength(3);
+    expect(rules()).toEqual([]);
+
+    vi.mocked(findPortOwner).mockRejectedValueOnce(new Error("no Docker here"));
+    await applicationAction("app-1", "deploy");
+    expect(rules()).toEqual([stopFirst]);
+    detail.serverId = "another-server";
+    await applicationAction("app-1", "deploy");
+    expect(steps().filter((step) => step === "application.deploy")).toHaveLength(2);
+    vi.mocked(findPortOwner).mockResolvedValue(null);
+  });
+
+  it("can be deployed by somebody who may not change it, and keeps a new port if the rule can't be saved", async () => {
+    detail.ports = [port];
+    const answer = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (url: string, init: RequestInit) => url.endsWith("application.update")
+      ? Response.json({ message: "Permission denied", code: "UNAUTHORIZED" }, { status: 401 }) : answer(url, init));
+    await applicationAction("app-1", "deploy");
+    expect(steps()).toEqual(["application.deploy"]);
+    fetchMock.mockImplementation(async (url: string, init: RequestInit) => url.endsWith("application.update")
+      ? new Response("broken", { status: 500 }) : answer(url, init));
+    await createPort("app-1", { publishedPort: 8081, targetPort: 81, protocol: "tcp", publishMode: "host" });
+    expect(detail.ports).toHaveLength(2);
+    await expect(applicationAction("app-1", "deploy")).rejects.toThrow("application.update failed (500)");
   });
 });
 

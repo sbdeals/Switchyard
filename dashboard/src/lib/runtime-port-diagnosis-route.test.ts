@@ -3,7 +3,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   readApplicationPortDiagnosis: vi.fn(),
   applyDetectedApplicationPort: vi.fn(),
-  revalidatePath: vi.fn(),
   expired: { ok: false, error: "Session expired.", code: "unauthenticated" },
 }));
 vi.mock("server-only", () => ({}));
@@ -20,7 +19,6 @@ vi.mock("./api-auth", () => ({
 vi.mock("./session-action-error", () => ({
   sessionExpiredResult: (error: unknown) => error === mocks.expired ? mocks.expired : null,
 }));
-vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("next/navigation", () => ({
   unstable_rethrow: (error: unknown) => {
     if (error instanceof Error && error.message === "NEXT_REDIRECT") throw error;
@@ -69,22 +67,19 @@ describe("runtime diagnosis route", () => {
 });
 
 describe("port fix action", () => {
-  it("delegates to the authorized current-evidence mutation and revalidates", async () => {
+  it("delegates to the authorized current-evidence mutation", async () => {
     expect(await applyDetectedApplicationPortAction("app-1", "domain-1", 5006, 3000)).toEqual({ ok: true });
     expect(mocks.applyDetectedApplicationPort).toHaveBeenCalledWith("app-1", "domain-1", 5006, 3000);
-    expect(mocks.revalidatePath).toHaveBeenCalledWith("/");
   });
 
-  it("returns stale hint feedback without revalidating", async () => {
+  it("returns stale hint feedback", async () => {
     mocks.applyDetectedApplicationPort.mockRejectedValue(new PortDiagnosisError("The port hint has changed.", 409));
     expect(await applyDetectedApplicationPortAction("app-1", "domain-1", 5006, 3000)).toEqual({ ok: false, error: "The port hint has changed." });
-    expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
   it("preserves recoverable session expiration", async () => {
     mocks.applyDetectedApplicationPort.mockRejectedValue(mocks.expired);
     expect(await applyDetectedApplicationPortAction("app-1", "domain-1", 5006, 3000)).toEqual(mocks.expired);
-    expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
   it("preserves framework control flow", async () => {

@@ -12,6 +12,7 @@
 #      which resolves service names straight to task IPs and bypasses IPVS.
 
 set -euo pipefail
+trap 'exit 130' INT # Docker's commands end by themselves after Ctrl+C, and bash would go on.
 
 # The CLI passes secrets across sudo via a private file instead of argv.
 # Direct callers can continue exporting the same variables themselves.
@@ -38,14 +39,14 @@ require_root() {
 }
 
 # Pick the advertise address for Docker Swarm: the first global IPv4 that is
-# not the loopback or the docker0 bridge.
+# not the loopback or on one of Docker's own networks.
 detect_advertise_addr() {
   if [ -n "${ADVERTISE_ADDR:-}" ]; then
     echo "$ADVERTISE_ADDR"; return 0
   fi
   if command -v ip >/dev/null 2>&1; then
     ip -4 -o addr show scope global 2>/dev/null \
-      | awk '$2 != "docker0" {print $4}' \
+      | awk '$2 !~ /^(docker0|docker_gwbridge|veth.*)$/ && !($2 ~ /^br-[0-9a-f]+$/ && length($2) == 15) {print $4}' \
       | cut -d/ -f1 \
       | head -n1
     return 0
@@ -162,6 +163,14 @@ service_exists() {
   docker service inspect "$1" >/dev/null 2>&1
 }
 
+# Whether Traefik has to run here as a container. On older installs, it's a service.
+# `switchyard up --skip-traefik` saves that another program serves the sites.
+traefik_wanted() {
+  ! service_exists dokploy-traefik \
+    && [ "${SWITCHYARD_SKIP_TRAEFIK:-0}" != 1 ] \
+    && ! grep -Eqs '"skipTraefik" *: *true' "${SWITCHYARD_CONFIG:-/etc/switchyard/config.json}"
+}
+
 # Wait for a Swarm service to reach its desired replica count.
 wait_service_converged() {
   local name="$1" tries="${2:-60}"
@@ -247,7 +256,7 @@ converge_traefik_metrics() {
   ensure_traefik_metrics || changed=$?
   if [ "$changed" = "10" ] && docker inspect dokploy-traefik >/dev/null 2>&1; then
     log "Restarting dokploy-traefik to apply the metrics config"
-    docker restart dokploy-traefik >/dev/null 2>&1 \
+    docker restart -t 3 dokploy-traefik >/dev/null 2>&1 \
       || warn "Could not restart dokploy-traefik — restart it manually to apply metrics."
   fi
 }

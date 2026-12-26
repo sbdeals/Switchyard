@@ -1,0 +1,17 @@
+{
+  // Compile the dependency-free projector once for the standalone Node server.
+  // CommonJS accepts the dashboard's extensionless relative imports.
+  "compilerOptions": {
+    "rewriteRelativeImportExtensions": true,
+    "rootDir": "../dashboard/src/lib",
+    "outDir": "dist/context",
+    "target": "ES2022",
+    "lib": ["ES2022"],
+    "module": "CommonJS",
+    "types": ["node"],
+    "strict": true,
+    "declaration": true,
+    "skipLibCheck": true
+  },
+  "files": ["../dashboard/src/lib/context-graph/project.ts", "../dashboard/src/lib/context-graph/ownership.ts"]
+}

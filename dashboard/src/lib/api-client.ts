@@ -1,5 +1,5 @@
 import { SESSION_EXPIRED_MESSAGE } from "./action-call";
-import { setSessionExpired } from "./session-expiry";
+import { noticeSessionExpired, setSessionExpired } from "./session-expiry";
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly code?: string, readonly readonlyRejected = false) {
@@ -16,7 +16,9 @@ export async function apiFetch(...args: Parameters<typeof fetch>): Promise<Respo
     error?: unknown; code?: unknown; readonlyRejected?: unknown;
   } | null;
   if (response.status === 401 || loginRedirect || data?.code === "unauthenticated") {
-    setSessionExpired(true);
+    // Reads are mostly refreshes that nobody asked for.
+    if ((args[1]?.method ?? "GET") === "GET") noticeSessionExpired();
+    else setSessionExpired(true);
     throw new ApiError(SESSION_EXPIRED_MESSAGE, 401, "unauthenticated");
   }
   throw new ApiError(

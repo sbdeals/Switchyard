@@ -14,7 +14,7 @@ import { log } from "./logging.js";
 
 let initialized = false;
 
-export function initUpdater(): void {
+export function initUpdater(leavePage: () => Promise<boolean>): void {
   if (!app.isPackaged || initialized) return;
   initialized = true;
   autoUpdater.logger = {
@@ -35,8 +35,8 @@ export function initUpdater(): void {
         message: `Switchyard ${info.version} has been downloaded.`,
         detail: "Restart the app to apply it. The stack keeps running either way.",
       })
-      .then((r) => {
-        if (r.response === 0) autoUpdater.quitAndInstall();
+      .then(async (r) => {
+        if (r.response === 0 && (await leavePage())) autoUpdater.quitAndInstall();
       });
   });
   const check = (): void => {

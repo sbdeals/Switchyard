@@ -1,0 +1,66 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
+import { runInNewContext } from "node:vm";
+import ts from "typescript";
+
+// Exercise the real menu handlers without launching Electron or touching the OS clipboard.
+const { outputText } = ts.transpileModule(readFileSync(new URL("../src/main/tray.ts", import.meta.url), "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+});
+
+function tray() {
+  let items;
+  const copied = [], notices = [], errors = [];
+  const electron = {
+    clipboard: { writeText: (text) => copied.push(text) },
+    dialog: {
+      showMessageBox: async (options) => { notices.push(options); return { response: 0 }; },
+      showErrorBox: (_title, message) => errors.push(message),
+    },
+    Tray: class { on() {} setToolTip() {} setContextMenu(menu) { items = menu; } },
+    Menu: { buildFromTemplate: (menu) => menu },
+    nativeImage: { createFromPath: () => ({}) },
+  };
+  const exports = {};
+  runInNewContext(outputText, { exports, __dirname: ".", require: (id) => id === "electron" ? electron : path });
+  exports.createTray({ getPhase: () => "ready", getOpenAtLogin: () => false });
+  return { electron, copied, notices, errors, clients: items.find((item) => item.submenu).submenu };
+}
+
+test("single confirmation copies only the selected fixed command and cancel leaves the clipboard alone", async () => {
+  const { electron, copied, notices, clients } = tray();
+  clients[0].click();
+  clients[1].click();
+  await setImmediate();
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].cancelId, 1);
+  assert.deepEqual(copied, ["switchyard mcp --client codex"]);
+  electron.dialog.showMessageBox = async () => ({ response: 1 });
+  clients[1].click();
+  await setImmediate();
+  assert.equal(copied.length, 1);
+});
+
+test("dialog and clipboard failures have a safe fallback and release the menu for retry", async () => {
+  const { electron, copied, clients, errors } = tray();
+  const { showMessageBox } = electron.dialog;
+  electron.dialog.showMessageBox = async () => { throw new Error("private native error"); };
+  clients[1].click();
+  await setImmediate();
+  electron.dialog.showMessageBox = showMessageBox;
+  const { writeText } = electron.clipboard;
+  electron.clipboard.writeText = () => { throw new Error("private clipboard data"); };
+  clients[2].click();
+  await setImmediate();
+  assert.equal(errors.length, 2);
+  assert.match(errors[0], /switchyard mcp --client claude/);
+  assert.match(errors[1], /switchyard mcp --client cursor/);
+  assert.doesNotMatch(errors.join(" "), /private/);
+  electron.clipboard.writeText = writeText;
+  clients[2].click();
+  await setImmediate();
+  assert.deepEqual(copied, ["switchyard mcp --client cursor"]);
+});

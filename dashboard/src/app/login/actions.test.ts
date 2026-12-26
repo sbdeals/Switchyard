@@ -83,10 +83,11 @@ beforeEach(async () => {
     expect(new Headers(init.headers).get("cookie")).toBe(dokployCookie);
     if (url.pathname === "/api/auth/sign-out") return signOut(init);
     if (revoked) return new Response(null, { status: 401 });
+    if (url.pathname === "/api/user.get") return Response.json({ role: "owner" });
     if (url.pathname === "/api/project.all") return Response.json([{
-      projectId: "user-project", environments: [{ applications: [{ applicationId: "user-app-id" }] }],
+      projectId: "user-project", environments: [{ environmentId: "user-env", applications: [{ applicationId: "user-app-id" }] }],
     }]);
-    if (url.pathname === "/api/application.one") return Response.json({ appName: "user-app" });
+    if (url.pathname === "/api/application.one") return Response.json({ applicationId: "user-app-id", appName: "user-app", serverId: null });
     throw new Error("Unexpected test endpoint");
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -123,18 +124,86 @@ describe.each(["loginAction", "signupAction"] as const)("%s session cookie", (na
     const form = new FormData();
     form.set("name", "Test User");
     form.set("email", "user@example.test");
-    form.set("password", "synthetic-user-password");
+    // An account from before can have a password that Dokploy would refuse for a new one.
+    const password = name === "signupAction" ? "Synthetic-user-1" : "synthetic-user-password";
+    form.set("password", password);
     expect(await redirectedTo(() => actions[name]({}, form))).toBe("/");
     expect(ctx.set).toHaveBeenCalledExactlyOnceWith(session.SESSION_COOKIE, expect.any(String), {
       httpOnly: true, sameSite: "lax", path: "/", maxAge: session.SESSION_MAX_AGE, secure,
     });
     const token = ctx.set.mock.calls[0][1];
     expect(session.openSession(token)).toEqual({ dokployCookie, email: "user@example.test", iat: expect.any(Number) });
-    expect(token).not.toContain("synthetic-user-password");
+    expect(token).not.toContain(password);
     expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(
       name === "signupAction" ? ["/api/auth/sign-up/email", "/api/auth/sign-in/email"] : ["/api/auth/sign-in/email"],
     );
   });
+});
+
+it("doesn't take two-factor sign-in for a session", async () => {
+  fetchMock.mockImplementationOnce(async () => Response.json({ twoFactorRedirect: true }, { headers: {
+    "set-cookie": "better-auth.session_token=; Max-Age=0; Path=/, better-auth.two_factor=a.b; Max-Age=600; Path=/",
+  } }));
+  const form = new FormData();
+  form.set("email", "user@example.test");
+  form.set("password", "synthetic-user-password");
+  expect((await actions.loginAction({}, form)).error).toMatch(/^This account uses two-factor sign-in in Dokploy/);
+  expect(ctx.set).not.toHaveBeenCalled();
+});
+
+it("isn't put off by an old two-factor cookie that Dokploy clears", async () => {
+  fetchMock.mockImplementationOnce(async () => new Response("{}", { headers: {
+    "set-cookie": `better-auth.two_factor=; Max-Age=0; Path=/, ${dokployCookie}; Path=/`,
+  } }));
+  const form = new FormData();
+  form.set("email", "user@example.test");
+  form.set("password", "synthetic-user-password");
+  expect(await redirectedTo(() => actions.loginAction({}, form))).toBe("/");
+});
+
+describe("Dokploy's limit of three sign-ins in ten seconds", () => {
+  const limited = () => new Response("{}", { status: 429, headers: { "x-retry-after": "4" } });
+  const login = () => {
+    const form = new FormData();
+    form.set("email", "user@example.test");
+    form.set("password", "synthetic-user-password");
+    return actions.loginAction({}, form);
+  };
+
+  it.each([
+    [null, 11], ["", 11], ["not-a-number", 11], ["Infinity", 11], ["-10", 1],
+    ["0", 1], ["4", 5], ["999999999", 30],
+  ] as const)("waits a bounded time for x-retry-after %j and retries once", async (header, seconds) => {
+    vi.useFakeTimers();
+    fetchMock.mockResolvedValueOnce(new Response("{}", {
+      status: 429, headers: header === null ? {} : { "x-retry-after": header },
+    }));
+    const target = redirectedTo(login);
+    await vi.advanceTimersByTimeAsync(seconds * 1000 - 1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await target).toBe("/");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("isn't reported as a wrong password", async () => {
+    vi.useFakeTimers();
+    fetchMock.mockImplementation(async () => limited());
+    const state = login();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect((await state).error).toMatch(/^Dokploy got too many sign-ins/);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(ctx.set).not.toHaveBeenCalled();
+  });
+});
+
+it.each(["Short-1", "no-capital-1", "NO-SMALL-1", "No-number", "Nospecial1"])("signupAction says what %s lacks before asking Dokploy", async (password) => {
+  const form = new FormData();
+  form.set("name", "Test User");
+  form.set("email", "user@example.test");
+  form.set("password", password);
+  expect((await actions.signupAction({}, form)).error).toMatch(/^Use at least 8 characters, including a capital letter/);
+  expect(fetchMock).not.toHaveBeenCalled();
 });
 
 describe("logoutAction", () => {
@@ -146,7 +215,7 @@ describe("logoutAction", () => {
     };
     expect(await redirectedTo(actions.logoutAction)).toBe("/login");
     expect(fetchMock).toHaveBeenCalledExactlyOnceWith("http://dokploy.test/api/auth/sign-out", {
-      method: "POST", body: "{}", cache: "no-store", signal: expect.any(AbortSignal),
+      method: "POST", body: "{}", cache: "no-store", redirect: "error", signal: expect.any(AbortSignal),
       headers: { "Content-Type": "application/json", Origin: "http://dokploy.test", Cookie: dokployCookie },
     });
     expectCleared();
@@ -254,7 +323,7 @@ describe("logoutAction", () => {
   it("rejects the old sealed cookie on exec after sign-out, even with a warmed name cache", async () => {
     const token = sealed();
     const request = () => new Request("http://dashboard.test/api/services/exec", {
-      method: "POST", headers: { cookie: `${session.SESSION_COOKIE}=${token}`, "Content-Type": "application/json" },
+      method: "POST", headers: { cookie: `${session.SESSION_COOKIE}=${token}`, origin: "http://dashboard.test", "Content-Type": "application/json" },
       body: JSON.stringify({ app: "user-app", command: "echo test" }),
     });
     expect((await exec(request())).status).toBe(200);
@@ -291,7 +360,7 @@ describe.each([
         backupFile: "test-backup.sql", destinationId: "test-destination-id",
       }));
     expect(target).toBe("/api/session/expired");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(kind === "request" ? 1 : 2);
     const response = expireSession(new Request(`http://dashboard.test${target}`, {
       headers: proto === null ? {} : { "x-forwarded-proto": proto },
     }));
@@ -299,9 +368,20 @@ describe.each([
       value: "", httpOnly: true, sameSite: "lax", path: "/", secure, maxAge: 0,
     });
     expect(response.headers.get("set-cookie")).toContain("Expires=Thu, 01 Jan 1970");
-    expect(response.headers.get("location")).toBe("http://dashboard.test/login?expired=1");
+    expect(response.headers.get("location")).toBe("/login?expired=1");
     expect(response.headers.get("cache-control")).toBe("no-store");
   });
+});
+
+it("says that the account may not restore a backup, instead of asking for a new sign-in", async () => {
+  ctx.token = sealed();
+  fetchMock.mockImplementation(async (url: string) => url.includes("restoreBackup")
+    ? Response.json({ error: { message: "Permission denied" } }, { status: 401 })
+    : Response.json({ role: "member" }));
+  const dokploy = await import("@/lib/dokploy");
+  await expect(dokploy.restoreBackup({
+    databaseId: "db-1", engine: "postgres", databaseName: "test-db", backupFile: "test-backup.sql", destinationId: "destination-1",
+  })).rejects.toThrow("Your Dokploy account isn't allowed to do this.");
 });
 
 describe.each(secureCases)("session clearing attributes ($proto, $env)", ({ proto, env, secure }) => {
@@ -321,7 +401,7 @@ describe.each(secureCases)("session clearing attributes ($proto, $env)", ({ prot
       value: "", httpOnly: true, sameSite: "lax", path: "/", secure, maxAge: 0,
     });
     expect(response.headers.get("set-cookie")).toContain("Expires=Thu, 01 Jan 1970");
-    expect(response.headers.get("location")).toBe("http://dashboard.test/login?expired=1");
+    expect(response.headers.get("location")).toBe("/login?expired=1");
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(fetchMock).not.toHaveBeenCalled();
   });

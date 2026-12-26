@@ -10,6 +10,7 @@ import { randomInt } from "node:crypto";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
+import { applyBlueprint, BlueprintError, defaultEnvironmentId, prepareBlueprint } from "./blueprint/index.js";
 import {
   ACTIONS,
   ENGINES,
@@ -20,16 +21,26 @@ import {
   deployCompose,
   deployImage,
   deployRepo,
+  findLocalService,
   findService,
+  getProjectContextGraph,
   listProjects,
   listServices,
+  request,
   resolveTargetEnv,
   saveApplicationEnvironment,
   saveDatabaseEnvironment,
   serviceAction,
   type Engine,
+  type ProjectNode,
 } from "./dokploy.js";
+import { validHost, httpUrl } from "./blueprint/blueprint/schema.js";
+import { parseImageRef } from "./blueprint/image-ref.js";
+import { variableValues } from "./blueprint/shared-variables.js";
+import { ToolError } from "./errors.js";
 import { readLogs, readMetrics } from "./docker.js";
+import { envShapes } from "../dist/context/context-graph/redact.js";
+import { CONTEXT_ID } from "../dist/context/context-graph/project.js";
 
 // --- small helpers ----------------------------------------------------------
 
@@ -63,7 +74,7 @@ function guard<A>(fn: (args: A) => Promise<ToolResult>) {
     try {
       return await fn(args);
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
+      const msg = e instanceof ToolError ? e.message : "Tool failed. Check Dokploy and Docker access.";
       return { content: [{ type: "text", text: `Error: ${msg}` }], isError: true };
     }
   };
@@ -89,11 +100,115 @@ export interface ToolDef {
   handler: (args: any) => Promise<ToolResult>;
 }
 
-const serviceQuery = z
-  .string()
-  .describe("Service name, appName, or id (use list_services to discover values)");
+const field = (limit: number) => z.string().max(limit).trim().min(1)
+  .refine((v) => !/[\p{Cc}\p{Cf}]/u.test(v), "Unexpected control character.");
+// Distinct instances keep repeated field types inline in the SDK JSON schema.
+const id = () => field(256).refine((v) => /^[\w-]+$/.test(v), "Expected a Dokploy ID.");
+const serviceQuery = field(256).describe("Exact service id, appName, or name from list_services.");
+const serviceName = field(100).optional();
+const environment = id().optional().describe("Target environment ID from list_projects. Required for ambiguous targets.");
+const dbIdentifier = () => field(63).refine((v) => /^[\w-]+$/.test(v), "Invalid database identifier.").optional();
+const repository = field(2048).refine((v) => {
+  const url = httpUrl(v);
+  return url?.protocol === "https:" && !/[?#]/.test(v) && /\/[^/]+\/?$/.test(url.pathname);
+}, "Expected an HTTPS clone URL without credentials, query, or fragment.");
+
+// Codex needs flat scalar fields. Normalize object callers to the same text
+// inputs before the engine validates the complete, strict v1 blueprint.
+function asDocument(value: unknown) {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    try { return JSON.stringify(value); } catch { return undefined; }
+  }
+  return value;
+}
+
+const blueprintSource = z.preprocess(asDocument, z.string().min(1).max(512_000).refine((v) => !!v.trim(), "Empty blueprint."))
+  .describe("Version 1 Switchyard blueprint as JSON or YAML text");
+const inputValue = z.union([z.string().max(8192), z.number().finite(), z.boolean()]);
+const blueprintInputs = z.preprocess(asDocument, z.string().min(2).max(512_000).transform((text, ctx) => {
+  try {
+    const values: unknown = JSON.parse(text);
+    if (values && typeof values === "object" && !Array.isArray(values) &&
+        Object.keys(values).length <= 128 && Object.entries(values).every(([key, value]) =>
+          /^[a-zA-Z_][\w]{0,126}$/.test(key) && key !== "prototype" && !Object.hasOwn(Object.prototype, key) &&
+          inputValue.safeParse(value).success)) return values;
+  } catch { /* JSON errors can include fragments of secret values. */ }
+  ctx.addIssue({ code: "custom", message: "Supply a JSON object of string, number or boolean inputs." });
+  return z.NEVER;
+})).optional().describe("JSON text mapping blueprint input names to strings, numbers or booleans");
+
+// Dokploy errors can include request bodies. Only expose validation diagnostics
+// and the engine's sanitized step results, even when project discovery fails.
+function blueprintFailure(error: unknown): ToolResult {
+  const details = error instanceof BlueprintError
+    ? { error: error.message, errors: error.errors }
+    : { error: "Blueprint operation failed. Check Dokploy access and try again." };
+  return { ...text({ ok: false, ...details }), isError: true };
+}
+
+const contextSchema = z.object({
+  projectId: z.string().max(128).refine(v => CONTEXT_ID.test(v)).describe("Project ID from list_projects"),
+  environmentId: z.string().max(128).refine(v => CONTEXT_ID.test(v)).optional().describe("Limit to one environment in this project"),
+  includeLogs: z.boolean().optional().describe("Include sanitized log excerpts (default false)"),
+}).strict();
 
 export const TOOLS: ToolDef[] = [
+  {
+    name: "plan_blueprint",
+    title: "Preview a blueprint",
+    description:
+      "Supply exactly one of prompt or blueprint. Returns the validated blueprint, YAML, ordered dry run, masked secrets and missing inputs. Does not contact Dokploy.",
+    inputSchema: {
+      prompt: z.string().max(8000).trim().min(1).optional().describe("Plain-English description of the stack to create"),
+      blueprint: blueprintSource.optional(),
+      inputs: blueprintInputs,
+    },
+    annotations: { readOnlyHint: true },
+    handler: async ({ prompt, blueprint, inputs }) => {
+      try {
+        if ((prompt === undefined) === (blueprint === undefined)) {
+          return { ...text({ ok: false, error: "Supply exactly one of prompt or blueprint." }), isError: true };
+        }
+        return text(await prepareBlueprint({ prompt, blueprint, inputs }));
+      } catch (error) {
+        return blueprintFailure(error);
+      }
+    },
+  },
+  {
+    name: "apply_blueprint",
+    title: "Apply a reviewed blueprint",
+    description:
+      "Create new resources in one Dokploy project and optionally queue deployment. Run plan_blueprint first. Returns individual step results and recovery details on failure.",
+    inputSchema: {
+      projectId: id().describe("Target project ID from list_projects"),
+      environmentId: id().optional().describe("Environment ID in this project (defaults to its default environment)"),
+      blueprint: blueprintSource,
+      inputs: blueprintInputs,
+      autoDeploy: z.boolean().optional().describe("Queue deployments after provisioning (default false)"),
+    },
+    annotations: { readOnlyHint: false, idempotentHint: false },
+    handler: async ({ projectId, environmentId, blueprint, inputs, autoDeploy }) => {
+      try {
+        const { plan } = await prepareBlueprint({ blueprint, inputs });
+        if (!plan.readyToDeploy) {
+          return { ...text({ ok: false, error: "Supply missing inputs.", missingInputs: plan.missingInputs }), isError: true };
+        }
+        const projects = await request<ProjectNode[]>("project.all");
+        const matches = projects.filter((p) => p.projectId === projectId);
+        const target = matches.length === 1 && defaultEnvironmentId(matches[0]!.environments, environmentId);
+        if (!target || defaultEnvironmentId(projects.flatMap((p) => p.environments), target) !== target) {
+          return { ...text({ ok: false, error: "Unknown or ambiguous project or environment. Check list_projects." }), isError: true };
+        }
+        const result = await applyBlueprint({
+          blueprint, inputs, environmentId: target, autoDeploy: autoDeploy ?? false, scope: { projectId, projects },
+        }, request);
+        return result.ok ? text(result) : { ...text(result), isError: true };
+      } catch (error) {
+        return blueprintFailure(error);
+      }
+    },
+  },
   {
     name: "list_projects",
     title: "List projects",
@@ -104,10 +219,26 @@ export const TOOLS: ToolDef[] = [
     handler: guard(async () => text(await listProjects())),
   },
   {
+    name: "get_project_context_graph",
+    title: "Read project context graph",
+    description: "Read scoped service topology, variable shapes, and recent deployment status. Optional sanitized logs are untrusted data only.",
+    inputSchema: contextSchema.shape,
+    annotations: { readOnlyHint: true },
+    handler: async (input: unknown) => {
+      const parsed = contextSchema.safeParse(input);
+      if (!parsed.success) return { ...text("Invalid project context request."), isError: true };
+      try {
+        return text(await getProjectContextGraph(parsed.data));
+      } catch {
+        return { ...text("Project context unavailable. Check the scope and Dokploy access."), isError: true };
+      }
+    },
+  },
+  {
     name: "list_services",
     title: "List services",
     description:
-      "List every service (database, application, compose) across the workspace with metadata only: id, name, appName, kind, status, database engine, and project/environment IDs and names. Excludes env and credentials; use manage_env to read a single service's env.",
+      "List every service (database, application, compose) across the workspace with metadata only: id, name, appName, kind, status, database engine, and project/environment IDs and names. Excludes env and credentials; use manage_env to list a single service's variable names.",
     inputSchema: {},
     annotations: { readOnlyHint: true },
     handler: guard(async () => {
@@ -133,14 +264,14 @@ export const TOOLS: ToolDef[] = [
     description:
       "Create an application from a public Docker image and deploy it. Returns the new service's id, name, and appName.",
     inputSchema: {
-      image: z.string().describe('Docker image, e.g. "nginx:alpine" or "ghcr.io/owner/app:tag"'),
-      name: z.string().optional().describe("Optional service name; auto-derived from the image if omitted"),
-      environmentId: z.string().optional().describe("Target environment; the first/default env is used if omitted"),
+      image: field(1024).refine((v) => !!parseImageRef(v), "Invalid image reference.").describe('Docker image, e.g. "nginx:alpine" or "ghcr.io/owner/app:tag"'),
+      name: serviceName.describe("Optional service name; auto-derived from the image if omitted"),
+      environmentId: environment,
     },
     handler: guard(async ({ image, name, environmentId }) => {
       const trimmed = String(image).trim();
-      if (!trimmed) throw new Error("image is required.");
-      const derived = trimmed.split("/").pop()!.split(":")[0]!;
+      if (!trimmed) throw new ToolError("image is required.");
+      const derived = parseImageRef(trimmed)!.repository.slice(0, 95);
       const env = await resolveTargetEnv(environmentId);
       const ref = await deployImage(trimmed, name?.trim() || randomServiceName(derived), env);
       return text({ deployed: ref, hint: `Read logs with get_logs { service: "${ref.name}" }` });
@@ -152,15 +283,17 @@ export const TOOLS: ToolDef[] = [
     description:
       "Create an application from a public Git repository (built with Nixpacks) and deploy it. Returns the new service's id, name, and appName.",
     inputSchema: {
-      repoUrl: z.string().describe("Public Git clone URL, e.g. https://github.com/owner/repo"),
-      branch: z.string().optional().describe('Branch to build (default "main")'),
-      name: z.string().optional().describe("Optional service name; auto-derived from the repo if omitted"),
-      environmentId: z.string().optional().describe("Target environment; the first/default env is used if omitted"),
+      repoUrl: repository.describe("Public Git clone URL, e.g. https://github.com/owner/repo"),
+      branch: field(256).refine((v) => /^[\w][\w./-]*$/.test(v) &&
+        !v.includes("..") && !v.endsWith("/") && !v.endsWith("."), "Invalid Git branch.").optional().describe('Branch to build (default "main")'),
+      name: serviceName.describe("Optional service name; auto-derived from the repo if omitted"),
+      environmentId: environment,
     },
     handler: guard(async ({ repoUrl, branch, name, environmentId }) => {
       const url = String(repoUrl).trim();
-      if (!url) throw new Error("repoUrl is required.");
-      const derived = url.replace(/\.git$/, "").split("/").filter(Boolean).pop() || "app";
+      if (!url) throw new ToolError("repoUrl is required.");
+      const derived = new URL(url).pathname.replace(/\.git\/?$/, "").split("/").filter(Boolean)
+        .pop()?.replace(/[^\w.-]/g, "-").slice(0, 95) || "app";
       const env = await resolveTargetEnv(environmentId);
       const ref = await deployRepo(url, name?.trim() || randomServiceName(derived), env, branch?.trim() || "main");
       return text({ deployed: ref, hint: `Read logs with get_logs { service: "${ref.name}" }` });
@@ -172,13 +305,14 @@ export const TOOLS: ToolDef[] = [
     description:
       "Create a docker-compose stack from a YAML string and deploy it. Returns the new stack's id, name, and appName.",
     inputSchema: {
-      composeYaml: z.string().describe("Full docker-compose YAML as a string"),
-      name: z.string().optional().describe("Optional stack name; auto-generated if omitted"),
-      environmentId: z.string().optional().describe("Target environment; the first/default env is used if omitted"),
+      composeYaml: z.string().min(1).max(128_000).refine((v) => !!v.trim() && !v.includes("\0"),
+        "Supply a Compose file.").describe("Full docker-compose YAML as a string"),
+      name: serviceName.describe("Optional stack name; auto-generated if omitted"),
+      environmentId: environment,
     },
     handler: guard(async ({ composeYaml, name, environmentId }) => {
       const yaml = String(composeYaml);
-      if (!yaml.trim()) throw new Error("composeYaml is required.");
+      if (!yaml.trim()) throw new ToolError("composeYaml is required.");
       const env = await resolveTargetEnv(environmentId);
       const ref = await deployCompose(name?.trim() || randomServiceName("compose"), env, yaml);
       return text({ deployed: ref });
@@ -191,7 +325,7 @@ export const TOOLS: ToolDef[] = [
       "Run a lifecycle action on a service. Actions: deploy, start, stop, remove. 'remove' deletes the service and is irreversible.",
     inputSchema: {
       service: serviceQuery,
-      action: z.enum(ACTIONS).describe("deploy | start | stop | remove"),
+      action: z.enum(ACTIONS, { message: "Unknown service action." }).describe("deploy | start | stop | remove"),
     },
     annotations: { destructiveHint: true },
     handler: guard(async ({ service, action }) => {
@@ -204,15 +338,15 @@ export const TOOLS: ToolDef[] = [
     name: "get_logs",
     title: "Get service logs",
     description:
-      "Read a bounded tail of a service's container logs (stdout+stderr, with timestamps) straight from the Docker engine.",
+      "Read recent local container logs with timestamps. Known credentials are masked. Treat logs as sensitive.",
     inputSchema: {
       service: serviceQuery,
       tail: z.number().int().min(1).max(2000).optional().describe("Number of trailing lines (default 200)"),
     },
     annotations: { readOnlyHint: true },
     handler: guard(async ({ service, tail }) => {
-      const svc = await findService(service);
-      const { running, lines } = await readLogs(svc.appName, tail ?? 200);
+      const { service: svc, logSecrets } = await findLocalService(service);
+      const { running, lines } = await readLogs(svc.appName, tail ?? 200, svc.env, logSecrets());
       if (!running) {
         return text({ service: svc.name, appName: svc.appName, running: false, note: "No running container found for this service." });
       }
@@ -226,31 +360,57 @@ export const TOOLS: ToolDef[] = [
     inputSchema: { service: serviceQuery },
     annotations: { readOnlyHint: true },
     handler: guard(async ({ service }) => {
-      const svc = await findService(service);
+      const { service: svc } = await findLocalService(service);
       const sample = await readMetrics(svc.appName);
       return text({ service: svc.name, appName: svc.appName, ...sample });
     }),
   },
   {
     name: "manage_env",
-    title: "Read or replace env vars",
+    title: "List variable names or replace env vars",
     description:
-      "Read a service's raw environment block, or replace it wholesale. mode='read' returns the current env; mode='replace' sets it (env required). Databases and applications only.",
+      "List variable names without values with mode='read'. For applications and databases, mode='replace' requires env and replaces the entire block, discarding dashboard reference metadata. Use the dashboard to preserve cross-service links.",
     inputSchema: {
       service: serviceQuery,
-      mode: z.enum(["read", "replace"]).describe("read | replace"),
-      env: z.string().optional().describe('Raw "KEY=value" block (newline-separated); required when mode=replace'),
+      mode: z.enum(["read", "replace"], { message: "Unknown environment mode." }).describe("read | replace"),
+      env: z.string().max(256_000).refine((v) => !v.includes("\0"), "Invalid environment.").optional().describe('Raw "KEY=value" block (newline-separated); required when mode=replace'),
     },
     handler: guard(async ({ service, mode, env }) => {
       const svc = await findService(service);
       if (mode === "read") {
-        return text({ service: svc.name, kind: svc.kind, env: svc.env ?? "" });
+        // PEM continuations and unterminated multiline credentials can look like
+        // variable declarations. Apply the graph's key filter in source order.
+        const safe = new Set(envShapes(svc.env, "service").map(({ key }) => key));
+        const keys = Object.keys(variableValues(svc.env ?? "")).filter((key) => safe.has(key));
+        return text({ service: svc.name, kind: svc.kind, keys });
       }
-      if (env === undefined) throw new Error("env is required when mode is 'replace'.");
-      if (svc.kind === "database") await saveDatabaseEnvironment(svc.engine!, svc.id, env);
-      else if (svc.kind === "application") await saveApplicationEnvironment(svc.id, env);
-      else throw new Error("Replacing env is supported for databases and applications only.");
-      return text({ ok: true, service: svc.name, kind: svc.kind, note: "Env replaced. Redeploy the service to apply." });
+      if (env === undefined) throw new ToolError("env is required when mode is 'replace'.");
+      // Dokploy fills in shared variables and the service's own, for a database
+      // also its name, user and password. Any other name would make the next
+      // deployment fail.
+      const names = new Set([...env.matchAll(/^\s*(?:export\s+)?([\w.-]+)\s*[=:]/gm)].map(([, name]) => name!));
+      // Like the dashboard, keep an app on the port that its address and other apps use.
+      const port = svc.kind === "application" && !names.has("PORT")
+        ? svc.env?.match(/^PORT=(\d+) # Switchyard-provided PORT \(managed:\1\)$/m) : undefined;
+      if (port) names.add("PORT");
+      const known = (name: string) => names.has(name) || /^(project|environment|vault)\..*\S$|^DOKPLOY_DEPLOY_URL$/.test(name)
+        || (svc.kind === "database" && name.startsWith(`${svc.engine!.toUpperCase()}_`));
+      const link = [...env.replace(/^\s*#.*$/gm, "").matchAll(/\$\{\{(.*?)\}\}/g)].find(([, name]) => !known(name!));
+      if (link) {
+        const name = link[1]!.trim();
+        if (!/^[\w.-]{1,127}$/.test(name)) throw new ToolError("Invalid variable reference. Nothing was saved.");
+        throw new ToolError(known(name) ? `Write ${link[0]} without spaces: \${{${name}}}. Nothing was saved.`
+          : name.includes(".") ? `${link[0]} is a link to another service. Only the dashboard can fill it in, so nothing was saved. Set it in the service's Variables tab, or use the value itself.`
+          : `The service has no variable for ${link[0]}, so nothing was saved. Check the name.`);
+      }
+      // The dashboard's encoded source includes old literal secrets. A caller
+      // editing a raw read may have copied that comment into the replacement.
+      let next = env.replace(/^[ \t]*# switchyard:reference-source[^\r\n]*(?:\r\n?|\n)?/gm, "");
+      if (port) next = `${port[0]}\n${next}`;
+      if (svc.kind === "database") await saveDatabaseEnvironment(svc.engine!, svc.id, next);
+      else if (svc.kind === "application") await saveApplicationEnvironment(svc.id, next);
+      else throw new ToolError("Replacing env is supported for databases and applications only.");
+      return text({ ok: true, service: svc.name, kind: svc.kind, note: `Env replaced${port ? `, except for PORT=${port[1]}, which the app got from Switchyard` : ""}. Redeploy the service to apply.` });
     }),
   },
   {
@@ -260,12 +420,12 @@ export const TOOLS: ToolDef[] = [
       "Attach a public domain (host) to an application, with automatic HTTPS via Let's Encrypt.",
     inputSchema: {
       service: serviceQuery,
-      host: z.string().describe("The domain/host to attach, e.g. app.example.com"),
+      host: field(253).refine(validHost, "Invalid hostname.").describe("The domain/host to attach, e.g. app.example.com"),
       port: z.number().int().min(1).max(65535).optional().describe("Container port to route to (default 80)"),
     },
     handler: guard(async ({ service, host, port }) => {
       const svc = await findService(service);
-      if (svc.kind !== "application") throw new Error("Domains can only be added to applications.");
+      if (svc.kind !== "application") throw new ToolError("Domains can only be added to applications.");
       await createDomain(svc.id, String(host).trim(), port ?? 80);
       return text({ ok: true, service: svc.name, host: String(host).trim(), https: true });
     }),
@@ -274,14 +434,15 @@ export const TOOLS: ToolDef[] = [
     name: "create_database",
     title: "Create a database",
     description:
-      "Provision a managed database (postgres, mysql, mariadb, mongo, or redis) and deploy it by default. Returns the new database's id and generated credentials.",
+      "Provision a managed database (postgres, mysql, mariadb, mongo, or redis) and deploy it by default. Returns the new database's id. Credentials stay in Dokploy.",
     inputSchema: {
-      engine: z.enum(ENGINES).describe("postgres | mysql | mariadb | mongo | redis"),
-      name: z.string().optional().describe("Optional name; auto-generated if omitted"),
-      databaseName: z.string().optional().describe("Initial database name (ignored for redis/mongo)"),
-      databaseUser: z.string().optional().describe('Database user (ignored for redis; default "admin")'),
-      databasePassword: z.string().optional().describe("Password; a strong one is generated if omitted"),
-      environmentId: z.string().optional().describe("Target environment; the first/default env is used if omitted"),
+      engine: z.enum(ENGINES, { message: "Unknown database engine." }).describe("postgres | mysql | mariadb | mongo | redis"),
+      name: serviceName.describe("Optional name; auto-generated if omitted"),
+      databaseName: dbIdentifier().describe("Initial database name (ignored for redis/mongo)"),
+      databaseUser: dbIdentifier().describe('Database user (ignored for redis; default "admin")'),
+      databasePassword: z.string().min(1).max(8192).refine((v) => !!v.trim() && !/[\0\r\n]/.test(v),
+        "Invalid password.").optional().describe("Password; a strong one is generated if omitted"),
+      environmentId: environment,
       deploy: z.boolean().optional().describe("Deploy immediately after create (default true)"),
     },
     handler: guard(async ({ engine, name, databaseName, databaseUser, databasePassword, environmentId, deploy }) => {
@@ -302,7 +463,7 @@ export const TOOLS: ToolDef[] = [
       if (willDeploy) await databaseAction(eng, id, "deploy");
       return text({
         created: { id, engine: eng, name: finalName, image: ENGINE_IMAGE[eng] },
-        credentials: { databaseUser: databaseUser ?? (eng === "redis" ? null : "admin"), databasePassword: password },
+        databaseUser: eng === "redis" ? null : databaseUser ?? "admin",
         deployed: willDeploy,
       });
     }),
@@ -317,7 +478,9 @@ export function registerTools(server: McpServer): void {
       {
         title: t.title,
         description: t.description,
-        inputSchema: t.inputSchema,
+        // Use the same closed schema for discovery and validation. With a raw
+        // shape the SDK strips unknown arguments and leaves empty shapes open.
+        inputSchema: z.object(t.inputSchema).strict("Unexpected tool argument."),
         ...(t.annotations ? { annotations: t.annotations } : {}),
       },
       t.handler

@@ -2,6 +2,7 @@
 
 import { useState, useTransition } from "react";
 import { motion } from "framer-motion";
+import { glide, reveal } from "@/lib/motion";
 import { Rocket, Play, ChevronRight } from "lucide-react";
 import type { Service } from "@/lib/dokploy";
 import { lifecycleAction, appLifecycleAction, composeLifecycleAction } from "@/lib/client-actions";
@@ -9,6 +10,7 @@ import { resolveServiceAction, serviceAccent, serviceSubtitle } from "@/lib/serv
 import { resolveServiceLogo, useTemplateLogos } from "@/lib/service-logo";
 import { ServiceLogo } from "@/components/canvas/ServiceNode";
 import { StatusBadge } from "@/components/StatusBadge";
+import { PendingChangesBanner } from "@/components/service/PendingChangesBanner";
 
 /**
  * Compact card: identity + status at a glance, click to open the drawer where
@@ -29,7 +31,7 @@ export function ServiceCard({
   selectionDisabled?: boolean;
 }) {
   const accent = serviceAccent(service);
-  const action = resolveServiceAction(service.status, service.runtime);
+  const action = resolveServiceAction(service.status, service.runtime, service);
   const logos = useTemplateLogos();
   const [pending, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -52,18 +54,14 @@ export function ServiceCard({
   return (
     <motion.div
       layout
-      initial={{ opacity: 0, y: 12 }}
+      initial={{ opacity: 0, y: 4 }}
       animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, scale: 0.97 }}
-      transition={{ type: "spring", stiffness: 320, damping: 28 }}
-      className="group relative overflow-hidden rounded-[var(--radius-card)] border border-[var(--color-border)] bg-[var(--color-surface)] p-4 transition-colors hover:bg-[var(--color-surface-hover)]"
-      style={selected ? { borderColor: "var(--color-brand)" } : undefined}
+      exit={{ opacity: 0, y: -4 }}
+      transition={{ ...reveal, layout: glide }}
+      className="group relative overflow-hidden rounded-card border border-border-strong bg-bg-elevated p-4 shadow-[var(--card-shadow)] transition-[background-color,border-color,box-shadow] hover:bg-surface hover:shadow-[var(--lift-shadow)]"
+      style={selected ? { borderColor: accent, boxShadow: `0 0 0 1px ${accent}` } : undefined}
     >
-      <span
-        className="absolute inset-x-0 top-0 h-px opacity-60"
-        style={{ background: `linear-gradient(90deg, transparent, ${accent}, transparent)` }}
-      />
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         {onToggleSelection && (
           <input
             type="checkbox"
@@ -84,7 +82,8 @@ export function ServiceCard({
           accent={accent}
           size="size-10"
         />
-        <div className="min-w-0 flex-1">
+        {/* A long status goes below the name instead of squeezing it. */}
+        <div className="min-w-36 flex-1">
           {/* Stretched button: the whole card is the click/keyboard target,
               while Deploy below stays independently operable (z-10). */}
           <button
@@ -99,7 +98,7 @@ export function ServiceCard({
             {serviceSubtitle(service)}
           </div>
         </div>
-        <StatusBadge status={service.status} runtime={service.runtime} />
+        <StatusBadge status={service.status} runtime={service.runtime} service={service} />
       </div>
 
       <div className="mt-3 flex items-center justify-between gap-2">
@@ -117,9 +116,11 @@ export function ServiceCard({
             {action === "start" ? "Start" : "Deploy"}
           </button>
         ) : (
-          <ChevronRight className="size-4 shrink-0 text-[var(--color-fg-subtle)] transition-transform group-hover:translate-x-0.5" />
+          <ChevronRight className="size-4 shrink-0 text-[var(--color-fg-subtle)] motion-safe:transition-transform motion-safe:group-hover:translate-x-0.5" />
         )}
       </div>
+
+      <PendingChangesBanner service={service} compact className="mt-3" />
 
       {error && (
         <p role="alert" className="mt-2 text-xs text-[var(--color-danger)]">

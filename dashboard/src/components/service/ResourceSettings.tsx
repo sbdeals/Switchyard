@@ -15,23 +15,23 @@ import {
   Field,
   inputCls,
   SaveRow,
+  useFormValues,
   useSavedFlash,
 } from "@/components/service/primitives";
 
 export function ResourceSettings({ service }: { service: Application | Database }) {
-  const [input, setInput] = useState(() => resourceInputs(service));
+  const { values: input, stored, edit: change, keep } = useFormValues(resourceInputs(service));
   const [custom, setCustom] = useState(false);
   const [saving, startSave] = useTransition();
   const [saved, flashSaved] = useSavedFlash();
   const [error, setError] = useState<string | null>(null);
-  const current = resourceInputs(service);
   const dirty = (Object.keys(input) as (keyof ResourceInputs)[]).some(
-    (field) => input[field] !== current[field]
+    (field) => input[field] !== stored[field]
   );
   useDirtyGuard("Settings", dirty);
 
   function edit(field: keyof ResourceInputs, value: string) {
-    setInput((previous) => ({ ...previous, [field]: value }));
+    change({ [field]: value });
     setCustom(true);
     setError(null);
   }
@@ -51,7 +51,7 @@ export function ResourceSettings({ service }: { service: Application | Database 
         input
       );
       if (res.ok) {
-        setInput(resourceInputs(parseResources(input)));
+        keep(resourceInputs(parseResources(input)));
         setCustom(false);
         flashSaved();
       } else setError(res.error);
@@ -68,7 +68,7 @@ export function ResourceSettings({ service }: { service: Application | Database 
             onChange={(e) => {
               const preset = e.target.value as keyof typeof RESOURCE_PRESETS | "Custom";
               setCustom(preset === "Custom");
-              if (preset !== "Custom") setInput({ ...RESOURCE_PRESETS[preset] });
+              if (preset !== "Custom") change(RESOURCE_PRESETS[preset]);
               setError(null);
             }}
             className={inputCls}

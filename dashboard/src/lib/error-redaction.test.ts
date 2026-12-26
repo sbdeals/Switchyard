@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { redactErrorMessage } from "./error-redaction";
+import { createErrorRedactor, createTextRedactor, redactErrorMessage } from "./error-redaction";
 
 const fallback = "Could not save settings.";
 
@@ -24,6 +24,68 @@ describe("redactErrorMessage", () => {
       .toBe("Invalid https://host and /api/deploy/***");
   });
 
+  it.each([
+    ["HTTPS://user:secret@host/path", "HTTPS://host/path"],
+    ["custom+scheme.42://user:secret@host/path", "custom+scheme.42://host/path"],
+    ["https:/user:secret@host/path", "https:/host/path"],
+    ["//user:secret@host/path", "//host/path"],
+  ])("retains credential scrubbing for every URL introducer (%s)", (message, expected) => {
+    expect(redactErrorMessage(message, fallback)).toBe(expected);
+  });
+
+  it("preserves large plain build-log lines without unbounded scheme scanning", () => {
+    const message = "x".repeat(256_000);
+    expect(redactErrorMessage(message, fallback)).toBe(message);
+    expect(redactErrorMessage(`${message}@example.test`, fallback)).toBe(`${message}@example.test`);
+  });
+
+  describe("a line of 256 KB", () => {
+    const size = 256 * 1024;
+    const repeated = (text: string) => text.repeat(Math.ceil(size / text.length)).slice(0, size);
+    const random = (alphabet: string) => {
+      let state = 1;
+      return Array.from({ length: size }, () => {
+        state = (state * 1_664_525 + 1_013_904_223) % 2 ** 32;
+        return alphabet[Math.floor(state / 2 ** 32 * alphabet.length)];
+      }).join("");
+    };
+    const letters = "abcdefghijklmnopqrstuvwxyz";
+
+    it.each([
+      ["one letter", "x".repeat(size)],
+      ["one digit", "1".repeat(size)],
+      ["dots", ".".repeat(size)],
+      ["random letters", random(letters)],
+      ["hex", random("0123456789abcdef")],
+      ["base64", random(`${letters}${letters.toUpperCase()}0123456789+/`)],
+      ...["\"", "'", "://", ":/@", "http://", "?token=", "authorization:", "TOKEN", "TOKEN_", " TOKEN=\"", "bearer ", "a@", " "]
+        .map((text) => [`${JSON.stringify(text)} repeated`, repeated(text)]),
+    ])("is masked without delay: %s", (_, line) => {
+      // A few milliseconds each on a quiet machine; the limit is for slow ones.
+      for (const text of [line, `/:/@/${line}`, `${line}@://`, ` ${line}=<`]) {
+        const started = performance.now();
+        redactErrorMessage(text, fallback, ["submitted-secret"]);
+        expect(performance.now() - started).toBeLessThan(2_000);
+      }
+    });
+  });
+
+  it.each([
+    ["1https:/user:SECRET@host/path", "1https:/host/path"],
+    ["12://user:SECRET@host/path", "12://host/path"],
+    ["at 12:/00@13", "at 12:/00@13"],
+    ["https://user:SECRET@host:/foo@bar", "https://host:/foo@bar"],
+    ["MY_TOKEN_TOKEN_ID=SECRET", "MY_TOKEN_TOKEN_ID=***"],
+    ["name=TOKEN=SECRET", "name=TOKEN=***"],
+  ])("finds the start of a URL or name inside longer words (%s)", (message, expected) => {
+    expect(redactErrorMessage(message, fallback)).toBe(expected);
+  });
+
+  it("can prepare the submitted values once for many messages", () => {
+    const redact = createErrorRedactor(["hunter22"], fallback);
+    expect(["wrong password hunter22", "", "no secret here"].map(redact)).toEqual(["wrong password ***", fallback, "no secret here"]);
+  });
+
   it("preserves scp Git syntax and noncredential URL path text", () => {
     const message = "Invalid git@host:repo.git; https://host/team/foo:bar@baz.git";
     expect(redactErrorMessage(message, fallback)).toBe(message);
@@ -43,6 +105,8 @@ describe("redactErrorMessage", () => {
     ["SECRET=prefix,ENV_SENTINEL&OTHER_SENTINEL Invalid URL", "SECRET=*** Invalid URL"],
     ['APP_SECRET="ENV_SENTINEL with spaces"; Invalid URL', "APP_SECRET=***; Invalid URL"],
     ["SECRET_KEY='ENV_SENTINEL with spaces'; Invalid URL", "SECRET_KEY=***; Invalid URL"],
+    ["RUN PGPASSWORD=ENV_SENTINEL psql -h db", "RUN PGPASSWORD=*** psql -h db"],
+    ["SSH_PASSPHRASE=ENV_SENTINEL ssh-add key", "SSH_PASSPHRASE=*** ssh-add key"],
   ])("scrubs structured credentials without submitted values (%s)", (message, expected) => {
     expect(redactErrorMessage(new Error(message), fallback)).toBe(expected);
     expect(redactErrorMessage(message, fallback)).toBe(expected);
@@ -71,6 +135,13 @@ describe("redactErrorMessage", () => {
     expect(redactErrorMessage("Invalid SECRET_LONG, SECRET and SECRET_LONG", fallback, ["SECRET", "SECRET_LONG"]))
       .toBe("Invalid ***, *** and ***");
   });
+
+  it.each(["battery correct garden", 'say "cheese" now', "SUe>3Csn<77SAV", "a&b=c#d?e", "back\\slash/and@more"])(
+    "replaces all of a value that the patterns would cut: %s", (value) => {
+      const redact = createTextRedactor([value], "fallback");
+      expect(redact(`STRIPE_SECRET_KEY=${value}`)).toBe("STRIPE_SECRET_KEY=***");
+      expect(redact(`GET /callback?token=${value} 200`)).toBe("GET /callback?token=*** 200");
+    });
 
   it("scrubs JSON-escaped and URL-encoded passwords", () => {
     const password = 'SENTINEL\\with"quotes\nand spaces';

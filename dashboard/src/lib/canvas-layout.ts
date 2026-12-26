@@ -84,7 +84,8 @@ function nodeRect(node: Node): Rect {
     ...node.position,
     // ServiceNode is w-60; use its measured size once React Flow has it.
     width: node.measured?.width ?? node.width ?? 240,
-    height: node.measured?.height ?? node.height ?? 80,
+    // Pending-change controls can appear before React Flow remeasures a node.
+    height: Math.max(node.measured?.height ?? node.height ?? 80, node.initialHeight ?? 0),
   };
 }
 
@@ -134,6 +135,20 @@ export function mergeNodePositions<T extends Node>(
     }
     positions.set(node.id, { x: rect.x, y: rect.y });
     occupied.push(rect);
+  }
+
+  // A card gets taller once it shows undeployed changes. Move the cards down that it would cover.
+  const pushing: Rect[] = [];
+  const topDown = defaults.map((node) => {
+    const prior = previous.get(node.id);
+    return { node, prior, rect: nodeRect({ ...prior, ...node, position: positions.get(node.id)! }) };
+  }).sort((a, b) => a.rect.y - b.rect.y);
+  for (const { node, prior, rect } of topDown) {
+    const { y } = rect;
+    const covers = () => prior?.dragging ? undefined : pushing.find((above) => overlaps(above, rect));
+    for (let above = covers(); above; above = covers()) rect.y = above.y + above.height + NODE_GAP;
+    if (rect.y !== y) positions.set(node.id, { x: rect.x, y: rect.y });
+    if (rect.y !== y || (prior && (node.initialHeight ?? 0) > (prior.initialHeight ?? 0))) pushing.push(rect);
   }
 
   // Keep measurements, selection and dragging state during data refreshes.

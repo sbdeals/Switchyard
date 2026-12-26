@@ -1,23 +1,24 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
-vi.mock("./dokploy", () => ({ request: vi.fn() }));
+vi.mock("./dokploy", () => ({ request: vi.fn(), loadWorkspace: vi.fn() }));
 
-import { request } from "./dokploy";
-import type { AppDeployment } from "./dokploy";
+import { loadWorkspace, request } from "./dokploy";
+import type { AppDeployment, Service } from "./dokploy";
 import { deploymentForService, readFailedDeploymentLog } from "./deployment-logs";
 
 const requestMock = vi.mocked(request);
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(loadWorkspace).mockResolvedValue({ services: [{ id: "app", kind: "application" } as Service], projects: [] });
 });
 
 describe("readFailedDeploymentLog", () => {
   it("reads the selected failed deployment through Dokploy's authorized build-log endpoint", async () => {
     requestMock.mockResolvedValueOnce([
       { deploymentId: "newer", status: "done" },
-      { deploymentId: "failed&id", status: "error" },
+      { deploymentId: "failed&id", status: "error", applicationId: "app" },
     ]);
     requestMock.mockResolvedValueOnce("app Pulling\nmanifest unknown\n");
 
@@ -51,7 +52,7 @@ describe("readFailedDeploymentLog", () => {
   });
 
   it.each(["", "\n  \n", null])("reports missing logs as unavailable instead of a no-match diagnosis (%j)", async (log) => {
-    requestMock.mockResolvedValueOnce([{ deploymentId: "failed", status: "error" }]);
+    requestMock.mockResolvedValueOnce([{ deploymentId: "failed", status: "error", applicationId: "app" }]);
     requestMock.mockResolvedValueOnce(log);
 
     await expect(readFailedDeploymentLog("failed")).rejects.toMatchObject({ status: 503 });
@@ -65,7 +66,7 @@ describe("readFailedDeploymentLog", () => {
   });
 
   it("does not substitute runtime logs when the deployment log request fails", async () => {
-    requestMock.mockResolvedValueOnce([{ deploymentId: "failed", status: "error" }]);
+    requestMock.mockResolvedValueOnce([{ deploymentId: "failed", status: "error", applicationId: "app" }]);
     requestMock.mockRejectedValueOnce(new Error("Log read denied"));
 
     await expect(readFailedDeploymentLog("failed")).rejects.toThrow("Log read denied");

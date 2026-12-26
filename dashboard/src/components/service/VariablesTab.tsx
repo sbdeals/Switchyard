@@ -85,20 +85,32 @@ export function VariablesTab({ service }: { service: Service }) {
     dispatch({ type: "edit", text });
   }
 
+  /** Writing a value fails if it can't be stored as it was typed. */
+  function change(write: () => string): boolean {
+    try {
+      edit(write());
+      return true;
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "This value can't be stored.");
+      return false;
+    }
+  }
+
   function save() {
-    if (editor.review === null || invalid || !dirty) return;
+    if (editor.review === null || editor.baseline === null || invalid || !dirty) return;
     const value = editor.review;
+    const loaded = editor.baseline;
     setError(null);
     start(async () => {
       try {
         const res =
           service.kind === "database"
-            ? await saveEnvironmentAction(service.engine, service.id, value)
+            ? await saveEnvironmentAction(service.engine, service.id, value, loaded)
             : service.kind === "compose"
-              ? await saveComposeEnvAction(service.id, value)
-              : await saveApplicationEnvAction(service.id, value);
+              ? await saveComposeEnvAction(service.id, value, loaded)
+              : await saveApplicationEnvAction(service.id, value, loaded);
         if (res.ok) {
-          dispatch({ type: "saved", text: value, savedText: "env" in res && typeof res.env === "string" ? res.env : value });
+          dispatch({ type: "saved", text: value, savedText: res.env });
           flashSaved();
         } else setError(res.error);
       } catch {
@@ -136,7 +148,7 @@ export function VariablesTab({ service }: { service: Service }) {
 
   if (editor.baseline === null) {
     return (
-      <div role="status" aria-label="Loading environment variables" className="space-y-3 animate-pulse">
+      <div role="status" aria-label="Loading environment variables" className="sy-skeleton space-y-3">
         <span className="sr-only">Loading environment variables…</span>
         <div className="h-4 w-3/4 rounded bg-[var(--color-surface-hover)]" />
         <div className="h-64 rounded-lg bg-[var(--color-surface-hover)]" />
@@ -177,7 +189,13 @@ export function VariablesTab({ service }: { service: Service }) {
       {exported && <p role="status" className="text-xs text-[var(--color-ok)]">{exported}</p>}
       <p className="text-xs text-[var(--color-fg-muted)]">
         {reviewing ? "Review these changes, then confirm to save. Values are masked." : "Edit variables, then review before saving. Comments and formatting are preserved."}
-        {" "}Redeploy the service for changes to take effect.
+        {" "}Saving does not deploy. {service.kind === "database"
+          ? "To apply saved variables, use Redeploy in the Overview tab. This restarts the database."
+          : "Saved variables take effect with the next deployment."}
+      </p>
+      <p className="text-xs text-[var(--color-fg-muted)]">
+        Reference a managed database in this project and environment with <code>{"${{Postgres.DATABASE_URL}}"}</code> or its app name, such as <code>{"${{postgres-zd9k.DATABASE_URL}}"}</code>.
+        {" "}Service names ignore case. References are checked on save and refreshed before each Switchyard deploy or redeploy.
       </p>
       {providedPort !== undefined && (
         <p className="text-xs text-[var(--color-fg-muted)]">
@@ -193,7 +211,7 @@ export function VariablesTab({ service }: { service: Service }) {
         {shared?.error && <p role="alert" className="text-xs text-[var(--color-danger)]">{shared.error}</p>}
         {addingReference && !reviewing && shared?.keys && (
           <div className="space-y-2 rounded-lg border border-[var(--color-border)] p-3">
-            <p className="text-xs text-[var(--color-fg-muted)]">Manage shared values in Projects → project Settings → Shared variables.</p>
+            <p className="text-xs text-[var(--color-fg-muted)]">Manage shared values in Projects → the project&apos;s Shared variables button (sliders icon).</p>
             <div className="flex flex-wrap gap-2">
               <select aria-label="Shared reference scope" value={scope} onChange={(e) => { setScope(e.target.value as SharedScope); setReferenceKey(""); }} className="rounded border border-[var(--color-border-control)] bg-[var(--color-bg-elevated)] p-2 text-xs">
                 <option value="project">Project</option>
@@ -243,7 +261,7 @@ export function VariablesTab({ service }: { service: Service }) {
                 rows={1}
                 disabled={pending}
                 spellCheck={false}
-                onChange={(e) => edit(editVariableRow(editor.text, key, e.target.value, service.kind === "application"))}
+                onChange={(e) => change(() => editVariableRow(editor.text, key, e.target.value, service.kind === "application"))}
                 className={`${inputCls} min-w-0 flex-1 font-mono`}
               />
               <RemoveBtn label={`Remove ${key}`} pending={pending} onClick={() => edit(editVariableRow(editor.text, key, null, service.kind === "application"))} />
@@ -255,7 +273,7 @@ export function VariablesTab({ service }: { service: Service }) {
               setError("That key already exists. Edit its value above.");
               return;
             }
-            edit(appendDotenvKey(editor.text, newKey, newValue));
+            if (!change(() => appendDotenvKey(editor.text, newKey, newValue))) return;
             setNewKey("");
             setNewValue("");
           }}>

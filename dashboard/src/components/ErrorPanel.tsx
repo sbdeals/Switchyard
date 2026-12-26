@@ -5,10 +5,12 @@ import { TriangleAlert } from "lucide-react";
 import { ErrorDetails } from "@/components/ErrorDetails";
 
 export function ErrorPanel({
+  message = "We couldn't load this page. Try again, or head back to your projects.",
   reference,
   scrubbedDetails,
   children,
 }: {
+  message?: string;
   reference?: string;
   scrubbedDetails?: string;
   children: ReactNode;
@@ -18,9 +20,7 @@ export function ErrorPanel({
       <div role="alert" className="rounded-2xl border border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] p-8">
         <TriangleAlert aria-hidden="true" className="mb-4 size-8 text-[var(--color-warn)]" />
         <h1 className="text-xl font-semibold tracking-tight">Something went wrong</h1>
-        <p className="mt-2 text-sm text-[var(--color-fg-muted)]">
-          We couldn&apos;t load this page. Try again, or head back to your projects.
-        </p>
+        <p className="mt-2 text-sm text-[var(--color-fg-muted)]">{message}</p>
         {reference && (
           <p className="mt-4 break-all text-xs text-[var(--color-fg-subtle)]">
             Error reference: <code>{reference}</code>

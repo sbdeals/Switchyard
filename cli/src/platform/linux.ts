@@ -52,6 +52,12 @@ export function bundledScriptsDir(): string {
   );
 }
 
+/** The scripts end with 130 after Ctrl+C. With sudo, only they may get it. */
+function ended(code: number): number {
+  if (code === 130) throw new UserError("Stopped with Ctrl+C. Run the command again to go on.");
+  return code;
+}
+
 /** Run `bash script` as root, keeping secret values out of sudo's argv. */
 export async function runScript(
   script: string,
@@ -65,10 +71,10 @@ export async function runScript(
       const idx = pair.indexOf("=");
       env[pair.slice(0, idx)] = pair.slice(idx + 1);
     }
-    return runInherit("bash", [script, ...scriptArgs], { env });
+    return ended(await runInherit("bash", [script, ...scriptArgs], { env }));
   }
   if (Object.keys(secretEnv).length === 0) {
-    return runInherit("sudo", [...envPairs, "bash", script, ...scriptArgs]);
+    return ended(await runInherit("sudo", [...envPairs, "bash", script, ...scriptArgs]));
   }
   // sudo may reset the environment. The script reads a private shell env file
   // instead; single-quoted values preserve whitespace and shell metacharacters.
@@ -79,7 +85,7 @@ export async function runScript(
       .map(([key, value]) => `${key}='${value.replaceAll("'", "'\\''")}'\n`)
       .join("");
     await writeFile(file, contents, { mode: 0o600, flag: "wx" });
-    return await runInherit("sudo", [...envPairs, `SWITCHYARD_ENV_FILE=${file}`, "bash", script, ...scriptArgs]);
+    return ended(await runInherit("sudo", [...envPairs, `SWITCHYARD_ENV_FILE=${file}`, "bash", script, ...scriptArgs]));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -93,8 +99,11 @@ export const linuxPlatform: PlatformModule = {
     // NB: no DOKPLOY_PORT here — the upstream installer always lands on 3000
     // and the script's own health wait must poll 3000; we re-publish onto the
     // configured port right after (and the CLI polls the final port itself).
-    const envPairs: string[] = [];
+    // The CLI configures logs after Dokploy is ready and persists the selected
+    // source for the dashboard; standalone scripts still converge by default.
+    const envPairs: string[] = ["SWITCHYARD_HTTP_LOGS=0"];
     if (opts.force) envPairs.push("FORCE=1");
+    if (cfg.skipTraefik) envPairs.push("SWITCHYARD_SKIP_TRAEFIK=1");
     // Documented knobs pass straight through when set in the environment.
     for (const key of ["ADVERTISE_ADDR", "DOKPLOY_VERSION"]) {
       const val = process.env[key];
@@ -105,30 +114,34 @@ export const linuxPlatform: PlatformModule = {
     const code = await runScript(script, envPairs);
     if (code !== 0) {
       throw new UserError(
-        "The Dokploy launcher failed (see output above).\n" +
-          "If it refused over a leftover dokploy-postgres volume: `switchyard down --purge` for a fresh slate, or re-run with --force to keep the old data.",
+        "The Dokploy launcher failed (see output above)." +
+          (opts.force ? "" : "\nIf it refused over a leftover dokploy-postgres volume, `switchyard up --force` installs Dokploy again. " +
+          "It keeps your projects, settings and stored data, but you then have to deploy every app and database again. " +
+          "`switchyard down --purge` deletes Dokploy's data for a fresh start."),
       );
     }
 
     // The upstream installer always publishes host-mode 3000; converge on the
-    // configured port when it differs.
-    if (cfg.dokployPort !== 3000) {
-      const current = await servicePublishedPort("dokploy");
-      if (!current || current.PublishedPort !== cfg.dokployPort) {
-        log(`Re-publishing Dokploy on port ${cfg.dokployPort} ...`);
-        const args = ["service", "update"];
-        if (current) args.push("--publish-rm", String(current.PublishedPort));
-        args.push("--publish-add", `mode=host,published=${cfg.dokployPort},target=3000`, "dokploy");
-        const res = await docker(args);
+    // configured port when it differs. A Dokploy without a port stays that way
+    // unless `--dokploy-port` was given: somebody may have closed it on purpose.
+    const current = await servicePublishedPort("dokploy");
+    if (current ? current.PublishedPort !== cfg.dokployPort : opts.openPort) {
+      log(`Re-publishing Dokploy on port ${cfg.dokployPort} ...`);
+      const update = async (...args: string[]) => {
+        const res = await docker(["service", "update", ...args, "dokploy"]);
         if (res.code !== 0) {
           throw new UserError(`Failed to re-publish dokploy on port ${cfg.dokployPort}:\n${res.stderr.trim()}`);
         }
-      }
+      };
+      const add = ["--publish-add", `mode=host,published=${cfg.dokployPort},target=3000`];
+      // Docker only removes a published port when the mode matches too.
+      await update("--publish-rm", "mode=host,target=3000", "--publish-rm", "mode=ingress,target=3000", ...add);
+      // And it doesn't add a port that was in the settings already.
+      if (!(await servicePublishedPort("dokploy"))) await update(...add);
     }
 
     if (cfg.skipTraefik) {
-      // Fresh installs create it; converge by removing. Idempotent re-runs
-      // short-circuit inside dokploy-up.sh and never recreate it.
+      // Dokploy's installer always creates it.
       await docker(["rm", "-f", "dokploy-traefik"]);
     }
 
@@ -147,7 +160,7 @@ export const linuxPlatform: PlatformModule = {
     if (action === "up") {
       // Honor the exposure model: 127.0.0.1 by default, all interfaces only
       // when the stack is explicitly exposed. TRAEFIK_IMAGE passes through.
-      const envPairs = [`BIND_ADDR=${cfg.expose ? "0.0.0.0" : "127.0.0.1"}`];
+      const envPairs = [`BIND_ADDR=${cfg.expose ? "0.0.0.0" : "127.0.0.1"}`, "SWITCHYARD_HTTP_LOGS=0"];
       if (process.env.TRAEFIK_IMAGE) envPairs.push(`TRAEFIK_IMAGE=${process.env.TRAEFIK_IMAGE}`);
       log(`Starting local ingress via ${script} ...`);
       const code = await runScript(script, envPairs, [
@@ -166,7 +179,8 @@ export const linuxPlatform: PlatformModule = {
   async downDokploy(opts, log) {
     const script = join(bundledScriptsDir(), "dokploy-down.sh");
     log(`Stopping the Dokploy stack via ${script} ...`);
-    const code = await runScript(script, [], opts.purge ? ["--purge"] : []);
+    // `switchyard down` has already explained what this means and asked.
+    const code = await runScript(script, ["SWITCHYARD_CONFIRMED=1"], opts.purge ? ["--purge"] : []);
     if (code !== 0) throw new UserError("dokploy-down.sh failed (see output above).");
     await removeSwitchyardDataVolume(opts.purge, log);
   },

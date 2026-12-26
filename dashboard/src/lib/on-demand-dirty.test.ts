@@ -46,9 +46,8 @@ describe("deploy trigger dirty guard", () => {
     ["invalid paths", false, "!", true],
     ["whitespace only", false, " \n ", false],
   ] as const)("guards %s settings", (_, autoDeploy, watchPaths, dirty) => {
-    mocks.useState
-      .mockReturnValueOnce([autoDeploy, vi.fn()])
-      .mockReturnValueOnce([watchPaths, vi.fn()]);
+    const stored = { autoDeploy: false, watchPaths: "" };
+    mocks.useState.mockReturnValueOnce([{ page: stored, stored, values: { autoDeploy, watchPaths } }, vi.fn()]);
     DeployTriggerSettings({
       service: { ...service, autoDeploy: false, watchPaths: [], triggerType: null },
     });

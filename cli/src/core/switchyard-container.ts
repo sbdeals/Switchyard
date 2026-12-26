@@ -1,6 +1,13 @@
 import type { SwitchyardConfig } from "./config.js";
-import { metricsStoreUrl, validateConfigPorts } from "./config.js";
-import { agentKeyMigrationPath, migrateAgentKey, type AgentKeyContainer } from "./agent-key-migration.js";
+import {
+  HTTP_LOGS_CONTAINER_DIR,
+  HTTP_LOGS_CONTAINER_PATH,
+  HTTP_LOGS_SOURCE,
+  LEGACY_HTTP_LOGS_SOURCE,
+  metricsStoreUrl,
+  validateConfigHttpLogs,
+  validateConfigPorts,
+} from "./config.js";
 import { docker, dockerInherit, dockerOk } from "./docker.js";
 import { UserError } from "./errors.js";
 import { DATA_VOLUME_NAME } from "./switchyard-data.js";
@@ -9,8 +16,6 @@ import { sha256, sleep } from "./util.js";
 export const CONTAINER_NAME = "switchyard";
 export const NETWORK_NAME = "dokploy-network";
 const HASH_LABEL = "switchyard.config-hash";
-export const MIGRATION_INSPECT_FORMAT =
-  '{"Running":{{json .State.Running}},"Mounts":{{json .Mounts}},"Config":{"Env":{{json .Config.Env}},"User":{{json .Config.User}},"WorkingDir":{{json .Config.WorkingDir}}}}';
 
 export interface ContainerPlan {
   image: string;
@@ -28,6 +33,7 @@ export interface ContainerPlan {
  * which is what makes `up` idempotent and `config set` a targeted recreate.
  */
 export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): ContainerPlan {
+  validateConfigHttpLogs(cfg);
   const tag = cfg.imageTag || cliVersion;
   const image = `${cfg.image}:${tag}`;
   const bindHost = cfg.expose ? "0.0.0.0" : "127.0.0.1";
@@ -48,7 +54,8 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
     // Empty when disabled → the dashboard runs persistence-off. Part of `env`,
     // so it is folded into the config-hash and keeps `up` idempotent.
     SWITCHYARD_STORE_URL: metricsStoreUrl(cfg),
-    // Explicit for container launches; local development keeps its home-dir default.
+    // The dashboard keeps its files in this file's folder, on the data volume.
+    // (The name is from the chat that was built in until 0.2.0.)
     SWITCHYARD_AGENT_KEY_FILE: "/app/data/agent-key.json",
   };
   // Host IP for auto-URL on app deploys. Only set on Linux (Traefik managed);
@@ -58,6 +65,17 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
   if (cfg.hostIp) env.SWITCHYARD_HOST_IP = cfg.hostIp;
   // Only add the TLS opt-in when enabled, preserving existing default hashes.
   if (cfg.assumeHttps) env.SWITCHYARD_ASSUME_HTTPS = "1";
+  // --mount fails if the provisioned source is missing, avoiding Docker's -v
+  // behaviour of silently creating a directory in place of a missing file.
+  const httpLogsMount = cfg.httpLogs && cfg.httpLogsSource
+    ? cfg.httpLogsSource === HTTP_LOGS_SOURCE
+      ? `type=bind,source=/etc/dokploy/traefik/dynamic/switchyard-access,target=${HTTP_LOGS_CONTAINER_DIR},readonly`
+      : `type=bind,source=${cfg.httpLogsSource},target=${HTTP_LOGS_CONTAINER_PATH},readonly`
+    : "";
+  if (httpLogsMount) {
+    env.SWITCHYARD_NETWORK_LOGS = "1";
+    env.SWITCHYARD_NETWORK_LOGS_PATH = HTTP_LOGS_CONTAINER_PATH;
+  }
   const runEnv: Record<string, string> = {
     DOKPLOY_PASSWORD: cfg.adminPassword,
     SWITCHYARD_SESSION_SECRET: cfg.sessionSecret,
@@ -71,6 +89,9 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
     data: `${DATA_VOLUME_NAME}:/app/data`,
     env,
     restart: "unless-stopped",
+    // Preserve the existing fingerprint until logs are actually provisioned.
+    ...(httpLogsMount ? { httpLogsMount } : {}),
+    ...(httpLogsMount && cfg.httpLogsSource === LEGACY_HTTP_LOGS_SOURCE ? { httpLogsFileId: cfg.httpLogsFileId } : {}),
   };
   const hash = sha256(JSON.stringify(spec));
   const runArgs = [
@@ -88,6 +109,7 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
     spec.socket,
     "-v",
     spec.data,
+    ...(httpLogsMount ? ["--mount", httpLogsMount] : []),
     ...Object.entries(env).flatMap(([k, v]) => ["-e", k in runEnv ? k : `${k}=${v}`]),
     "-l",
     "switchyard.managed=true",
@@ -108,7 +130,8 @@ export async function ensureSwitchyard(
   validateConfigPorts(cfg);
   const plan = renderContainer(cfg, cliVersion);
 
-  if (!(await dockerOk(["network", "inspect", NETWORK_NAME]))) {
+  const network = await docker(["network", "inspect", NETWORK_NAME, "--format", "{{.Id}}"]);
+  if (network.code !== 0) {
     throw new UserError(
       `Network ${NETWORK_NAME} does not exist — the Dokploy install looks incomplete. Re-run \`switchyard up\`.`,
     );
@@ -118,13 +141,11 @@ export async function ensureSwitchyard(
     "inspect",
     CONTAINER_NAME,
     "--format",
-    `{{ index .Config.Labels "${HASH_LABEL}" }}|{{ .State.Running }}`,
+    `{{ index .Config.Labels "${HASH_LABEL}" }}|{{ .State.Running }}|{{ with index .NetworkSettings.Networks "${NETWORK_NAME}" }}{{ .NetworkID }}{{ end }}`,
   ]);
   const exists = existing.code === 0;
-  if (exists) {
-    const [hash, running] = existing.stdout.trim().split("|");
-    if (hash === plan.hash && running === "true") return "unchanged";
-  }
+  // Leaving the Swarm deletes the network. A new one has the same name, but nobody reaches this container through it.
+  if (existing.stdout.trim() === `${plan.hash}|true|${network.stdout.trim()}`) return "unchanged";
 
   // Pull first so the old container keeps serving until the swap.
   log(`Pulling ${plan.image} ...`);
@@ -143,40 +164,8 @@ export async function ensureSwitchyard(
   }
 
   if (exists) {
-    const inspected = await docker([
-      "inspect", CONTAINER_NAME, "--format",
-      MIGRATION_INSPECT_FORMAT,
-    ]);
-    if (inspected.code !== 0) {
-      throw new UserError("Could not inspect Switchyard storage; the existing container has not been removed.");
-    }
-    let source: string | null;
-    let wasRunning: boolean;
-    try {
-      const details = JSON.parse(inspected.stdout) as AgentKeyContainer & { Running: boolean };
-      source = agentKeyMigrationPath(details);
-      wasRunning = details.Running;
-    } catch {
-      throw new UserError("Could not determine the existing agent settings path; the container has not been removed. Back up its settings before retrying.");
-    }
-    if (source !== null) {
-      // Quiesce writes (including OAuth refresh) before taking the snapshot.
-      // Stop even if inspect said stopped: a restarting container may come up.
-      if ((await docker(["stop", CONTAINER_NAME])).code !== 0) {
-        throw new UserError("Could not stop Switchyard for settings migration; the container has not been removed.");
-      }
-      try {
-        await migrateAgentKey(CONTAINER_NAME, source, plan.image, log);
-      } catch (error) {
-        if (wasRunning && (await docker(["start", CONTAINER_NAME])).code !== 0) {
-          log("Warning: could not restart the preserved Switchyard container. Run `docker start switchyard` after fixing Docker.");
-        }
-        throw error;
-      }
-    }
     const removed = await docker(["rm", "-f", CONTAINER_NAME]);
     if (removed.code !== 0) {
-      if (source !== null && wasRunning) await docker(["start", CONTAINER_NAME]);
       throw new UserError("Could not remove the existing Switchyard container; replacement aborted. Check `docker ps -a` before retrying.");
     }
   }
@@ -187,13 +176,21 @@ export async function ensureSwitchyard(
   return exists ? "recreated" : "created";
 }
 
+/** A tag in the config names the dashboard's image, whatever version Switchyard itself has. */
+export function oldDashboardNote(cfg: SwitchyardConfig, version: string | undefined, cliVersion: string): string {
+  if (!cfg.imageTag || !version || !/^\d/.test(version) || version.localeCompare(cliVersion, "en", { numeric: true }) >= 0) return "";
+  return `The dashboard stays on version ${version}, because your settings name its image (imageTag: ${cfg.imageTag}). To get version ${cliVersion}: \`switchyard config set imageTag ""\`.`;
+}
+
 export interface HealthReport {
   shallow: boolean;
+  /** What the running dashboard says about itself: "0.3.0", or "dev" for an image without a version. */
+  version?: string;
   deep: boolean;
   deepError?: string;
 }
 
-/** Poll the shallow health endpoint, then verify Dokploy reachability once. */
+/** Poll the shallow health endpoint, then verify Dokploy reachability. */
 export async function waitSwitchyardHealthy(
   dashboardPort: number,
   timeoutMs = 120_000,
@@ -201,11 +198,13 @@ export async function waitSwitchyardHealthy(
   const base = `http://127.0.0.1:${dashboardPort}`;
   const start = Date.now();
   let shallow = false;
+  let version: string | undefined;
   while (Date.now() - start < timeoutMs) {
     try {
       const res = await fetch(`${base}/api/health`, { signal: AbortSignal.timeout(4000) });
       if (res.ok) {
         shallow = true;
+        version = ((await res.json().catch(() => ({}))) as { version?: string }).version;
         break;
       }
     } catch {
@@ -215,18 +214,23 @@ export async function waitSwitchyardHealthy(
   }
   if (!shallow) return { shallow: false, deep: false };
 
+  // After a restart of the server, Dokploy answers some seconds before Docker's network knows its name.
+  for (const from = Date.now(); ; await sleep(2000)) {
+    const deepError = await dokployError(base);
+    if (!deepError || !/fetch failed|timeout/i.test(deepError) || Date.now() - from > 60_000) {
+      return { shallow: true, version, deep: !deepError, deepError };
+    }
+  }
+}
+
+/** Why the dashboard can't use Dokploy, or undefined if it can. */
+async function dokployError(base: string): Promise<string | undefined> {
   try {
     const res = await fetch(`${base}/api/health?deep=1`, { signal: AbortSignal.timeout(30000) });
-    if (res.ok) return { shallow: true, deep: true };
-    let message = `HTTP ${res.status}`;
-    try {
-      const body = (await res.json()) as { error?: string };
-      if (body.error) message = body.error;
-    } catch {
-      /* keep status */
-    }
-    return { shallow: true, deep: false, deepError: message };
+    if (res.ok) return undefined;
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    return body.error || `HTTP ${res.status}`;
   } catch (e) {
-    return { shallow: true, deep: false, deepError: e instanceof Error ? e.message : String(e) };
+    return e instanceof Error ? e.message : String(e);
   }
 }

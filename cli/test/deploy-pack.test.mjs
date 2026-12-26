@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -40,6 +40,48 @@ function unzip(archive) {
   return entries;
 }
 
+test("active CLI secrets and their atomic write files cannot enter the archive", async (t) => {
+  const root = await fixture(t, {
+    Dockerfile: "FROM scratch\n",
+    ".gitignore": "!private/config.json\n!private/config.json.session.json\n",
+    "private/config.json": '{"adminPassword":"do-not-upload"}',
+    "private/config.json.session.json": '{"cookie":"do-not-upload"}',
+    "private/.config.json.write.tmp": "do-not-upload",
+    "private/.config.json.session.json.write.tmp": "do-not-upload",
+    "private/.config.json.session.json.lock/owner": "do-not-upload",
+    "app/config.json": '{"public":true}',
+  });
+  const packed = await packDirectory(root, {
+    includeEnv: true,
+    excludeFiles: [join(root, "private/config.json"), join(root, "private/config.json.session.json")],
+  });
+  const entries = unzip(packed.archive);
+  assert.deepEqual(packed.files.sort(), [".gitignore", "Dockerfile", "app/config.json"].sort());
+  for (const { data } of entries.values()) assert.ok(!data.includes("do-not-upload"));
+});
+
+for (const name of [".gitignore", ".dockerignore", "Dockerfile.dockerignore"]) {
+  test(`a config named ${name} is never parsed as ignore rules or exposed in pattern errors`, async (t) => {
+    const root = await fixture(t, {
+      Dockerfile: "FROM scratch\n",
+      [name]: JSON.stringify({ adminPassword: "private-[z-a]" }),
+    });
+    const packed = await packDirectory(root, { excludeFiles: [join(root, name)] });
+    assert.deepEqual(packed.files, ["Dockerfile"]);
+  });
+}
+
+test("hard links to active credentials are neither uploaded nor parsed as ignore files", async (t) => {
+  const root = await fixture(t, { Dockerfile: "FROM scratch", "project.json": "{}" });
+  const configRoot = await fixture(t, { config: '{"password":"private-[z-a]"}', session: "private cookie" });
+  const config = join(configRoot, "config");
+  const session = join(configRoot, "session");
+  await link(config, join(root, ".dockerignore"));
+  await link(session, join(root, "local.json"));
+  const packed = await packDirectory(root, { excludeFiles: [config, session], includeEnv: true });
+  assert.deepEqual([...unzip(packed.archive).keys()].sort(), ["Dockerfile", "project.json"]);
+});
+
 test("packDirectory creates a root-relative ZIP with bytes, executable modes, and empty directories", async (t) => {
   const root = await fixture(t, {
     Dockerfile: "FROM scratch\nCOPY . /app\n",
@@ -52,7 +94,7 @@ test("packDirectory creates a root-relative ZIP with bytes, executable modes, an
   const entries = unzip(result.archive);
   assert.deepEqual([...entries.keys()].sort(), ["Dockerfile", "café.txt", "empty/", "scripts/", "scripts/start.sh"].sort());
   assert.equal(entries.get("café.txt").data.toString(), "hello ☕\n");
-  assert.equal(entries.get("scripts/start.sh").mode & 0o777, 0o755);
+  if (process.platform !== "win32") assert.equal(entries.get("scripts/start.sh").mode & 0o777, 0o755);
   assert.equal(entries.get("empty/").mode & 0o170000, 0o040000);
   assert.equal(result.totalBytes, [...entries.values()].reduce((sum, entry) => sum + entry.data.length, 0));
   assert.equal(result.hasDockerfile, true);

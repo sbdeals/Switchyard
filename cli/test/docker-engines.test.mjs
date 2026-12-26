@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { join } from "node:path";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
 import test from "node:test";
 
-import { darwinEngineCandidates, dockerHostUrl, engineFallbackHint } from "../dist/lib.js";
+import { darwinEngineCandidates, defaultConfig, dockerDesktopPlatform, dockerHostUrl, engineFallbackHint } from "../dist/lib.js";
 
 const HOME = "/Users/someone";
 
@@ -38,7 +40,7 @@ test("engineFallbackHint: socket without a docker CLI suggests installing one", 
   const hint = engineFallbackHint([colima], false);
   assert.match(hint, /Colima/);
   assert.match(hint, /brew install docker/);
-  assert.match(hint, new RegExp(colima.socketPath.replaceAll(".", "\\.")));
+  assert.ok(hint.includes(colima.socketPath));
   // Must not send the user to install Docker Desktop.
   assert.doesNotMatch(hint, /Docker Desktop/);
 });
@@ -50,6 +52,89 @@ test("engineFallbackHint: dead socket with a CLI suggests starting the engine an
   assert.match(hint, /Colima/);
   assert.match(hint, /colima start/);
   // Precise DOCKER_HOST escape hatch, pointing at the first found socket.
-  assert.match(hint, new RegExp(`DOCKER_HOST=${dockerHostUrl(cands[0].socketPath).replaceAll(".", "\\.")}`));
+  assert.ok(hint.includes(`DOCKER_HOST=${dockerHostUrl(cands[0].socketPath)}`));
   assert.doesNotMatch(hint, /brew install/);
 });
+
+for (const [situation, problem, retried] of [
+  ["has several addresses, as in WSL", "could not choose an IP address to advertise since this system has multiple addresses on different interfaces (10.255.255.254 on lo and 172.29.115.227 on eth0) - specify one with --advertise-addr", true],
+  ["can't start a Swarm at all", "bridge driver is missing", false],
+]) {
+  test(`install where Docker ${situation}`, { skip: process.platform === "win32" }, async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-swarm-"));
+    const path = process.env.PATH;
+    t.after(() => { process.env.PATH = path; rmSync(dir, { recursive: true, force: true }); });
+    writeFileSync(join(dir, "docker"), `#!/bin/sh
+echo "$*" >> "${dir}/calls"
+case "$*" in
+  "info --format {{ .Swarm.LocalNodeState }}") echo inactive ;;
+  "swarm init") echo "Error response from daemon: ${problem}" >&2; exit 1 ;;
+  "service ls --format json") for name in dokploy dokploy-postgres dokploy-redis; do echo "{\\"Name\\":\\"$name\\",\\"Replicas\\":\\"1/1\\"}"; done ;;
+esac
+`, { mode: 0o755 });
+    process.env.PATH = `${dir}${delimiter}${path}`;
+    const install = dockerDesktopPlatform.ensureDokploy({ ...defaultConfig("docker-desktop"), store: false }, { force: false }, () => {});
+    if (retried) await install;
+    else await assert.rejects(install, /docker swarm init failed:\nError response from daemon: bridge driver is missing/);
+    assert.deepEqual(readFileSync(join(dir, "calls"), "utf8").split("\n").filter((call) => call.startsWith("swarm ")),
+      ["swarm init", ...(retried ? ["swarm init --advertise-addr 127.0.0.1"] : [])]);
+  });
+}
+
+for (const disappears of [true, false]) {
+  test(`Docker Desktop re-run when Redis ${disappears ? "disappears during startup" : "stays at 0/1"}`, { skip: process.platform === "win32" }, async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-redis-"));
+    const path = process.env.PATH;
+    t.after(() => { process.env.PATH = path; rmSync(dir, { recursive: true, force: true }); });
+    writeFileSync(join(dir, "docker"), `#!/bin/sh
+case "$*" in
+  "info "*) echo active ;;
+  "service ls --format json")
+    echo '{"Name":"dokploy-postgres","Replicas":"1/1"}'
+    if [ -f "${dir}/polled" ]; then
+      echo '{"Name":"dokploy","Replicas":"1/1"}'
+      ${disappears} && exit 0
+    else
+      touch "${dir}/polled"
+      echo '{"Name":"dokploy","Replicas":"0/1"}'
+    fi
+    echo '{"Name":"dokploy-redis","Replicas":"0/1"}' ;;
+esac
+`, { mode: 0o755 });
+    process.env.PATH = `${dir}${delimiter}${path}`;
+    let waits = 0;
+    t.mock.method(globalThis, "setTimeout", (resume) => {
+      assert.equal(++waits, 1, "only Dokploy should delay startup");
+      return setImmediate(resume);
+    });
+    const logs = [];
+    await dockerDesktopPlatform.ensureDokploy({ ...defaultConfig("docker-desktop"), store: false }, { force: false }, (line) => logs.push(line));
+    assert.deepEqual(logs.filter((line) => line.includes("still converging")), ["  still converging: dokploy"]);
+  });
+}
+
+for (const [situation, failures] of [["is back within a minute", 15], ["has stopped", 1000]]) {
+  test(`install during which Docker ${situation}`, { skip: process.platform === "win32" }, async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "switchyard-stopped-"));
+    const path = process.env.PATH;
+    t.after(() => { process.env.PATH = path; rmSync(dir, { recursive: true, force: true }); });
+    writeFileSync(join(dir, "docker"), `#!/bin/sh
+case "$*" in
+  "info "*) echo active ;;
+  "service ls --format json")
+    echo >> "${dir}/polls"; polls=$(wc -l < "${dir}/polls"); ready=1
+    if [ $polls -eq 1 ]; then ready=0
+    elif [ $polls -le ${failures} ]; then echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" >&2; exit 1; fi
+    for name in dokploy dokploy-postgres dokploy-redis; do echo "{\\"Name\\":\\"$name\\",\\"Replicas\\":\\"$ready/1\\"}"; done ;;
+esac
+`, { mode: 0o755 });
+    process.env.PATH = `${dir}${delimiter}${path}`;
+    let now = 0;
+    t.mock.method(Date, "now", () => now);
+    t.mock.method(globalThis, "setTimeout", (resume, ms) => setImmediate(() => { now += ms; resume(); }));
+    const install = dockerDesktopPlatform.ensureDokploy({ ...defaultConfig("docker-desktop"), store: false }, { force: false }, () => {});
+    if (failures < 1000) await install;
+    else await assert.rejects(install, /Docker has stopped answering: Cannot connect to the Docker daemon.*\nStart it again, then re-run `switchyard up`\./);
+    assert.ok(now < 90_000, `${now} ms`);
+  });
+}

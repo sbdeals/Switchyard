@@ -25,7 +25,10 @@ export interface DuplicatePlan {
     protocol: "tcp" | "udp";
     publishMode: "ingress" | "host";
   }[];
-  mounts: { type: "volume"; mountPath: string; volumeName: string }[];
+  mounts: (
+    | { type: "volume"; mountPath: string; volumeName: string }
+    | { type: "file"; mountPath: string; filePath: string; content: string }
+  )[];
 }
 
 export function duplicateServiceNameError(name: string, existingNames: readonly string[] = []): string | null {
@@ -94,6 +97,12 @@ function volumeParts(value: string): string[] {
   return parts;
 }
 
+/** Dokploy keeps a stack's mounted files there. The copy has its own folder. */
+function isStackFile(source: string): boolean {
+  const [parent, folder, ...rest] = source.split("/");
+  return parent === ".." && folder === "files" && !rest.includes("..") && !source.includes("$");
+}
+
 function duplicateComposeFile(text: string, freshVolume: (source: string) => string): string {
   let loaded: unknown;
   try {
@@ -156,6 +165,7 @@ function duplicateComposeFile(text: string, freshVolume: (source: string) => str
         if (typeof target !== "string" || !target.startsWith("/")) {
           throw new Error("Compose volume targets must be absolute container paths.");
         }
+        if (isStackFile(source)) return mount;
         return { type: "volume", source: volume(source), target, ...(readOnly ? { read_only: true } : {}) };
       });
     }
@@ -234,6 +244,10 @@ export function buildDuplicatePlan(input: {
   }
   const mounts = input.mounts ?? (Array.isArray(source.mounts) ? source.mounts : []);
   plan.mounts = mounts.map((mount, index) => {
+    if (isObject(mount) && mount.type === "file" && typeof mount.filePath === "string" && mount.filePath.trim()) {
+      // Templates store no path for a stack's files, because the compose file has it. Dokploy's API needs one.
+      return { type: "file", mountPath: String(mount.mountPath || "/"), filePath: mount.filePath, content: String(mount.content ?? "") };
+    }
     if (!isObject(mount) || typeof mount.mountPath !== "string" || !mount.mountPath.startsWith("/")) {
       throw new Error("The source contains an invalid mount path.");
     }

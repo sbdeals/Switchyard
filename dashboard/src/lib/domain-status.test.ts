@@ -252,6 +252,17 @@ describe("createDomainStatusChecker", () => {
     expect((await check({ ...input, expectedIps: [] })).level).toBe("ok");
   });
 
+  it("doesn't compare a public address with the private one of a server behind a router", async () => {
+    const net = network();
+    const check = createDomainStatusChecker(net, () => NOW);
+    const behindRouter = { ...input, expectedIps: ["192.168.1.20"] };
+    expect(await check(behindRouter)).toMatchObject({ level: "ok", dns: { matchesExpected: null } });
+    vi.mocked(net.resolve).mockResolvedValue(["192.168.1.20"]);
+    expect((await check({ ...behindRouter, domainId: "at-home" })).dns.matchesExpected).toBe(true);
+    vi.mocked(net.resolve).mockResolvedValue(["192.168.1.9"]);
+    expect((await check({ ...behindRouter, domainId: "elsewhere-at-home" })).dns.matchesExpected).toBe(false);
+  });
+
   it("coalesces requests, caches for thirty seconds, and rechecks at expiry", async () => {
     let now = NOW;
     const adapter = network();

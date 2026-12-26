@@ -1,9 +1,8 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { X, Plus, Settings, Trash2, FolderGit2, Layers, Loader2, GitCompareArrows, Settings2, ArrowLeft } from "lucide-react";
-import { useRouter } from "next/navigation";
 import type { ProjectNode, Service } from "@/lib/dokploy";
 import { deleteImpact } from "@/lib/delete-impact";
 import { DeleteConfirmDialog } from "@/components/DeleteConfirmDialog";
@@ -16,9 +15,12 @@ import {
 import { useDialogFocus } from "@/components/use-focus-trap";
 import { ProjectSettings } from "@/components/ProjectSettings";
 import { formatVolumeBytes } from "@/lib/volume-usage";
+import { refreshWorkspace } from "@/lib/workspace-refresh";
 import { SharedVariablesPanel } from "@/components/SharedVariablesPanel";
 import { EnvironmentCompare } from "@/components/EnvironmentCompare";
 import { DuplicateEnvironmentForm } from "@/components/DuplicateEnvironmentForm";
+import { glide } from "@/lib/motion";
+import type { ProjectTarget } from "@/lib/platform/commands";
 
 export function ProjectsPanel({
   open,
@@ -26,20 +28,31 @@ export function ProjectsPanel({
   projects,
   selectedProjectId,
   services,
+  initialTarget,
 }: {
   open: boolean;
   onClose: () => void;
   projects: ProjectNode[];
   selectedProjectId: string | null;
   services: Service[];
+  initialTarget?: ProjectTarget;
 }) {
-  const router = useRouter();
+  // A command may have been waiting for the unsaved-changes prompt. Resolve
+  // only against this workspace and fall back to the list on a stale target.
+  const target = initialTarget && projects.find((p) => p.projectId === initialTarget.projectId);
+  const source = initialTarget?.id === "duplicate-environment"
+    ? target?.environments.find((e) => e.environmentId === initialTarget.environmentId)
+    : undefined;
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
   const [newProject, setNewProject] = useState("");
-  const [settingsProjectId, setSettingsProjectId] = useState<string | null>(null);
+  const [settingsProjectId, setSettingsProjectId] = useState<string | null>(
+    initialTarget?.id === "project-settings" && target ? target.projectId : null,
+  );
   const [newEnv, setNewEnv] = useState<Record<string, string>>({});
-  const [settingsId, setSettingsId] = useState<string | null>(null);
+  const [settingsId, setSettingsId] = useState<string | null>(
+    initialTarget?.id === "variables" && target ? target.projectId : null,
+  );
   const settingsProject = projects.find((p) => p.projectId === settingsId);
   const [deleting, setDeleting] = useState<{
     name: string;
@@ -47,10 +60,17 @@ export function ProjectsPanel({
     impact: string[];
     confirm: () => Promise<ActionResult>;
   } | null>(null);
-  const [compareProjectId, setCompareProjectId] = useState<string | null>(null);
+  const [compareProjectId, setCompareProjectId] = useState<string | null>(
+    initialTarget?.id === "compare" && target && target.environments.length >= 2 ? target.projectId : null,
+  );
   const comparingProject = projects.find((project) => project.projectId === compareProjectId && project.environments.length >= 2);
-  const [duplicate, setDuplicate] = useState<{ project: ProjectNode; environmentId: string; name: string } | null>(null);
+  const [duplicate, setDuplicate] = useState<{ project: ProjectNode; environmentId: string; name: string } | null>(
+    target && source ? { project: target, environmentId: source.environmentId, name: source.name } : null,
+  );
   const [duplicating, setDuplicating] = useState(false);
+  useEffect(() => {
+    if (open) void refreshWorkspace({ volumes: true });
+  }, [open]);
   const close = () => {
     if (duplicating) return;
     setSettingsProjectId(null);
@@ -65,7 +85,7 @@ export function ProjectsPanel({
     start(async () => {
       const r = await fn();
       if (!r.ok) setError(r.error);
-      else router.refresh();
+      else void refreshWorkspace({ volumes: true });
     });
   };
 
@@ -84,10 +104,10 @@ export function ProjectsPanel({
             role="dialog"
             aria-modal="true"
             aria-labelledby="projects-panel-title"
-            initial={{ opacity: 0, scale: 0.96, y: 16 }}
+            initial={{ opacity: 0, scale: 0.99, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.97, y: 8 }}
-            transition={{ type: "spring", stiffness: 300, damping: 28 }}
+            exit={{ opacity: 0, scale: 0.99, y: 6 }}
+            transition={glide}
             className={`relative flex max-h-[80vh] w-full ${comparingProject ? "max-w-6xl" : settingsProject ? "max-w-2xl" : "max-w-lg"} flex-col overflow-hidden rounded-2xl border border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] shadow-2xl max-sm:max-h-[calc(100dvh-max(1rem,env(safe-area-inset-top))-max(1rem,env(safe-area-inset-bottom)))] max-lg:[&_button]:min-h-10 max-lg:[&_button]:min-w-10 max-lg:[&_input]:min-h-10 max-lg:[&_select]:min-h-10`}
           >
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--color-border)] px-4 py-4 sm:px-5">
@@ -169,6 +189,11 @@ export function ProjectsPanel({
                   )}
 
                   <div className="mt-2 space-y-1 sm:pl-6">
+                    {p.environments.length === 0 && (
+                      <p className="mb-2 text-xs leading-relaxed text-fg-muted">
+                        Add an environment to launch an app here. Use “Production” for live work or “Test” for a trial.
+                      </p>
+                    )}
                     {p.environments.map((e) => (
                       <div key={e.environmentId} className="flex items-center gap-2 text-xs">
                         <Layers className="size-3.5 shrink-0 text-[var(--color-fg-subtle)]" />
@@ -180,20 +205,23 @@ export function ProjectsPanel({
                         >
                           Duplicate
                         </button>
-                        <IconBtn
-                          title="Delete environment"
-                          danger
-                          onClick={() => {
-                            setDeleting({
-                              name: e.name,
-                              resource: "environment",
-                              impact: deleteImpact(services.filter((s) => s.projectId === p.projectId && s.environmentId === e.environmentId)),
-                              confirm: () => removeEnvironmentAction(e.environmentId),
-                            });
-                          }}
-                        >
-                          <Trash2 className="size-3" />
-                        </IconBtn>
+                        {!e.isDefault && (
+                          <IconBtn
+                            title="Delete environment"
+                            danger
+                            onClick={() => {
+                              const contents = services.filter((s) => s.projectId === p.projectId && s.environmentId === e.environmentId);
+                              setDeleting({
+                                name: e.name,
+                                resource: "environment",
+                                impact: deleteImpact(contents),
+                                confirm: () => removeEnvironmentAction(e.environmentId, contents.map((s) => s.id)),
+                              });
+                            }}
+                          >
+                            <Trash2 className="size-3" />
+                          </IconBtn>
+                        )}
                       </div>
                     ))}
                     <div className="flex items-center gap-1.5 pt-1">
@@ -219,14 +247,16 @@ export function ProjectsPanel({
                         }}
                         className="shrink-0 rounded-md border border-[var(--color-border-strong)] px-2 py-1 text-xs text-[var(--color-fg-muted)] hover:bg-[var(--color-surface-hover)]"
                       >
-                        Add env
+                        Add environment
                       </button>
                     </div>
                   </div>
                 </div>
               ))}
               {!settingsProject && !duplicate && projects.length === 0 && (
-                <p className="text-center text-xs text-[var(--color-fg-subtle)]">No projects yet.</p>
+                <p className="text-sm leading-relaxed text-fg-muted">
+                  Start with a project for your business or app. Give it a name below to keep related services together.
+                </p>
               )}
             </div>
 
@@ -271,7 +301,7 @@ export function ProjectsPanel({
               impact={deleting.impact}
               onConfirm={deleting.confirm}
               onClose={() => setDeleting(null)}
-              onDeleted={() => router.refresh()}
+              onDeleted={() => void refreshWorkspace({ volumes: true })}
             />
           )}
         </motion.div>

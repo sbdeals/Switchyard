@@ -49,6 +49,16 @@ describe("diagnoseDeployment", () => {
       ruleId: "lockfile-mismatch", tab: "build",
     },
     {
+      name: "a published port that the running version still has",
+      log: "Swarm could not start the new version: no suitable node (host-mode port already in use on 1 node). Lower the memory/CPU reservation or free resources on the server.",
+      ruleId: "published-port", tab: "domains",
+    },
+    {
+      name: "a published port of another service",
+      log: "rpc error: code = InvalidArgument desc = port '8080' is already in use by service 'web-1' (abc) as a host-published port",
+      ruleId: "published-port", tab: "domains",
+    },
+    {
       name: "npm registry installation error",
       log: "npm error code E404\nnpm error 404 Not Found - GET https://registry.npmjs.org/absent-package\nnpm error A complete log of this run can be found in /root/.npm/_logs/debug.log",
       ruleId: "package-install", tab: "build",
@@ -177,6 +187,38 @@ describe("diagnoseDeployment", () => {
     const result = diagnoseDeployment(`${link}\nError: manifest unknown\n${link}`);
     expect(result.ruleId).toBe("image-manifest");
     expect(result.excerpt).toBe("docs\nError: manifest unknown\ndocs");
+  });
+
+  it("shortens very long lines, such as a whole minified file, and still finds the error at their end", () => {
+    const code = `const a=1;${"b(undefined);".repeat(40_000)}`;
+    const result = diagnoseDeployment(`/app/index.js:1\n${code}npm error code ERESOLVE\nfailed`);
+    expect(result.ruleId).toBe("dependency-conflict");
+    expect(result.excerpt).toMatch(/^\/app\/index\.js:1\nconst a=1;[\s\S]*npm error code ERESOLVE\nfailed$/);
+    expect(result.excerpt.length).toBeLessThan(5_000);
+  });
+
+  it("recognizes the same errors at the start and at the end of a very long line", () => {
+    const long = " installing dependencies ".repeat(400);
+    for (const { name, log, ruleId } of fixtures) {
+      const lines = log.split("\n");
+      expect(diagnoseDeployment(lines.map((line) => line + long).join("\n")).ruleId, name).toBe(ruleId);
+      expect(diagnoseDeployment(lines.map((line) => long + line).join("\n")).ruleId, name).toBe(ruleId);
+    }
+  });
+
+  it("needs no noticeable time for a very long line", () => {
+    const started = performance.now();
+    diagnoseDeployment("railpack cannot ".repeat(2_000));
+    expect(performance.now() - started).toBeLessThan(2_000);
+  });
+
+  it.each(["railpack can't create ", "validating .yml ", "npm ci "])("needs no noticeable time for 1 MB of long lines (%s)", (text) => {
+    // Just below the length from which a line is shortened.
+    const log = Array(1_000).fill(text.repeat(200).slice(0, 999)).join("\n");
+    const started = performance.now();
+    expect(diagnoseDeployment(log).ruleId).toBeNull();
+    // A fraction of a second on a quiet machine; the limit is for slow ones.
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 
   it("handles an empty log without inventing a cause", () => {

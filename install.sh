@@ -8,7 +8,7 @@
 # CLI (npm: switchyard-cli), which does the real work. Extra flags go to
 # `switchyard up`:
 #
-#   curl -fsSL .../install.sh | bash -s -- --headless --email you@example.com --password s3cret
+#   curl -fsSL .../install.sh | bash -s -- --headless --email you@example.com
 #
 # Windows/macOS: skip this script — install Docker Desktop + Node 20+, then
 # run `npx switchyard-cli up`.
@@ -32,9 +32,40 @@ node_ok() {
   [ "${major:-0}" -ge 20 ]
 }
 
+# Debian and Ubuntu let only one program at a time install packages, and a new
+# server is often still installing its own updates.
+packages_busy() {
+  for lock in /var/lib/dpkg/lock-frontend /var/lib/dpkg/lock /var/lib/apt/lists/lock /var/cache/apt/archives/lock; do
+    inode=$(stat -c %i "$lock" 2>/dev/null) || continue
+    if grep -q ":$inode " /proc/locks 2>/dev/null; then return 0; fi
+  done
+  return 1
+}
+
+wait_for_packages() {
+  packages_busy || return 0
+  log "This server is installing something else right now, probably its own updates. Waiting for that ..."
+  seconds=0
+  while packages_busy; do
+    [ "$seconds" -lt 900 ] || fail "It isn't done after 15 minutes. Restart the server, then run this command again."
+    sleep 3
+    seconds=$((seconds + 3))
+  done
+}
+
+# Run a shell command that installs packages. Try again if something else
+# started to do that in the meantime.
+install_packages() {
+  tries=1
+  until wait_for_packages && run_root sh -c "$1"; do
+    [ "$tries" -lt 5 ] && packages_busy || return 1
+    tries=$((tries + 1))
+  done
+}
+
 install_docker() {
   log "Installing Docker (get.docker.com) ..."
-  run_root sh -c 'curl -fsSL https://get.docker.com | sh'
+  install_packages 'curl -fsSL https://get.docker.com | sh'
   # Start it where systemd exists; hosts without systemd are handled later by
   # the launch scripts themselves (scripts/lib.sh:start_dockerd).
   run_root systemctl enable --now docker 2>/dev/null || true
@@ -43,7 +74,7 @@ install_docker() {
 install_node() {
   if command -v apt-get >/dev/null 2>&1; then
     log "Installing Node.js 22 (NodeSource, apt) ..."
-    run_root sh -c 'curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs'
+    install_packages 'curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs'
   elif command -v dnf >/dev/null 2>&1; then
     log "Installing Node.js 22 (NodeSource, dnf) ..."
     run_root sh -c 'curl -fsSL https://rpm.nodesource.com/setup_22.x | bash - && dnf install -y nodejs'

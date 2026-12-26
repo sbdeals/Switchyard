@@ -18,14 +18,12 @@ export function DuplicateServiceDialog({
   projects,
   services,
   onClose,
-  onCreated,
   onOpen,
 }: {
   service: Service;
   projects: ProjectNode[];
   services: Service[];
   onClose: () => void;
-  onCreated: () => void;
   onOpen: (id: string) => void;
 }) {
   const [name, setName] = useState(`${service.name}-copy`);
@@ -58,7 +56,6 @@ export function DuplicateServiceDialog({
           return;
         }
         setCreatedId(result.id);
-        onCreated();
       } catch {
         setError("Could not duplicate the service. Please try again.");
       }
@@ -130,7 +127,7 @@ export function DuplicateServiceDialog({
         ) : (
           <form onSubmit={(event) => { event.preventDefault(); duplicate(); }} className="space-y-4">
             <p className="text-xs text-[var(--color-fg-muted)]">
-              Copy {service.name}&apos;s configuration with new empty volumes. Domains and deployment history are not copied.
+              Copy {service.name}&apos;s configuration and mounted files, with new empty volumes. Domains and deployment history are not copied.
             </p>
             <label className="block text-xs text-[var(--color-fg-muted)]">
               <span className="mb-1.5 block">New name</span>

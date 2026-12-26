@@ -4,7 +4,7 @@ import test from "node:test";
 import { downControlPlane, planControlPlaneDown } from "../dist/lib.js";
 
 const controlPlane = [
-  ...["switchyard", "switchyard-traefik", "dokploy-traefik"].map((name) => ({ kind: "container", name })),
+  ...["switchyard", "switchyard-traefik", "dokploy-traefik", "switchyard-http-logs"].map((name) => ({ kind: "container", name })),
   ...["dokploy", "dokploy-postgres", "dokploy-redis", "switchyard-metrics"].map((name) => ({ kind: "service", name })),
   { kind: "network", name: "dokploy-network" },
   ...["dokploy_postgres_password", "dokploy_auth_secret"].map((name) => ({ kind: "secret", name })),
@@ -129,6 +129,24 @@ test("failed inventory aborts before any removal", async () => {
   assert.deepEqual(removals(fake.calls), []);
 });
 
+test("without a Swarm there are no services or secrets, and the rest is still removed", async () => {
+  const unlisted = (stderr) => (args) => ["service", "secret"].includes(args[0]) ? { code: 1, stdout: "", stderr } : undefined;
+  const left = [{ kind: "container", name: "switchyard" }, { kind: "volume", name: "dokploy-postgres" }, { kind: "volume", name: "my-app" }];
+  const off = 'Error response from daemon: This node is not a swarm manager. Use "docker swarm init" or "docker swarm join" to connect this node to swarm and try again.';
+  const stopped = fakeDocker(left, unlisted(off));
+  await downControlPlane(false, quiet, stopped.run, noWait);
+  assert.deepEqual(stopped.remaining, left.slice(1));
+  const purged = fakeDocker(left, unlisted(off));
+  await downControlPlane(true, quiet, purged.run, noWait);
+  assert.deepEqual(purged.remaining, left.slice(2));
+
+  for (const other of ["Swarm is encrypted and needs to be unlocked before it can be used.", "This node is not a swarm manager. Worker nodes can't be used to view or modify cluster state."]) {
+    const fake = fakeDocker(left, unlisted(`Error response from daemon: ${other}`));
+    await assert.rejects(downControlPlane(true, quiet, fake.run, noWait), /Listing services failed/);
+    assert.deepEqual(fake.remaining, left);
+  }
+});
+
 test("reset keeps the shared network when workloads are attached", async () => {
   const fake = fakeDocker(undefined, (args) => args[0] === "network" && args[1] === "rm"
     ? { code: 1, stdout: "", stderr: "network has active endpoints" }
@@ -146,6 +164,16 @@ test("reset waits for control-plane tasks but not user service tasks", async () 
   await downControlPlane(true, quiet, fake.run, async () => { waits++; });
   assert.equal(waits, 1);
   assert.deepEqual(fake.remaining, workloads);
+});
+
+test("a plain stop waits for them too, so that the next up finds port 3000 free", async () => {
+  let polls = 0;
+  const fake = fakeDocker(undefined, (args) => args[0] === "ps" && args.includes("--filter")
+    ? { code: 0, stdout: ++polls === 1 ? "dokploy\ndokploy-user-service" : "dokploy-user-service", stderr: "" }
+    : undefined);
+  let waits = 0;
+  await downControlPlane(false, quiet, fake.run, async () => { waits++; });
+  assert.equal(waits, 1);
 });
 
 test("failed service removal stops reset before deleting metadata", async () => {
@@ -167,7 +195,7 @@ test("a task-drain timeout preserves control-plane data", async () => {
   const fake = fakeDocker(undefined, (args) => args[0] === "ps" && args.includes("--filter")
     ? { code: 0, stdout: "dokploy", stderr: "" }
     : undefined);
-  await assert.rejects(downControlPlane(true, quiet, fake.run, noWait), /tasks did not stop/);
+  await assert.rejects(downControlPlane(true, quiet, fake.run, noWait), /Dokploy didn't stop. No data was deleted/);
   assert.ok(removals(fake.calls).every((args) => args[0] !== "volume" && args[0] !== "secret"));
 });
 

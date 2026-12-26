@@ -11,7 +11,7 @@
  */
 import { join } from "node:path";
 
-import { app, BrowserWindow, dialog, ipcMain, Menu, session, shell } from "electron";
+import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Menu, session, shell } from "electron";
 
 import { CONTROL_PLANE_RESET_NOTICE } from "../../../cli/src/core/control-plane.js";
 import { establishDashboardSession } from "./autologin.js";
@@ -22,7 +22,7 @@ import { augmentPath, DOCKER_INSTALL_DOCS_URL, DOCKER_LICENSE_URL } from "./prer
 import { loadSettings, saveSettings } from "./settings.js";
 import { createTray, refreshTray, TrayDeps } from "./tray.js";
 import { checkForUpdatesInteractive, initUpdater } from "./updater.js";
-import { isTrustedIpcSender, navigationDecision, permissionDecision } from "./url-policy.js";
+import { isTrustedIpcSender, navigationDecision, pageAfterSignIn, permissionDecision, shouldShowStatusOnLoadFailure } from "./url-policy.js";
 
 const SMOKE = process.env.SWITCHYARD_DESKTOP_SMOKE === "1";
 const SMOKE_TIMEOUT_MS = 12 * 60_000;
@@ -33,7 +33,11 @@ const EXTERNAL_URL_ALLOWLIST = [DOCKER_LICENSE_URL, DOCKER_INSTALL_DOCS_URL];
 
 let win: BrowserWindow | null = null;
 let currentView: "status" | "dashboard" = "status";
+let ready: ReadyInfo | null = null;
+let signedInAt = 0;
+let signingIn = Promise.resolve(false);
 let quitting = false;
+let asking = false;
 
 const orchestrator = new Orchestrator();
 const settings = loadSettings();
@@ -90,12 +94,17 @@ async function main(): Promise<void> {
 
   createWindow(!hiddenLaunch);
   createTray(trayDeps());
-  initUpdater();
+  initUpdater(leavePage);
   wireOrchestrator();
   wireIpc();
 
   app.on("activate", () => showWindow()); // macOS dock click
-  app.on("before-quit", () => {
+  app.on("before-quit", (e) => {
+    if (asking) e.preventDefault();
+    else quitting = true;
+  });
+  // On a Mac, an update closes the window before "before-quit".
+  autoUpdater.on("before-quit-for-update", () => {
     quitting = true;
   });
   app.on("window-all-closed", () => {
@@ -126,6 +135,7 @@ function createWindow(show: boolean): void {
 
   // Closing the window minimizes to the tray; the stack (and the app) live on.
   win.on("close", (e) => {
+    if (asking) return e.preventDefault();
     if (!quitting) {
       e.preventDefault();
       win?.hide();
@@ -136,8 +146,18 @@ function createWindow(show: boolean): void {
   // everything else (deployed app URLs, GitHub, Dokploy) opens in the browser.
   const decideNavigation = (url: string) =>
     navigationDecision(url, STATUS_FILE_PATH, orchestrator.snapshot().dashboardUrl);
+  const afterSignIn = (url: string) => pageAfterSignIn(url, orchestrator.snapshot().dashboardUrl);
+  let answering = false;
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (decideNavigation(url) !== "deny") {
+    if (afterSignIn(url)) {
+      // The page's notice stays for a while, so people click again. They get one answer at a time.
+      if (answering) return { action: "deny" };
+      answering = true;
+      void signInAgain().then(async (ok) => {
+        if (!ok && !(await signingIn)) await loadDashboard(url);
+        else if (win) await dialog.showMessageBox(win, { type: "info", title: "Switchyard", message: "You're signed in again.", detail: "Repeat your last step." });
+      }).finally(() => { answering = false; });
+    } else if (decideNavigation(url) !== "deny") {
       const { protocol } = new URL(url);
       if (protocol === "http:" || protocol === "https:") void shell.openExternal(url);
     }
@@ -150,6 +170,12 @@ function createWindow(show: boolean): void {
       if (decision === "external") void shell.openExternal(url);
     }
   };
+  const onNavigated = (_e: unknown, url: string) => {
+    const page = afterSignIn(url);
+    if (page) void signInAgain().then((ok) => { if (ok) void loadDashboard(page); });
+  };
+  win.webContents.on("did-navigate", onNavigated);
+  win.webContents.on("did-navigate-in-page", onNavigated);
   win.webContents.on("will-navigate", guardNavigation);
   win.webContents.on("will-redirect", guardNavigation);
   win.webContents.session.setPermissionCheckHandler(
@@ -179,8 +205,31 @@ function createWindow(show: boolean): void {
       ),
     );
   });
+  // Browsers ask before they leave a page with unsaved text. Electron stays there without
+  // a word, so "Quit" would do nothing.
+  win.webContents.on("will-prevent-unload", (e) => {
+    if (!win) return;
+    showWindow();
+    asking = true;
+    const choice = dialog.showMessageBoxSync(win, {
+      type: "question",
+      title: "Switchyard",
+      message: "Discard unsaved changes?",
+      detail: "The page has changes that aren't saved.",
+      buttons: ["Keep editing", "Discard"],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    asking = false;
+    if (choice === 1) {
+      e.preventDefault();
+      // Clicking the window's X while the question is open stops the quitting.
+      if (quitting) win.once("closed", () => app.quit());
+    } else quitting = false;
+  });
   win.webContents.on("did-fail-load", (_e, code, desc, url) => {
-    if (currentView === "dashboard") {
+    if (shouldShowStatusOnLoadFailure(currentView, code)) {
       log(`Dashboard window failed to load (${code} ${desc} at ${url}) — showing status view.`);
       void loadStatusView();
     }
@@ -195,10 +244,33 @@ async function loadStatusView(): Promise<void> {
   await win.loadFile(STATUS_FILE_PATH).catch(() => {});
 }
 
+/** Before an update's installer starts, which waits for no answer. False if unsaved text should stay. */
+async function leavePage(): Promise<boolean> {
+  try {
+    await win?.loadFile(STATUS_FILE_PATH);
+  } catch {
+    return false;
+  }
+  currentView = "status";
+  return true;
+}
+
 async function loadDashboard(url: string): Promise<void> {
   if (!win) return;
   currentView = "dashboard";
   await win.loadURL(url).catch(() => {});
+}
+
+/**
+ * The dashboard's session ends after a week, or after three days without use. The app made
+ * the account's password and has never shown it, so nobody could sign in there. If this
+ * doesn't help, the sign-in page stays.
+ */
+async function signInAgain(): Promise<boolean> {
+  if (!ready || Date.now() - signedInAt < 60_000) return false;
+  signedInAt = Date.now();
+  signingIn = establishDashboardSession(session.defaultSession, ready.cfg);
+  return signingIn;
 }
 
 function showWindow(): void {
@@ -229,6 +301,7 @@ function wireOrchestrator(): void {
   });
 
   orchestrator.on("ready", (info: ReadyInfo) => {
+    ready = info;
     void (async () => {
       await establishDashboardSession(session.defaultSession, info.cfg);
       await loadDashboard(info.dashboardUrl);

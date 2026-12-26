@@ -19,12 +19,10 @@ const mocks = vi.hoisted(() => ({
   getServiceCommands: vi.fn(),
   getServiceWebhook: vi.fn(),
   getDatabasePassword: vi.fn(),
-  revalidatePath: vi.fn(),
 }));
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/docker", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/docker")>()), listVolumeDiskUsage: vi.fn(async () => null) }));
 vi.mock("@/lib/dokploy", () => mocks);
-vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 
 const expired = { ok: false, error: SESSION_EXPIRED_MESSAGE, code: "unauthenticated" };
 
@@ -43,10 +41,9 @@ describe("server action recovery", () => {
   ];
 
   describe.each(["/login", "/api/session/expired"])("auth redirect to %s", (path) => {
-    it.each(actions)("returns a recoverable result for $name without revalidation", async ({ run, source }) => {
+    it.each(actions)("returns a recoverable result for $name", async ({ run, source }) => {
       source.mockImplementation(() => redirect(path));
       expect(await run()).toEqual(expired);
-      expect(mocks.revalidatePath).not.toHaveBeenCalled();
       expect(mocks.updateApplication).not.toHaveBeenCalled();
       expect(mocks.createSecurity).not.toHaveBeenCalled();
     });
@@ -55,7 +52,6 @@ describe("server action recovery", () => {
   it.each(actions)("preserves other redirect control flow for $name", async ({ run, source }) => {
     source.mockImplementation(() => redirect("/other"));
     await expect(run()).rejects.toMatchObject({ digest: expect.stringContaining(";/other;") });
-    expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
   it("does not mistake ordinary errors or arbitrary redirect targets for auth expiry", () => {

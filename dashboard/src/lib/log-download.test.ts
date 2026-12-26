@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/docker", () => ({ readRecentLogs: vi.fn() }));
-vi.mock("@/lib/dokploy", () => ({ knownAppNamesForRequest: vi.fn() }));
+vi.mock("@/lib/dokploy", () => ({ knownAppNamesForRequest: vi.fn(), knownAppSecrets: () => ["stored-credential"] }));
 vi.mock("next/navigation", () => ({ unstable_rethrow: vi.fn() }));
 
 import { GET } from "../app/api/services/logs/download/route";
@@ -42,7 +42,7 @@ describe("GET log download", () => {
     const response = await GET(request());
     expect(response.status).toBe(200);
     expect(response.body).toBeInstanceOf(ReadableStream);
-    expect(readRecentLogs).toHaveBeenCalledWith("logs-download-test", 5000, allowed);
+    expect(readRecentLogs).toHaveBeenCalledWith("logs-download-test", 5000, allowed, expect.any(Function));
     expect(response.headers.get("Content-Disposition")).toMatch(/^attachment; filename="logs-download-test-\d{4}-\d{2}-\d{2}T[\d-]+Z\.log"$/);
     expect(response.headers.get("Content-Type")).toBe("text/plain; charset=utf-8");
     expect(response.headers.get("Cache-Control")).toBe("no-store");
@@ -51,7 +51,7 @@ describe("GET log download", () => {
 
   it("downloads JSON with timestamps and actual streams", async () => {
     const response = await GET(request("&format=json&lines=1000"));
-    expect(readRecentLogs).toHaveBeenCalledWith("logs-download-test", 1000, allowed);
+    expect(readRecentLogs).toHaveBeenCalledWith("logs-download-test", 1000, allowed, expect.any(Function));
     expect(response.headers.get("Content-Type")).toBe("application/json; charset=utf-8");
     expect(response.headers.get("Content-Disposition")).toMatch(/\.json"$/);
     expect(await response.json()).toEqual([
@@ -59,10 +59,21 @@ describe("GET log download", () => {
     ]);
   });
 
+  it.each(["log", "json"])("redacts stored and live credentials in the %s attachment", async (format) => {
+    vi.mocked(readRecentLogs).mockImplementationOnce(async (_app, _limit, _allowed, onSecrets) => {
+      onSecrets!(["runtime-credential"]);
+      return [{ ts, text: "ok stored-credential runtime-\x1b[32mcredential\x1b[0m", stream: "stdout" }];
+    });
+    const response = await GET(request(`&format=${format}`));
+    const body = await response.text();
+    expect(body).toContain("ok *** ***");
+    expect(body).not.toContain("credential");
+  });
+
   it("caps both the Docker request and response to the last 10k lines", async () => {
     vi.mocked(readRecentLogs).mockResolvedValue(Array.from({ length: 10002 }, (_, i) => ({ ts, text: `line ${i}` })));
     const response = await GET(request("&format=json&lines=999999999"));
-    expect(readRecentLogs).toHaveBeenCalledWith("logs-download-test", 10000, allowed);
+    expect(readRecentLogs).toHaveBeenCalledWith("logs-download-test", 10000, allowed, expect.any(Function));
     const lines = await response.json();
     expect(lines).toHaveLength(10000);
     expect(lines[0].text).toBe("line 2");

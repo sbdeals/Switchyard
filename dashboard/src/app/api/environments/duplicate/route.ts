@@ -1,19 +1,15 @@
-import { revalidatePath } from "next/cache";
 import { verifySessionForRequest } from "@/lib/dokploy";
 import { authorizationFailure } from "@/lib/api-auth";
+import { OTHER_PAGE_MESSAGE } from "@/lib/action-call";
+import { isDashboardMutation } from "@/lib/request-origin";
 import { duplicateError, duplicateOptions, executeEnvironmentDuplicate } from "@/lib/environment-duplicate-server";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function POST(request: Request) {
-  // Unlike Server Actions, Route Handlers need their own same-origin guard.
-  const origin = request.headers.get("origin");
-  const host = request.headers.get("x-forwarded-host") ?? request.headers.get("host");
-  let sameOrigin = false;
-  try { sameOrigin = !!origin && new URL(origin).host === host; } catch { /* Invalid origin. */ }
-  if (!sameOrigin) {
-    return Response.json({ error: "The request must come from this dashboard.", code: "forbidden" }, { status: 403 });
+  if (!isDashboardMutation(request)) {
+    return Response.json({ error: OTHER_PAGE_MESSAGE, code: "forbidden" }, { status: 403 });
   }
   let options;
   let fingerprint: string;
@@ -49,7 +45,6 @@ export async function POST(request: Request) {
       } catch (error) {
         emit({ type: "error", error: duplicateError(error) });
       } finally {
-        revalidatePath("/");
         if (connected) controller.close();
       }
     },

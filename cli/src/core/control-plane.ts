@@ -1,8 +1,9 @@
-import { STORE_SERVICE, STORE_VOLUME } from "./config.js";
+import { DATABASE_VOLUMES, DOKPLOY_SECRETS, STORE_SERVICE, STORE_VOLUME } from "./config.js";
 import { docker, type RunResult } from "./docker.js";
 import { UserError } from "./errors.js";
 import { LOCAL_INGRESS_CONTAINER } from "./local-ingress.js";
 import { networkHasWorkloads } from "./network-workloads.js";
+import { noSwarm } from "./swarm.js";
 import { CONTAINER_NAME, NETWORK_NAME } from "./switchyard-container.js";
 import { sleep } from "./util.js";
 
@@ -26,11 +27,11 @@ export interface ControlPlaneResource {
 // legacy installs without labels. Never infer workload ownership from a name
 // prefix, a generic Compose/Swarm label, or membership of the shared network.
 const RESOURCES: ControlPlaneResource[] = [
-  ...[CONTAINER_NAME, LOCAL_INGRESS_CONTAINER, "dokploy-traefik"].map((name) => ({ kind: "container" as const, name })),
+  ...[CONTAINER_NAME, LOCAL_INGRESS_CONTAINER, "dokploy-traefik", "switchyard-http-logs"].map((name) => ({ kind: "container" as const, name })),
   ...["dokploy", "dokploy-postgres", "dokploy-redis", STORE_SERVICE].map((name) => ({ kind: "service" as const, name })),
   { kind: "network", name: NETWORK_NAME },
-  ...["dokploy_postgres_password", "dokploy_auth_secret"].map((name) => ({ kind: "secret" as const, name })),
-  ...["dokploy", "dokploy-postgres", "dokploy-redis", STORE_VOLUME].map((name) => ({ kind: "volume" as const, name })),
+  ...DOKPLOY_SECRETS.map((name) => ({ kind: "secret" as const, name })),
+  ...["dokploy", ...DATABASE_VOLUMES, "dokploy-redis", STORE_VOLUME].map((name) => ({ kind: "volume" as const, name })),
 ];
 
 /** Pure inventory -> removals. Workloads and their volumes are never included. */
@@ -64,7 +65,7 @@ export async function downControlPlane(
       ? ["ps", "--all", "--format", "{{.Names}}"]
       : [kind, "ls", "--format", "{{.Name}}"];
     const res = await runDocker(args);
-    if (res.code !== 0) throw new UserError(`Listing ${kind}s failed: ${res.stderr.trim()}`);
+    if (res.code !== 0 && !noSwarm(res)) throw new UserError(`Listing ${kind}s failed: ${res.stderr.trim()}`);
     for (const name of res.stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)) {
       inventory.push({ kind, name });
     }
@@ -72,26 +73,29 @@ export async function downControlPlane(
   const plan = planControlPlaneDown(inventory, purge);
   log(purge ? CONTROL_PLANE_RESET_NOTICE : CONTROL_PLANE_STOP_NOTICE);
   const services = RESOURCES.filter((item) => item.kind === "service").map((item) => item.name);
-  let drained = false;
+  // Swarm service removal returns before its task containers disappear. Until
+  // then they hold the data that a reset deletes and the port that `up` needs.
+  let stopped = false;
+  const waitUntilStopped = async () => {
+    log("Waiting until they have stopped (up to 60 seconds) ...");
+    for (let attempt = 0; ; attempt++) {
+      const remainingServices = await runDocker(["service", "ls", "--format", "{{.Name}}"]);
+      const ps = await runDocker([
+        "ps", "--all", "--filter", "label=com.docker.swarm.service.name",
+        "--format", '{{.Label "com.docker.swarm.service.name"}}',
+      ]);
+      if ((remainingServices.code !== 0 && !noSwarm(remainingServices)) || ps.code !== 0) {
+        throw new UserError(`Checking control-plane tasks failed: ${remainingServices.stderr.trim()} ${ps.stderr.trim()}`);
+      }
+      if (!`${remainingServices.stdout}\n${ps.stdout}`.split(/\r?\n/).some((line) => services.includes(line.trim()))) break;
+      if (attempt === 30) throw new UserError("Dokploy didn't stop. No data was deleted. Try again.");
+      await wait(2000);
+    }
+    stopped = true;
+  };
   const failures: string[] = [];
   for (const { kind, name } of plan) {
-    if (kind !== "container" && kind !== "service" && !drained) {
-      // Swarm service removal returns before its task containers disappear.
-      for (let attempt = 0; ; attempt++) {
-        const remainingServices = await runDocker(["service", "ls", "--format", "{{.Name}}"]);
-        const ps = await runDocker([
-          "ps", "--all", "--filter", "label=com.docker.swarm.service.name",
-          "--format", '{{.Label "com.docker.swarm.service.name"}}',
-        ]);
-        if (remainingServices.code !== 0 || ps.code !== 0) {
-          throw new UserError(`Checking control-plane tasks failed: ${remainingServices.stderr.trim()} ${ps.stderr.trim()}`);
-        }
-        if (!`${remainingServices.stdout}\n${ps.stdout}`.split(/\r?\n/).some((line) => services.includes(line.trim()))) break;
-        if (attempt === 30) throw new UserError("Control-plane tasks did not stop; data volumes were kept. Retry the reset.");
-        await wait(2000);
-      }
-      drained = true;
-    }
+    if (kind !== "container" && kind !== "service" && !stopped) await waitUntilStopped();
     log(`Removing control-plane ${kind} ${name} ...`);
     const args = kind === "container" ? ["rm", "-f", name] : [kind, "rm", name];
     let res = await runDocker(args);
@@ -116,5 +120,6 @@ export async function downControlPlane(
       failures.push(message);
     }
   }
+  if (!stopped) await waitUntilStopped();
   if (failures.length) throw new UserError(failures.join("\n"));
 }

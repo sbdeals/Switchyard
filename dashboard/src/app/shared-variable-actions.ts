@@ -1,10 +1,10 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
 import { unstable_rethrow } from "next/navigation";
 import { getSharedVariables, getSharedVariableKeys, saveSharedVariables } from "@/lib/dokploy";
+import { ReferenceVariableError } from "@/lib/reference-environment";
 import type { SharedScope, SharedVariables, SharedVariableKeys } from "@/lib/shared-variables";
-import type { ActionResult } from "./actions";
+import { keepOutsideChanges } from "@/lib/variable-merge";
 
 export async function getSharedVariablesAction(
   projectId: string,
@@ -31,18 +31,21 @@ export async function getSharedVariableKeysAction(
   }
 }
 
+/** `loaded` is the text that the editor started with: what changed elsewhere since then stays. */
 export async function saveSharedVariablesAction(
   projectId: string,
   environmentId: string | undefined,
   scope: SharedScope,
-  env: string
-): Promise<ActionResult> {
+  env: string,
+  loaded?: string
+): Promise<{ ok: true; env: string } | { ok: false; error: string }> {
   try {
-    await saveSharedVariables(projectId, environmentId, scope, env);
-    revalidatePath("/");
-    return { ok: true };
+    const next = loaded === undefined ? env
+      : keepOutsideChanges(loaded, (await getSharedVariables(projectId, environmentId))[scope], env);
+    await saveSharedVariables(projectId, environmentId, scope, next);
+    return { ok: true, env: next };
   } catch (e) {
     unstable_rethrow(e);
-    return { ok: false, error: "Could not save shared variables." };
+    return { ok: false, error: e instanceof ReferenceVariableError ? e.message : "Could not save shared variables." };
   }
 }

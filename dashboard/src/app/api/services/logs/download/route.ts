@@ -2,7 +2,10 @@ import { unstable_rethrow } from "next/navigation";
 
 import { readRecentLogs } from "@/lib/docker";
 import { requireAppAccess } from "@/lib/api-auth";
+import { stripAnsi } from "@/lib/ansi";
+import { redactDeploymentRuntimeLines } from "@/lib/deployment-runtime-redaction";
 import { capLogLines, logDownloadFilename, logDownloadStream } from "@/lib/log-export";
+import { serviceSecrets } from "../../access";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -19,7 +22,19 @@ export async function GET(request: Request) {
   if (format !== "log" && format !== "json") return new Response("unknown format", { status: 400 });
   const limit = capLogLines(params.get("lines"));
   try {
-    const lines = (await readRecentLogs(app, limit, allowed)).slice(-limit);
+    const secrets = serviceSecrets(request, allowed, app);
+    const raw = (await readRecentLogs(app, limit, allowed, (values) => secrets.push(...values))).slice(-limit);
+    const lines = redactDeploymentRuntimeLines(raw, secrets);
+    // JSON exports preserve the original numeric SGR color sequences when
+    // they contain only styling and the visible text required no masking.
+    if (format === "json") {
+      for (const [index, line] of lines.entries()) {
+        const original = raw[index].text;
+        if (original.includes("\x1b") && original.replace(/\x1b\[[\d;]*m/g, "") === stripAnsi(line.text)) {
+          line.text = original;
+        }
+      }
+    }
     return new Response(logDownloadStream(lines, format), {
       headers: {
         "Content-Type": format === "json" ? "application/json; charset=utf-8" : "text/plain; charset=utf-8",

@@ -4,7 +4,7 @@ This guide takes you from a clean machine to a working stack: **Dokploy** (the
 upstream PaaS engine) plus **Switchyard** (this repo's Railway-style dashboard
 in [`dashboard/`](../dashboard/)).
 
-**On Windows or macOS, the easiest route is the [desktop app](../README.md#windows--macos--the-desktop-app-easiest-no-terminal)**
+**On Windows or macOS, the easiest route is the [desktop app](../README.md#windows--macos-the-desktop-app-easiest-no-terminal)**
 — download, double-click, done (it installs Docker Desktop for you if needed).
 Everything below is for Linux, for terminal users, and for contributors.
 
@@ -53,23 +53,54 @@ The CLI then does everything this guide's manual paths describe:
    the account against Dokploy's API — no browser `/register` round-trip, no
    credentials to copy anywhere.
 4. Runs Switchyard as a managed Docker container (restart policy, health
-   checked end to end), bound to **127.0.0.1:3001** — the dashboard has no
-   auth, so it is not exposed by default.
-5. Offers to install Claude Code, and prints where everything lives.
+   checked end to end), bound to **127.0.0.1:3001**. The dashboard asks
+   for your Dokploy login but speaks plain HTTP, so it is not exposed by default.
+5. Offers to install Claude Code and prints launch commands for Claude Code and OpenAI Codex.
 
 Re-running `up` is idempotent and doubles as the upgrade path
 (`npx switchyard-cli@latest up`). Settings live in a config file you change
 *after* setup:
 
 ```bash
-switchyard config set dashboardPort 3101   # applies by recreating the container
-switchyard status                          # services, health, URLs
-switchyard claude                          # launch Claude Code
+npx switchyard-cli@latest config set dashboardPort 3101   # applies by recreating the container
+npx switchyard-cli@latest status                          # services, health, URLs
+npx switchyard-cli@latest claude                          # launch Claude Code
+npx switchyard-cli@latest codex                           # launch OpenAI Codex
 ```
+
+On Linux, put `sudo` in front of the first two. After
+`npm install -g switchyard-cli`, the short form `switchyard status` works too.
 
 The full command/flag/config reference — including `--headless` for
 cloud-init, `--expose` (and why not to), and migration notes for existing
 installs — is in [cli.md](cli.md).
+
+### First sign-in
+
+An empty **Workspace** starts in **Simple**. The [three-step guide](dashboard-guide.md#first-run)
+helps you pick a goal, review AI setup and open the app catalog, AI setup
+or automation editor. Choose **Continue without AI** for an app or workflow.
+To reopen the guide, press `Cmd+K` or `Ctrl+K` and search for **Getting started**.
+Switch to **Pro** to keep more tools visible.
+
+### Optional agent access
+
+Open **More tools → Connect AI agent** in Workspace or **Connect AI agent**
+in the desktop tray for setup commands.
+Use a trusted client. The tools can read secrets and remove services.
+Install the CLI on the machine where you run the agent, and use your own
+[Switchyard user config](../mcp/README.md#connect-with-the-switchyard-cli) for the Dokploy account.
+
+```sh
+npm install -g switchyard-cli @openai/codex
+switchyard mcp --client codex
+switchyard codex
+```
+
+Use `/mcp` in Codex to check registration, then try `list_projects`.
+For Claude Code or Cursor, run `switchyard mcp --client claude` or
+`switchyard mcp --client cursor` and restart the client. The server reads
+saved credentials locally, so leave passwords out of the client settings.
 
 ## What gets deployed
 
@@ -77,8 +108,8 @@ installs — is in [cli.md](cli.md).
 |--------------------|-------------------|-----------------|--------------------------|
 | `dokploy`          | `dokploy/dokploy` | Swarm service   | **3000** (web UI + API)  |
 | `dokploy-postgres` | `postgres:16`     | Swarm service   | internal only            |
-| `dokploy-redis`    | `redis:7`         | Swarm service   | internal only            |
-| `dokploy-traefik`  | `traefik:v3.6.7`  | plain container | **80/443** (reverse proxy) |
+| `dokploy-redis` (older Dokploy versions) | `redis:7` | Swarm service | internal only |
+| `dokploy-traefik`  | `traefik:v3`      | plain container | **80/443** (reverse proxy) |
 | `switchyard-metrics` | `postgres:16`   | Swarm service   | internal only            |
 | Switchyard         | `ghcr.io/sbdeals/switchyard` (fast path) or Next.js dev server (manual) | container / node process | **3001** |
 
@@ -98,9 +129,11 @@ Credentials live in two Swarm secrets, `dokploy_postgres_password` and
 - Root access — the stack scripts run under `sudo`.
 - Docker Engine (`docker` CLI + `dockerd`). The scripts start the daemon
   themselves, with or without systemd.
+- Ports 80, 443 and 3000 free while it installs. Dokploy's installer stops if
+  one is taken.
 - `curl` — fetches the upstream Dokploy installer.
 - GNU `make` (optional; you can call the scripts directly).
-- Node.js 20+ and `npm` — for Switchyard, and for the Claude Code CLI.
+- Node.js 20+ and `npm` for Switchyard and the optional agent CLIs.
 - Optional: `iproute2` (`ip`) and `jq` — the scripts degrade gracefully
   without them.
 
@@ -142,7 +175,7 @@ re-run when the stack is already up. It:
    [Docker Hub rate limits](troubleshooting.md#docker-hub-pull-rate-limit).
 2. Refuses to install over a stale `dokploy-postgres` volume from a previous
    install — see
-   [troubleshooting](troubleshooting.md#dokploy-crash-loops-on-database-auth-after-a-re-install).
+   [troubleshooting](troubleshooting.md#up-refuses-dokploys-data-from-an-earlier-install).
 3. Removes a bogus `/etc/dokploy/traefik/traefik.yml` *directory* if a failed
    install left one behind.
 4. Runs the official Dokploy installer with `--endpoint-mode dnsrr` forced,
@@ -156,7 +189,7 @@ Configuration knobs (environment variables read by `dokploy-up.sh`):
 | Variable          | Effect                                                    |
 |-------------------|-----------------------------------------------------------|
 | `ADVERTISE_ADDR`  | Override the auto-detected Swarm advertise IP             |
-| `DOKPLOY_VERSION` | Pin a Dokploy image tag (default `latest`)                |
+| `DOKPLOY_VERSION` | Override the Dokploy image tag (default `v0.32.0`)        |
 | `FORCE=1`         | Install even when leftover Dokploy data volumes exist     |
 
 Pass them through `sudo`, for example
@@ -186,14 +219,19 @@ make down            # stop the services and Traefik; data volumes survive
 make down PURGE=1    # also remove the network, secrets, and data volumes
 ```
 
+After a plain `make down`, `make up` refuses to start Dokploy again. Only
+`sudo FORCE=1 bash scripts/dokploy-up.sh` brings it back, and you then have to
+deploy every app and database again.
+
 `PURGE=1` removes `dokploy-network`, both secrets, and the `dokploy`,
 `dokploy-postgres`, and `dokploy-redis` volumes — a genuinely fresh slate, and
 the safe way to reset before a re-install.
 
-### Optional: launch Claude Code
+### Optional: launch Claude Code or OpenAI Codex
 
 ```bash
 make claude    # requires: npm install -g @anthropic-ai/claude-code
+make codex     # requires: npm install -g @openai/codex
 ```
 
 ## Path B: Windows 11 with Docker Desktop
@@ -243,7 +281,8 @@ docker swarm init
 docker network create --driver overlay --attachable dokploy-network
 ```
 
-If `docker swarm init` says the node is already part of a swarm, skip it.
+If `docker swarm init` says the node is already part of a swarm, skip it. If it
+can't choose an IP address, add `--advertise-addr 127.0.0.1`.
 
 ### 2. Create the secrets
 
@@ -254,6 +293,10 @@ Any random string works — pipe one into each:
 [guid]::NewGuid().ToString("N") | docker secret create dokploy_postgres_password -
 [guid]::NewGuid().ToString("N") | docker secret create dokploy_auth_secret -
 ```
+
+If Docker still has a `dokploy-postgres` volume from an earlier install, its
+database only accepts the old password. Run `npx switchyard-cli up --force`
+instead of the next steps: it gives the database the new one.
 
 ### 3. Pre-create /etc/dokploy inside the Docker Desktop VM
 
@@ -268,7 +311,7 @@ Create it with a throwaway container — the `-v` flag auto-creates the path:
 docker run --rm -v /etc/dokploy:/mnt/dokploy alpine sh -c "chmod 777 /mnt/dokploy"
 ```
 
-### 4. Create the three services
+### 4. Create the services
 
 These mirror what `scripts/dokploy-up.sh`'s installer creates on Linux, with
 one deliberate change: Dokploy is published in **ingress** mode on a free port
@@ -288,6 +331,9 @@ docker service create --name dokploy-postgres `
   --mount "type=volume,source=dokploy-postgres,target=/var/lib/postgresql/data" `
   postgres:16
 ```
+
+Only older versions need this Redis service. Dokploy v0.32.0 removes it on startup,
+so you can skip this command with the default image.
 
 ```powershell
 docker service create --name dokploy-redis `
@@ -312,7 +358,7 @@ docker service create --name dokploy `
   --mount "type=bind,source=/etc/dokploy,target=/etc/dokploy" `
   --mount "type=volume,source=dokploy,target=/root/.docker" `
   --publish "published=3300,target=3000" `
-  dokploy/dokploy:latest
+  dokploy/dokploy:v0.32.0
 ```
 
 Watch the services converge (the first image pulls take a while):
@@ -322,7 +368,7 @@ docker service ls
 docker service ps dokploy --no-trunc
 ```
 
-You want `1/1` replicas on all three. If a `dokploy` task shows *Rejected*
+You want `1/1` replicas for `dokploy-postgres` and `dokploy`. If a `dokploy` task shows *Rejected*
 with a bind-mount error, revisit step 3 — the fix is also in
 [troubleshooting](troubleshooting.md#swarm-rejects-the-dokploy-task-bind-source-path-does-not-exist).
 
@@ -352,7 +398,7 @@ Open **http://localhost:3300/register** and create the admin account (first
 run only). Or do it from PowerShell:
 
 ```powershell
-$body = @{ name = "Admin"; email = "admin@example.com"; password = "change-me" } | ConvertTo-Json
+$body = @{ name = "Admin"; email = "admin@example.com"; password = "Change-me-1" } | ConvertTo-Json
 Invoke-RestMethod -Method Post -Uri "http://localhost:3300/api/auth/sign-up/email" -ContentType "application/json" -Body $body
 ```
 
@@ -399,7 +445,7 @@ DOKPLOY_URL=http://localhost:3000
 
 # The admin account you created at /register.
 DOKPLOY_EMAIL=admin@example.com
-DOKPLOY_PASSWORD=change-me
+DOKPLOY_PASSWORD=Change-me-1
 
 # Windows only — Docker Desktop's engine named pipe. The default,
 # /var/run/docker.sock, exists only on Unix hosts; without this line the
@@ -414,25 +460,25 @@ Notes:
 - Restart `npm run dev` after changing `.env.local`.
 
 > **Security note:** Switchyard requires signing in with a Dokploy account at
-> `/login`. That login gate is not TLS, and a signed-in user holds full Dokploy
-> admin (database passwords, container logs, service lifecycle) — keep it on
-> localhost, or put an HTTPS proxy in front before exposing it.
+> `/login`. That login gate is not TLS. What a login can do depends on the role
+> that person has in Dokploy. The first account can do everything (database
+> passwords, container logs, service lifecycle) — keep it on localhost, or put
+> an HTTPS proxy in front before exposing it.
 
 ## Verification checklist
 
 Work through these in order; each has a
 [troubleshooting](troubleshooting.md) entry if it fails.
 
-1. **Services converged.** `docker service ls` shows `dokploy`,
-   `dokploy-postgres`, and `dokploy-redis` at `1/1`. On Linux, `make status`
-   prints "Dokploy is healthy."
+1. **Services converged.** `docker service ls` shows `dokploy` and
+   `dokploy-postgres` at `1/1`. On Linux, `make status` prints "Dokploy is healthy."
 2. **Dokploy answers.** Open http://localhost:3000 (Path A) or
    http://localhost:3300 (Path B): you get the Dokploy login (or `/register`
    on the first run) and can sign in as the admin.
-3. **Switchyard loads.** Open http://localhost:3001: you see the workspace
-   canvas (empty on a fresh install) — *not* a red "Couldn't reach Dokploy"
-   card.
-4. **End to end.** Create a database from Switchyard: it appears on the
+3. **Switchyard loads.** Open http://localhost:3001 and sign in. Look for
+   **Getting started** on a fresh install or the canvas on an existing project.
+4. **End to end.** Create a database from **Add app → Add a database**
+   (**New service** in Pro). It appears on the
    canvas, reaches a running state, and its Logs and Metrics tabs stream live
    data. On Windows this requires the `DOCKER_SOCKET` line above.
 

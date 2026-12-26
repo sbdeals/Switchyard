@@ -113,3 +113,32 @@ test("config set assumeHttps persists the boolean and warns only when enabled", 
     assert.equal(readFileSync(file, "utf8"), original);
   });
 });
+
+test("`config set httpLogs false` says that a recording goes on until the next `up`", () => {
+  withCli((file, dir, run) => {
+    const result = run(["config", "set", "httpLogs", "false", "--no-restart"]);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).httpLogs, false);
+    // There may be none: without a Traefik, nothing is recorded.
+    assert.match(result.stdout, /Run `switchyard up` too\. If Traefik records visits to your sites, it goes on until then\./);
+  });
+});
+
+test("`config set dokployPort` names the command that moves Dokploy", () => {
+  withCli((file, _dir, run) => {
+    for (const [platform, help] of [
+      ["linux", "To move Dokploy to this port, run `switchyard up --dokploy-port 3300`. Without the option, `up` keeps the old port."],
+      ["docker-desktop", "To move Dokploy to this port, run `switchyard down`, then `switchyard up`. Without `down`, `up` keeps the old port."],
+    ]) {
+      writeFileSync(file, JSON.stringify({ ...defaultConfig(), platform }), "utf8");
+      for (const flags of [["--no-restart"], []]) {
+        const result = run(["config", "set", "dokployPort", "3300", ...flags]);
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(JSON.parse(readFileSync(file, "utf8")).dokployPort, 3300);
+        assert.ok(result.stdout.includes(help), result.stdout);
+        // Nothing after it says that a plain `up` is enough.
+        assert.doesNotMatch(result.stdout.split(help)[1], /`switchyard up`/);
+      }
+    }
+  });
+});

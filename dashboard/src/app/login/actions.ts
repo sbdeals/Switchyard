@@ -4,13 +4,17 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { safeNextPath } from "@/lib/deeplink";
-import { signInToDokploy, signOutOfDokploy, signUpToDokploy } from "@/lib/dokploy";
+import { signInToDokploy, signOutOfDokploy, signUpToDokploy, TwoFactorError } from "@/lib/dokploy";
+import { PASSWORD_HINT, PASSWORD_PATTERN } from "@/lib/password-rule";
 import { SESSION_COOKIE, SESSION_MAX_AGE, openSession, sealSession } from "@/lib/session";
 import { shouldSecureCookie } from "@/lib/session-cookie";
 
 export interface LoginState {
   error?: string;
 }
+
+const tooMany = (e: unknown) => e instanceof Error && e.message.includes("(429)");
+const TOO_MANY = "Dokploy got too many sign-ins in a short time. Wait a minute, then try again.";
 
 async function cookieSecure(): Promise<boolean> {
   return shouldSecureCookie(
@@ -33,7 +37,9 @@ async function establishSession(email: string, password: string, nextPath: unkno
   let dokployCookie: string;
   try {
     dokployCookie = await signInToDokploy(email, password);
-  } catch {
+  } catch (e) {
+    if (tooMany(e)) return { error: TOO_MANY };
+    if (e instanceof TwoFactorError) return { error: e.message };
     // Deliberately vague — don't distinguish "no such user" from "bad password".
     return { error: "Sign-in failed. Check your Dokploy email and password." };
   }
@@ -80,13 +86,12 @@ export async function signupAction(_prev: LoginState, formData: FormData): Promi
   if (!name || !email || !password) {
     return { error: "Enter a name, email, and password." };
   }
-  if (password.length < 8) {
-    return { error: "Use at least 8 characters for the password." };
-  }
+  if (!new RegExp(`^${PASSWORD_PATTERN}$`).test(password)) return { error: PASSWORD_HINT };
 
   try {
     await signUpToDokploy(name, email, password);
   } catch (e) {
+    if (tooMany(e)) return { error: TOO_MANY };
     const msg = e instanceof Error ? e.message : "";
     return {
       error: /\(4\d\d\)/.test(msg)
