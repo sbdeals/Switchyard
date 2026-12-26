@@ -127,7 +127,16 @@ export function mergeJsonConfig(source: string): string {
   const path = ["mcpServers", "switchyard"];
   const servers = findNodeAtLocation(root, ["mcpServers"]);
   const entry = findNodeAtLocation(root, path);
-  if ((servers && servers.type !== "object") || (entry && entry.type !== "object") ||
+  // The JSON editor locates the first occurrence, while clients may use the
+  // last. Refuse ambiguous launch settings instead of reporting false success.
+  for (const [node, keys] of [[root, ["mcpServers"]], [servers, ["switchyard"]],
+    [entry, ["command", "args", "url", "type"]]] as const) {
+    for (const key of keys) {
+      if ((node?.children?.filter((prop) => prop.children?.[0]?.value === key).length ?? 0) > 1) conflict();
+    }
+  }
+  const type = findNodeAtLocation(root, [...path, "type"]);
+  if ((type && type.value !== "stdio") || (servers && servers.type !== "object") || (entry && entry.type !== "object") ||
       findNodeAtLocation(root, [...path, "url"])) conflict();
   const opts = { formattingOptions: { insertSpaces: true, tabSize: 2, eol } };
   if (!entry) return applyEdits(source, modify(source, path, server, opts));

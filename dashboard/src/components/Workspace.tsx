@@ -99,7 +99,7 @@ function WorkspaceContent({
 
   const scope = useMemo(() => getWorkspaceScope(projects, services, graph.edges, currentProject), [projects, services, graph.edges, currentProject]);
   const visibleServices = scope.services;
-  const [aiDialog, setAiDialog] = useState<{ id?: string; position?: Point } | null>(null);
+  const [aiDialog, setAiDialog] = useState<{ id?: string; position?: Point; environmentId?: string } | null>(null);
   const [blueprint, setBlueprint] = useState<{ environmentId?: string } | null>(null);
   const openBlueprint = (environmentId?: string) => navigate(() => {
     drawer.close();
@@ -111,9 +111,9 @@ function WorkspaceContent({
   const inspected = aiGraph.cards.find((card) => card.model.id === aiDialog?.id)?.model;
   if (aiDialog?.id && !inspected) setAiDialog(null);
   const canAddAi = ai.canEdit && scope.projects.some((project) => project.environments.length > 0);
-  const openAi = (id?: string, position?: Point) => navigate(() => {
+  const openAi = (id?: string, position?: Point, environmentId?: string) => navigate(() => {
     drawer.close();
-    setAiDialog({ id, position });
+    setAiDialog({ id, position, environmentId });
   });
   const visibleGraph = useMemo<ServiceReferenceGraph>(() => {
     if (!scope.project) return graph;
@@ -388,7 +388,7 @@ function WorkspaceContent({
               selectionDisabled={bulkRequest !== null} onDuplicate={setDuplicateSource}
               aiGraph={aiGraph} allAiNodes={ai.nodes} onSelectAi={openAi}
               onBlueprint={openBlueprint}
-              onAddAi={canAddAi ? (position) => openAi(undefined, position) : undefined}
+              onAddAi={canAddAi ? (position, environmentId) => openAi(undefined, position, environmentId) : undefined}
               onMoveAi={ai.canEdit ? ai.move : undefined}
             />
           </PanelErrorBoundary>
@@ -420,6 +420,7 @@ function WorkspaceContent({
           projects={scope.projects}
           services={visibleServices}
           position={aiDialog.position}
+          initialEnvironmentId={aiDialog.environmentId}
           canEdit={ai.canEdit}
           onClose={() => setAiDialog(null)}
           onChange={(node) => {

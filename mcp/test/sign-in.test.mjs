@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
-process.env.DOKPLOY_URL = "http://dokploy.test";
+process.env.DOKPLOY_URL = "https://dokploy.test";
 process.env.DOKPLOY_EMAIL = "test@example.test";
 process.env.DOKPLOY_PASSWORD = "test-password";
 
@@ -107,4 +107,47 @@ test("sign-in and API calls reject redirects and keep diagnostics free of upstre
   assert.ok(requests.some((init) => init.body));
   assert.ok(requests.some((init) => init.headers.Cookie));
   for (const init of requests) assert.equal(init.redirect, "error");
+});
+
+test("API responses are time-limited, size-capped and canceled without exposing content", async (t) => {
+  let canceled = false;
+  let signal;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (String(url).includes("sign-in")) return new Response(null, { headers: { "set-cookie": "session=test" } });
+    signal = init.signal;
+    return new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(Buffer.from("diagnostic-canary"));
+        controller.enqueue(new Uint8Array(8 * 1024 * 1024));
+      },
+      cancel() { canceled = true; },
+    }));
+  });
+  const result = await TOOLS.find(({ name }) => name === "list_projects").handler({});
+  assert.equal(result.isError, true);
+  assert.doesNotMatch(JSON.stringify(result), /diagnostic-canary/);
+  assert.ok(signal instanceof AbortSignal);
+  assert.equal(canceled, true);
+});
+
+test("MCP refuses a sign-in with only an empty cookie", async (t) => {
+  const { request } = await import("../dist/dokploy.js?empty-cookie");
+  const requests = t.mock.method(globalThis, "fetch", async () =>
+    new Response(null, { headers: { "set-cookie": "session=; Path=/" } }));
+  await assert.rejects(request("project.all"), /no usable session cookie/);
+  assert.equal(requests.mock.callCount(), 1);
+});
+
+test("remote credentials require HTTPS and never enter a query or Origin header", async (t) => {
+  const previous = process.env.DOKPLOY_URL;
+  t.after(() => { process.env.DOKPLOY_URL = previous; });
+  const fetch = t.mock.method(globalThis, "fetch", async () => { throw new Error("Unexpected fetch"); });
+  for (const [index, endpoint] of [
+    "http://remote.test", "https://user:private@remote.test", "https://remote.test/?key=private",
+  ].entries()) {
+    process.env.DOKPLOY_URL = endpoint;
+    const { request } = await import(`../dist/dokploy.js?bad-endpoint=${index}`);
+    await assert.rejects(request("project.all"), (error) => /HTTPS/.test(error.message) && !error.message.includes("private"));
+  }
+  assert.equal(fetch.mock.callCount(), 0);
 });

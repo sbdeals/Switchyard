@@ -78,7 +78,17 @@ export const valkey: ServiceFragment = {
   yaml: `  valkey:
     image: valkey/valkey:8-alpine
     restart: unless-stopped
-    command: ["valkey-server", "--appendonly", "yes", "--requirepass", "\${VALKEY_PASSWORD}"]
+    # Keep the generated password out of the command line. Pass the config
+    # on stdin and let the image entrypoint prepare the volume and drop root.
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        case "$$REDISCLI_AUTH" in ""|*[!a-zA-Z0-9]*) exit 1 ;; esac
+        exec docker-entrypoint.sh valkey-server - <<EOF
+        appendonly yes
+        requirepass $$REDISCLI_AUTH
+        EOF
     environment:
       REDISCLI_AUTH: \${VALKEY_PASSWORD}
     volumes:

@@ -75,6 +75,7 @@ jobs:
           cache-dependency-path: desktop/package-lock.json
       - run: npm ci
       - run: npm run typecheck
+      - run: npm test
       # icons + tsup bundle (also proves the cli-source imports resolve)
       - run: npm run build
 

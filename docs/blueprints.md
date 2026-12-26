@@ -141,7 +141,9 @@ with `x` and `y`. Each volume needs a `name` and `mountPath`. A domain needs
 a `host` and accepts `port`, `https` (default true) and `path` (default `/`).
 Health checks accept `path`, `port` and `intervalSeconds` (default 30).
 Set `role` to `input`, `ai`, `worker`, `api`, `dashboard`, `automation`, `media`
-or `web`. For Compose stacks with several containers, define routing, health
+or `web`. The canvas shows `automation` as Worker and `api`, `media` and
+`web` as Dashboard. Omit the role for automatic detection.
+For Compose stacks with several containers, define routing, health
 checks and volumes in the Compose file. The preview shows the final file for
 single-container stacks with blueprint-level settings.
 
@@ -150,6 +152,9 @@ reference a resource variable. Examples include `${{cache.REDIS_URL}}` and
 `${{api.BASE_URL}}` for a service with a declared port. Each `${{secret:N}}`
 generates N random bytes encoded as hex during apply, with N from 16 to 128.
 To share one generated value, reference the variable containing it.
+Use a `secret` input without a default for an existing credential. Validation
+rejects hardcoded passwords and API keys in recognized environment fields.
+Keep secrets out of free text and raw Compose files, which appear in exports.
 
 ## Optional model
 
@@ -161,7 +166,9 @@ Prefer HTTPS for remote endpoints. Keep credentials, query parameters and
 fragments out of the URL.
 
 Generation sends the prompt to `/v1/chat/completions` with a 15-second timeout
-and redirects disabled. An explicit `llm` object with `url`, optional `model`
+and redirects disabled. The client checks IP addresses at connection time,
+blocks link-local and cloud metadata addresses, and accepts up to 1,000,000
+bytes of uncompressed JSON. An explicit `llm` object with `url`, optional `model`
 and optional `apiKey` on `POST /api/blueprints/generate` replaces the server
 configuration entirely. If the model is unavailable or returns an invalid
 blueprint, the plan includes a warning and uses the built-in composer.
@@ -169,13 +176,16 @@ Imported templates and deployment inputs stay out of model requests.
 
 ## Dashboard API
 
-Use the signed-in dashboard session and same-origin POST requests. The
-following JSON bodies use the same template and inputs as the CLI and MCP.
+Use the signed-in dashboard session and same-origin POST requests up to
+1,000,000 bytes. Owners, admins and editors can apply blueprints, use saved
+AI nodes and contact a model. Members and viewers can preview imports and
+use the built-in composer when no model endpoint is configured. Dokploy
+checks each write with the signed-in user's session.
 
 | Endpoint | Request | Response |
 |---|---|---|
-| `/api/blueprints/generate` | `prompt` and optional `llm` and `inputs` | `blueprint`, `yaml` and `plan` |
-| `/api/blueprints/plan` | `blueprint` and optional `inputs` | `blueprint`, `yaml` and `plan` |
+| `/api/blueprints/generate` | `prompt` and optional `llm` and `inputs` | `blueprint`, `yaml`, `plan` and `canApply` |
+| `/api/blueprints/plan` | `blueprint` and optional `inputs` | `blueprint`, `yaml`, `plan` and `canApply` |
 | `/api/blueprints/apply` | `projectId`, `blueprint` and optional `environmentId`, `inputs` and `autoDeploy` | `ok`, `steps`, `created`, `positions`, `postDeployNotes` and failure details |
 
 To bind a saved node, include `aiNodeId`, `projectId` and `environmentId`

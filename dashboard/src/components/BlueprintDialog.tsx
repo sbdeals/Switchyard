@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Check, CircleAlert, Files, House, Loader2, Workflow, X } from "lucide-react";
 import type { ProjectNode } from "@/lib/dokploy";
 import { aiProviderLabels, type AiNode } from "@/lib/ai-node";
@@ -96,40 +96,64 @@ export function BlueprintDialog({ projects, aiNodes = [], initialEnvironmentId, 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [aiNodeId, setAiNodeId] = useState("");
-  const [preview, setPreview] = useState<(DashboardBlueprintPreview & { target?: BlueprintAiTarget }) | null>(null);
+  const [preview, setPreview] = useState<(DashboardBlueprintPreview & {
+    target?: BlueprintAiTarget; connection?: Pick<AiNode, "endpointUrl" | "providerType" | "defaultModel">;
+  }) | null>(null);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
   const choices = aiNodes.flatMap((node) => {
     const project = projects.find((p) => p.projectId === node.projectId);
     const env = project?.environments.find((e) => e.environmentId === node.environmentId);
     return project && env ? [{ node, label: `${project.name} / ${env.name} · ${node.name}` }] : [];
   });
   const selected = choices.find(({ node }) => node.id === aiNodeId)?.node;
+  const staleTarget = !!preview?.target && (!selected || selected.projectId !== preview.target.projectId ||
+    selected.environmentId !== preview.target.environmentId || selected.endpointUrl !== preview.connection?.endpointUrl ||
+    selected.providerType !== preview.connection?.providerType || selected.defaultModel !== preview.connection?.defaultModel);
   const needsImport = describe && selected?.providerType === "anthropic-compatible";
   const [operation, setOperation] = useState<Operation | null>(null);
   const titleId = useId();
   const title = useRef<HTMLHeadingElement>(null);
+  const edit = useCallback((message = "") => {
+    setPreview(null);
+    setError(message);
+    title.current?.focus();
+  }, []);
+  const submitted = useRef(false);
   const busy = !!operation && !operation.result && !operation.error;
-  const close = () => { if (!busy) onClose(); };
+  const close = () => {
+    if (busy) return;
+    request.current?.abort();
+    onClose();
+  };
   const dialogRef = useDialogFocus<HTMLDivElement>(close);
 
   async function generate() {
-    if (needsImport || (aiNodeId && !selected)) return;
+    if (loading || request.current || needsImport || (aiNodeId && !selected)) return;
+    const controller = new AbortController();
+    request.current = controller;
     setLoading(true);
     setError("");
     try {
       const llm = endpoint.trim() ? { url: endpoint.trim(), model: model.trim() || undefined } : undefined;
       const target = selected && { projectId: selected.projectId, environmentId: selected.environmentId, aiNodeId: selected.id };
-      const next = await previewBlueprint(describe ? { prompt, llm, ...target } : { blueprint: source, ...target });
-      setPreview({ ...next, target });
+      const next = await previewBlueprint(describe ? { prompt, llm, ...target } : { blueprint: source, ...target }, controller.signal);
+      if (controller.signal.aborted) return;
+      const connection = selected && { endpointUrl: selected.endpointUrl, providerType: selected.providerType, defaultModel: selected.defaultModel };
+      setPreview({ ...next, target, connection });
       title.current?.focus();
     } catch (failure) {
+      if (controller.signal.aborted) return;
       setError(failure instanceof ApiError ? failure.message : "Could not load the preview. Check your connection and try again.");
     } finally {
-      setLoading(false);
+      request.current = null;
+      if (!controller.signal.aborted) setLoading(false);
     }
   }
 
   async function apply(options: DeploymentOptions) {
-    if (operation || !preview) return;
+    if (submitted.current || operation || !preview || staleTarget) return;
+    submitted.current = true;
     const { autoDeploy } = options;
     setOperation({ steps: [], autoDeploy });
     title.current?.focus();
@@ -177,7 +201,8 @@ export function BlueprintDialog({ projects, aiNodes = [], initialEnvironmentId, 
         {operation ? <DeploymentProgress {...operation} /> : preview ? (
           <BlueprintReview
             preview={preview} projects={projects} initialEnvironmentId={initialEnvironmentId} aiTarget={preview.target}
-            onEdit={() => { setPreview(null); title.current?.focus(); }} onDeploy={apply}
+            staleTarget={staleTarget}
+            onEdit={edit} onDeploy={apply}
           />
         ) : (
           <div className="space-y-4 overflow-y-auto overscroll-contain p-5">

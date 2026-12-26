@@ -5,8 +5,9 @@ lets OpenAI Codex, Claude Code and Cursor manage Dokploy over stdio. Agents can
 deploy an app, add a domain and read container logs.
 
 Only connect trusted clients. Tools can change or remove services across
-projects. Environment values, logs and database credentials may reach the agent
-and its conversation history. Review tool calls before approving them.
+projects. Treat service logs and tool arguments as sensitive. Review tool
+calls before approving them. The server lists environment keys only and
+keeps newly generated database passwords in Dokploy.
 
 ## Connect with the Switchyard CLI
 
@@ -82,15 +83,17 @@ then restart the client. Try `list_projects` to verify the Dokploy connection.
 | `deploy_repo` | Create + deploy an application from a public Git repo (Nixpacks build). |
 | `deploy_compose` | Create + deploy a docker-compose stack from a YAML string. |
 | `service_action` | Run a lifecycle action: `deploy` / `start` / `stop` / `remove` (remove is destructive). |
-| `get_logs` | Bounded tail of a service's container logs (from the Docker socket). |
+| `get_logs` | Local Docker log tail up to 2,000 lines and 1 MiB. Masks known credentials. |
 | `get_metrics` | A single CPU/memory sample for a service's container. |
-| `manage_env` | Read a service's raw env block, or replace it for a database or application. |
+| `manage_env` | List variable names in `keys`, or replace the full env block for a database or application. |
 | `manage_domain` | Attach a domain to an application, with Let's Encrypt HTTPS. |
 | `create_database` | Provision one of postgres / mysql / mariadb / mongo / redis and deploy it. |
 
 `get_logs`, `get_metrics`, `service_action`, `manage_env`, and `manage_domain`
-accept a `service` argument that matches by id, exact `appName`/`name`, then
-substring — so after a deploy you can pass the name straight through.
+accept a `service` argument that matches by id, exact `appName` or exact
+display name, in that order. Use the id if a name is ambiguous. For a new
+deployment or database, pass an `environmentId` from `list_projects` when
+multiple projects exist or the default environment is ambiguous.
 
 In Codex, send `blueprint` as JSON or YAML text and `inputs` as a JSON string
 mapping names to strings, numbers or booleans. The server also accepts parsed
@@ -104,12 +107,12 @@ Reads the same env vars as the dashboard:
 
 | Env var | Default | Meaning |
 |---|---|---|
-| `DOKPLOY_URL` | `http://localhost:3000` | Dokploy base URL |
+| `DOKPLOY_URL` | `http://localhost:3000` | Dokploy base URL. Use HTTPS except on loopback or the `dokploy` service network. |
 | `DOKPLOY_ORIGIN` | `DOKPLOY_URL` | Origin header for better-auth CSRF (set when reaching Dokploy over service DNS) |
 | `DOKPLOY_EMAIL` | — | Dokploy admin email |
 | `DOKPLOY_PASSWORD` | — | Dokploy admin password |
 | `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker Engine socket; `//./pipe/docker_engine` on Windows |
-| `SWITCHYARD_MCP_DISABLE_DOCKER` | unset | Set to `1` when using the standalone server with a remote Dokploy endpoint to disable local Docker access |
+| `SWITCHYARD_MCP_DISABLE_DOCKER` | unset | Set to `1` to disable Docker. Only loopback HTTP endpoints without a path can use the local socket. Remote services are excluded. |
 
 ## Build and run from source
 

@@ -96,5 +96,7 @@ describe("sealed session lifetime and compatibility", () => {
     expect(read(`other=x; switchyard_session=${token}; unrelated=y`)).toEqual(payload);
     expect(read(`other_switchyard_session=${token}`)).toBeNull();
     expect(read("switchyard_session=%xx")).toBeNull();
+    const other = sealSession({ ...payload, dokployCookie: "another-user" });
+    expect(read(`switchyard_session=${token}; switchyard_session=${other}`)).toBeNull();
   });
 });

@@ -3,7 +3,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { ReactFlowProps } from "@xyflow/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AiNode } from "./ai-node";
-import type { ApplyResult, BlueprintPreview } from "./blueprint/types";
+import type { ApplyResult } from "./blueprint/types";
+import type { DashboardBlueprintPreview } from "./blueprint-client";
 import { BlueprintDialog } from "../components/BlueprintDialog";
 import { CANVAS_POSITIONS_KEY } from "./canvas-layout";
 
@@ -59,8 +60,8 @@ const result: ApplyResult = {
   ok: true, steps: [{ ...step, status: "success" }], postDeployNotes: ["Check DNS."],
   positions: { "db-id": positions.pg }, created: [{ id: "db-id", kind: "postgres", resourceId: "pg" }],
 };
-const preview: BlueprintPreview = {
-  yaml,
+const preview: DashboardBlueprintPreview = {
+  yaml, canApply: true,
   blueprint: {
     version: 1, name: "Office", description: "Private example", connections: [wire],
     inputs: [{ type: "secret", key: "TOKEN", label: "API token", required: true }],
@@ -130,6 +131,92 @@ afterEach(() => {
 });
 
 describe("Blueprint dialog", () => {
+  it("keeps read-only previews exportable without allowing resource creation", async () => {
+    await generate({ ...preview, canApply: false });
+    expect(render()).toContain("Preview only");
+    expect(button("Deploy Blueprint").disabled).toBe(true);
+    button("Deploy Blueprint").onClick();
+    expect(ui.fetch).toHaveBeenCalledOnce();
+    button("Copy JSON").onClick();
+    await settle();
+    expect(ui.copy).toHaveBeenCalledOnce();
+  });
+
+  it("uses the latest role on every replan", async () => {
+    await generate();
+    render();
+    ui.fetch.mockResolvedValueOnce(Response.json({ ...preview, canApply: false }));
+    change("input", "changed");
+    render();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(render()).toContain("Preview only");
+    expect(button("Deploy Blueprint").disabled).toBe(true);
+  });
+
+  it.each([
+    [403, "forbidden", "Access denied."], [503, "unavailable", "Workspace unavailable."],
+    [200, undefined, "Could not confirm workspace permissions."],
+  ] as const)("drops obsolete previews when access cannot be confirmed (%s)", async (status, code, message) => {
+    await generate();
+    render();
+    const response = status === 200 ? { ...preview, canApply: undefined } : { code, error: message };
+    ui.fetch.mockResolvedValueOnce(Response.json(response, { status }));
+    change("input", "private-input");
+    render();
+    await vi.advanceTimersByTimeAsync(300);
+    const html = render();
+    expect(html).toContain(message);
+    expect(html).not.toMatch(/private-input|Copy JSON|Deploy Blueprint|office\.example/);
+  });
+
+  it("cancels an abandoned preview and ignores its late result", async () => {
+    let resolve!: (response: Response) => void;
+    ui.fetch.mockReturnValueOnce(new Promise<Response>((done) => { resolve = done; }));
+    render();
+    change("textarea", "A document manager");
+    render();
+    button("Preview blueprint").onClick();
+    button("Preview blueprint").onClick();
+    expect(ui.fetch).toHaveBeenCalledOnce();
+    button("Close blueprint").onClick();
+    expect(ui.fetch.mock.calls[0][1].signal.aborted).toBe(true);
+    resolve(Response.json(preview));
+    await settle();
+    expect(render()).not.toContain("Deploy Blueprint");
+  });
+
+  it("masks secret-marked values even if a response includes an unredacted value", async () => {
+    const unsafe = structuredClone(preview);
+    unsafe.plan.resources[1].env[0].value = "unexpected-private-value";
+    unsafe.plan.generatedSecrets[0].preview = "unexpected-generated-value";
+    unsafe.blueprint.inputs[0].type = "string";
+    await generate(unsafe);
+    const html = render();
+    expect(html).toContain('type="password" autoComplete="new-password"');
+    expect(html).toContain("•••••••• secret");
+    expect(html).toContain("&lt;generated-secret:32&gt;");
+    expect(html).not.toContain("unexpected-");
+  });
+
+  it("preserves numeric input precision when updating and applying the plan", async () => {
+    const numeric = structuredClone(preview);
+    numeric.blueprint.inputs = [{ type: "number", key: "ACCOUNT", label: "Account number" }];
+    await generate(numeric);
+    render();
+    ui.fetch.mockResolvedValueOnce(Response.json(numeric));
+    change("input", "9007199254740993");
+    render();
+    await vi.advanceTimersByTimeAsync(300);
+    render();
+    ui.fetch.mockResolvedValueOnce(new Response(JSON.stringify({ type: "done", result })));
+    button("Deploy Blueprint").onClick();
+    await settle();
+    expect(ui.fetch).toHaveBeenCalledTimes(3);
+    for (const [, request] of ui.fetch.mock.calls.slice(1)) {
+      expect(JSON.parse(request.body).inputs.ACCOUNT).toBe("9007199254740993");
+    }
+  });
+
   it("starts with editable examples and only requests a preview", async () => {
     const html = render();
     expect(html).toContain('role="dialog" aria-modal="true"');
@@ -145,6 +232,7 @@ describe("Blueprint dialog", () => {
       expect(review).toContain(text);
     }
     expect(ui.graph.nodes?.map((node) => node.position)).toEqual([positions.pg, positions.web]);
+    expect(ui.graph.ariaLabelConfig?.["node.a11yDescription.keyboardDisabled"]).toContain("inspect the resource");
     expect(ui.graph.edges).toMatchObject([{ source: "web", target: "pg", label: "SQL", markerEnd: { type: "arrow" } }]);
     expect(button("Deploy Blueprint").disabled).toBe(false);
     render([]);
@@ -181,6 +269,13 @@ describe("Blueprint dialog", () => {
     expect(review).toContain(node.endpointUrl);
     expect(ui.controls.find(({ tag }) => tag === "select")!.props.disabled).toBe(true);
     expect(ui.controls.filter(({ tag, props }) => tag === "input" && props.readOnly)).toHaveLength(2);
+    for (const changed of [[], [{ ...node, endpointUrl: "https://another.example" }], [{ ...node, defaultModel: "new-model" }]]) {
+      expect(render(projects, changed)).toContain("AI node changed or is unavailable");
+      expect(button("Deploy Blueprint").disabled).toBe(true);
+      button("Deploy Blueprint").onClick();
+      expect(ui.fetch).toHaveBeenCalledOnce();
+    }
+    paint();
     ui.fetch.mockResolvedValueOnce(Response.json(bound));
     change("input", "new-secret");
     paint();
@@ -294,7 +389,9 @@ describe("Blueprint dialog", () => {
     let stream!: ReadableStreamDefaultController;
     ui.fetch.mockResolvedValueOnce(new Response(new ReadableStream({ start(controller) { stream = controller; } })));
     button("Deploy Blueprint").onClick();
+    button("Deploy Blueprint").onClick();
     await settle();
+    expect(ui.fetch).toHaveBeenCalledTimes(2);
     const [path, request] = ui.fetch.mock.calls[1];
     expect(path).toBe("/api/blueprints/apply");
     expect(request.headers.Accept).toBe("application/x-ndjson");

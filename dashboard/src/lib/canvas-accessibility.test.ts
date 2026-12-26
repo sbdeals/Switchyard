@@ -123,6 +123,8 @@ describe("service canvas accessibility", () => {
     expect(node.className).toContain("focus-visible:!outline-2");
     expect(captured.flow.ariaLabelConfig?.["node.a11yDescription.keyboardDisabled"])
       .toContain("Press Enter or Space to open service details.");
+    expect(captured.flow.ariaLabelConfig?.["edge.a11yDescription.default"]).toContain("inspect the connection");
+    expect(captured.flow.nodesConnectable).toBe(false);
   });
 
   it("names the controls group without naming the roleless internal container", () => {
@@ -219,6 +221,18 @@ describe("service canvas accessibility", () => {
   it("opens the same service when its node is clicked", () => {
     captured.flow.onNodeClick!({} as never, captured.flow.nodes![0]);
     expect(onSelect).toHaveBeenCalledExactlyOnceWith(service);
+  });
+
+  it("does not open details via mouse or keyboard behind the bulk action dialog", () => {
+    renderToStaticMarkup(createElement(FlowCanvas, {
+      services: [service], graph: { edges: [], warnings: {} }, matchingIds: new Set([service.id]),
+      onSelect, onDuplicate: vi.fn(), projects: [], onDeployed: vi.fn(), selectedIds: [], onSelectionChange: vi.fn(),
+      selectionDisabled: true,
+    }));
+    captured.flow.onNodeClick!({} as never, captured.flow.nodes![0]);
+    captured.flow.onNodeContextMenu!({ preventDefault: vi.fn() } as never, captured.flow.nodes![0]);
+    captured.flow.onKeyDown!(keyboardEvent("Enter"));
+    expect(onSelect).not.toHaveBeenCalled();
   });
 
   it("leaves Shift/Ctrl/⌘-click to bulk selection instead of opening details", () => {

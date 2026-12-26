@@ -40,7 +40,8 @@ import { sortEnvironments } from "./project-settings";
 import type { ComposeVolumesResult } from "./compose-volumes";
 import { variableValues, type SharedScope, type SharedVariables, type SharedVariableKeys } from "./shared-variables";
 import { readReferenceEnvironment, ReferenceVariableError } from "./reference-environment";
-import { keepOutsideChanges } from "./variable-merge";
+import { mergeEditorSource } from "./ai-service-key";
+import { exclusive } from "./metadata-file";
 import { rememberFilledInVariables } from "./deployment-log-secrets";
 import { prepareReferenceDeployment, prepareReferenceEnvironment } from "./reference-variables-server";
 import { readPendingChanges, withPendingChangeTracking } from "./pending-changes-server";
@@ -637,8 +638,9 @@ async function fetchDokploy<T>(cookie: string, path: string, init: ReqInit = {})
           Cookie: cookie,
         },
         body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
-        // A 307/308 can forward the entire environment and build secrets.
-        redirect: init.body !== undefined ? "error" : "follow",
+        // Both authorization reads and secret-bearing writes must stay on
+        // the configured API. A redirected response cannot establish access.
+        redirect: "error",
         cache: "no-store",
         // Bound the call so an unresponsive Dokploy backend can't hang the caller
         // indefinitely.
@@ -857,7 +859,7 @@ export async function saveSharedVariables(
 /** Check the current user's workspace before reading or editing secret fields. */
 export async function requireServiceOwnership(
   type: MountServiceType, id: string, scope?: Pick<Scope, "projectId" | "environmentId">,
-): Promise<void> {
+): Promise<Scope> {
   if (typeof type !== "string" || !["application", "compose", ...ENGINES].includes(type) ||
       typeof id !== "string" || !id.trim()) {
     throw new Error("Invalid service.");
@@ -868,18 +870,33 @@ export async function requireServiceOwnership(
     if (type === "compose") return (env.compose ?? []).map((c) => c.composeId);
     return ((env[type] ?? []) as Record<string, string>[]).map((item) => item[idKey(type)]);
   });
-  if (!refs.some((ref) => ref.id === id && (!scope ||
-    (ref.projectId === scope.projectId && ref.environmentId === scope.environmentId)))) {
+  const matches = refs.filter((ref) => ref.id === id);
+  if (matches.length !== 1 || (scope &&
+      (matches[0].projectId !== scope.projectId || matches[0].environmentId !== scope.environmentId))) {
+    throw new Error("Service unavailable.");
+  }
+  return matches[0];
+}
+
+// Older Dokploy versions omit some scope columns. Reject any supplied
+// identity that disagrees with the tree used to authorize this read.
+function checkServiceDetail(type: MountServiceType, id: string, scope: Scope, detail: object) {
+  const row = detail as Record<string, unknown>;
+  const key = `${type}Id`;
+  if ((key in row && row[key] !== id) ||
+      ("environmentId" in row && row.environmentId !== scope.environmentId) ||
+      ("projectId" in row && row.projectId !== scope.projectId)) {
     throw new Error("Service unavailable.");
   }
 }
 
 /** Read env only after finding the service in the current user's workspace. */
 export async function getServiceEnvironment(type: MountServiceType, id: string): Promise<string> {
-  await requireServiceOwnership(type, id);
+  const scope = await requireServiceOwnership(type, id);
   const detail = await request<{ env?: string | null }>(
     `${type}.one?${type}Id=${encodeURIComponent(id)}`
   );
+  checkServiceDetail(type, id, scope, detail);
   return readReferenceEnvironment(detail.env ?? "");
 }
 
@@ -1821,9 +1838,10 @@ function applicationPortEnvironment(detail: RawApplicationDetail, env: string, p
 
 async function readApplicationPortSettings(id: string): Promise<RawApplicationDetail> {
   try {
-    await requireServiceOwnership("application", id);
+    const scope = await requireServiceOwnership("application", id);
     const detail = await request<RawApplicationDetail>(`application.one?applicationId=${encodeURIComponent(id)}`);
     if (!detail || typeof detail !== "object" || Array.isArray(detail)) throw new Error();
+    checkServiceDetail("application", id, scope, detail);
     return detail;
   } catch (error) {
     unstable_rethrow(error);
@@ -1883,18 +1901,9 @@ async function writeApplicationEnvironment(
 // saveEnvironment replaces the complete environment. Serialize dashboard
 // readers and writers per application so a late automatic edit cannot restore
 // an earlier secret or undo an explicit user change.
-const applicationPortWrites = new Map<string, Promise<void>>();
-
-async function withApplicationPortLock<T>(id: string, operation: () => Promise<T>): Promise<T> {
-  const previous = applicationPortWrites.get(id) ?? Promise.resolve();
-  const result = previous.then(operation);
-  const done = result.then(() => {}, () => {});
-  applicationPortWrites.set(id, done);
-  try {
-    return await result;
-  } finally {
-    if (applicationPortWrites.get(id) === done) applicationPortWrites.delete(id);
-  }
+// Server actions and API handlers may be in different Next.js bundles.
+function withApplicationPortLock<T>(id: string, operation: () => Promise<T>): Promise<T> {
+  return exclusive(`application-port:${id}`, operation);
 }
 
 const withVariablesLock = <T>(id: string, operation: () => Promise<T>) =>
@@ -1910,12 +1919,15 @@ export async function patchServiceEnvironment<T>(
   apply: boolean, patch: (source: string) => { env?: string; result: T },
 ): Promise<T> {
   await requireServiceOwnership(type, id, scope);
-  const read = () => requestDokploy<Record<string, unknown>>(`${type}.one?${type}Id=${encodeURIComponent(id)}`);
-  const plan = (detail: Record<string, unknown>) => {
+  const read = async () => {
+    const detail = await requestDokploy<Record<string, unknown>>(`${type}.one?${type}Id=${encodeURIComponent(id)}`);
+    // Validate every read before recording its pending-change snapshot.
     if (detail[`${type}Id`] !== id || detail.environmentId !== scope.environmentId ||
+        ("projectId" in detail && detail.projectId !== scope.projectId) ||
         (typeof detail.env !== "string" && detail.env !== null)) throw new Error("Service unavailable.");
-    return patch(readReferenceEnvironment(detail.env ?? ""));
+    return detail;
   };
+  const plan = (detail: Record<string, unknown>) => patch(readReferenceEnvironment(typeof detail.env === "string" ? detail.env : ""));
   if (!apply) return plan(await read()).result;
   return withApplicationPortLock(id, () => withVariablesLock(id, () =>
     withPendingChangeTracking(type, id, read, async (detail) => {
@@ -2000,7 +2012,7 @@ export async function saveApplicationEnvironment(
 ): Promise<string> {
   return withApplicationPortLock(id, async () => {
     const current = await readApplicationPortSettings(id);
-    const wanted = loaded === undefined ? env : keepOutsideChanges(loaded, readReferenceEnvironment(current.env ?? ""), env);
+    const wanted = mergeEditorSource(loaded, readReferenceEnvironment(current.env ?? ""), env);
     const savedEnv = applicationPortEnvironment(current, wanted);
     await writeApplicationEnvironment(id, savedEnv, current, settings);
     return savedEnv;
@@ -2841,6 +2853,14 @@ async function listCompose(tree: RawProject[], serviceIds?: ReadonlySet<string>)
   );
 }
 
+function checkCreatedCompose(created: { composeId: string; environmentId?: unknown }, environmentId: string) {
+  const id = created?.composeId;
+  if (typeof id !== "string" || !/^[\w-]{1,256}$/.test(id) || Object.hasOwn(Object.prototype, id) ||
+      (created.environmentId !== undefined && created.environmentId !== environmentId)) {
+    throw new Error("Could not verify the new Compose service. Refresh the workspace before retrying.");
+  }
+}
+
 /** Create a raw docker-compose stack and seed its file. Returns the new id. */
 export async function createCompose(
   name: string,
@@ -2852,6 +2872,7 @@ export async function createCompose(
     method: "POST",
     body: { name, environmentId },
   });
+  checkCreatedCompose(created, environmentId);
   await request("compose.update", {
     method: "POST",
     body: { composeId: created.composeId, sourceType: "raw", composeFile, ...options },
@@ -2869,10 +2890,17 @@ export async function updateComposeFile(id: string, composeFile: string): Promis
  * `env` is not part of `compose.update`'s input schema — it has a dedicated
  * `compose.saveEnvironment` procedure (mirrors application/database env saves).
  */
-export async function saveComposeEnvironment(id: string, env: string): Promise<void> {
-  await request("compose.saveEnvironment", {
-    method: "POST",
-    body: { composeId: id, env },
+export async function saveComposeEnvironment(id: string, env: string, loaded?: string): Promise<string> {
+  // Hold the same outer lock as AI wiring across the read, merge and write.
+  return withApplicationPortLock(id, async () => {
+    const current = loaded !== undefined || env.includes("${{switchyard-ai-saved:")
+      ? await getServiceEnvironment("compose", id) : "";
+    const next = mergeEditorSource(loaded, current, env);
+    await request("compose.saveEnvironment", {
+      method: "POST",
+      body: { composeId: id, env: next },
+    });
+    return next;
   });
 }
 
@@ -3256,6 +3284,7 @@ export async function deployTemplate(
     method: "POST",
     body: { id: templateId, environmentId },
   });
+  checkCreatedCompose(created, environmentId);
   // Templates default to isolatedDeployment:true, which puts every service on a
   // per-stack network only — never dokploy-network, where Traefik lives. Any
   // domain attached to the stack then 404s (correct labels, unreachable

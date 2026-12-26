@@ -19,7 +19,11 @@ interface McpFlags {
 async function serve(): Promise<void> {
   const { config } = loadConfig();
   process.env.DOKPLOY_URL = dokployBaseUrl(config);
-  process.env.DOKPLOY_ORIGIN = process.env.DOKPLOY_URL;
+  process.env.DOKPLOY_ORIGIN = new URL(process.env.DOKPLOY_URL).origin;
+  if ([config.adminEmail, config.adminPassword].some((value) =>
+    typeof value !== "string" || value.includes("\0"))) {
+    throw new UserError("Invalid Dokploy credentials in the Switchyard config.");
+  }
   process.env.DOKPLOY_EMAIL = config.adminEmail;
   process.env.DOKPLOY_PASSWORD = config.adminPassword;
   if (!isLocalDokployEndpoint(config)) process.env.SWITCHYARD_MCP_DISABLE_DOCKER = "1";
@@ -64,7 +68,13 @@ export async function mcpCommand(action: string | undefined, flags: McpFlags): P
   const path = paths[client];
   const merge = client === "codex" ? mergeCodexConfig : mergeJsonConfig;
   const current = readSettings(path);
-  const next = merge(current);
+  let next: string;
+  try {
+    next = merge(current);
+  } catch (error) {
+    if (error instanceof UserError) throw error;
+    throw new UserError("Cannot safely parse the MCP config. No file changed.");
+  }
   if (preview) {
     // Never print a merged file. Even the server's own env table may contain secrets.
     console.log(`Preview for ${path} (no changes)\n${merge("")}`);

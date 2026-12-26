@@ -1,3 +1,4 @@
+import { N8N_IMAGE } from "./images.ts";
 import { validHost } from "./schema.ts";
 import type { Blueprint, BlueprintService } from "./types.ts";
 
@@ -5,7 +6,10 @@ const secret = "${{secret:32}}";
 const docker = (image: string) => ({ type: "docker" as const, image });
 const check = (path: string) => ({ path, intervalSeconds: 30 });
 const volume = (name: string, mountPath: string) => ({ name, mountPath });
-const workflows = "n8nio/n8n:latest";
+const workflowSettings = {
+  N8N_BLOCK_ENV_ACCESS_IN_NODE: "true",
+  N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true",
+};
 
 // A default Mosquitto 2 container listens only on loopback. Generate a password
 // file in the container, with no plaintext password in argv or the Compose file.
@@ -199,6 +203,7 @@ mode: single`,
     bp.name = "API and background worker";
     bp.description = "Queue n8n webhook and API jobs in Redis, run them in a worker and store execution history in Postgres.";
     const queue = {
+      ...workflowSettings,
       DB_TYPE: "postgresdb", DB_POSTGRESDB_HOST: "${{postgres.PGHOST}}", DB_POSTGRESDB_PORT: "${{postgres.PGPORT}}",
       DB_POSTGRESDB_DATABASE: "${{postgres.PGDATABASE}}", DB_POSTGRESDB_USER: "${{postgres.PGUSER}}",
       DB_POSTGRESDB_PASSWORD: "${{postgres.PGPASSWORD}}", EXECUTIONS_MODE: "queue",
@@ -206,7 +211,7 @@ mode: single`,
       QUEUE_BULL_REDIS_PASSWORD: "${{redis.REDISPASSWORD}}",
     };
     primary = {
-      id: "api", name: "Workflow API", role: "api", port: 5678, source: docker(workflows),
+      id: "api", name: "Workflow API", role: "api", port: 5678, source: docker(N8N_IMAGE),
       env: { ...queue, N8N_ENCRYPTION_KEY: secret }, healthCheck: check("/healthz"),
       volumes: [volume("workflows", "/home/node/.n8n")],
     };
@@ -215,7 +220,7 @@ mode: single`,
     const env = { ...queue, N8N_ENCRYPTION_KEY: "${{api.N8N_ENCRYPTION_KEY}}" };
     const yaml = `services:
   worker:
-    image: ${workflows}
+    image: ${N8N_IMAGE}
     command: worker
     restart: unless-stopped
     environment:
@@ -278,8 +283,8 @@ networks:
   if (!api && (intake || alerts)) {
     services.push({
       id: "workflows", name: intake ? "Email and webhook intake" : "Alert workflows",
-      role: intake ? "input" : "automation", port: 5678, source: docker(workflows), healthCheck: check("/healthz"),
-      env: { N8N_ENCRYPTION_KEY: secret, TARGET_URL: `\${{${primary.id}.BASE_URL}}` },
+      role: intake ? "input" : "automation", port: 5678, source: docker(N8N_IMAGE), healthCheck: check("/healthz"),
+      env: { ...workflowSettings, N8N_ENCRYPTION_KEY: secret, TARGET_URL: `\${{${primary.id}.BASE_URL}}` },
       volumes: [volume("workflows", "/home/node/.n8n")],
     });
     connect(primary.id, "workflows", "Workflow destination", "TARGET_URL");

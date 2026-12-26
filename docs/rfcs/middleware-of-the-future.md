@@ -207,7 +207,8 @@ The proposed MCP surface has versioned read resources for snapshots and paged de
 | `list_projects`, `list_services` | Reimplement scoped discovery against the projection. Current listings span the credential's workspace. |
 | `get_logs`, `get_metrics` | Use exact authorized service/task identity and sanitize results. The current one-shot Docker lookup can fall back to a name match. |
 | `deploy_image`, `deploy_repo`, `deploy_compose`, `service_action`, `manage_domain` | Accept equivalent structured proposals only. No immediate mutation, implicit default environment or raw admin calls. |
-| `manage_env`, `create_database` | Never pass through. Env reads can return secrets, replacement discards reference metadata and database creation can return a generated password. Use shape queries and BFF execution with value-free receipts. |
+| `manage_env`, `create_database` | Keep reads limited to variable names and generated passwords in Dokploy. Replacement discards reference metadata. Use shape queries and BFF execution with value-free receipts. |
+| `plan_blueprint`, `apply_blueprint` | Limit planning to approved inference destinations. Require an approved plan and recheck its project and environment before provisioning. |
 
 The remnants in `dashboard/src/lib/agent/tools.ts` and `dashboard/src/lib/agent/store.ts` are instructive. The chat caller is gone. The in-memory map stages four destructive operations but other tools can execute immediately. Do not treat it as an approval ledger.
 

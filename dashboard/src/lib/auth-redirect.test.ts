@@ -143,6 +143,20 @@ describe("requests that change something", () => {
     expect(response.headers.has("x-forwarded-host")).toBe(false);
   });
 
+  it.each([
+    ["POST", "/api/ai-nodes"], ["PATCH", "/api/ai-nodes/node"], ["DELETE", "/api/ai-nodes/node"],
+    ["POST", "/api/ai-nodes/node/probe"], ["POST", "/api/ai-nodes/node/wire"],
+    ["POST", "/api/blueprints/plan"], ["POST", "/api/blueprints/apply"], ["POST", "/api/blueprints/generate"],
+  ])("gates %s %s before routing, even with an action header", (method, path) => {
+    expect(runsFor({ config, url: path })).toBe(true);
+    for (const [, headers] of elsewhere) {
+      expect(send(path, { ...signedIn, ...headers, "next-action": "test" }, method).status).toBe(403);
+    }
+    const origin = "http://192.168.1.5:3001";
+    expect(send(path, { origin, "next-action": "test" }, method).status).toBe(401);
+    expect(send(path, { origin, ...signedIn }, method).headers.get("x-middleware-next")).toBe("1");
+  });
+
   it("blocks a cookie-authenticated POST with neither origin signal and no action header", () => {
     expect(send("/api/services/exec", signedIn).status).toBe(403);
   });

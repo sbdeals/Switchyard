@@ -83,6 +83,24 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("reference variable actions and request interception", () => {
+  it("requires ownership even when the caller omits the original editor contents", async () => {
+    const state = installApi();
+    expect((await saveComposeEnvAction("not-owned", "A=1")).ok).toBe(false);
+    expect((await saveEnvironmentAction("postgres", "not-owned", "A=1")).ok).toBe(false);
+    expect(state.calls.map(({ path }) => path)).toEqual(["project.all", "project.all"]);
+  });
+
+  it.each([{ applicationId: "other" }, { environmentId: "env-2" }, { projectId: "other" }])(
+    "does not return or update variables if service details contradict the authorized tree %j", async (identity) => {
+      const state = installApi("PRIVATE=private-value");
+      Object.assign(state.app, identity);
+      const result = await loadServiceEnvAction("application", "app-1");
+      expect(result.ok).toBe(false);
+      expect(JSON.stringify(result)).not.toContain("private-value");
+      expect((await saveApplicationEnvAction("app-1", "A=1")).ok).toBe(false);
+      expect(state.mutations()).toEqual([]);
+    });
+
   it("saves materialized variables and reopens the exact raw source using the current user's cookie", async () => {
     const state = installApi("");
 

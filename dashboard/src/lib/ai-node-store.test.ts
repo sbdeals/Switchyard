@@ -79,6 +79,13 @@ describe("AI node metadata", () => {
     expect(cleared.node.position).toBeUndefined();
   });
 
+  it("refuses a cross-scope edit and fails closed on duplicate stored IDs", async () => {
+    const record = editAiNode(scope, draft);
+    expect(() => editAiNode({ ...scope, projectId: "other" }, { name: "Moved" }, record)).toThrow(/not found/);
+    await updateAiNodes(scope, (records) => records.push(record, record));
+    await expect(readAiNodes(scope)).rejects.toMatchObject({ status: 503 });
+  });
+
   it("does not overwrite a damaged record or include its contents in diagnostics", async () => {
     await updateAiNodes(scope, (records) => records.push(editAiNode(scope, draft)));
     const file = join(directory, (await readdir(directory))[0]);
@@ -95,7 +102,7 @@ describe("AI node metadata", () => {
     { name: " " }, { name: "a\nb" }, { providerType: "__proto__" }, { providerType: null },
     { defaultModel: "" }, { defaultModel: "name # dotenv" }, { fallbackModel: 2 }, { fallbackModel: "$VAR" },
     { apiKey: "invalid\r\nHeader:value" }, { apiKey: 1 }, { apiKey: "x".repeat(4097) },
-    { position: { x: Infinity, y: 1 } }, { position: { y: "0", x: 1 } }, { sealedKey: "fake" },
+    { position: { x: 1, y: 1, extra: "ignored" } }, { position: { x: Infinity, y: 1 } }, { position: { y: "0", x: 1 } }, { sealedKey: "fake" },
   ])("rejects invalid or read-only data #%#", (input) => {
     expect(() => editAiNode(scope, { ...draft, ...input })).toThrow();
   });

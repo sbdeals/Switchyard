@@ -1,4 +1,4 @@
-import { apiFetch } from "./api-client";
+import { ApiError, apiFetch } from "./api-client";
 import type { AiScope } from "./ai-node";
 import type { ApplyResult, Blueprint, BlueprintEvent, BlueprintPreview, InputValue, StepResult } from "./blueprint/types";
 import { placeCanvasGroup } from "./canvas-layout-actions";
@@ -6,7 +6,10 @@ import { refreshWorkspace } from "./workspace-refresh";
 
 export type BlueprintInputs = Record<string, InputValue>;
 export interface BlueprintAiTarget extends AiScope { aiNodeId: string }
-export interface DashboardBlueprintPreview extends BlueprintPreview { aiInputs?: Record<string, string> }
+export interface DashboardBlueprintPreview extends BlueprintPreview {
+  aiInputs?: Record<string, string>;
+  canApply: boolean;
+}
 export interface DeploymentOptions extends AiScope {
   aiNodeId?: string;
   autoDeploy: boolean;
@@ -23,7 +26,11 @@ export async function previewBlueprint(
     body: JSON.stringify(source),
     signal,
   });
-  return response.json();
+  const preview = await response.json() as DashboardBlueprintPreview;
+  if (typeof preview?.canApply !== "boolean") {
+    throw new ApiError("Could not confirm workspace permissions. Refresh and try again.", 503, "unavailable");
+  }
+  return preview;
 }
 
 export async function deployBlueprint(

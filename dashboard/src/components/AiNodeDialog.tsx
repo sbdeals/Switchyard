@@ -37,6 +37,7 @@ interface Props {
   services: Service[];
   node: AiNode | null;
   position?: AiNode["position"];
+  initialEnvironmentId?: string;
   canEdit: boolean;
   onChange: (node: AiNode | null) => void;
   onWired: () => void;
@@ -55,14 +56,15 @@ async function mutate<T>(url: string, method = "POST", body?: unknown): Promise<
   return response.json();
 }
 
-export function AiNodeDialog({ projects, services, node, position, canEdit, onClose, onChange, onWired }: Props) {
+export function AiNodeDialog({ projects, services, node, position, initialEnvironmentId, canEdit, onClose, onChange, onWired }: Props) {
   const title = useId();
   const list = useId();
   const destinations = projects.flatMap((p) => p.environments.map((e) => ({
     id: JSON.stringify([p.projectId, e.environmentId]), projectId: p.projectId, environmentId: e.environmentId,
     label: `${p.name} / ${e.name}`,
   })));
-  const [target, setTarget] = useState(node ? JSON.stringify([node.projectId, node.environmentId]) : destinations[0]?.id);
+  const [target, setTarget] = useState(() => node ? JSON.stringify([node.projectId, node.environmentId])
+    : initialEnvironmentId ? destinations.find((d) => d.environmentId === initialEnvironmentId)?.id : destinations[0]?.id);
   const scope = destinations.find((d) => d.id === target);
   const [preset, setPreset] = useState(0);
   const [draft, setDraft] = useState(() => draftFor(node ?? presets[0]));
@@ -76,7 +78,9 @@ export function AiNodeDialog({ projects, services, node, position, canEdit, onCl
   const [preview, setPreview] = useState<AiWirePreview>();
   const [wired, setWired] = useState(false);
   const dirty = !!key || clearKey || hasDirtyFields(draft, draftFor(node ?? presets[preset]));
-  const probe = node?.lastProbe;
+  const connectionChanged = !!node && (node.endpointUrl !== draft.endpointUrl.trim() || node.providerType !== draft.providerType);
+  const needsKeyChoice = connectionChanged && node.hasApiKey && !key && !clearKey;
+  const probe = connectionChanged ? undefined : node?.lastProbe;
   const targets = services.filter((s) => s.kind !== "database" && s.projectId === node?.projectId && s.environmentId === node?.environmentId);
   const selected = targets.find((s) => s.id === serviceId);
   function close() {
@@ -95,6 +99,8 @@ export function AiNodeDialog({ projects, services, node, position, canEdit, onCl
 
   function edit(next: Partial<typeof draft>) {
     resetReview();
+    // Never send an unsaved credential to a different server or provider.
+    if (next.endpointUrl !== undefined || next.providerType !== undefined) setKey("");
     setDraft({ ...draft, ...next });
   }
 
@@ -116,7 +122,7 @@ export function AiNodeDialog({ projects, services, node, position, canEdit, onCl
   }
 
   async function save() {
-    if (!scope) return;
+    if (!scope || needsKeyChoice) return;
     const { node: saved } = await mutate<{ node: AiNode }>(aiNodesUrl(scope, node?.id), node ? "PATCH" : "POST", {
       ...draft, name: draft.name.trim(), endpointUrl: draft.endpointUrl.trim(),
       defaultModel: draft.defaultModel.trim(), fallbackModel: draft.fallbackModel.trim() || null,
@@ -178,7 +184,12 @@ export function AiNodeDialog({ projects, services, node, position, canEdit, onCl
               <fieldset className="space-y-4" disabled={!!busy || !canEdit}>
                 {!node && <>
                   <label className="block">Project / environment
-                    <select className={field} value={target} onChange={(event) => { setTarget(event.target.value); setKey(""); }}>
+                    <select className={field} value={scope?.id ?? ""} onChange={(event) => {
+                      resetReview();
+                      setTarget(event.target.value);
+                      setKey("");
+                    }}>
+                      {!scope && <option value="" disabled>Environment unavailable · choose another</option>}
                       {destinations.map((d) => <option key={d.id} value={d.id}>{d.label}</option>)}
                     </select>
                   </label>
@@ -188,7 +199,6 @@ export function AiNodeDialog({ projects, services, node, position, canEdit, onCl
                         const index = Number(event.target.value);
                         setPreset(index);
                         edit(draftFor(presets[index]));
-                        setKey("");
                       }}>
                         {presets.map((p, index) => <option key={p.label} value={index}>{p.label}</option>)}
                       </select>
@@ -234,8 +244,8 @@ export function AiNodeDialog({ projects, services, node, position, canEdit, onCl
                       setClearKey(event.target.checked);
                     }} /> Clear key
                   </label>}
-                  {node?.hasApiKey && node.endpointUrl !== draft.endpointUrl && (
-                    <p className="mt-2 text-[var(--color-warn)]">Replace or clear the key when changing the endpoint.</p>
+                  {needsKeyChoice && (
+                    <p role="status" className="mt-2 text-[var(--color-warn)]">Replace or clear the key when changing the endpoint or provider.</p>
                   )}
                   {(key || (node?.hasApiKey && !clearKey)) && /^http:\/\//i.test(draft.endpointUrl) &&
                     <p className="mt-2 text-[var(--color-warn)]">HTTP sends the key in plaintext. Use HTTPS or a trusted private network.</p>}
@@ -245,7 +255,7 @@ export function AiNodeDialog({ projects, services, node, position, canEdit, onCl
                     <RefreshCw className={busy === "test" ? "size-3.5 animate-spin" : "size-3.5"} />
                     {busy === "test" ? "Testing…" : "Test Connection & Refresh Models"}
                   </button>}
-                  <button type="submit" className={primary} disabled={!scope || (!!node && !dirty)}>
+                  <button type="submit" className={primary} disabled={!scope || needsKeyChoice || (!!node && !dirty)}>
                     {busy === "save" ? "Saving…" : node ? "Save changes" : "Add AI Node & Test"}
                   </button>
                 </div>}

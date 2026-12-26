@@ -113,6 +113,7 @@ describe("Flow & Health", () => {
     expect(html).toMatch(/Inferred AI<\/span><span[^>]*>Healthy/);
     expect(html).toMatch(/Database<\/span><span[^>]*>Error/);
     expect(html).toContain("Standalone · Demo / Test");
+    expect(html).toContain('aria-label="Standalone worker, Demo / Test, Worker');
     expect(html).toContain("missing runtime data");
     expect(html).toContain("live status unknown");
   });

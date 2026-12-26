@@ -39,7 +39,7 @@ const mock = `
         { environmentId: "e1", name: "development" },
         { environmentId: "e2", name: "production" },
       ] },
-      { projectId: "p2", name: "other", environments: [{ environmentId: "e3", name: "other-env" }] },
+      { projectId: "p2", name: "other", environments: [{ environmentId: process.env.FAIL_PATH === "duplicate" ? "e2" : "e3", name: "other-env" }] },
     ]);
     if (path === "application.create" || path === "application.one") {
       return Response.json({ applicationId: "a1", appName: "web-1", name: "web" });
@@ -76,7 +76,7 @@ function fixture(t, failPath = "") {
       closeSync(err);
     }
   };
-  return { run, read, calls };
+  return { run, read, calls, cwd };
 }
 
 test("validate checks the schema independently of required deployment inputs and emits structured errors", (t) => {
@@ -159,4 +159,18 @@ test("apply reports a failed step and recovery details, exits nonzero and redact
   assert.ok(result.steps.some((s) => s.status === "failed"));
   assert.ok(result.rollback.length);
   assert.ok(!calls().some((r) => r.path === "application.deploy"));
+});
+
+test("rejects duplicate inputs and oversized blueprint files before contacting Dokploy", (t) => {
+  const { run, calls, cwd } = fixture(t);
+  writeFileSync(join(cwd, "large.yml"), "do-not-print" + "x".repeat(512_000));
+  assert.match(run(["plan", "large.yml"], 1), /512,000/);
+  assert.match(run(["apply", "web.json", ...inputs, "--input", "KEY=duplicate", "--yes"], 1), /only once/);
+  assert.deepEqual(calls(), []);
+});
+
+test("apply rejects an environment id duplicated across projects", (t) => {
+  const { run, calls } = fixture(t, "duplicate");
+  assert.match(run(["apply", "web.json", "--project", "p1", ...inputs, "--yes"], 1), /existing environment/);
+  assert.ok(calls().every(({ path }) => ["auth/sign-in/email", "project.all"].includes(path)));
 });

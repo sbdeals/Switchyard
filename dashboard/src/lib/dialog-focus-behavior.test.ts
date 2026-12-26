@@ -46,6 +46,7 @@ class FakeElement {
   tabIndex = 0;
   escapeHandled = false;
   children: FakeElement[] = [];
+  tagName = "button";
   attributes = new Set<string>();
   focus = vi.fn(() => setActiveElement(this));
   hasAttribute(name: string) { return this.attributes.has(name); }
@@ -54,7 +55,7 @@ class FakeElement {
   closest() { return this.escapeHandled ? this : null; }
   contains(child: FakeElement): boolean { return child === this || this.children.some((node) => node.contains(child)); }
   querySelector() { return null; }
-  querySelectorAll() { return this.children; }
+  querySelectorAll(selector: string) { return this.children.filter((child) => selector.includes(child.tagName)); }
 }
 
 function installDocument() {
@@ -120,6 +121,22 @@ afterEach(() => {
 });
 
 describe("dialog focus hook behavior", () => {
+  it("keeps native disclosure summaries in the blueprint dialog tab order", () => {
+    installDocument();
+    const hook = createHook(vi.fn());
+    const panel = new FakeElement();
+    const close = new FakeElement();
+    const summary = new FakeElement();
+    summary.tagName = "summary";
+    panel.children = [close, summary];
+    hook.attach(panel);
+    close.focus();
+    dispatch("Tab", close, true);
+    expect(activeElement).toBe(summary);
+    dispatch("Tab");
+    expect(activeElement).toBe(close);
+  });
+
   it("arms when a panel appears after initial absence and removes its listener on close", () => {
     installDocument();
     const opener = activeElement;

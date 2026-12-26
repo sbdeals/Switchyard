@@ -41,7 +41,7 @@ test("starting an app starts all its copies, because Dokploy starts one", async 
   });
   await new Promise((resolve) => docker.listen(join(folder, "docker.sock"), resolve));
   Object.assign(process.env, {
-    DOKPLOY_URL: "http://dokploy.test", DOKPLOY_EMAIL: "test@example.com", DOKPLOY_PASSWORD: "test-password",
+    DOKPLOY_URL: "http://localhost:3000", DOKPLOY_EMAIL: "test@example.com", DOKPLOY_PASSWORD: "test-password",
     DOCKER_SOCKET: join(folder, "docker.sock"), SWITCHYARD_MCP_DISABLE_DOCKER: "0",
   });
   const app = { appName: "web-abc", replicas: 1 };
@@ -64,4 +64,20 @@ test("starting an app starts all its copies, because Dokploy starts one", async 
   docker.closeAllConnections();
   await act("start");
   assert.equal(updates.length, 1);
+});
+
+test("invalid names and Docker ID prefix matches cannot scale unrelated services", async (t) => {
+  process.env.DOKPLOY_URL = "http://localhost:3000";
+  delete process.env.SWITCHYARD_MCP_DISABLE_DOCKER;
+  const { scaleService } = await import("../dist/docker.js?safe-scaling");
+  const updates = t.mock.fn();
+  const get = t.mock.method(Docker.prototype, "getService", () => ({
+    inspect: async () => ({ Spec: { Name: "different", Mode: { Replicated: { Replicas: 1 } } } }),
+    update: updates,
+  }));
+  await assert.rejects(scaleService("bad/name", 3), /Invalid Docker service name/);
+  assert.equal(get.mock.callCount(), 0);
+  await scaleService("abc123", 3);
+  assert.equal(get.mock.callCount(), 1);
+  assert.equal(updates.mock.callCount(), 0);
 });

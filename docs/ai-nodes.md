@@ -70,14 +70,15 @@ configuration and edges. It leaves the service variables in place.
 Switchyard checks the current Dokploy session, project and environment on
 every request. Owners, admins and editors can manage, probe and wire nodes.
 Members and viewers can read visible nodes. The key is write-only. Leaving
-it blank preserves it. To change the endpoint, clear or replace the key.
+it blank preserves it. To change the endpoint or provider, clear or replace the key.
 
 Node records use the dashboard data volume under `/app/data/ai-nodes`
 (`dashboard/data/ai-nodes` in development). Set `SWITCHYARD_AI_NODES_DIR`
 to override this directory. Like pending changes, this store supports a single
 dashboard writer. Back up the data volume and keep `SWITCHYARD_SESSION_SECRET`
-stable. Switchyard uses it to encrypt node keys and the service-specific key
-references shown in Variables. After rotating this secret, replace node keys
+stable. Switchyard uses it to encrypt node keys and the service-specific copies.
+Variables shows a revision marker for each saved key. Leave the marker in
+place to preserve the key or remove the variable to disconnect it. After rotating this secret, replace node keys
 and rewire affected services.
 
 When you include a key, Switchyard supplies its value to Dokploy for the target

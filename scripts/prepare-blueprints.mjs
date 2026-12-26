@@ -8,8 +8,10 @@ const lib = fileURLToPath(new URL("../dashboard/src/lib/", import.meta.url));
 const target = resolve("src/blueprint");
 mkdirSync(target, { recursive: true });
 for (const name of [
+  "ai-endpoint.ts", "ai-http.ts", "domain-status-address.ts",
   "app-port-env.ts", "database-reference-variables.ts", "db-connect.ts", "engines.ts",
-  "image-ref.ts", "js-yaml.d.ts", "reference-environment.ts", "shared-variables.ts",
+  "error-redaction.ts", "image-ref.ts", "js-yaml.d.ts", "log-secret-policy.ts",
+  "reference-environment.ts", "service-notes.ts", "shared-variables.ts",
 ]) {
   copyFileSync(resolve(lib, name), resolve(target, name));
 }

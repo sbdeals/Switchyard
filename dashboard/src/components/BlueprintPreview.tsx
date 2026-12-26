@@ -8,6 +8,7 @@ import type { ProjectNode } from "@/lib/dokploy";
 import type { BlueprintPlan, BlueprintPreview, PlannedResource } from "@/lib/blueprint/types";
 import { previewBlueprint, type BlueprintAiTarget, type BlueprintInputs, type DashboardBlueprintPreview, type DeploymentOptions } from "@/lib/blueprint-client";
 import { ApiError } from "@/lib/api-client";
+import { isSecretLogKey } from "@/lib/log-secret-policy";
 import { useTheme } from "@/components/ThemeProvider";
 import { inputCls } from "@/components/service/primitives";
 
@@ -66,6 +67,7 @@ function Architecture({ plan, onInspect }: { plan: BlueprintPlan; onInspect: (id
           }}
           nodesDraggable={false}
           nodesConnectable={false}
+          ariaLabelConfig={{ "node.a11yDescription.keyboardDisabled": "Press Enter or Space to inspect the resource." }}
           deleteKeyCode={null}
           edgesFocusable={false}
           colorMode={theme}
@@ -122,7 +124,7 @@ function ResourceDetails({ resource, id }: { resource: PlannedResource; id: stri
             {env.map(({ key, value, secret }) => (
               <div key={key} className="flex flex-wrap gap-x-2 break-all">
                 <dt className="text-[var(--color-fg-muted)]">{key}</dt>
-                <dd>{value} {secret && <span className="text-[var(--color-brand)]">secret</span>}</dd>
+                <dd>{secret ? <span className="text-[var(--color-brand)]">•••••••• secret</span> : value}</dd>
               </div>
             ))}
           </dl>
@@ -172,13 +174,14 @@ function Exports({ preview }: { preview: BlueprintPreview }) {
 }
 
 export function BlueprintReview({
-  preview, projects, initialEnvironmentId, aiTarget, onEdit, onDeploy,
+  preview, projects, initialEnvironmentId, aiTarget, staleTarget, onEdit, onDeploy,
 }: {
   preview: DashboardBlueprintPreview;
   projects: ProjectNode[];
   initialEnvironmentId?: string;
   aiTarget?: BlueprintAiTarget;
-  onEdit: () => void;
+  staleTarget: boolean;
+  onEdit: (message?: string) => void;
   onDeploy: (options: DeploymentOptions) => void;
 }) {
   const { blueprint } = preview;
@@ -190,10 +193,13 @@ export function BlueprintReview({
   const target = targets.find((item) => item.environmentId === environmentId && (!aiTarget || item.projectId === aiTarget.projectId));
   const [autoDeploy, setAutoDeploy] = useState(true);
   const [inputs, setInputs] = useState<BlueprintInputs>(preview.aiInputs ?? {});
-  const [review, setReview] = useState<{ inputs: BlueprintInputs; plan: BlueprintPlan; error?: string }>({ inputs, plan: preview.plan });
-  const { plan, error } = review;
+  const [review, setReview] = useState<{ inputs: BlueprintInputs; plan: BlueprintPlan; canApply: boolean; error?: string }>({
+    inputs, plan: preview.plan, canApply: preview.canApply,
+  });
+  const { plan, canApply } = review;
+  const error = staleTarget ? "The AI node changed or is unavailable. Go back and preview the blueprint again." : review.error;
   // A change invalidates the plan immediately, even during the debounce window.
-  const pending = review.inputs !== inputs;
+  const pending = !staleTarget && review.inputs !== inputs;
 
   useEffect(() => {
     if (!pending) return;
@@ -201,9 +207,14 @@ export function BlueprintReview({
     const timer = setTimeout(async () => {
       try {
         const next = await previewBlueprint({ blueprint, inputs, ...aiTarget }, controller.signal);
-        if (!controller.signal.aborted) setReview({ inputs, plan: next.plan });
+        if (!controller.signal.aborted) setReview({ inputs, plan: next.plan, canApply: next.canApply });
       } catch (failure) {
-        if (!controller.signal.aborted) setReview((current) => ({
+        if (controller.signal.aborted) return;
+        if (failure instanceof ApiError && ([401, 403, 404].includes(failure.status) || failure.code === "unavailable")) {
+          onEdit(failure.message);
+          return;
+        }
+        setReview((current) => ({
           ...current, inputs, error: failure instanceof ApiError ? failure.message : "Could not update the preview. Check your connection and try again.",
         }));
       }
@@ -212,7 +223,7 @@ export function BlueprintReview({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [blueprint, inputs, pending, aiTarget]);
+  }, [blueprint, inputs, pending, aiTarget, onEdit]);
 
   function inspect(id: string) {
     const details = document.getElementById(resourcePrefix + id);
@@ -223,7 +234,7 @@ export function BlueprintReview({
     }
   }
 
-  const ready = !pending && !error && plan.readyToDeploy && !!target;
+  const ready = canApply === true && !pending && !error && plan.readyToDeploy && !!target;
   const warnings = [...new Set([...preview.plan.warnings, ...plan.warnings])];
   return (
     <>
@@ -259,9 +270,10 @@ export function BlueprintReview({
                 <legend className={heading}>Inputs</legend>
                 {blueprint.inputs.map((input) => {
                   const { key, label, type, required, description, placeholder } = input;
+                  const sensitive = type === "secret" || (type === "string" && isSecretLogKey(key));
                   const value = String(Object.hasOwn(inputs, key) ? inputs[key] : input.default ?? "");
                   const change = (next: string) => setInputs((values) => ({
-                    ...values, [key]: next && type === "boolean" ? next === "true" : next && type === "number" ? Number(next) : next,
+                    ...values, [key]: next && type === "boolean" ? next === "true" : next,
                   }));
                   return (
                     <label key={key} className="block space-y-1.5 break-words">
@@ -273,8 +285,9 @@ export function BlueprintReview({
                         </select>
                       ) : (
                         <input
-                          type={type === "secret" ? "password" : type === "domain" || type === "string" ? "text" : type}
-                          autoComplete={type === "secret" ? "new-password" : "off"}
+                          type={sensitive ? "password" : type === "domain" || type === "string" ? "text" : type}
+                          step={type === "number" ? "any" : undefined}
+                          autoComplete={sensitive ? "new-password" : "off"}
                           readOnly={Object.hasOwn(preview.aiInputs ?? {}, key)}
                           value={value} placeholder={placeholder} required={required} className={inputCls}
                           onChange={(event) => change(event.target.value)}
@@ -289,8 +302,8 @@ export function BlueprintReview({
             {!!plan.generatedSecrets.length && (
               <div className="space-y-2">
                 <h4 className={heading}>Generated secrets</h4>
-                {plan.generatedSecrets.map(({ resourceId, key, preview }, index) => (
-                  <p key={index} className="break-all font-mono">{resourceId}.{key} <span className="text-[var(--color-brand)]">{preview}</span></p>
+                {plan.generatedSecrets.map(({ resourceId, key, bytes }, index) => (
+                  <p key={index} className="break-all font-mono">{resourceId}.{key} <span className="text-[var(--color-brand)]">{`<generated-secret:${bytes}>`}</span></p>
                 ))}
               </div>
             )}
@@ -313,14 +326,15 @@ export function BlueprintReview({
       </div>
       <div className="flex flex-wrap items-center gap-3 border-t border-[var(--color-border)] p-4">
         {error && !pending && <p role="alert" className="w-full break-words text-[var(--color-danger)]">{error}</p>}
-        <button type="button" className={button} onClick={onEdit}>Back</button>
+        <button type="button" className={button} onClick={() => onEdit()}>Back</button>
         <span role="status" className="mr-auto inline-flex min-w-0 items-center gap-1 break-words text-[var(--color-fg-muted)]">
           {pending ? <><Loader2 className="size-3.5 animate-spin" /> Updating preview…</> :
-            error ? "Preview out of date" : plan.missingInputs.length ? `${plan.missingInputs.length} required · ${plan.missingInputs[0]}${plan.missingInputs.length > 1 ? "…" : ""}` :
+            error ? "Preview out of date" : !canApply ? "Preview only. Editor access is required to create resources." :
+            plan.missingInputs.length ? `${plan.missingInputs.length} required · ${plan.missingInputs[0]}${plan.missingInputs.length > 1 ? "…" : ""}` :
             !target ? "Select a destination" : ready ? "Ready to deploy" : "Check your inputs"}
         </span>
         <label className="flex items-center gap-2">
-          <input type="checkbox" checked={autoDeploy} onChange={(event) => setAutoDeploy(event.target.checked)} /> Deploy after creation
+          <input type="checkbox" disabled={!canApply} checked={autoDeploy} onChange={(event) => setAutoDeploy(event.target.checked)} /> Deploy after creation
         </label>
         <button
           type="button"

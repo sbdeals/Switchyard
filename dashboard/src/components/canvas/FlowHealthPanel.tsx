@@ -202,7 +202,7 @@ function ServicePath(props: FlowHealthPanelProps & {
                 className={rowClass}
                 disabled={disabled || !jump.open}
                 title={`${item.name} · ${reason} · Open ${jump.label}`}
-                aria-label={`${item.name}, ${NODE_ROLES[role].label}, ${HEALTH_META[health].label}, ${reason}. Open ${jump.label}`}
+                aria-label={`${item.name}, ${item.projectName} / ${item.environmentName}, ${NODE_ROLES[role].label}, ${HEALTH_META[health].label}, ${reason}. Open ${jump.label}`}
                 onClick={jump.open}
               >
                 <RoleIcon aria-hidden="true" className="size-3.5 shrink-0" color={NODE_ROLES[role].accent} />

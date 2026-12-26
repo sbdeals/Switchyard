@@ -42,17 +42,17 @@ export function CanvasResizeFit() {
   useEffect(() => {
     if (!viewportInitialized || !initialized || width <= 0 || height <= 0) return;
     const next = { width, height };
+    // Leave both late-arriving cards and resizes pending until a gesture ends.
+    if (moving || dragging) return;
     // AI nodes arrive after the first service layout. Include the new cards
     // once measured, without resetting the viewport on every health refresh.
     const added = modelCount > previousModels.current;
     previousModels.current = modelCount;
-    if (added && !dragging && !moving) void fitView({ padding: 0.3, maxZoom: 1 });
-    if (!previousSize.current) {
+    if (added) void fitView({ padding: 0.3, maxZoom: 1 });
+    if (added || !previousSize.current) {
       previousSize.current = next;
       return;
     }
-    // Leave the resize pending until panning, zooming or dragging has ended.
-    if (moving || dragging) return;
     const timer = window.setTimeout(() => {
       // A gesture may have started before React flushed the effect cleanup.
       const interacting = movingRef.current || isDragging(store.getState());

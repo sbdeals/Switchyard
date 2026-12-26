@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, useRef, useState, useTransition } from "react";
+import { useDirtyGuard } from "@/components/DirtyGuard";
 import { saveServiceNotesAction, saveServiceRoleAction } from "@/lib/client-actions";
 import { NODE_ROLES, type CanvasNodeRole } from "@/lib/canvas-node-roles";
 import {
@@ -31,6 +32,7 @@ export function ServiceNotes({ id, description, inferredRole }: {
   const helpId = useId();
   const roleHelpId = useId();
   const editButton = useRef<HTMLButtonElement>(null);
+  useDirtyGuard("Service notes", editing && draft !== capServiceNotesLength(stored.notes));
 
   const finish = () => {
     setEditing(false);

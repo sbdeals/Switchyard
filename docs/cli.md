@@ -182,7 +182,7 @@ the equivalent [native Codex command](https://developers.openai.com/codex/mcp/)
 is `codex mcp add switchyard -- switchyard mcp serve`. Check `codex mcp list`
 or restart Codex and use `/mcp`.
 
-Only grant access to trusted clients. Tools can read environment values and
+Only grant access to trusted clients. Tools can read service logs and
 remove services. The [MCP guide](../mcp/README.md) covers TOML, standalone
 builds and limits on Docker access with remote endpoints.
 

@@ -3,7 +3,7 @@ import { createHmac } from "node:crypto";
 import { unstable_rethrow } from "next/navigation";
 import { openAiBaseUrl } from "./ai-endpoint";
 import { isAiModel, type AiNode, type AiWirePreview } from "./ai-node";
-import { aiKeyBases, aiKeyReference } from "./ai-service-key";
+import { aiKeyBases, aiKeyReference, hasDuplicateAiBinding } from "./ai-service-key";
 import { patchServiceEnvironment } from "./dokploy";
 import { appendDotenvKey, parseDotenvRaw, setDotenvValue } from "./dotenv-raw";
 import { PendingChangesError } from "./pending-changes";
@@ -66,6 +66,9 @@ export async function wireAiNode(
       for (const key of Object.keys(aiKeyBases) as (keyof typeof aiKeyBases)[]) {
         const base = aiKeyBases[key];
         if (!values[base]) continue;
+        if (hasDuplicateAiBinding(source, key)) {
+          throw new AiWireError(`Remove duplicate ${key} or ${base} declarations before wiring.`, 409);
+        }
         if (keyToWire) {
           values[key] = aiKeyReference({ ...node, ...target }, key, values[base], keyToWire, current[key]);
         } else if (current[key] && current[base] !== values[base]) {

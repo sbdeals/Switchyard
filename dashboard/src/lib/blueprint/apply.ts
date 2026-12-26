@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { buildDatabaseReferenceVariables } from "../database-reference-variables.ts";
+import { serializeServiceDescription, type CanvasNodeRole } from "../service-notes.ts";
 import { healthCommand } from "./compose.ts";
 import { environment, type CreatedResource } from "./environment.ts";
 import { databaseCredentials, databaseFields } from "./graph.ts";
@@ -11,10 +12,17 @@ type Request = <T>(path: string, init?: { method?: "GET" | "POST"; body?: unknow
 interface ApplyOptions { blueprint: unknown; environmentId: string; inputs?: unknown; autoDeploy?: boolean }
 type Post = (path: string, body: Record<string, unknown>) => Promise<Record<string, unknown>>;
 
+const canvasRole: Record<NonNullable<PlannedResource["role"]>, CanvasNodeRole> = {
+  input: "input", ai: "ai", worker: "worker", automation: "worker",
+  dashboard: "dashboard", api: "dashboard", web: "dashboard", media: "dashboard",
+};
+
 async function configure(r: PlannedResource, id: string, post: Post) {
   const { source, notes, healthCheck } = r;
   const settings: Record<string, unknown> = {};
-  if (notes) settings.description = notes;
+  if (notes || r.role) {
+    settings.description = serializeServiceDescription({ notes: notes ?? "", role: r.role ? canvasRole[r.role] : null });
+  }
   if (source?.type === "compose") {
     settings.sourceType = "raw";
     settings.composeFile = source.yaml;
@@ -52,6 +60,10 @@ export function prepareApply(options: ApplyOptions) {
   return async (request: Request, report?: (step: StepResult) => void): Promise<ApplyResult> => {
     const post: Post = (path, body) => request(path, { method: "POST", body });
     const created = new Map<string, CreatedResource>();
+    // A database password is also a syntactically valid ID or hostname.
+    // Reject reflected credentials before recording IDs or building aliases.
+    const issued: string[] = [];
+    const reflectsPassword = (value: string) => issued.some((password) => value.includes(password));
     const result: ApplyResult = { ok: true, steps: [], created: [], positions: {}, postDeployNotes: plan.postDeployNotes };
 
     async function create(r: PlannedResource) {
@@ -59,23 +71,35 @@ export function prepareApply(options: ApplyOptions) {
       const body: Record<string, unknown> = { name: r.name, environmentId };
       if ("kind" in resource) {
         body.dockerImage = r.dockerImage;
-        for (const key of databaseCredentials(resource.kind)) body[key] = randomBytes(32).toString("hex");
+        for (const key of databaseCredentials(resource.kind)) {
+          const password = randomBytes(32).toString("hex");
+          issued.push(password);
+          body[key] = password;
+        }
         if (r.databaseUser) body.databaseUser = r.databaseUser;
         if (r.databaseName) body.databaseName = r.databaseName;
       }
       const key = `${r.kind}Id`;
       const record = await post(`${r.kind}.create`, body);
       const id = record?.[key];
-      if (typeof id !== "string" || !/^[\w-]{1,256}$/.test(id)) throw new Error();
+      if (typeof id !== "string" || !/^[\w-]{1,256}$/.test(id) || Object.hasOwn(Object.prototype, id) ||
+          reflectsPassword(id) || result.created.some((item) => item.id === id) ||
+          (record.environmentId !== undefined && record.environmentId !== environmentId)) throw new Error();
       result.created.push({ resourceId: r.id, id, kind: r.kind });
       let appName = record.appName;
       if (!appName && plan.connections.some((wire) => wire.from === r.id)) {
-        const detail = await request<{ appName: string }>(`${r.kind}.one?${key}=${encodeURIComponent(id)}`);
+        const detail = await request<Record<string, unknown>>(`${r.kind}.one?${key}=${encodeURIComponent(id)}`);
+        if ((detail[key] !== undefined && detail[key] !== id) ||
+            (detail.environmentId !== undefined && detail.environmentId !== environmentId)) throw new Error();
         appName = detail.appName;
         if (!appName) throw new Error();
       }
       const host = appName ?? id;
-      if (typeof host !== "string" || !/^[\w.-]+$/.test(host)) throw new Error();
+      // The alias becomes part of a managed variable reference. Shared and
+      // vault prefixes must never take precedence over this new service.
+      if (typeof host !== "string" || !/^[\w.-]{1,256}$/.test(host) || reflectsPassword(host) ||
+          /^(project|environment|vault)(\.|$)/.test(host) ||
+          [...created.values()].some((item) => item.appName.toLowerCase() === host.toLowerCase())) throw new Error();
       // Match the reference resolver's choice of MySQL/MariaDB credentials.
       const password = r.databaseUser === "root" && body.databaseRootPassword ? body.databaseRootPassword : body.databasePassword;
       const variables = "kind" in resource ? buildDatabaseReferenceVariables({

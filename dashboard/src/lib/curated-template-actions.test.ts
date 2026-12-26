@@ -29,7 +29,7 @@ afterEach(async () => {
 
 // Exercise the real Dokploy client, including the reads around pending changes,
 // authentication, variable preparation and upstream error redaction.
-function mockDokploy(failAt?: string) {
+function mockDokploy(failAt?: string, environments = ["chosen", "existing"], role: unknown = "editor") {
   const writes: { path: string; body: Record<string, string> }[] = [];
   const stack = { composeId: "new-stack", composeFile: "", env: "" };
   const queued: string[] = [];
@@ -42,13 +42,16 @@ function mockDokploy(failAt?: string) {
       return Response.json({ message: `Failed to provision ${echoed}` }, { status: 500 });
     }
     switch (path) {
-      case "project.all":
-        return Response.json(writes.length === 0 ? [] : [{
-          projectId: "project", name: "My Project", environments: [{ environmentId: "default-env", name: "Production" }],
-        }]);
+      case "user.get": return Response.json({ role });
+      case "project.all": {
+        const ids = writes.some((w) => w.path === "project.create") ? ["default-env"] : environments;
+        return Response.json(ids.length ? [{
+          projectId: "project", name: "My Project", environments: ids.map((environmentId) => ({ environmentId, name: environmentId })),
+        }] : []);
+      }
       case "project.create": return Response.json({});
       case "compose.create":
-      case "compose.deployTemplate": return Response.json({ composeId: stack.composeId });
+      case "compose.deployTemplate": return Response.json(stack);
       case "compose.templates": return Response.json([{ id: "community", name: "Example", logo: "example.svg" }]);
       case "compose.one": return Response.json(stack);
       case "compose.update":
@@ -62,7 +65,7 @@ function mockDokploy(failAt?: string) {
     }
   });
   vi.stubGlobal("fetch", request);
-  return { writes, queued, request };
+  return { writes, queued, request, stack };
 }
 
 const template = CURATED_TEMPLATES.find((item) => item.id === "inbound-document-pipeline")!;
@@ -100,7 +103,7 @@ describe("curated stack deployment", () => {
   });
 
   it("resolves a new workspace through the shared default project flow", async () => {
-    const { writes } = mockDokploy();
+    const { writes } = mockDokploy(undefined, []);
     expect(await quickDeployCuratedTemplateAction(template.id)).toEqual({ ok: true, id: "new-stack" });
     expect(writes.slice(0, 2)).toEqual([
       { path: "project.create", body: { name: "My Project" } },
@@ -116,6 +119,25 @@ describe("curated stack deployment", () => {
     },
   );
 
+  it.each(["viewer", "member", "unknown", null, ["admin"]])("rejects read-only or malformed roles (%j)", async (role) => {
+    const { writes } = mockDokploy(undefined, ["chosen"], role);
+    expect(await quickDeployCuratedTemplateAction(template.id, "chosen")).toMatchObject({ ok: false });
+    expect(writes).toEqual([]);
+  });
+
+  it("never creates or deploys into an unknown or ambiguous environment", async () => {
+    const several = mockDokploy();
+    expect(await quickDeployCuratedTemplateAction(template.id)).toMatchObject({ ok: false });
+    expect(several.writes).toEqual([]);
+    for (const envs of [[], ["other"], ["chosen", "chosen"]]) {
+      const { writes } = mockDokploy(undefined, envs);
+      expect(await quickDeployCuratedTemplateAction(template.id, "chosen")).toMatchObject({ ok: false });
+      expect(await createComposeAction("Blank", "chosen")).toMatchObject({ ok: false });
+      expect(await quickDeployTemplateAction("community", "chosen")).toMatchObject({ ok: false });
+      expect(writes).toEqual([]);
+    }
+  });
+
   it("honors both session expiry and permission denials", async () => {
     const { request } = mockDokploy();
     openSession.mockReturnValueOnce(null);
@@ -123,9 +145,20 @@ describe("curated stack deployment", () => {
     expect(request).not.toHaveBeenCalled();
     request.mockResolvedValueOnce(Response.json({ code: "FORBIDDEN" }, { status: 401 }));
     expect(await quickDeployCuratedTemplateAction(template.id, "chosen")).toMatchObject({
-      ok: false, error: expect.stringContaining("isn't allowed"),
+      ok: false, error: expect.stringContaining("permissions"),
     });
     expect(request).toHaveBeenCalledOnce();
+  });
+
+  it.each([{ composeId: "" }, { composeId: { token: "redact-me" } }, { composeId: "constructor" },
+    { environmentId: "other" }])("stops before configuring a malformed or misplaced stack %j", async (record) => {
+    const { stack, writes } = mockDokploy();
+    Object.assign(stack, record);
+    const result = await quickDeployCuratedTemplateAction(template.id, "chosen");
+    expect(result.ok).toBe(false);
+    expect(JSON.stringify(result)).not.toContain("redact-me");
+    expect((await quickDeployTemplateAction("community", "chosen")).ok).toBe(false);
+    expect(writes.map(({ path }) => path)).toEqual(["compose.create", "compose.deployTemplate"]);
   });
 
   it.each(["compose.create", "compose.update", "compose.saveEnvironment", "compose.deploy"])(

@@ -9,6 +9,7 @@ type Control = {
   role?: string;
   children?: unknown;
   disabled?: boolean;
+  value?: string;
   href?: string;
   download?: string;
   onClick?: () => void;
@@ -18,6 +19,7 @@ type Control = {
 const ui = vi.hoisted(() => ({
   states: [] as unknown[], cursor: 0, controls: [] as Control[], transitions: [] as Promise<void>[],
   list: vi.fn(), community: vi.fn(), curated: vi.fn(), deployed: vi.fn(), blueprint: vi.fn(), close: vi.fn(),
+  ai: vi.fn(), image: vi.fn(),
 }));
 
 // Preserve hook state and run the actual event handlers between static renders.
@@ -50,6 +52,7 @@ vi.mock("react/jsx-dev-runtime", async (original) => {
 });
 vi.mock("@/lib/client-actions", () => ({
   listTemplatesAction: ui.list, quickDeployTemplateAction: ui.community, quickDeployCuratedTemplateAction: ui.curated,
+  quickDeployImageAction: ui.image,
 }));
 vi.mock("@/components/GithubDeployModal", () => ({ GithubDeployModal: () => null }));
 vi.mock("@/components/use-focus-trap", () => ({ useDialogFocus: () => undefined }));
@@ -62,6 +65,7 @@ function render(envs = environments) {
   return renderToStaticMarkup(createElement(QuickDeployMenu, {
     projects: [{ projectId: "business", name: "Office", environments: envs }],
     menuOpen: true, onDeployed: ui.deployed, onBlueprint: ui.blueprint, onMenuOpenChange: ui.close,
+    onAddAi: ui.ai,
   }));
 }
 function control(label: string): Control {
@@ -90,6 +94,49 @@ beforeEach(() => {
 });
 
 describe("template catalog", () => {
+  it("preserves the deployment destination through reordering and passes it to AI creation", () => {
+    render();
+    render([...environments].reverse());
+    expect(control("Target project and environment").value).toBe("prod");
+    control("Target project and environment").onChange!({ target: { value: "dev" } });
+    render();
+    control("Add AI Node").onClick!();
+    expect(ui.ai).toHaveBeenCalledExactlyOnceWith("dev");
+  });
+
+  it("requires a new selection after a target disappears, even if only one remains", async () => {
+    open();
+    const remaining = [environments[1]];
+    expect(render(remaining)).toContain("Select a destination");
+    expect(control("Deploy Home Jarvis Starter").disabled).toBe(true);
+    control("Deploy Home Jarvis Starter").onClick!();
+    expect(ui.curated).not.toHaveBeenCalled();
+    control("Target project and environment").onChange!({ target: { value: "dev" } });
+    render(remaining);
+    control("Deploy Home Jarvis Starter").onClick!();
+    await settle();
+    expect(ui.curated).toHaveBeenCalledExactlyOnceWith("home-jarvis-starter", "dev");
+  });
+
+  it("recovers from a rejected quick deploy without disclosing the exception or losing the input", async () => {
+    ui.image.mockRejectedValueOnce(new Error("private upstream data"));
+    render();
+    control("Docker image").onChange!({ target: { value: "nginx" } });
+    render();
+    const press = () => control("Docker image").onKeyDown!({ key: "Enter" });
+    press();
+    render();
+    expect(control("Docker image").disabled).toBe(true);
+    expect(control("Target project and environment").disabled).toBe(true);
+    press();
+    await settle();
+    const html = render();
+    expect(html).toContain("Check the service list before retrying.");
+    expect(html).not.toContain("private upstream data");
+    expect(control("Docker image")).toMatchObject({ value: "nginx", disabled: false });
+    expect(ui.image).toHaveBeenCalledExactlyOnceWith("nginx", undefined, "prod", "");
+  });
+
   it.each(["Describe a stack (Blueprint)", "Build with Blueprint"])("opens %s in the selected environment without deploying", (label) => {
     if (label === "Build with Blueprint") open();
     else render();
@@ -114,6 +161,10 @@ describe("template catalog", () => {
     const selected = [...html.matchAll(/role="tab" id="([^"]+)" aria-selected="true" tabindex="0"/g)];
     expect(selected).toHaveLength(2);
     for (const [, id] of selected) expect(html).toContain(`role="tabpanel" aria-labelledby="${id}"`);
+    for (const tag of html.match(/<button[^>]*role="tab"[^>]*>/g)!) {
+      const panel = tag.match(/aria-controls="([^"]+)"/)?.[1];
+      expect(html).toContain(`id="${panel}" role="tabpanel"`);
+    }
     expect(html.match(/<article\b/g)).toHaveLength(CURATED_TEMPLATES.length);
     expect(html.match(/Post-deploy setup checklist/g)).toHaveLength(CURATED_TEMPLATES.length);
     expect(html).toContain("Database or cache");
@@ -153,6 +204,10 @@ describe("template catalog", () => {
     expect(ui.curated).toHaveBeenCalledWith("home-jarvis-starter", "dev");
     expect(render()).toContain("Deploying…");
     expect(control("Deploy Inbound Document Pipeline").disabled).toBe(true);
+    expect(control("Close app catalog").disabled).toBe(true);
+    expect(control("Community (Dokploy)").disabled).toBe(true);
+    control("Close app catalog").onClick!();
+    expect(render()).toContain("Deploying…");
     await settle();
     expect(render()).toMatch(/role="alert"[^>]*>.*Service unavailable\./);
     control("Deploy Home Jarvis Starter").onClick!();

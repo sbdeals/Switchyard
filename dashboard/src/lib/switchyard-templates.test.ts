@@ -179,11 +179,19 @@ describe("deployment environment", () => {
     const overrides = { OLLAMA_BASE_URL: "http://mac-mini.local:11434", TZ: "Europe/Paris" };
     const env = renderCuratedTemplateEnv(pipeline, overrides);
     expect(Object.fromEntries(parseEnvironment(env).variables)).toMatchObject(overrides);
-    for (const value of ["", "UTC\nOTHER=value", "UTC\rNEXT=value", "a#b", "$HOME", "${{vault.ref}}", "a\0b"]) {
+    for (const value of ["", "UTC\nOTHER=value", "UTC\rNEXT=value", "a#b", "$HOME", "${{vault.ref}}", "a\0b", "x".repeat(8193)]) {
       expect(() => renderCuratedTemplateEnv(pipeline, { TZ: value })).toThrow("Invalid value for TZ.");
     }
     expect(() => renderCuratedTemplateEnv(pipeline, { PAPERLESS_ADMIN_PASSWORD: "weak" })).toThrow();
     expect(() => renderCuratedTemplateEnv(pipeline, { UNKNOWN: "value" })).toThrow();
+  });
+
+  it.each(["OLLAMA_BASE_URL", "OPENAI_API_BASE"])("keeps %s free of credentials and metadata hosts", (key) => {
+    const hub = CURATED_TEMPLATES.find((t) => t.id === "ai-workflow-hub")!;
+    for (const value of ["http://[fd00:ec2::254]", "https://host/v1?key=SENSITIVE", "https://user:pass@host"]) {
+      expect(() => renderCuratedTemplateEnv(hub, { [key]: value })).toThrow(`Invalid value for ${key}.`);
+    }
+    expect(renderCuratedTemplateEnv(hub, { [key]: "http://[::1]:1234" })).toContain(`${key}=http://[::1]:1234`);
   });
 });
 
@@ -225,6 +233,16 @@ it("replaces Umami's initial login before serving HTTP, even on a slow first boo
 });
 
 describe("credentials used by containers", () => {
+  it("keeps generated Valkey credentials out of command arguments and health checks", () => {
+    const { services } = load(pipeline.composeFile) as Compose;
+    const broker = services.valkey;
+    expect(broker.environment?.REDISCLI_AUTH).toBe("${VALKEY_PASSWORD}");
+    expect(JSON.stringify([broker.command, broker.healthcheck])).not.toContain("${VALKEY_PASSWORD}");
+    expect(broker.command).toEqual(["/bin/sh", "-ec", expect.stringContaining(
+      "exec docker-entrypoint.sh valkey-server - <<EOF\nappendonly yes\nrequirepass $$REDISCLI_AUTH\nEOF",
+    )]);
+  });
+
   it.each(CURATED_TEMPLATES.filter((t) => t.services.some((s) => s.isDatabase)))(
     "connects applications to the right database with that deployment's generated password in $id", (template) => {
       const { variables } = parseEnvironment(renderCuratedTemplateEnv(template));

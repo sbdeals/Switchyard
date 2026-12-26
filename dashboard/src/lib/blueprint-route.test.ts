@@ -1,10 +1,12 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const state = vi.hoisted(() => ({ cookie: "", fetch: vi.fn() }));
+const state = vi.hoisted(() => ({ cookie: "", fetch: vi.fn(), model: vi.fn() }));
 vi.mock("server-only", () => ({}));
+vi.mock("./ai-http", async (load) => ({ ...await load<typeof import("./ai-http")>(), requestAi: state.model }));
 vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => ({ value: state.cookie }) }) }));
 import { editAiNode, readAiNodes, updateAiNodes } from "./ai-node-store";
 import { sealSession } from "./session";
@@ -50,6 +52,7 @@ beforeEach(async () => {
   vi.stubGlobal("fetch", state.fetch);
   state.cookie = sealSession({ dokployCookie: "session=alice", email: "test@example.test", iat: Date.now() });
   dbPassword = stored = fail = "";
+  state.model.mockReset();
   state.fetch.mockReset().mockImplementation(async (input: string, init: RequestInit) => {
     const path = new URL(input).pathname.slice(5);
     const body = JSON.parse(String(init.body ?? "{}"));
@@ -115,6 +118,50 @@ describe.each([
     state.fetch.mockResolvedValueOnce(Response.json(null));
     expect((await route(post(data))).status).toBe(503);
   });
+  it("denies unknown roles, including incomplete user responses", async () => {
+    state.fetch.mockResolvedValueOnce(Response.json([project])).mockResolvedValueOnce(Response.json({}));
+    expect((await route(post(data))).status).toBe(403);
+    expect(state.fetch).toHaveBeenCalledTimes(2);
+  });
+});
+
+it.each(["viewer", "member", "unknown"])("blocks %s before opening a stream, provisioning or contacting a model", async (role) => {
+  const allowRead = () => state.fetch.mockResolvedValueOnce(Response.json([project]))
+    .mockResolvedValueOnce(Response.json({ role }));
+  for (const headers of [{}, stream]) {
+    allowRead();
+    expect((await apply(post(scope, headers))).status).toBe(403);
+  }
+  vi.stubEnv("SWITCHYARD_BLUEPRINT_LLM_URL", "https://generator.test");
+  for (const llm of [undefined, { url: "https://caller.test" }]) {
+    allowRead();
+    expect((await generate(post({ prompt: "A site", llm }))).status).toBe(403);
+  }
+  expect(state.model).not.toHaveBeenCalled();
+  expect(state.fetch.mock.calls.every(([url]) => /\/(project.all|user.get)$/.test(url))).toBe(true);
+});
+
+it("preserves read-only offline planning and generation", async () => {
+  state.fetch.mockResolvedValueOnce(Response.json([project])).mockResolvedValueOnce(Response.json({ role: "viewer" }))
+    .mockResolvedValueOnce(Response.json([project])).mockResolvedValueOnce(Response.json({ role: "member" }));
+  for (const response of [await plan(post({ blueprint })), await generate(post({ prompt: "A site" }))]) {
+    expect(response.status).toBe(200);
+    expect((await response.json()).canApply).toBe(false);
+  }
+  expect(state.model).not.toHaveBeenCalled();
+});
+
+it("rejects ambiguous destinations and misspelled scope fields before falling through to defaults", async () => {
+  state.fetch.mockResolvedValueOnce(Response.json([project, { ...project, projectId: "second" }]));
+  expect((await apply(post(scope))).status).toBe(403);
+  expect((await apply(post({ ...scope, enviromentId: "dev" }))).status).toBe(400);
+  expect(state.fetch.mock.calls.every(([url]) => url.endsWith("/project.all"))).toBe(true);
+});
+
+it("limits incoming bodies by bytes before parsing multibyte JSON", async () => {
+  const response = await plan(post({ blueprint: "é".repeat(500_000) }));
+  expect(response.status).toBe(400);
+  expect((await response.json()).error).toContain("too large");
 });
 
 it("generates and replans a reusable template without any writes", async () => {
@@ -122,12 +169,13 @@ it("generates and replans a reusable template without any writes", async () => {
   expect(res.status).toBe(200);
   expect(res.headers.get("Cache-Control")).toBe("no-store");
   const initial = await res.json();
+  expect(initial.canApply).toBe(true);
   expect(initial.plan.missingInputs).toContain("OLLAMA_BASE_URL");
   const updated = await plan(post({ blueprint: initial.yaml, inputs: { OLLAMA_BASE_URL: "http://mac.local:11434" } }));
   expect((await updated.json()).plan.readyToDeploy).toBe(true);
   expect((await plan(post(initial.yaml, { "content-type": "application/yaml" }))).status).toBe(200);
   expect((await plan(post({ blueprint }, { "content-type": "text/plain" }))).status).toBe(200);
-  expect(state.fetch.mock.calls.every(([url]) => url.endsWith("/project.all"))).toBe(true);
+  expect(state.fetch.mock.calls.every(([url]) => /\/(project.all|user.get)$/.test(url))).toBe(true);
 });
 
 it("validates the entire plan before opening a stream or writing anything", async () => {
@@ -137,7 +185,7 @@ it("validates the entire plan before opening a stream or writing anything", asyn
     expect(result.status).toBe(400);
     expect((await result.json()).errors[0]).toMatchObject({ path: expect.any(String), message: expect.any(String) });
   }
-  expect(state.fetch.mock.calls.every(([url]) => url.endsWith("/project.all"))).toBe(true);
+  expect(state.fetch.mock.calls.every(([url]) => /\/(project.all|user.get)$/.test(url))).toBe(true);
 });
 
 it("uses the session for every call, including re-resolving editable references at deploy time", async () => {
@@ -159,11 +207,12 @@ it("uses the session for every call, including re-resolving editable references 
 });
 
 it("returns 403 if Dokploy refuses creation despite a readable project", async () => {
-  state.fetch.mockResolvedValueOnce(Response.json([project])).mockResolvedValueOnce(new Response("SENSITIVE", { status: 403 }));
+  state.fetch.mockResolvedValueOnce(Response.json([project])).mockResolvedValueOnce(Response.json({ role: "editor" }))
+    .mockResolvedValueOnce(new Response("SENSITIVE", { status: 403 }));
   const response = await apply(post(scope));
   expect(response.status).toBe(403);
   expect(await response.text()).not.toContain("SENSITIVE");
-  expect(state.fetch).toHaveBeenCalledTimes(2);
+  expect(state.fetch).toHaveBeenCalledTimes(3);
 });
 
 it.each([true, false])("reports sanitized partial failure and manual recovery (stream %s)", async (streaming) => {
@@ -184,6 +233,10 @@ it.each([true, false])("reports sanitized partial failure and manual recovery (s
 });
 
 describe("blueprint AI node bindings", () => {
+  function modelReply(data: unknown) {
+    const body = Buffer.from(JSON.stringify({ choices: [{ message: { content: JSON.stringify(data) } }] }));
+    return Object.assign(Readable.from([body]), { statusCode: 200, headers: {} });
+  }
   const target = { projectId: "p", environmentId: "prod" };
   const endpoint = "http://private-mini.local:11434";
   const model = "llama3.3:70b";
@@ -215,6 +268,7 @@ describe("blueprint AI node bindings", () => {
     const response = await generate(post({ ...selection, prompt: "An API and a worker" }));
     expect(response.status).toBe(200);
     const preview = await response.json();
+    expect(preview.canApply).toBe(true);
     expect(preview.aiInputs).toEqual({ [key]: base, AI_MODEL: model });
     expect(preview.plan.missingInputs).toEqual([]);
     expect(preview.plan.resources).toContainEqual(expect.objectContaining({
@@ -235,21 +289,21 @@ describe("blueprint AI node bindings", () => {
 
   it("does not share node settings with a separate generator and falls back if its output omits the AI wiring", async () => {
     const { selection, sealed } = await saveNode();
-    state.fetch.mockResolvedValueOnce(Response.json([project])).mockResolvedValueOnce(Response.json({ role: "admin" }))
-      .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: JSON.stringify(blueprint) } }] }));
+    state.fetch.mockResolvedValueOnce(Response.json([project])).mockResolvedValueOnce(Response.json({ role: "admin" }));
+    state.model.mockResolvedValueOnce(modelReply(blueprint));
     const response = await generate(post({ ...selection, prompt: "Home Jarvis", llm: { url: "https://generator.test/v1" } }));
     const preview = await response.json();
     expect(preview.aiInputs).toEqual({ OLLAMA_BASE_URL: endpoint, AI_MODEL: model });
     expect(preview.plan.warnings.join()).toContain("built-in composer");
-    const request = JSON.stringify(state.fetch.mock.calls[2]);
+    const request = JSON.stringify(state.model.mock.calls[0]);
     expect(request).toContain("generator.test");
     for (const privateValue of [endpoint, model, selection.aiNodeId, sealed, secret]) expect(request).not.toContain(privateValue);
   });
 
   it("uses a generator's compatible connector and preserves its template placeholders", async () => {
     const { selection } = await saveNode();
-    state.fetch.mockResolvedValueOnce(Response.json([project])).mockResolvedValueOnce(Response.json({ role: "owner" }))
-      .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: JSON.stringify(imported) } }] }));
+    state.fetch.mockResolvedValueOnce(Response.json([project])).mockResolvedValueOnce(Response.json({ role: "owner" }));
+    state.model.mockResolvedValueOnce(modelReply(imported));
     const response = await generate(post({ ...selection, prompt: "A dashboard", llm: { url: "https://generator.test" } }));
     const preview = await response.json();
     expect(preview.blueprint.name).toBe(imported.name);

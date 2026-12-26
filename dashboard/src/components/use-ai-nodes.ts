@@ -7,6 +7,7 @@ import type { Point } from "@/lib/canvas-layout";
 type AiList = { nodes: AiNode[]; canEdit: boolean };
 const empty: AiList = { nodes: [], canEdit: false };
 const PROBE_INTERVAL = 120_000;
+const moveFailure = "Could not save the AI node position on the server. Drag it again to retry.";
 
 /** A full workspace poll changes the projects array. Fast service polls don't.
  * Keep one list request per full poll, and bound automatic checks even when
@@ -15,6 +16,7 @@ export function useAiNodes(projects: ProjectNode[], currentProject: string | nul
   const [data, setData] = useState(empty);
   const [issue, setIssue] = useState("");
   const attempted = useRef(new Map<string, number>());
+  const moves = useRef(new Map<string, Promise<void>>());
   useEffect(() => {
     if (!active || !projects.length || document.hidden) return;
     const controller = new AbortController();
@@ -45,7 +47,7 @@ export function useAiNodes(projects: ProjectNode[], currentProject: string | nul
     }
     void refresh().catch((error) => {
       if (signal.aborted) return;
-      if (error instanceof ApiError && [401, 403].includes(error.status)) setData(empty);
+      if (error instanceof ApiError && ([401, 403].includes(error.status) || error.code === "unavailable")) setData(empty);
       setIssue("Could not refresh AI nodes. Try Refresh again.");
     });
     return () => controller.abort();
@@ -60,13 +62,23 @@ export function useAiNodes(projects: ProjectNode[], currentProject: string | nul
 
   async function move(node: AiNode, position: Point) {
     if (!data.canEdit) return;
-    try {
-      await apiFetch(aiNodesUrl(node, node.id), {
-        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ position }),
-      });
-    } catch {
-      setIssue("Could not save the AI node position on the server. Drag it again to retry.");
-    }
+    // Serialize drags per node. Aborting an older request cannot undo a write
+    // already sent to the server, and a late write would move the card back.
+    const url = aiNodesUrl(node, node.id);
+    const next = (moves.current.get(url) ?? Promise.resolve()).then(async () => {
+      if (moves.current.get(url) !== next) return; // Superseded before sending.
+      try {
+        await apiFetch(url, {
+          method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ position }),
+        });
+        setIssue((current) => current === moveFailure ? "" : current);
+      } catch {
+        if (moves.current.get(url) === next) setIssue(moveFailure);
+      }
+    });
+    moves.current.set(url, next);
+    await next;
+    if (moves.current.get(url) === next) moves.current.delete(url);
   }
   return { ...data, issue, change, move };
 }

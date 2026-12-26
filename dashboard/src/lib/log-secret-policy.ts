@@ -71,8 +71,13 @@ export function entryLogSecrets(entries: Iterable<readonly [string, unknown]>): 
   const values = new Set<string>();
   for (const [key, value] of entries) {
     if (typeof value !== "string") continue;
-    // Local model gateways also use short, numeric or URL-like credentials.
-    if (value && /^(SWITCHYARD_AI|OPENAI|ANTHROPIC)_API_KEY$/.test(key)) values.add(value);
+    // Explicit API keys can also be short, numeric or URL-like credentials.
+    if (value && /^(SWITCHYARD_AI|OPENAI|ANTHROPIC|DOKPLOY|SWITCHYARD_BLUEPRINT_LLM)_API_KEY$/i.test(key)) values.add(value);
+    // Blueprint secret placeholders produce 16–128 random bytes in hex. A
+    // consumer may choose any env name or embed the secret in a larger value.
+    for (const [hex] of value.matchAll(/[a-f0-9]{32,}/gi)) {
+      if (hex.length <= 256) values.add(hex);
+    }
     for (const credential of urlLogSecrets(value)) values.add(credential);
     // URL credential extraction is independent of the variable name (e.g.
     // DATABASE_URL). Do not feed a whole URL to a redactor that expands userinfo.
@@ -85,6 +90,8 @@ export function entryLogSecrets(entries: Iterable<readonly [string, unknown]>): 
 /** What Dokploy stores for a service and passes on to its build and its containers. */
 export interface StoredVariables {
   env?: string | null;
+  databasePassword?: string | null;
+  databaseRootPassword?: string | null;
   buildArgs?: string | null;
   buildSecrets?: string | null;
   environment?: { env?: string | null; project?: { env?: string | null } | null } | null;
@@ -106,6 +113,9 @@ export function storedLogSecrets(
   const secrets = new Set(entryLogSecrets([
     ...project, ...environment, ...filledIn(stored.env), ...filledIn(stored.buildArgs),
   ]));
+  for (const password of [stored.databasePassword, stored.databaseRootPassword]) {
+    if (password) secrets.add(password);
+  }
   // Build secrets are explicitly private, even a one-digit PIN or a common word.
   // Include each line because the CLI emits build output one line at a time.
   for (const [, value] of filledIn(stored.buildSecrets)) {

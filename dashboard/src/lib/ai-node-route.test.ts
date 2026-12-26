@@ -49,6 +49,7 @@ function mockDokploy() {
   const state = { prod, tree, app, stack, role: "admin" as unknown, saveError: 0, writes: 0 };
   vi.stubGlobal("fetch", vi.fn(async (input: string, init: RequestInit) => {
     expect(new Headers(init.headers).get("cookie")).toBe(identity.dokployCookie);
+    expect(init.redirect).toBe("error");
     const url = new URL(input);
     switch (url.pathname) {
       case "/api/project.all": return Response.json(state.tree);
@@ -187,6 +188,20 @@ describe("AI node authorization", () => {
     await call("get", { query: other, id: foreign.id }, 403);
   });
 
+  it("refuses ambiguous service types, environments and projects", async () => {
+    const { id } = await createNode();
+    workspace.prod.compose.push({ composeId: "app" });
+    await call("wire", { id, body: { serviceId: "app" } }, 403);
+    workspace.prod.compose.pop();
+    workspace.tree[1].environments[0].environmentId = "prod";
+    await call("probe", { id }, 403);
+    workspace.tree[1].environments[0].environmentId = "dev";
+    workspace.tree[1].projectId = "p";
+    await call("remove", { id }, 403);
+    expect(probeAiNode).not.toHaveBeenCalled();
+    expect(workspace.writes).toBe(0);
+  });
+
   it("denies access by node ID across visible scopes, including probe, wire and delete", async () => {
     const { id } = await createNode(stage);
     for (const route of ["get", "patch", "probe", "wire", "remove"] as const) {
@@ -212,6 +227,7 @@ describe("AI node CRUD and probes", () => {
     await call("probe", { id });
     expect(probeAiNode).toHaveBeenLastCalledWith(edited.node, config.apiKey);
     await call("patch", { id, body: { endpointUrl: "https://other.example" } }, 400);
+    await call("patch", { id, body: { providerType: "anthropic-compatible" } }, 400);
     for (const apiKey of ["sk-replaced-key", null]) {
       const { node: updated } = await call("patch", { id, body: { apiKey } });
       expect(updated.hasApiKey).toBe(Boolean(apiKey));
@@ -238,6 +254,16 @@ describe("AI node CRUD and probes", () => {
       { connectedServiceIds: ["app"] }, { hasApiKey: false }, { position: { x: 1 } }]) {
       await call("patch", { id, body }, 400);
     }
+  });
+
+  it("keeps the completed probe when an overlapping older check returns late", async () => {
+    const { id } = await createNode();
+    vi.mocked(probeAiNode).mockImplementationOnce(async () => {
+      await call("probe", { id });
+      return { ...result, status: "offline", models: [] };
+    });
+    expect(await call("probe", { id })).toEqual(result);
+    expect((await call("get", { id })).node.lastProbe).toEqual(result);
   });
 
   it("suppresses sensitive failures and refuses to cache results from a superseded connection", async () => {

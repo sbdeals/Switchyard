@@ -101,12 +101,14 @@ export function openSession(token: string | undefined, now = Date.now()): Switch
 
 /** Open only the cookie carried by this request, never a background session. */
 export function sessionFromRequest(request: Request): SwitchyardSession | null {
-  const token = request.headers.get("cookie")?.split(";")
+  // The framework cookie store used for subsequent writes may choose a
+  // different duplicate than a raw header parser. Require a single caller.
+  const matches = request.headers.get("cookie")?.split(";")
     .map((part) => part.trim())
-    .find((part) => part.startsWith(`${SESSION_COOKIE}=`))
-    ?.slice(SESSION_COOKIE.length + 1);
+    .filter((part) => part.startsWith(`${SESSION_COOKIE}=`));
+  if (matches?.length !== 1) return null;
   try {
-    return openSession(token === undefined ? undefined : decodeURIComponent(token));
+    return openSession(decodeURIComponent(matches[0].slice(SESSION_COOKIE.length + 1)));
   } catch {
     return null;
   }

@@ -21,8 +21,8 @@ export default defineConfig({
       plugins: [{
         name: "cli-blueprint",
         setup(context) {
-          context.onResolve({ filter: /^\.\/blueprint\/index\.js$/ }, ({ resolveDir }) => {
-            if (resolveDir === resolve("../mcp/src")) return { path: resolve("src/blueprint/index.ts") };
+          context.onResolve({ filter: /^\.\/blueprint\/[\w/-]+\.js$/ }, ({ resolveDir, path }) => {
+            if (resolveDir === resolve("../mcp/src")) return { path: resolve("src", path.slice(0, -3) + ".ts") };
           });
         },
       }],

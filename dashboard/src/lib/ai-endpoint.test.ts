@@ -21,7 +21,7 @@ describe("AI node endpoints", () => {
   it.each([
     "http://169.254.169.254/latest", "http://169.254.170.2", "http://metadata.google.internal.",
     "http://MeTaDaTa.GOOGLE.internal", "http://metadata", "http://100.100.100.200",
-    "http://[fd00:ec2::254]", "http://[fd20:ce::254]", "http://[fe80::1]",
+    "http://[fd00:ec2::254]", "http://[fd20:ce::254]", "http://[fe80::1]", "http://[fc::1]", "http://[fd0::1]",
     "http://[::ffff:169.254.169.254]", "http://[::ffff:a9fe:a9fe]", "http://[64:ff9b::a9fe:a9fe]",
     "http://2852039166", "http://0xa9fea9fe", "http://0251.0376.0251.0376", "http://169.254.43518",
     "http://0.0.0.0", "http://[::]", "http://224.0.0.1", "http://127.1",

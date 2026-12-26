@@ -1,11 +1,27 @@
 import { ENGINE_META } from "../engines.ts";
+import { isSecretLogKey, urlLogSecrets } from "../log-secret-policy.ts";
 import { planSource } from "./compose.ts";
 import { checkEnvironments } from "./environment.ts";
 import { databaseCredentials, databaseFields, graph, token, type ResourceNode } from "./graph.ts";
 import { invalid, isRecord, parseBlueprint, validHost, validInput } from "./schema.ts";
 import type { Blueprint, BlueprintPlan, BlueprintStep, PlannedResource } from "./types.ts";
 
-const secretKey = /password|passwd|secret|token|private[_-]?key|api[_-]?key|encryption[_-]?key|credentials|authorization/i;
+const credentialKey = /(?:password|passwd|passphrase|secret|token|(?:private|access|api|encryption|signing)_?key|credentials|authorization|(?:^|_)db_?pass)$/i;
+const sensitiveKey = (key: string) => isSecretLogKey(key) || credentialKey.test(key) ||
+  /password|passwd|secret|token|private_?key|api_?key|encryption_?key|credentials|authorization/i.test(key);
+const credentialUrl = (value: string) =>
+  /:\/\/[^/\s]+@|[?&](?:key|token|signature|access_token|api[_-]?key|secret|auth|password)=/i.test(value) ||
+  (value.includes("://") && urlLogSecrets(value).length > 0);
+
+function hasLiteralCredential(key: string, template: string): boolean {
+  if (!template) return false;
+  if (!template.includes("${{")) return credentialKey.test(key) || credentialUrl(template);
+  // A reference in the hostname, path or prefix cannot make a hardcoded
+  // password safe to export. Check only the portions outside references.
+  const literal = template.replace(token, "");
+  if (credentialKey.test(key) && literal && !/^(Bearer|Basic) $/i.test(literal)) return true;
+  return /:\/\/[^/\s:@]*:[^/\s@]+@|[?&](?:key|token|signature|access_token|api[_-]?key|secret|auth|password)=[^&#\s]+/i.test(literal);
+}
 
 function inputsFor(blueprint: Blueprint, supplied: unknown) {
   if (!isRecord(supplied)) invalid("inputs", "Expected an object of input values.");
@@ -15,8 +31,11 @@ function inputsFor(blueprint: Blueprint, supplied: unknown) {
     const { key, type } = input;
     const path = `inputs.${index}`;
     if (values.has(key)) invalid(path + ".key", "Duplicate input key.");
-    if (input.default !== undefined && (type === "secret" || !validInput(type, input.default))) {
-      invalid(path + ".default", type === "secret" ? "Secret inputs cannot have defaults." : `Expected ${type}.`);
+    if (input.default !== undefined) {
+      if (type === "secret" || credentialKey.test(key) || credentialUrl(String(input.default))) {
+        invalid(path + ".default", "Secret inputs cannot have defaults.");
+      }
+      if (!validInput(type, input.default)) invalid(path + ".default", `Expected ${type}.`);
     }
     const raw = Object.hasOwn(supplied, key) ? supplied[key] : input.default;
     const blank = raw === undefined || (typeof raw === "string" && !raw.trim());
@@ -63,7 +82,12 @@ export function compileBlueprint(raw: unknown, supplied: unknown = {}) {
     const { resource, path, env, exports } = nodes.get(id)!;
     const vars: PlannedResource["env"] = [];
     for (const [key, template] of Object.entries(env)) {
-      let secret = secretKey.test(key);
+      // Masking the plan alone cannot protect literals in the exported
+      // blueprint and YAML. Use references for credentials in those files.
+      if (hasLiteralCredential(key, template)) {
+        invalid(`${path}.env.${key}`, "Replace literal credentials with a secret input or generated secret.");
+      }
+      let secret = sensitiveKey(key);
       const value = template.replace(token, (reference, expression: string) => {
         if (expression.startsWith("secret:")) {
           secret = true;
@@ -74,17 +98,21 @@ export function compileBlueprint(raw: unknown, supplied: unknown = {}) {
         }
         const [target, field] = expression.split(".") as [string, string];
         if (target !== "input") {
-          if (sensitive.has(expression) || secretKey.test(field) ||
+          if (sensitive.has(expression) || sensitiveKey(field) ||
               field.endsWith("_URL") && "kind" in nodes.get(target)!.resource) secret = true;
           return reference;
         }
-        if (inputs.get(field)!.type === "secret" || secretKey.test(field)) {
+        const input = inputs.get(field)!;
+        if (credentialKey.test(key) && input.default !== undefined) {
+          invalid(`${path}.env.${key}`, "Use a secret input without a default for this credential.");
+        }
+        if (input.type === "secret" || sensitiveKey(field)) {
           secret = true;
           return "<secret>";
         }
         return missingInputs.includes(field) ? `<missing:${field}>` : values.get(field)!;
       });
-      if (/:\/\/[^/\s]+@|[?&](?:key|token|signature|access_token|password)=/i.test(value)) secret = true;
+      if (credentialUrl(value)) secret = true;
       if (secret) sensitive.add(`${id}.${key}`);
       const mask = secret && !/^<generated-secret:\d+>$/.test(value) && !/^\$\{\{[^{}]+\}\}$/.test(value);
       vars.push({ key, value: mask ? "<secret>" : value, secret });

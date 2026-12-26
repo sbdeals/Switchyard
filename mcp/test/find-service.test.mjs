@@ -108,3 +108,94 @@ for (const [name, args] of [
     assert.deepEqual(mutations, []);
   });
 }
+
+test("a unique substring cannot target a different service", async (t) => {
+  const mutations = mockServices(t, [{ ...SERVICES[0], name: "api-worker" }]);
+  const tool = TOOLS.find(({ name }) => name === "service_action");
+  const result = await tool.handler({ service: "api", action: "remove" });
+  assert.equal(result.isError, true);
+  assert.deepEqual(mutations, []);
+});
+
+test("deploy tools require a known, unambiguous environment", async (t) => {
+  const mutations = mockServices(t);
+  for (const [name, args] of [
+    ["deploy_image", { image: "nginx" }],
+    ["deploy_repo", { repoUrl: "https://example.org/app" }],
+    ["deploy_compose", { composeYaml: "services: {}" }],
+    ["create_database", { engine: "postgres" }],
+  ]) {
+    const tool = TOOLS.find((tool) => tool.name === name);
+    for (const target of [{}, { environmentId: "unknown" }]) {
+      const result = await tool.handler({ ...args, ...target });
+      assert.equal(result.isError, true);
+      assert.match(result.content[0].text, /environmentId/);
+    }
+  }
+  assert.deepEqual(mutations, []);
+});
+
+test("create_database keeps supplied and generated passwords in Dokploy", async (t) => {
+  const tool = TOOLS.find(({ name }) => name === "create_database");
+  const saved = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (String(url).includes("sign-in")) return new Response(null, { headers: { "set-cookie": "session=test" } });
+    if (String(url).endsWith("/project.all")) return Response.json([{
+      projectId: "p", name: "P", environments: [{ environmentId: "dev", name: "dev" }],
+    }]);
+    saved.push(JSON.parse(init.body));
+    return Response.json({ postgresId: "db", ...saved.at(-1) });
+  });
+  for (const databasePassword of [undefined, "test-password"]) {
+    const result = await tool.handler({ engine: "postgres", databasePassword, deploy: false });
+    assert.ok(!result.isError);
+    assert.ok(saved.at(-1).databasePassword);
+    assert.equal(saved.at(-1).environmentId, "dev");
+    assert.ok(!JSON.stringify(result).includes(saved.at(-1).databasePassword));
+  }
+});
+
+test("creation stops before configuration or deployment when the response contradicts the destination", async (t) => {
+  const writes = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (String(url).includes("sign-in")) return new Response(null, { headers: { "set-cookie": "session=test" } });
+    if (String(url).endsWith("/project.all")) return Response.json([{
+      projectId: "p", name: "P", environments: [{ environmentId: "dev", name: "dev" }],
+    }]);
+    writes.push(new URL(url).pathname);
+    const input = JSON.parse(init.body);
+    return Response.json({
+      environmentId: input.name === "reflected" ? "dev" : "other",
+      postgresId: input.name === "reflected" ? "db-" + input.databasePassword : "db",
+      applicationId: "app", composeId: "stack",
+    });
+  });
+  for (const [name, args] of [
+    ["deploy_image", { image: "nginx" }],
+    ["deploy_compose", { composeYaml: "services: {}" }],
+    ["create_database", { engine: "postgres" }],
+    ["create_database", { engine: "postgres", name: "reflected", databasePassword: "private-password" }],
+  ]) {
+    const result = await TOOLS.find((tool) => tool.name === name).handler(args);
+    assert.equal(result.isError, true);
+    assert.doesNotMatch(JSON.stringify(result), /private-password/);
+  }
+  assert.deepEqual(writes, ["/api/application.create", "/api/compose.create", "/api/postgres.create", "/api/postgres.create"]);
+});
+
+test("database creation stops before deployment on an invalid returned id", async (t) => {
+  const writes = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (String(url).includes("sign-in")) return new Response(null, { headers: { "set-cookie": "session=test" } });
+    if (String(url).endsWith("/project.all")) return Response.json([{
+      projectId: "p", name: "P", environments: [{ environmentId: "dev", name: "dev" }],
+    }]);
+    writes.push(new URL(url).pathname);
+    return Response.json({ postgresId: JSON.parse(init.body) });
+  });
+  const tool = TOOLS.find(({ name }) => name === "create_database");
+  const result = await tool.handler({ engine: "postgres", databasePassword: "private-password" });
+  assert.equal(result.isError, true);
+  assert.doesNotMatch(JSON.stringify(result), /private-password/);
+  assert.deepEqual(writes, ["/api/postgres.create"]);
+});

@@ -41,7 +41,7 @@ function fixture(t) {
       const args = process.argv.slice(2);
       require("node:fs").appendFileSync("calls", JSON.stringify(args) + "\\n");
       if (args.length === 1 && args[0] === "--version") {
-        console.log("codex-cli 0.177.4");
+        console.log("codex-cli 0.177.4 private-fixture-diagnostic");
         console.error("private-fixture-probe");
       } else {
         process.exitCode = 17;
@@ -156,7 +156,7 @@ test("mcp serve discovers tools and authenticates only against the saved endpoin
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const endpoint = "http://127.0.0.1:" + server.address().port;
-  const account = { adminEmail: "user@example.test", adminPassword: "private-fixture-password", dokployUrl: endpoint };
+  const account = { adminEmail: "user@example.test", adminPassword: "private-fixture-password", dokployUrl: endpoint + "/dokploy" };
   writeFileSync(config, JSON.stringify(account));
   const transport = new StdioClientTransport({
     command: process.execPath,
@@ -182,9 +182,27 @@ test("mcp serve discovers tools and authenticates only against the saved endpoin
   assert.equal(requests.length, 0);
   const response = await client.callTool({ name: "list_projects", arguments: {} });
   assert.equal(response.content[0].text, "[]");
-  assert.deepEqual(requests.map((r) => r.url), ["/api/auth/sign-in/email", "/api/project.all"]);
+  assert.deepEqual(requests.map((r) => r.url), ["/dokploy/api/auth/sign-in/email", "/dokploy/api/project.all"]);
   assert.equal(requests[0].origin, endpoint);
   assert.deepEqual(JSON.parse(requests[0].body), { email: account.adminEmail, password: account.adminPassword });
   assert.equal(requests[1].cookie, "session=private-fixture-cookie");
   assert.doesNotMatch(diagnostics + JSON.stringify([listing, response]), canary);
+});
+
+test("mcp serve rejects malformed credentials without logging the values", (t) => {
+  const { run, config } = fixture(t);
+  for (const adminPassword of [null, ["private-fixture"], "private-fixture\0value"]) {
+    writeFileSync(config, JSON.stringify({ adminEmail: "user@example.com", adminPassword }));
+    const result = run("mcp", "serve");
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Invalid Dokploy credentials/);
+    assert.equal(result.stdout, "");
+  }
+});
+
+test("the shared Claude version probe suppresses shim diagnostics and passes options unchanged", (t) => {
+  const { run, installFake } = fixture(t);
+  const calls = installFake("claude");
+  assert.equal(run("claude", "--model", "example").status, 17);
+  assert.deepEqual(calls(), [["--version"], ["--model", "example"]]);
 });

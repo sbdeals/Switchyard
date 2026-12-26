@@ -1,5 +1,6 @@
 import "server-only";
 import { randomBytes } from "node:crypto";
+import { normalizeAiEndpoint } from "../ai-endpoint";
 import type { CuratedTemplate, SecretGenerator } from "./types";
 
 function generateSecret(generator: SecretGenerator): string {
@@ -32,7 +33,13 @@ export function renderCuratedTemplateEnv(
       : Object.hasOwn(overrides, key) ? overrides[key] : defaultValue ?? "";
     // Use a single literal line in both Dokploy and Compose. In particular,
     // never allow a second assignment, comment or shared-variable reference.
-    if (typeof value !== "string" || !/^[a-zA-Z0-9._:/@,+%=&?~-]*$/.test(value) || (required && !value)) {
+    if (typeof value !== "string" || value.length > 8192 || (required && !value)) {
+      throw new Error(`Invalid value for ${key}.`);
+    }
+    if (key === "OLLAMA_BASE_URL" || key === "OPENAI_API_BASE") {
+      try { normalizeAiEndpoint(value); }
+      catch { throw new Error(`Invalid value for ${key}.`); }
+    } else if (!/^[a-zA-Z0-9._:/@,+%=&?~-]*$/.test(value)) {
       throw new Error(`Invalid value for ${key}.`);
     }
     return `${key}=${value}`;

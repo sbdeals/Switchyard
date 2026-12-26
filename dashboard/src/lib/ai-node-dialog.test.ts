@@ -44,12 +44,14 @@ const saved: AiNode = {
   lastProbe: { status: "degraded", checkedAt: "2026-01-02T00:00:00Z", latencyMs: 42, reachable: true,
     models: ["qwen"], error: "Default model not found.", hint: "Pick a loaded model." },
 };
-function render(node: AiNode | null = saved, canEdit = true) {
+function render(node: AiNode | null = saved, canEdit = true, initialEnvironmentId?: string) {
   ui.index = 0;
   ui.controls = [];
   return renderToStaticMarkup(createElement(AiNodeDialog, {
-    node, canEdit, onClose: vi.fn(), onChange: ui.change, onWired: ui.wired,
-    projects: [{ projectId: "project", name: "Demo", environments: [{ environmentId: "prod", name: "Production" }] }],
+    node, canEdit, initialEnvironmentId, onClose: vi.fn(), onChange: ui.change, onWired: ui.wired,
+    projects: [{ projectId: "project", name: "Demo", environments: [
+      { environmentId: "prod", name: "Production" }, { environmentId: "dev", name: "Development" },
+    ] }],
     services: [
       { ...scope, id: "app", name: "Worker", kind: "application" },
       { ...scope, id: "stack", name: "Dashboard", kind: "compose" },
@@ -82,6 +84,38 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe("AI node dialog", () => {
+  it("carries over the selected environment and clears credentials on a destination change", () => {
+    render(null, true, "dev");
+    change(control("input", "type", "password"), { value: "dev-key" });
+    render(null, true, "dev");
+    change(control("select", "value", JSON.stringify(["project", "dev"])), { value: JSON.stringify(["project", "prod"]) });
+    render(null, true, "dev");
+    expect(control("input", "type", "password").value).toBe("");
+  });
+
+  it("does not substitute another project when the menu destination disappears", () => {
+    expect(render(null, true, "removed")).toContain("Environment unavailable");
+    expect(control("button", "type", "submit").disabled).toBe(true);
+  });
+
+  it.each([["input", "url", "https://different.example"], ["select", "ollama", "vllm"]])(
+    "clears a typed key and stale probe models on %s %s changes", (tag, previous, next) => {
+      render();
+      change(control("input", "type", "password"), { value: "draft-key" });
+      render();
+      change(control(tag, tag === "input" ? "type" : "value", previous), { value: next });
+      const html = render();
+      expect(html).not.toContain("qwen");
+      expect(control("input", "type", "password").value).toBe("");
+      expect(control("button", "type", "submit").disabled).toBe(true);
+      expect(html).toContain("Replace or clear the key");
+      if (tag === "input") change(control("input", "type", "password"), { value: "replacement" });
+      else change(control("input", "type", "checkbox"), { checked: true });
+      render();
+      expect(control("button", "type", "submit").disabled).toBe(false);
+    },
+  );
+
   it("starts with local Ollama and can switch presets without carrying credentials over", () => {
     const html = render(null);
     expect(html).toContain("Demo / Production");

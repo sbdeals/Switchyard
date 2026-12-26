@@ -13,5 +13,8 @@ export function defaultEnvironmentId(environments: Environment[], requestedId?: 
   if (requestedId === undefined && !matches.length) {
     matches = environments.length === 1 ? environments : environments.filter((e) => e.name === "production");
   }
-  if (matches.length === 1) return matches[0]!.environmentId;
+  if (matches.length === 1) {
+    const id = matches[0]!.environmentId;
+    if (environments.filter((e) => e.environmentId === id).length === 1) return id;
+  }
 }

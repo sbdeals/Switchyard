@@ -102,6 +102,22 @@ describe("applying composed blueprints", () => {
 });
 
 describe("deterministic blueprint composer", () => {
+  it("pins every n8n process and keeps secrets unavailable to workflow expressions", () => {
+    const processes = [api, documents].flatMap((prompt) => composeBlueprint(prompt).services)
+      .filter(({ id }) => id === "api" || id === "worker" || id === "workflows");
+    expect(processes).toHaveLength(3);
+    for (const { env, source } of processes) {
+      expect(env).toMatchObject({ N8N_BLOCK_ENV_ACCESS_IN_NODE: "true", N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true" });
+      if (source.type === "compose") {
+        expect(load(source.yaml)).toMatchObject({ services: { worker: {
+          image: "n8nio/n8n:1.123.112", environment: { N8N_BLOCK_ENV_ACCESS_IN_NODE: "${N8N_BLOCK_ENV_ACCESS_IN_NODE}" },
+        } } });
+      } else {
+        expect(source).toEqual({ type: "docker", image: "n8nio/n8n:1.123.112" });
+      }
+    }
+  });
+
   it.each([
     [documents, "document-pipeline"],
     [home, "home-jarvis"],

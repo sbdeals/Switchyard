@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AiNode } from "./ai-node";
+import { loadServiceEnvAction, saveApplicationEnvAction, saveComposeEnvAction, saveEnvironmentAction } from "../app/actions";
 import { materializeAiKeys } from "./ai-service-key";
 import { wireAiNode } from "./ai-wire";
 import { getServiceEnvironment, saveComposeEnvironment } from "./dokploy";
@@ -131,6 +132,50 @@ describe("reviewed environment wiring", () => {
       expect(saved).toHaveLength(2);
     });
 
+  it.each(["application", "compose"] as const)("keeps sealed references server-side during %s edits", async (type) => {
+    const { target, detail } = install(type);
+    const save = type === "application" ? saveApplicationEnvAction : saveComposeEnvAction;
+    const { revision } = await wireAiNode(node, target, { includeApiKey: true }, apiKey);
+    await wireAiNode(node, target, { includeApiKey: true, revision }, apiKey);
+    const opened = await loadServiceEnvAction(type, serviceId);
+    if (!opened.ok) throw new Error(opened.error);
+    expect(opened.env).toContain("${{switchyard-ai-saved:");
+    const saved = await save(serviceId, opened.env + "\nADDED=1", opened.env);
+    expect(saved.ok).toBe(true);
+    expect(variableValues(detail.env)).toMatchObject({ OPENAI_API_KEY: apiKey, ADDED: "1" });
+    expect(JSON.stringify([opened, saved])).not.toMatch(/sk-live-sentinel|switchyard-ai-key:|reference-source/);
+    const moved = await save(serviceId, opened.env.replace("OPENAI_API_KEY=", "OTHER="), opened.env);
+    expect(moved.ok).toBe(false);
+    const redirected = await save(serviceId, opened.env.replaceAll("host.docker.internal", "other"), opened.env);
+    expect(redirected.ok).toBe(false);
+    expect(variableValues(detail.env)).not.toHaveProperty("OTHER");
+    expect(await saveEnvironmentAction(type as "postgres", serviceId, "WRONG=1")).toMatchObject({ ok: false });
+    expect(variableValues(detail.env)).not.toHaveProperty("WRONG");
+  });
+
+  it("preserves a rotated key across unrelated concurrent edits and refuses stale revisions", async () => {
+    const { target, detail } = install("compose");
+    async function replace(key: string) {
+      const { revision } = await wireAiNode(node, target, { includeApiKey: true }, key);
+      await wireAiNode(node, target, { includeApiKey: true, revision }, key);
+    }
+    await replace(apiKey);
+    const opened = await loadServiceEnvAction("compose", serviceId);
+    if (!opened.ok) throw new Error(opened.error);
+    await replace("rotated-key");
+    expect(await saveComposeEnvAction(serviceId, opened.env)).toMatchObject({ ok: false });
+    const saved = await saveComposeEnvAction(serviceId, opened.env + "\nNEW=1", opened.env);
+    expect(saved.ok).toBe(true);
+    expect(JSON.stringify(saved)).not.toMatch(/rotated-key|switchyard-ai-key:|sk-live-sentinel/);
+    expect(variableValues(detail.env)).toMatchObject({ NEW: "1", OPENAI_API_KEY: "rotated-key" });
+  });
+
+  it.each(["OPENAI_API_KEY", "SWITCHYARD_AI_BASE_URL"])("requires an unambiguous %s before wiring", async (key) => {
+    const { target, saved } = install("compose", `${key}=old\n${key}=other`);
+    await expect(wireAiNode(node, target, { includeApiKey: true }, apiKey)).rejects.toMatchObject({ status: 409 });
+    expect(saved).toEqual([]);
+  });
+
   it("prevents redirecting, renaming or embedding a sealed key in another variable", async () => {
     const { target, saved } = install("compose");
     const { revision } = await wireAiNode(node, target, { includeApiKey: true }, apiKey);
@@ -144,6 +189,8 @@ describe("reviewed environment wiring", () => {
     for (const edit of [
       source.replaceAll("host.docker.internal", "other-host"),
       source.replace("OPENAI_API_KEY=", "OTHER="),
+      "OPENAI_BASE_URL=https://other-host\n" + source,
+      "OPENAI_API_KEY=previous\n" + source,
       source + "\nOTHER=${{OPENAI_API_KEY}}",
     ]) {
       await expect(saveComposeEnvironment(serviceId, edit)).rejects.toThrow("AI key");
@@ -184,6 +231,15 @@ describe("reviewed environment wiring", () => {
     detail.environmentId = node.environmentId;
     environment.environmentId = "other";
     await expect(wireAiNode(node, target, { includeApiKey: false })).rejects.toThrow();
+    expect(saved).toEqual([]);
+  });
+
+  it.each([{ environmentId: "other" }, { projectId: "other" }])("does not record a pending baseline when the target has moved after preview %j", async (scope) => {
+    const { target, detail, saved } = install("compose");
+    const { revision } = await wireAiNode(node, target, { includeApiKey: false });
+    Object.assign(detail, scope);
+    await expect(wireAiNode(node, target, { includeApiKey: false, revision })).rejects.toThrow();
+    expect(await readdir(directory)).toEqual([]);
     expect(saved).toEqual([]);
   });
 

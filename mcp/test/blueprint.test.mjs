@@ -134,3 +134,11 @@ test("MCP redacts discovery errors before any resources are created", async (t) 
   assert.match(result.error, /Check Dokploy/);
   assert.equal(calls.length, 1);
 });
+
+test("apply rejects an environment id repeated under a different project", async (t) => {
+  const calls = dokploy(t);
+  projects.push({ projectId: "another", name: "Other", environments: [{ name: "dev", environmentId: "test" }] });
+  t.after(() => { projects.pop(); });
+  assert.match(output(await apply.handler(args), true).error, /ambiguous/);
+  assert.deepEqual(calls.map(({ path }) => path), ["project.all"]);
+});

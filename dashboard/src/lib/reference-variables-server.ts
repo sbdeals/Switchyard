@@ -10,6 +10,9 @@ import { variableValues } from "./shared-variables";
 
 type Request = <T>(path: string, init?: { method?: "GET" | "POST"; body?: unknown }) => Promise<T>;
 interface Detail {
+  [key: string]: unknown;
+  environmentId?: string;
+  projectId?: string;
   name?: string;
   appName?: string;
   env?: string | null;
@@ -64,21 +67,40 @@ export async function prepareReferenceEnvironment(
     const source = readReferenceEnvironment(stored);
     if (!Object.values(variableValues(source)).some((value) => value.includes("${{"))) return source;
     const tree = await request<Project[]>("project.all");
-    const project = tree.find((p) => p.environments.some((e) => members(e, type).some((s) => s.id === id)));
-    const environment = project?.environments.find((e) => members(e, type).some((s) => s.id === id));
-    if (!project || !environment) throw new ReferenceVariableError("Service not found or access denied. Refresh the workspace before editing references.");
+    const scopes = tree.flatMap((project) => project.environments.map((environment) => ({ project, environment })));
+    const matches = scopes.filter(({ environment }) => members(environment, type).some((s) => s.id === id));
+    if (matches.length !== 1) throw new ReferenceVariableError("Service not found or access denied. Refresh the workspace before editing references.");
+    const { project, environment } = matches[0];
+    if (!project.projectId?.trim() || !environment.environmentId?.trim() ||
+        scopes.some((s) => s !== matches[0] && s.environment.environmentId === environment.environmentId)) {
+      throw new ReferenceVariableError("Cannot verify the service environment. Refresh the workspace before editing references.");
+    }
+    function checkScope(detail: Detail) {
+      // Older Dokploy responses can omit these columns. If supplied they
+      // must still agree with the authorized tree (a service may have moved).
+      if ((detail.environmentId !== undefined && detail.environmentId !== environment.environmentId) ||
+          (detail.projectId !== undefined && detail.projectId !== project.projectId)) {
+        throw new ReferenceVariableError("The service environment changed. Refresh before editing references.");
+      }
+    }
 
     const local = variableValues(source);
     const crossService = Object.values(local).some((value) => [...value.matchAll(/\$\{\{(.*?)\}\}/g)].some((match) =>
       match[1].includes(".") && !/^(project|environment|vault)\./.test(match[1]) && !Object.hasOwn(local, match[1])));
-    const shared = await request<{ env?: string | null }>(`environment.one?environmentId=${encodeURIComponent(environment.environmentId)}`);
+    const shared = await request<Detail>(`environment.one?environmentId=${encodeURIComponent(environment.environmentId)}`);
+    checkScope(shared);
     // Shared variables can themselves contain a managed database reference.
     const needsTargets = crossService || [project.env, shared.env].some((env) => env?.includes("${{"));
     let current = "";
     const targets = needsTargets ? await Promise.all(types.flatMap((kind) => members(environment, kind)).map(async (ref): Promise<ReferenceTarget | null> => {
       let detail: Detail;
       try {
-        detail = await request<Detail>(`${ref.type}.one?${ref.type}Id=${encodeURIComponent(ref.id)}`);
+        const key = `${ref.type}Id`;
+        detail = await request<Detail>(`${ref.type}.one?${key}=${encodeURIComponent(ref.id)}`);
+        checkScope(detail);
+        if (key in detail && detail[key] !== ref.id) {
+          throw new ReferenceVariableError("The referenced service changed. Refresh before editing references.");
+        }
       } catch (error) {
         unstable_rethrow(error);
         // A restricted sibling must not block a reference to an accessible one.

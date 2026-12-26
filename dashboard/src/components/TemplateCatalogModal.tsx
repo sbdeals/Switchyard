@@ -19,7 +19,7 @@ const categories = [{ id: "all", label: "All" }, ...TEMPLATE_CATEGORIES] as cons
 const focus = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-brand)]";
 
 /** A network failure can leave the deployment outcome unknown. Preserve Next redirects. */
-async function requestTemplate<T>(request: () => Promise<T>, fallback: string) {
+export async function requestDeployment<T>(request: () => Promise<T>, fallback: string) {
   try {
     return await request();
   } catch (cause) {
@@ -42,7 +42,7 @@ export function useTemplateCatalog() {
     setLoading(true);
     setError(null);
     startTransition(async () => {
-      const result = await requestTemplate(listTemplatesAction, "Could not load community templates. Check your connection and try again.");
+      const result = await requestDeployment(listTemplatesAction, "Could not load community templates. Check your connection and try again.");
       if (result.ok) setTemplates(result.templates);
       else setError(result.error);
       setLoading(false);
@@ -56,7 +56,7 @@ export function useTemplateCatalog() {
 
   function deploy(id: string, environmentId?: string) {
     const action = source === "switchyard" ? quickDeployCuratedTemplateAction : quickDeployTemplateAction;
-    return requestTemplate(() => action(id, environmentId), "Could not confirm deployment. Check the service list before retrying.");
+    return action(id, environmentId);
   }
 
   return { source, select, templates, loading, error, reload, deploy };
@@ -81,7 +81,8 @@ type CatalogProps = {
 export function TemplateCatalogModal({
   id, catalog, environments, target, onTargetChange, missingEnvironment, error, busy, onDeploy, onBlueprint, onClose,
 }: CatalogProps) {
-  const dialogRef = useDialogFocus<HTMLDivElement>(onClose);
+  const close = () => { if (busy === null) onClose(); };
+  const dialogRef = useDialogFocus<HTMLDivElement>(close);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<TemplateCategory | "all">("all");
   const curated = catalog.source === "switchyard";
@@ -106,7 +107,7 @@ export function TemplateCatalogModal({
 
   return (
     <div className="fixed inset-0 z-[60] grid place-items-center p-2 sm:p-4">
-      <div className="absolute inset-0 bg-black/60" aria-hidden="true" onClick={onClose} />
+      <div className="absolute inset-0 bg-black/60" aria-hidden="true" onClick={close} />
       <div
         ref={dialogRef}
         id={id}
@@ -120,29 +121,30 @@ export function TemplateCatalogModal({
             <LayoutTemplate className="size-5" aria-hidden="true" />
           </span>
           <h2 id={`${id}-title`} className="mr-auto text-base font-semibold">App catalog</h2>
-          {!missingEnvironment && (
+          {(!missingEnvironment || environments.length > 0) && (
             <div className="flex min-w-0 items-center gap-2 text-xs text-[var(--color-fg-muted)] max-sm:order-last max-sm:w-full sm:max-w-[55%]">
               <span className="shrink-0">Deploy to</span>
               {environments.length ? (
                 <select
                   aria-label="Target project and environment"
-                  value={target}
+                  value={target ?? ""}
                   onChange={(event) => onTargetChange(event.target.value)}
                   disabled={busy !== null}
                   className={`min-w-0 rounded-lg border border-[var(--color-border-control)] bg-[var(--color-surface)] px-2 py-1.5 text-[var(--color-fg)] max-sm:flex-1 ${focus}`}
                 >
+                  {!target && <option value="" disabled>Select destination</option>}
                   {environments.map((env) => <option key={env.id} value={env.id}>{env.label}</option>)}
                 </select>
               ) : "a new project with a default environment"}
             </div>
           )}
-          <button type="button" aria-label="Close app catalog" onClick={onClose} className={`grid place-items-center rounded-lg p-2 hover:bg-[var(--color-surface-hover)] ${focus}`}>
+          <button type="button" aria-label="Close app catalog" disabled={busy !== null} onClick={close} className={`grid place-items-center rounded-lg p-2 hover:bg-[var(--color-surface-hover)] ${focus}`}>
             <X className="size-4" aria-hidden="true" />
           </button>
         </header>
 
         <div className="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:flex-wrap sm:items-center sm:px-6">
-          <CatalogTabs id={id} label="Template source" tabs={sources} active={curated ? "switchyard" : "community"} onSelect={catalog.select} />
+          <CatalogTabs id={id} label="Template source" tabs={sources} active={curated ? "switchyard" : "community"} onSelect={catalog.select} disabled={busy !== null} />
           {onBlueprint && (
             <button
               type="button" aria-haspopup="dialog" aria-label="Build with Blueprint"
@@ -157,6 +159,7 @@ export function TemplateCatalogModal({
             <input
               data-autofocus
               type="search"
+              disabled={busy !== null}
               aria-label="Search app catalog"
               placeholder="Search templates and services"
               value={query}
@@ -172,7 +175,7 @@ export function TemplateCatalogModal({
           </div>
         )}
 
-        <div role="tabpanel" aria-labelledby={`${id}-${catalog.source}`} className="flex min-h-40 flex-1 flex-col">
+        <div id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-${catalog.source}`} className="flex min-h-40 flex-1 flex-col">
           {curated && (
             <div className="px-4 pb-3 sm:px-6">
               <CatalogTabs
@@ -183,6 +186,7 @@ export function TemplateCatalogModal({
                   count: tab.id === "all" ? matches.length : matches.filter((t) => t.category === tab.id).length,
                 }))}
                 active={category}
+                disabled={busy !== null}
                 onSelect={setCategory}
               />
               <p className="mt-2 flex items-start gap-2 text-xs leading-5 text-[var(--color-fg-muted)]">
@@ -193,6 +197,7 @@ export function TemplateCatalogModal({
           )}
           <div
             key={`${catalog.source}:${category}`}
+            id={`${id}-category-panel`}
             role={curated ? "tabpanel" : "region"}
             aria-labelledby={curated ? `${id}-category-${category}` : `${id}-community`}
             tabIndex={0}
@@ -215,11 +220,12 @@ export function TemplateCatalogModal({
   );
 }
 
-function CatalogTabs<T extends string>({ id, label, tabs, active, onSelect }: {
+function CatalogTabs<T extends string>({ id, label, tabs, active, onSelect, disabled }: {
   id: string;
   label: string;
   tabs: readonly { id: T; label: string; count?: number }[];
   active: T;
+  disabled: boolean;
   onSelect: (id: T) => void;
 }) {
   return (
@@ -228,6 +234,7 @@ function CatalogTabs<T extends string>({ id, label, tabs, active, onSelect }: {
       aria-label={label}
       className="flex gap-1 overflow-x-auto"
       onKeyDown={(event) => {
+        if (disabled) return;
         const next = nextTabIndex(event.key, tabs.findIndex((tab) => tab.id === active), tabs.length);
         if (next === null) return;
         event.preventDefault();
@@ -243,6 +250,8 @@ function CatalogTabs<T extends string>({ id, label, tabs, active, onSelect }: {
           id={`${id}-${tab.id}`}
           aria-selected={active === tab.id}
           tabIndex={active === tab.id ? 0 : -1}
+          aria-controls={`${id}-panel`}
+          disabled={disabled}
           onClick={() => onSelect(tab.id)}
           className={`flex shrink-0 items-center justify-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium transition-colors ${focus} ${
             active === tab.id

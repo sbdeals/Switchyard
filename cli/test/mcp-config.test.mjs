@@ -90,3 +90,12 @@ test("JSON setup preserves client settings, other servers and custom environment
   assert.equal(mergeJsonConfig(result), result);
   assert.match(mergeJsonConfig('{\n  // keep comment\n  "mcpServers": {}\n}'), /keep comment/);
 });
+
+test("JSON setup refuses duplicate launch fields or incompatible transport without quoting old values", () => {
+  for (const source of [
+    '{"mcpServers":{}, "mcpServers":{"switchyard":{"command":"private"}}}',
+    '{"mcpServers":{"switchyard":{}, "switchyard":{"command":"private"}}}',
+    '{"mcpServers":{"switchyard":{"command":"private", "command":"other"}}}',
+    '{"mcpServers":{"switchyard":{"type":"http", "headers":{"token":"private"}}}}',
+  ]) assert.throws(() => mergeJsonConfig(source), (error) => error instanceof UserError && !error.message.includes("private"));
+});

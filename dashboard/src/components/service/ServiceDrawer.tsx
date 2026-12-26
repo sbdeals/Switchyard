@@ -338,7 +338,9 @@ export function ServiceDrawer({ service, services, onSelectService, tab, session
             className="fixed inset-y-0 right-0 z-50 flex w-full min-w-0 flex-col border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] shadow-2xl max-lg:[&_a]:min-h-10 max-lg:[&_button]:min-h-10 max-lg:[&_button]:min-w-10 max-lg:[&_input:not([type=checkbox])]:min-h-10 max-lg:[&_select]:min-h-10 sm:w-[var(--drawer-width)] sm:max-w-[90vw] sm:border-l"
           >
             <ResizeHandle width={width} apply={applyWidth} reset={resetWidth} />
-            <Header service={service} onClose={onClose} onDuplicate={() => onDuplicate(service)} titleId={titleId} />
+            <DirtyGuardScope key={`header-${sessionKey}`} scope={sessionKey}>
+              <Header service={service} onClose={onClose} onDuplicate={() => onDuplicate(service)} titleId={titleId} />
+            </DirtyGuardScope>
             <PendingChangesBanner service={service} className="mx-4 my-3 shrink-0" />
             <nav
               role="tablist"

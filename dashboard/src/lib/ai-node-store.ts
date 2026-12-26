@@ -37,7 +37,7 @@ export function aiKey({ node, sealedKey }: AiRecord): string | undefined {
 
 function position(value: unknown): AiNode["position"] {
   if (value == null) return;
-  if (typeof value === "object" && "x" in value && "y" in value &&
+  if (typeof value === "object" && Object.keys(value).length === 2 && "x" in value && "y" in value &&
       typeof value.x === "number" && typeof value.y === "number" &&
       Math.abs(value.x) <= 1_000_000 && Math.abs(value.y) <= 1_000_000) {
     return { x: value.x, y: value.y };
@@ -74,15 +74,18 @@ export function editAiNode(scope: AiScope, data: Record<string, unknown>, previo
     throw new AiNodeError("Provide only editable AI node fields.");
   }
   const old = previous?.node;
+  if (old && (scope.projectId !== old.projectId || scope.environmentId !== old.environmentId)) {
+    throw new AiNodeError("AI node not found in this environment.", 404);
+  }
   const config = configuration({ ...old, ...data });
   const { apiKey } = data;
   if (apiKey != null && (typeof apiKey !== "string" || !/^[!-~]{1,4096}$/.test(apiKey))) {
     throw new AiNodeError("Enter a valid key, or explicitly clear the saved key.");
   }
-  if (old?.hasApiKey && config.endpointUrl !== old.endpointUrl && apiKey === undefined) {
-    throw new AiNodeError("Replace or clear the saved key before changing the endpoint.");
-  }
   const sameConnection = old && config.endpointUrl === old.endpointUrl && config.providerType === old.providerType;
+  if (old?.hasApiKey && !sameConnection && apiKey === undefined) {
+    throw new AiNodeError("Replace or clear the saved key before changing the endpoint or provider.");
+  }
   const node: AiNode = {
     projectId: scope.projectId, environmentId: scope.environmentId, id: old?.id ?? randomUUID(), ...config,
     connectedServiceIds: old?.connectedServiceIds ?? [],
@@ -99,13 +102,15 @@ export async function readAiNodes(scope: AiScope): Promise<AiRecord[]> {
   try {
     const records = JSON.parse(await readFile(fileFor(scope), "utf8"));
     if (!Array.isArray(records)) throw new Error();
+    const ids = new Set<string>();
     // Explicit projection keeps the public DTO separate even on a corrupted read.
     return records.map(({ node, sealedKey }: AiRecord) => {
       if (node.projectId !== scope.projectId || node.environmentId !== scope.environmentId ||
-          typeof node.id !== "string" || !node.id || !Array.isArray(node.connectedServiceIds) ||
+          typeof node.id !== "string" || !node.id || ids.has(node.id) || !Array.isArray(node.connectedServiceIds) ||
           !node.connectedServiceIds.every((id) => typeof id === "string") ||
           (sealedKey !== undefined && (typeof sealedKey !== "string" || !sealedKey)) ||
           node.hasApiKey !== !!sealedKey) throw new Error();
+      ids.add(node.id);
       const probe = node.lastProbe;
       if (probe !== undefined && (!probe || !Array.isArray(probe.models) || !probe.models.every(isAiModel) ||
           !["online", "degraded", "offline"].includes(probe.status) ||

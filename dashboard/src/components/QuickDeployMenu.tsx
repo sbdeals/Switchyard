@@ -26,7 +26,7 @@ import {
   quickDeployRepoAction,
   createComposeAction,
 } from "@/lib/client-actions";
-import { TemplateCatalogModal, useTemplateCatalog } from "@/components/TemplateCatalogModal";
+import { requestDeployment, TemplateCatalogModal, useTemplateCatalog } from "@/components/TemplateCatalogModal";
 import { GithubDeployModal } from "@/components/GithubDeployModal";
 import { useDialogFocus } from "@/components/use-focus-trap";
 import { anchoredMenuPosition, type Point } from "@/lib/canvas-layout";
@@ -50,7 +50,7 @@ export function QuickDeployMenu({
   projects: ProjectNode[];
   onDeployed: (id: string) => void;
   onBlueprint?: (environmentId?: string) => void;
-  onAddAi?: () => void;
+  onAddAi?: (environmentId: string) => void;
   anchor?: Point;
   onClose?: () => void;
   variant?: "menu" | "cards";
@@ -84,17 +84,30 @@ export function QuickDeployMenu({
       ),
     [projects]
   );
-  const [target, setTarget] = useState<string>("");
-  const targetEnv = envOptions.some((option) => option.id === target) ? target : envOptions[0]?.id;
-  const missingEnvironment = projects.length > 0 && envOptions.length === 0;
-  const environmentError = "Add an environment in Projects before deploying a service.";
+  // A live refresh can reorder or remove environments. Never silently move
+  // an open deployment to a different environment or a new project.
+  const [target, setTarget] = useState(envOptions[0]?.id);
+  const targetEnv = envOptions.find((option) => option.id === target)?.id;
+  const missingEnvironment = !targetEnv && (projects.length > 0 || !!target);
+  if (!open && !targetEnv && target !== envOptions[0]?.id) setTarget(envOptions[0]?.id);
+  if (githubOpen && missingEnvironment) setGithubOpen(false);
+  const environmentError = envOptions.length
+    ? "Select a destination before deploying."
+    : "Add an environment in Projects before deploying a service.";
+
+  function chooseTarget(id: string) {
+    setTarget(id);
+    setError(null);
+  }
 
   function close() {
+    if (busy !== null) return;
     setOpen(false);
     onClose?.();
   }
 
   function openBlueprint() {
+    if (busy !== null) return;
     catalog.select(null);
     setError(null);
     close();
@@ -102,6 +115,7 @@ export function QuickDeployMenu({
   }
 
   function run(key: string, fn: () => Promise<{ ok: true; id: string } | { ok: false; error: string }>) {
+    if (busy !== null) return;
     if (missingEnvironment) {
       setError(environmentError);
       return;
@@ -109,7 +123,7 @@ export function QuickDeployMenu({
     setError(null);
     setBusy(key);
     startTransition(async () => {
-      const res = await fn();
+      const res = await requestDeployment(fn, "Could not confirm deployment. Check the service list before retrying.");
       setBusy(null);
       if (res.ok) {
         catalog.select(null);
@@ -179,7 +193,7 @@ export function QuickDeployMenu({
       </button>}
 
       <AnimatePresence>
-        {open && (
+        {open && !githubOpen && (
           <>
             <div className={`fixed inset-0 z-40 ${cards ? "bg-black/50" : ""}`} onClick={close} />
             <FocusTrapPanel
@@ -202,6 +216,7 @@ export function QuickDeployMenu({
                   <span className="text-sm font-semibold">New service</span>
                   <button
                     onClick={close}
+                    disabled={busy !== null}
                     aria-label="Close new service"
                     className="flex items-center justify-center rounded-md text-[var(--color-fg-subtle)] hover:bg-[var(--color-surface)] hover:text-[var(--color-fg)]"
                   >
@@ -213,7 +228,8 @@ export function QuickDeployMenu({
                 <div className="mb-4 flex items-center justify-between gap-3">
                   <h2 className="text-sm font-semibold">{title}</h2>
                   <button
-                    onClick={() => setOpen(false)}
+                    onClick={close}
+                    disabled={busy !== null}
                     aria-label="Close deployment dialog"
                     className="rounded-md p-2 text-[var(--color-fg-subtle)] hover:bg-[var(--color-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-brand)]"
                   >
@@ -230,19 +246,27 @@ export function QuickDeployMenu({
                 <button
                   type="button"
                   aria-haspopup="dialog"
-                  onClick={() => { close(); onAddAi(); }}
+                  aria-label="Add AI Node"
+                  disabled={busy !== null || !targetEnv}
+                  onClick={() => {
+                    if (!targetEnv || busy !== null) return;
+                    close();
+                    onAddAi(targetEnv);
+                  }}
                   className="mb-2 flex w-full items-center gap-2 rounded-lg bg-[var(--color-info-soft)] px-2.5 py-2 text-xs font-medium text-[var(--color-info)] hover:bg-[var(--color-surface-hover)]"
                 >
                   <BrainCircuit className="size-4" aria-hidden="true" /> Add AI Node
                 </button>
               )}
-              {envOptions.length > 1 && (
+              {(envOptions.length > 1 || (missingEnvironment && envOptions.length > 0)) && (
                 <select
-                  value={targetEnv}
-                  onChange={(e) => setTarget(e.target.value)}
+                  value={targetEnv ?? ""}
+                  disabled={busy !== null}
+                  onChange={(e) => chooseTarget(e.target.value)}
                   aria-label="Target project and environment"
                   className="mb-1 w-full rounded-lg border border-[var(--color-border-control)] bg-[var(--color-surface)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--color-brand)] focus-visible:ring-2 focus-visible:ring-[var(--color-brand)]/50"
                 >
+                  {!targetEnv && <option value="" disabled>Select destination</option>}
                   {envOptions.map((o) => (
                     <option key={o.id} value={o.id}>
                       {o.label}
@@ -258,6 +282,7 @@ export function QuickDeployMenu({
                   Service name (optional)
                   <input
                     value={name}
+                    disabled={busy !== null}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="my-app"
                     className="mt-1.5 w-full rounded-md border border-[var(--color-border-control)] bg-[var(--color-surface)] px-2 py-2 text-sm outline-none placeholder:text-[var(--color-fg-subtle)] focus:border-[var(--color-brand)] focus-visible:ring-2 focus-visible:ring-[var(--color-brand)]/50"
@@ -270,6 +295,7 @@ export function QuickDeployMenu({
                 </span>
                 <input
                   value={image}
+                  disabled={busy !== null}
                   onChange={(e) => setImage(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && image.trim() && busy === null && deployImage()}
                   data-autofocus={cards || undefined}
@@ -300,6 +326,7 @@ export function QuickDeployMenu({
                   max={65535}
                   step={1}
                   value={port}
+                  disabled={busy !== null}
                   onChange={(e) => setPort(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && image.trim() && busy === null && deployImage()}
                   placeholder="Auto"
@@ -314,6 +341,7 @@ export function QuickDeployMenu({
                 </span>
                 <input
                   value={repo}
+                  disabled={busy !== null}
                   onChange={(e) => setRepo(e.target.value)}
                   onKeyDown={(e) => e.key === "Enter" && repo.trim() && busy === null && deployRepo()}
                   data-autofocus={cards || undefined}
@@ -337,11 +365,8 @@ export function QuickDeployMenu({
                 </button>
               </div>
               <button
-                disabled={missingEnvironment}
-                onClick={() => {
-                  setOpen(false);
-                  setGithubOpen(true);
-                }}
+                disabled={busy !== null || missingEnvironment}
+                onClick={() => setGithubOpen(true)}
                 className="mb-1 flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm transition-colors hover:bg-[var(--color-surface)] disabled:opacity-50"
               >
                 <span className="flex size-7 items-center justify-center rounded-md bg-[var(--color-surface)] text-[var(--color-fg)]">
@@ -452,7 +477,7 @@ export function QuickDeployMenu({
           catalog={catalog}
           environments={envOptions}
           target={targetEnv}
-          onTargetChange={setTarget}
+          onTargetChange={chooseTarget}
           missingEnvironment={missingEnvironment}
           error={missingEnvironment ? environmentError : error}
           busy={busy}
@@ -466,10 +491,10 @@ export function QuickDeployMenu({
       )}
 
       <GithubDeployModal
-        open={githubOpen && !missingEnvironment}
+        open={open && githubOpen && !missingEnvironment}
         onClose={() => {
           setGithubOpen(false);
-          onClose?.();
+          close();
         }}
         environmentId={targetEnv}
         onDeployed={onDeployed}

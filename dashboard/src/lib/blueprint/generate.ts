@@ -1,7 +1,9 @@
 import { dump } from "js-yaml";
+import { normalizeAiEndpoint } from "../ai-endpoint.ts";
+import { readAiBody, requestAi } from "../ai-http.ts";
 import { composeBlueprint } from "./composer.ts";
 import { compileBlueprint } from "./planner.ts";
-import { httpUrl, invalid, isRecord } from "./schema.ts";
+import { invalid, isRecord } from "./schema.ts";
 import type { Blueprint, BlueprintPreview } from "./types.ts";
 
 const instructions = [
@@ -23,42 +25,37 @@ type AiEndpoint = "OLLAMA_BASE_URL" | "OPENAI_API_BASE_URL";
 
 async function modelBlueprint(prompt: string, config: unknown, aiEndpoint?: AiEndpoint): Promise<Blueprint> {
   if (!isRecord(config) || typeof config.url !== "string") throw new Error();
-  const url = httpUrl(config.url);
-  if (!url || !/^https?:\/\/[^/?#]+(?:\/(?:v1(?:\/chat\/completions)?\/?)?)?$/i.test(config.url)) throw new Error();
+  const url = new URL(normalizeAiEndpoint(config.url));
+  if (!/^\/(?:v1(?:\/chat\/completions)?)?$/i.test(url.pathname)) throw new Error();
   url.pathname = "/v1/chat/completions";
   const { apiKey, model = "local-model" } = config;
   if (typeof model !== "string" || !model.trim() || model.length > 256 ||
-      (apiKey !== undefined && (typeof apiKey !== "string" || /[\r\n]/.test(apiKey)))) throw new Error();
+      (apiKey !== undefined && (typeof apiKey !== "string" || !/^[!-~]{0,4096}$/.test(apiKey)))) throw new Error();
   // Supply only the input names. The configured endpoint and model are private
   // to the target environment and are bound after generation.
   const system = aiEndpoint
     ? `${instructions}\nUse existing inference. Declare a URL input ${aiEndpoint} and string input AI_MODEL. Reference both in a service's env.`
     : instructions;
-  const response = await fetch(url.href, {
-    method: "POST", redirect: "error", signal: AbortSignal.timeout(15_000),
+  const response = await requestAi(url, {
+    method: "POST", signal: AbortSignal.timeout(15_000),
     headers: { "Content-Type": "application/json", ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}) },
     body: JSON.stringify({
       model, temperature: 0, response_format: { type: "json_object" },
       messages: [{ role: "system", content: system }, { role: "user", content: prompt }],
     }),
   });
-  if (!response.ok || !response.body) throw new Error();
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let text = "";
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    text += decoder.decode(value, { stream: true });
-    if (text.length > 1_000_000) {
-      await reader.cancel();
-      throw new Error();
-    }
+  let content: unknown;
+  try {
+    const status = response.statusCode ?? 0;
+    if (status < 200 || status >= 300) throw new Error();
+    content = JSON.parse(await readAiBody(response, 1_000_000)).choices?.[0]?.message?.content;
+  } finally {
+    response.destroy();
   }
-  const content: unknown = JSON.parse(text + decoder.decode()).choices?.[0]?.message?.content;
   if (typeof content !== "string") throw new Error();
   const candidate: unknown = JSON.parse(content);
-  if (!isRecord(candidate) || (apiKey && JSON.stringify(candidate).includes(apiKey))) throw new Error();
+  if (!isRecord(candidate) ||
+      (apiKey && JSON.stringify(candidate).includes(JSON.stringify(apiKey).slice(1, -1)))) throw new Error();
   const { blueprint, plan, nodes } = compileBlueprint(candidate);
   if (aiEndpoint) {
     const endpoint = blueprint.inputs.find(({ key }) => key === aiEndpoint);

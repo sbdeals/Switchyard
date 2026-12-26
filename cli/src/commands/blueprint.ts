@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { open, writeFile } from "node:fs/promises";
 import { stripVTControlCharacters } from "node:util";
 import { Command } from "commander";
 
@@ -50,17 +50,35 @@ export function createBlueprintCommand(): Command {
 }
 
 function inputsFromFlags(entries: string[] = []): Record<string, string> {
-  return Object.fromEntries(entries.map((entry) => {
+  const inputs: Record<string, string> = Object.create(null);
+  for (const entry of entries) {
     const equals = entry.indexOf("=");
     if (equals < 1) throw new UserError("Supply each input as --input key=value.");
-    return [entry.slice(0, equals), entry.slice(equals + 1)];
-  }));
+    const key = entry.slice(0, equals);
+    if (Object.hasOwn(inputs, key)) throw new UserError("Supply each --input key only once.");
+    inputs[key] = entry.slice(equals + 1);
+  }
+  return inputs;
 }
 
 async function readBlueprint(file: string): Promise<string> {
   try {
-    return await readFile(file, "utf8");
-  } catch {
+    const handle = await open(file);
+    try {
+      // Enforce the engine's character limit before allocating an entire file.
+      const chunks: string[] = [];
+      let size = 0;
+      for await (const chunk of handle.createReadStream({ encoding: "utf8", autoClose: false })) {
+        size += chunk.length;
+        if (size > 512_000) throw new UserError("Blueprint exceeds 512,000 characters.");
+        chunks.push(chunk);
+      }
+      return chunks.join("");
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    if (error instanceof UserError) throw error;
     throw new UserError("Could not read the blueprint file. Check its path and permissions.");
   }
 }
@@ -107,7 +125,8 @@ async function resolveTarget(projects: Project[], flags: BlueprintFlags) {
   const linked = link && linkedEnvironment(projects, link);
   const matches = linked ? [linked.project] : projects.filter((p) =>
     flags.project === undefined || p.projectId === flags.project || p.name === flags.project);
-  if (matches.length !== 1 || !matches[0]?.projectId) {
+  if (matches.length !== 1 || !matches[0]?.projectId ||
+      projects.filter((p) => p.projectId === matches[0]!.projectId).length !== 1) {
     throw new UserError("Select one existing project with --project <id|name>.");
   }
   const project = matches[0];
@@ -116,7 +135,8 @@ async function resolveTarget(projects: Project[], flags: BlueprintFlags) {
     ? linked?.environment.environmentId ?? defaultEnvironmentId(environments)
     : flags.env;
   const candidates = environments.filter((e) => e.environmentId === selected || (flags.env !== undefined && e.name === selected));
-  if (candidates.length !== 1 || !candidates[0]?.environmentId) {
+  if (candidates.length !== 1 || !candidates[0]?.environmentId ||
+      !defaultEnvironmentId(projects.flatMap((p) => p.environments), candidates[0].environmentId)) {
     throw new UserError("Select one existing environment in this project with --env <id|name>.");
   }
   return { project, environment: candidates[0] };
@@ -126,7 +146,7 @@ async function provision(preview: BlueprintPreview, inputs: Record<string, strin
   if (!preview.plan.readyToDeploy) {
     throw new UserError(`Missing required inputs: ${preview.plan.missingInputs.join(", ")}. Supply each with --input key=value.`);
   }
-  if (!flags.yes && (flags.json || !process.stdin.isTTY)) {
+  if (!flags.yes && (flags.json || !process.stdin.isTTY || !process.stdout.isTTY)) {
     throw new UserError("Applying a blueprint with --json or without a terminal requires --yes.");
   }
   if ([flags.project, flags.env].some((value) => value !== undefined && !value.trim())) {

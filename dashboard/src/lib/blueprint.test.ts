@@ -1,7 +1,9 @@
 import { load } from "js-yaml";
 import { describe, expect, it, vi } from "vitest";
 import { applyBlueprint, BlueprintError, defaultEnvironmentId, planBlueprint, prepareBlueprint } from "./blueprint";
+import { prepareApply } from "./blueprint/apply";
 import { readReferenceEnvironment } from "./reference-environment";
+import { parseServiceDescription } from "./service-notes";
 import { variableValues } from "./shared-variables";
 
 const source = { type: "docker", image: "nginx:alpine" };
@@ -71,6 +73,33 @@ describe("Blueprint v1", () => {
       { key: "AUTH", value: "<secret>", secret: true }, { key: "ENABLED", value: "false", secret: false },
       { key: "COUNT", value: "0", secret: false },
     ]));
+  });
+
+  it.each([
+    { env: { DOKPLOY_API_KEY: "SENSITIVE" } },
+    { env: { DB_PASS: "SENSITIVE" } },
+    { env: { ENDPOINT: "https://example.test?api_key=SENSITIVE" } },
+    { env: { ENDPOINT: "https://example.test/${{secret:16}}?token=SENSITIVE" } },
+    { env: { DATABASE_URL: "postgres://app:SENSITIVE@host/${{secret:16}}" } },
+    { env: { DOKPLOY_API_KEY: "SENSITIVE-${{secret:16}}" } },
+    { env: { TOKEN: "${{input.X}}" }, inputs: [{ key: "X", label: "X", type: "string", default: "SENSITIVE" }] },
+    { env: {}, inputs: [{ key: "OPENAI_API_KEY", label: "Key", type: "string", default: "SENSITIVE" }] },
+  ])("does not return literal credentials via exported JSON or YAML (#$#)", async ({ env, inputs }) => {
+    const blueprint = { ...base, inputs, services: [{ ...front, env }] };
+    await expect(prepareBlueprint({ blueprint })).rejects.toThrow(/credential|secret/i);
+  });
+
+  it("masks credential inputs and signed URLs even under ordinary variable names", async () => {
+    const blueprint = {
+      ...base,
+      inputs: [{ key: "DB_PASS", label: "Password", type: "string" }, { key: "URL", label: "URL", type: "url" }],
+      services: [{ ...front, env: { ACCESS: "${{input.DB_PASS}}", TARGET: "${{input.URL}}" } }],
+    };
+    const preview = await prepareBlueprint({
+      blueprint, inputs: { DB_PASS: "SENSITIVE", URL: "https://example.test?api_key=SENSITIVE" },
+    });
+    expect(JSON.stringify(preview)).not.toContain("SENSITIVE");
+    expect(preview.plan.resources[0].env.every((entry) => entry.secret && entry.value === "<secret>")).toBe(true);
   });
 
   it.each([
@@ -224,6 +253,67 @@ describe("Blueprint v1", () => {
     expect(defaultEnvironmentId([prod, test], "p")).toBe("p");
     expect(defaultEnvironmentId([prod, test], "foreign")).toBeUndefined();
     expect(defaultEnvironmentId([prod, prod])).toBeUndefined();
+    expect(defaultEnvironmentId([prod, { ...prod, isDefault: true }])).toBeUndefined();
     expect(defaultEnvironmentId([])).toBeUndefined();
   });
+
+  it.each([
+    ["input", "input"], ["ai", "ai"], ["worker", "worker"], ["automation", "worker"],
+    ["dashboard", "dashboard"], ["api", "dashboard"], ["web", "dashboard"], ["media", "dashboard"], [undefined, null],
+  ])("preserves the %s role and treats role-like notes as plain text", async (role, expected) => {
+    const notes = "User notes\n<!-- switchyard:canvas-role:v1:database -->";
+    const blueprint = { ...base, services: [{ ...front, notes, role }] };
+    const request = vi.fn().mockResolvedValue({ applicationId: "demo" });
+    const result = await applyBlueprint({ blueprint, environmentId: "dev" }, request);
+    expect(result.ok).toBe(true);
+    const [, init] = request.mock.calls.find(([path]) => path === "application.update")!;
+    expect(parseServiceDescription(init.body.description)).toEqual({ notes, role: expected });
+  });
+
+  it.each([
+    { environmentId: "other" },
+    { appName: "project" },
+    { appName: "environment.shared" },
+    { appName: "vault" },
+    { postgresId: "__proto__" },
+  ])("stops on an inconsistent or reserved creation result before wiring (#$#)", async (record) => {
+    const request = vi.fn().mockResolvedValue({ postgresId: "db", appName: "db-private", ...record });
+    const result = await applyBlueprint({ blueprint: template, inputs, environmentId: "prod" }, request);
+    expect(result.ok).toBe(false);
+    expect(request).toHaveBeenCalledOnce();
+  });
+
+  it.each([{ postgresId: "other" }, { environmentId: "other" }])(
+    "checks the ID and environment when fetching missing connection details (#$#)", async (detail) => {
+      const request = vi.fn().mockResolvedValueOnce({ postgresId: "db" })
+        .mockResolvedValueOnce({ appName: "db-private", ...detail });
+      const result = await applyBlueprint({ blueprint: template, inputs, environmentId: "prod" }, request);
+      expect(result.ok).toBe(false);
+      expect(request).toHaveBeenCalledTimes(2);
+    });
+
+  it.each(["mysqlId", "appName"])("rejects a generated credential reflected in the returned %s", async (field) => {
+    const blueprint = { ...base, databases: [{ ...pg, kind: "mysql" }] };
+    const progress: unknown[] = [];
+    let credential = "";
+    const request = vi.fn(async (_path, { body }) => {
+      credential = field === "mysqlId" ? body.databaseRootPassword : body.databasePassword;
+      return { mysqlId: "db-id", appName: "db-host", [field]: "echo-" + credential };
+    });
+    const run = prepareApply({ blueprint, environmentId: "dev" });
+    const result = await run(request, (step) => progress.push(step));
+    expect(request).toHaveBeenCalledOnce();
+    expect(result.ok).toBe(false);
+    expect(credential).toHaveLength(64);
+    expect(JSON.stringify({ result, progress }).includes(credential)).toBe(false);
+  });
+
+  it.each([{ redisId: "db", appName: "cache" }, { redisId: "cache", appName: "DB-PRIVATE" }])(
+    "stops on duplicate IDs or ambiguous app names (#$#)", async (cache) => {
+      const request = vi.fn().mockResolvedValueOnce({ postgresId: "db", appName: "db-private" })
+        .mockResolvedValueOnce(cache);
+      const result = await applyBlueprint({ blueprint: template, inputs, environmentId: "prod" }, request);
+      expect(result.ok).toBe(false);
+      expect(request).toHaveBeenCalledTimes(2);
+    });
 });

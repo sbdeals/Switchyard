@@ -111,7 +111,13 @@ test("Codex compatibility: MCP exposes closed JSON object schemas with flat, doc
       assert.ok(field.description?.trim(), label);
       // Keep fields inline. No references, unions or nullable wrappers.
       for (const keyword of Object.keys(field)) {
-        assert.ok(["type", "description", "enum", "minimum", "maximum", "minLength"].includes(keyword), label);
+        assert.ok(["type", "description", "enum", "minimum", "maximum", "minLength", "maxLength"].includes(keyword), label);
+      }
+      if (field.type === "string" && !field.enum) {
+        assert.ok(field.maxLength > 0 && field.maxLength <= 512_000, label);
+        const excessive = { ...example, [key]: "x".repeat(field.maxLength + 1) };
+        assert.equal(validate(excessive).valid, false, label);
+        assert.equal(z.object(shape).strict().safeParse(excessive).success, false, label);
       }
       if (field.enum) {
         assert.equal(field.type, "string", label);
@@ -168,6 +174,21 @@ test("stdio server rejects invalid arguments before sign-in and handles missing 
   for (const [name, args] of [
     ...Object.entries(MINIMAL_ARGS).map(([name, args]) => [name, { ...args, unexpected: "diagnostic-canary" }]),
     ["list_projects", { unexpected: true }],
+    ["list_projects", { "diagnostic-canary": true }],
+    ["deploy_image", { image: "nginx", environmentId: " " }],
+    ["deploy_image", { image: "https://side.test/tag" }],
+    ["deploy_image", { image: "nginx", name: "two\nlines" }],
+    ["deploy_repo", { repoUrl: "https://user:diagnostic-canary@example.org/a" }],
+    ["deploy_repo", { repoUrl: "https://example.org/repo?token=diagnostic-canary" }],
+    ["deploy_repo", { repoUrl: "https://example.org/repo", branch: "--bad" }],
+    ["deploy_compose", { composeYaml: "   " }],
+    ["create_database", { engine: "diagnostic-canary" }],
+    ["create_database", { engine: "mysql", databasePassword: "diagnostic-canary\nextra" }],
+    ["manage_domain", { service: "web", host: "https://example.org" }],
+    ["manage_env", { service: "web", mode: "diagnostic-canary" }],
+    ["manage_env", { service: "web", mode: "replace", env: "X=one\0two" }],
+    ["plan_blueprint", { blueprint: BLUEPRINT, inputs: '{"__proto__":"diagnostic-canary"}' }],
+    ["plan_blueprint", { blueprint: BLUEPRINT, inputs: { AUTH: "x".repeat(8193) } }],
     ["get_logs", { service: "web", unexpected: "diagnostic-canary" }],
     ["get_logs", { service: "web", tail: 2001 }],
     ["service_action", { service: " ", action: "remove" }],

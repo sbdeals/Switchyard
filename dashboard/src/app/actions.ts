@@ -3,6 +3,9 @@
 import { unstable_rethrow } from "next/navigation";
 import { after } from "next/server";
 import { randomUUID } from "node:crypto";
+import { aiEditorSource } from "@/lib/ai-service-key";
+import { exclusive } from "@/lib/metadata-file";
+import { canEditWorkspace } from "@/lib/workspace-access";
 import {
   createDatabase,
   databaseAction,
@@ -113,7 +116,7 @@ import {
   type UpdateBackupInput,
   type RestoreBackupInput,
 } from "@/lib/dokploy";
-import { ENGINE_META, POSTGRES_KEEPS_ITS_VERSION } from "@/lib/engines";
+import { ENGINES, ENGINE_META, POSTGRES_KEEPS_ITS_VERSION } from "@/lib/engines";
 import { randomPassword, randomServiceName } from "@/lib/names";
 import { sessionExpiredResult } from "@/lib/session-action-error";
 import { autoDetectAppBuilder, saveChosenAppBuilder } from "@/lib/builder-auto";
@@ -233,16 +236,28 @@ async function wrapHost(fn: () => Promise<string>): Promise<GenerateUrlResult> {
   }
 }
 
-/** Resolve a target environment, creating a default project/env if none exist. */
+/** Validate selections against the signed-in caller's current project tree. */
 async function resolveTargetEnv(environmentId?: string): Promise<string> {
-  if (environmentId) return environmentId;
-  const envs = (await listProjects()).flatMap((p) => p.environments);
-  if (envs.length > 0) return envs[0].environmentId;
-  // No project yet — create one (Dokploy auto-creates a default environment).
-  await createProject("My Project");
-  const after = (await listProjects()).flatMap((p) => p.environments);
-  if (after.length === 0) throw new Error("Could not create a default environment.");
-  return after[0].environmentId;
+  if (environmentId !== undefined && (typeof environmentId !== "string" || !environmentId.trim())) {
+    throw new Error("Invalid environment.");
+  }
+  let envs = (await listProjects()).flatMap((p) => p.environments);
+  if (!envs.length && environmentId === undefined) {
+    // Dokploy creates the first project's default environment automatically.
+    await createProject("My Project");
+    envs = (await listProjects()).flatMap((p) => p.environments);
+    if (envs.length !== 1) throw new Error("Refresh the workspace and choose an environment.");
+  }
+  const selected = environmentId ?? (envs.length === 1 ? envs[0].environmentId : undefined);
+  if (!selected?.trim() || envs.filter((e) => e.environmentId === selected).length !== 1) {
+    throw new Error("Environment unavailable. Refresh the workspace and choose an environment.");
+  }
+  return selected;
+}
+
+async function requireWorkspaceEditor() {
+  const member = await request<{ role?: unknown }>("user.get");
+  if (!canEditWorkspace(member?.role)) throw new Error("Access denied.");
 }
 
 /** Merge just the edited field with the owned service's latest description. */
@@ -252,15 +267,23 @@ async function saveServiceDescription(id: string, change: { notes: string } | { 
     if ("notes" in change ? typeof change.notes !== "string" : change.role !== null && !isCanvasNodeRole(change.role)) {
       throw new Error("Invalid service description.");
     }
-    const { services } = await loadWorkspace({ includeRuntime: false, serviceIds: [id] });
-    const service = services.find((candidate) => candidate.id === id);
-    if (!service) throw new Error("Service unavailable.");
-    const description = parseServiceDescription(service.description);
-    if ("notes" in change) description.notes = normalizeServiceNotes(change.notes);
-    else description.role = change.role;
-    await updateServiceNotes(service, serializeServiceDescription(description));
+    // A role change and a notes save share one Dokploy description. Read
+    // inside the lock so neither can restore the other's previous value.
+    await exclusive(`description:${id}`, async () => {
+      await requireWorkspaceEditor();
+      const { services } = await loadWorkspace({ includeRuntime: false, serviceIds: [id] });
+      const matches = services.filter((candidate) => candidate.id === id);
+      if (matches.length !== 1) throw new Error("Service unavailable.");
+      const service = matches[0];
+      const description = parseServiceDescription(service.description);
+      if ("notes" in change) description.notes = normalizeServiceNotes(change.notes);
+      else description.role = change.role;
+      await updateServiceNotes(service, serializeServiceDescription(description));
+    });
     return { ok: true };
   } catch (e) {
+    const expired = sessionExpiredResult(e);
+    if (expired) return expired;
     unstable_rethrow(e);
     return { ok: false, error: `Could not save service ${"notes" in change ? "notes" : "role"}. Please try again.` };
   }
@@ -358,11 +381,13 @@ async function saveVariables(env: string, fallback: string, save: () => Promise<
   const result = await wrapSensitive(async () => {
     savedEnv = await save();
   }, fallback, null);
-  return result.ok ? { ok: true, env: savedEnv } : result;
+  return result.ok ? { ok: true, env: aiEditorSource(savedEnv) } : result;
 }
 
 export async function saveEnvironmentAction(engine: Engine, id: string, env: string, loaded?: string): Promise<SavedEnvironment> {
+  if (!ENGINES.includes(engine)) return { ok: false, error: "Invalid database engine." };
   return saveVariables(env, "Could not save environment variables.", async () => {
+    if (loaded === undefined) await requireServiceOwnership(engine, id);
     const next = loaded === undefined ? env : keepOutsideChanges(loaded, await getServiceEnvironment(engine, id), env);
     await saveEnvironment(engine, id, next);
     return next;
@@ -387,7 +412,7 @@ export async function loadServiceEnvAction(
   id: string
 ): Promise<{ ok: true; env: string } | { ok: false; error: string }> {
   try {
-    return { ok: true, env: await getServiceEnvironment(type, id) };
+    return { ok: true, env: aiEditorSource(await getServiceEnvironment(type, id)) };
   } catch (e) {
     const expired = sessionExpiredResult(e);
     if (expired) return expired;
@@ -1089,9 +1114,8 @@ export async function saveComposeFileAction(
 
 export async function saveComposeEnvAction(id: string, env: string, loaded?: string): Promise<SavedEnvironment> {
   return saveVariables(env, "Could not save environment variables.", async () => {
-    const next = loaded === undefined ? env : keepOutsideChanges(loaded, await getServiceEnvironment("compose", id), env);
-    await saveComposeEnvironment(id, next);
-    return next;
+    if (loaded === undefined) await requireServiceOwnership("compose", id);
+    return saveComposeEnvironment(id, env, loaded);
   });
 }
 
@@ -1199,12 +1223,10 @@ export async function quickDeployCuratedTemplateAction(
   templateId: string,
   environmentId?: string
 ): Promise<QuickDeployResult> {
-  return wrapId(async () => {
-    const template = CURATED_TEMPLATES.find((item) => item.id === templateId);
-    if (!template) throw new Error("Unknown Switchyard template.");
-    if (environmentId !== undefined && (typeof environmentId !== "string" || !environmentId.trim())) {
-      throw new Error("Invalid environment.");
-    }
+  const template = CURATED_TEMPLATES.find((item) => item.id === templateId);
+  if (!template) return { ok: false, error: "Unknown Switchyard template." };
+  try {
+    await requireWorkspaceEditor();
     const target = await resolveTargetEnv(environmentId);
     const env = renderCuratedTemplateEnv(template);
     const notes = template.setupChecklist.map((step, i) => `${i + 1}. ${step}`).join("\n");
@@ -1215,8 +1237,14 @@ export async function quickDeployCuratedTemplateAction(
     });
     await saveComposeEnvironment(id, env);
     await composeAction(id, "deploy");
-    return id;
-  });
+    return { ok: true, id };
+  } catch (error) {
+    const expired = sessionExpiredResult(error);
+    if (expired) return expired;
+    unstable_rethrow(error);
+    // Even a failed deployment can echo the generated environment or part of it.
+    return { ok: false, error: "Could not deploy the template. Check your environment and permissions, then refresh before retrying." };
+  }
 }
 
 export type TemplateListResult =

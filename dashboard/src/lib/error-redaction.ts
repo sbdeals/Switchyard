@@ -4,6 +4,9 @@ function stripErrorCredentials(message: string): string {
   // Error prose may contain several quoted URLs, unlike a URL input field.
   // Find the "://" first and only then look back at the scheme before it.
   return message.replace(/(:(?<=[a-z][a-z\d+.-]*:)\/{1,2}|\/\/)[^/?#"'<>\\\r\n]*@([^/?#"'<>\\\s]*)/gi, "$1$2")
+    // The reference-source comment can encode original literal credentials.
+    .replace(/# switchyard:reference-source:[^\r\n]*/g, "***")
+    .replace(/\$\{\{switchyard-ai-key:[a-zA-Z0-9_-]+}}/g, "***")
     .replace(/\/api\/deploy\/[^/\s"'<>?\\#]+/gi, "/api/deploy/***")
     .replace(/(\b(?:(?:proxy-)?authorization|set-cookie|cookie|x-api-key)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\r\n"'<>]+)/gi, "$1***")
     .replace(/(\bBearer\s+)(?:"[^"]*"|'[^']*'|[^\s"'<>]+)/gi, "$1***")

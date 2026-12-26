@@ -1,4 +1,5 @@
 import "server-only";
+import { canEditWorkspace } from "./workspace-access";
 import { OTHER_PAGE_MESSAGE } from "./action-call";
 import { authorizationFailure } from "./api-auth";
 import { roleForSession, verifySessionForRequest } from "./dokploy";
@@ -50,10 +51,6 @@ export function visibleAiNode({ node }: AiRecord, access: Access): AiNode {
   return { ...node, connectedServiceIds: node.connectedServiceIds.filter((id) => access.services.has(id)) };
 }
 
-export function canEditAiNodes(role: unknown) {
-  return role === "owner" || role === "admin" || role === "editor";
-}
-
 export async function aiRequest(
   request: Request, mode: "list" | "read" | "write",
   handle: (access: Access[], canEdit: boolean) => Promise<Response>,
@@ -64,7 +61,7 @@ export async function aiRequest(
   try {
     const { tree, session } = await verifySessionForRequest(request);
     const role = await roleForSession(session);
-    const canEdit = canEditAiNodes(role);
+    const canEdit = canEditWorkspace(role);
     if (!canEdit && (mode === "write" || (role !== "member" && role !== "viewer"))) {
       return json({ error: "Access denied.", code: "forbidden" }, 403);
     }
@@ -77,15 +74,28 @@ export async function aiRequest(
       throw new AiNodeError("Choose one project and environment.");
     }
     const access: Access[] = [];
+    const projects = new Set<string>();
+    const environments = new Set<string>();
     for (const project of tree) {
-      if (!all && project.projectId !== projectId) continue;
+      if (typeof project.projectId !== "string" || !project.projectId.trim() || projects.has(project.projectId)) {
+        throw new AiNodeError("Invalid or ambiguous workspace.", 403);
+      }
+      projects.add(project.projectId);
       for (const env of project.environments) {
-        if (!all && env.environmentId !== environmentId) continue;
-        if (typeof project.projectId !== "string" || !project.projectId ||
-            typeof env.environmentId !== "string" || !env.environmentId) throw new Error();
+        if (typeof env.environmentId !== "string" || !env.environmentId.trim() || environments.has(env.environmentId)) {
+          throw new AiNodeError("Invalid or ambiguous environment.", 403);
+        }
+        environments.add(env.environmentId);
+        if (!all && (project.projectId !== projectId || env.environmentId !== environmentId)) continue;
         const services: Access["services"] = new Map();
-        for (const app of env.applications ?? []) services.set(app.applicationId, "application");
-        for (const compose of env.compose ?? []) services.set(compose.composeId, "compose");
+        function add(id: string, type: "application" | "compose") {
+          if (typeof id !== "string" || !id.trim() || services.has(id)) {
+            throw new AiNodeError("Invalid or ambiguous service.", 403);
+          }
+          services.set(id, type);
+        }
+        for (const app of env.applications ?? []) add(app.applicationId, "application");
+        for (const compose of env.compose ?? []) add(compose.composeId, "compose");
         access.push({ scope: { projectId: project.projectId, environmentId: env.environmentId }, services });
       }
     }

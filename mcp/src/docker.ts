@@ -9,27 +9,45 @@
  * Socket path defaults to /var/run/docker.sock; on Windows Docker Desktop set
  * DOCKER_SOCKET=//./pipe/docker_engine.
  */
-import Docker from "dockerode";
-import type { ContainerStats } from "dockerode";
+import { get, type IncomingMessage } from "node:http";
+import { stripVTControlCharacters } from "node:util";
+import Docker, { type ContainerStats } from "dockerode";
+import { createTextRedactor } from "./blueprint/error-redaction.js";
+import { environmentLogSecrets, entryLogSecrets } from "./blueprint/log-secret-policy.js";
+import { variableValues } from "./blueprint/shared-variables.js";
+import { ToolError } from "./errors.js";
 
 const socketPath = process.env.DOCKER_SOCKET ?? "/var/run/docker.sock";
-const engine = process.env.SWITCHYARD_MCP_DISABLE_DOCKER === "1" ? null : new Docker({ socketPath });
+function localEndpoint(): boolean {
+  if (process.env.SWITCHYARD_MCP_DISABLE_DOCKER === "1") return false;
+  try {
+    const url = new URL(process.env.DOKPLOY_URL ?? "http://localhost:3000");
+    return url.protocol === "http:" && ["localhost", "localhost.", "127.0.0.1", "[::1]"].includes(url.hostname)
+      && url.pathname === "/" && !url.username && !url.password && !url.search && !url.hash;
+  } catch { return false; }
+}
+const engine = localEndpoint() ? new Docker({ socketPath, timeout: 15_000 }) : null;
 
 // A service on a remote Dokploy endpoint can share a name with a local one.
 function localDocker(): Docker {
-  if (!engine) throw new Error("Local Docker access is disabled for this MCP server.");
+  if (!engine) throw new ToolError("Local Docker access is disabled for this MCP server.");
   return engine;
 }
 
 /** Resolve a Dokploy appName to its running container id (most recent). */
 async function findContainerId(appName: string): Promise<string | null> {
   if (!appName) return null;
-  const containers = await localDocker().listContainers({ all: false, filters: { name: [appName] } });
-  if (containers.length === 0) return null;
-  const match =
-    containers.find((c) => c.Names.some((n) => n.replace(/^\//, "").startsWith(appName))) ??
-    containers[0]!;
-  return match.Id;
+  const containers = await localDocker().listContainers({ all: false });
+  const owners = ["com.docker.swarm.service.name", "com.docker.stack.namespace", "com.docker.compose.project"];
+  const owned = containers.find((c) => owners.some((key) => c.Labels?.[key] === appName));
+  if (owned) return owned.Id;
+  // Legacy containers without ownership labels must match a whole task or name.
+  const legacy = containers.find((c) => !c.Labels?.["com.docker.compose.service"] &&
+    owners.every((key) => c.Labels?.[key] === undefined) && c.Names.some((name) => {
+      const bare = name.replace(/^\//, "");
+      return bare === appName || (bare.startsWith(appName) && /^\.\d+\.[\w-]+$/.test(bare.slice(appName.length)));
+    }));
+  return legacy?.Id ?? null;
 }
 
 /**
@@ -58,9 +76,10 @@ function demux(buf: Buffer): string {
 
 /** Run this many copies of a service. */
 export async function scaleService(appName: string, replicas: number): Promise<void> {
+  if (!/^[a-z0-9][\w.-]{0,254}$/i.test(appName)) throw new ToolError("Invalid Docker service name.");
   const service = localDocker().getService(appName);
   const { Version, Spec } = await service.inspect();
-  if (!Spec?.Mode?.Replicated || Spec.Mode.Replicated.Replicas === replicas) return;
+  if (Spec?.Name !== appName || !Spec.Mode?.Replicated || Spec.Mode.Replicated.Replicas === replicas) return;
   // Without _query and _body, dockerode also puts the app's variables into the address.
   await service.update({ _query: { version: Version.Index }, _body: { ...Spec, Mode: { Replicated: { Replicas: replicas } } } });
 }
@@ -70,20 +89,45 @@ export interface LogsResult {
   lines: string[];
 }
 
-/** Read a bounded tail of a container's logs (stdout+stderr, with timestamps). */
-export async function readLogs(appName: string, tail = 200): Promise<LogsResult> {
+// Dockerode buffers the full response for follow=false. Count bytes on the
+// local socket first, because a single log line can exceed the tail limit.
+async function logTail(id: string, tail: number): Promise<Buffer> {
+  const path = `/containers/${encodeURIComponent(id)}/logs?stdout=1&stderr=1&timestamps=1&tail=${tail}`;
+  const response = await new Promise<IncomingMessage>((resolve, reject) => {
+    get({ socketPath, path, signal: AbortSignal.timeout(15_000) }, resolve).on("error", reject);
+  });
+  if (response.statusCode !== 200) {
+    response.destroy();
+    throw new ToolError("Cannot read Docker logs.");
+  }
+  const chunks: Buffer[] = [];
+  let bytes = 0;
+  for await (const chunk of response) {
+    bytes += chunk.length;
+    if (bytes > 1024 * 1024) throw new ToolError("Log tail exceeds 1 MiB. Request fewer lines.");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+/** Redact both the stored variables and the running container's resolved values. */
+export async function readLogs(appName: string, tail = 200, env?: string | null): Promise<LogsResult> {
   const id = await findContainerId(appName);
   if (!id) return { running: false, lines: [] };
-  const container = localDocker().getContainer(id);
-  const raw = (await container.logs({
-    follow: false,
-    stdout: true,
-    stderr: true,
-    tail,
-    timestamps: true,
-  })) as unknown as Buffer;
-  const text = demux(Buffer.isBuffer(raw) ? raw : Buffer.from(raw as ArrayBuffer));
-  const lines = text.split(/\r?\n/).filter((l) => l.length > 0);
+  const { Config } = await localDocker().getContainer(id).inspect();
+  if (!Array.isArray(Config?.Env)) throw new ToolError("Cannot verify the service's runtime environment.");
+  const stored = Object.entries(variableValues(env ?? ""));
+  const secrets = [
+    ...entryLogSecrets(stored), ...environmentLogSecrets(Config.Env),
+    // Blueprint secrets can be assigned to arbitrary variable names.
+    ...stored.map(([, value]) => value).filter((value) => value.length >= 6),
+    process.env.DOKPLOY_PASSWORD, process.env.DOKPLOY_API_KEY, process.env.SWITCHYARD_BLUEPRINT_LLM_API_KEY,
+  ];
+  const redact = createTextRedactor(secrets, "[redacted]");
+  const text = stripVTControlCharacters(demux(await logTail(id, tail)))
+    .replace(/# switchyard:reference-source[^\r\n]*/g, "[redacted]")
+    .replace(/-----BEGIN [^-\r\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\r\n]*PRIVATE KEY-----|$)/g, "[redacted]");
+  const lines = redact(text).split(/\r?\n/).filter(Boolean).slice(-tail);
   return { running: true, lines };
 }
 

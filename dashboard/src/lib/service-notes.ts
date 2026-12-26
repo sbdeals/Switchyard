@@ -47,5 +47,5 @@ export function normalizeServiceNotes(value: string): string {
 
 /** The first line for the canvas; existing descriptions need not fit the edit limit. */
 export function serviceNotesSubtitle(value: string | null | undefined): string {
-  return parseServiceDescription(value).notes.replace(/\r\n?/g, "\n").trim().split("\n", 1)[0].trim();
+  return parseServiceDescription(value).notes.replace(/\r\n?/g, "\n").trim().split("\n", 1)[0]!.trim();
 }

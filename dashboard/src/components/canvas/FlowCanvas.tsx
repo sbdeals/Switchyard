@@ -91,7 +91,7 @@ export function FlowCanvas({
   aiGraph?: AiCanvasGraph;
   allAiNodes?: AiNode[];
   onBlueprint?: (environmentId?: string) => void;
-  onAddAi?: (position: Point) => void;
+  onAddAi?: (position: Point, environmentId: string) => void;
   onSelectAi?: (id: string) => void;
   onMoveAi?: (node: AiNode, position: Point) => void;
 }) {
@@ -105,6 +105,7 @@ export function FlowCanvas({
   const [createdPositions, setCreatedPositions] = useState<Positions>({});
 
   function openAt(screen: Point) {
+    if (selectionDisabled) return;
     const bounds = canvasRef.current?.querySelector(".react-flow")?.getBoundingClientRect();
     const flow = flowRef.current;
     if (!bounds || !flow) return;
@@ -365,13 +366,13 @@ export function FlowCanvas({
         onEdgesChange={onEdgesChange}
         onNodeClick={(e, node) => {
           // Shift/Ctrl/⌘-click toggles bulk selection instead of opening details.
-          if (hasSelectionModifier(e)) return;
+          if (selectionDisabled || hasSelectionModifier(e)) return;
           if (node.type === "ai") onSelectAi?.((node.data as AiModelNodeData).model.id);
           else onSelect((node.data as ServiceNodeData).service);
         }}
         onKeyDown={(e) => {
           if (!SHORTCUTS.openService.keys.some((key) => key === e.key)) return;
-          if (hasSelectionModifier(e)) return;
+          if (selectionDisabled || hasSelectionModifier(e)) return;
           const target = e.target as HTMLElement;
           if (!target.classList.contains("react-flow__node")) return;
           const model = models.get(target.dataset.id ?? "");
@@ -387,11 +388,13 @@ export function FlowCanvas({
         }}
         ariaLabelConfig={{
           "node.a11yDescription.keyboardDisabled": "Press Enter or Space to open service details. Use arrow keys to move a selected service; Escape clears selection.",
+          "edge.a11yDescription.default": "Press Enter or Space to inspect the connection. Escape clears selection.",
         }}
         onEdgeMouseEnter={(_, edge) => setHoveredEdge(edge.id)}
         onEdgeMouseLeave={() => setHoveredEdge(null)}
         onNodeContextMenu={(event, node) => {
           event.preventDefault();
+          if (selectionDisabled) return;
           if (node.type === "ai") {
             onSelectAi?.((node.data as AiModelNodeData).model.id);
             return;
@@ -412,6 +415,7 @@ export function FlowCanvas({
         multiSelectionKeyCode={["Shift", "Control", "Meta"]}
         selectionKeyCode={selectionDisabled ? null : "Shift"}
         deleteKeyCode={null}
+        nodesConnectable={false}
         nodesDraggable={!animating}
         colorMode={theme}
         fitView
@@ -528,7 +532,7 @@ export function FlowCanvas({
           projects={projects}
           anchor={creation.screen}
           onBlueprint={onBlueprint}
-          onAddAi={onAddAi ? () => onAddAi(creation.flow) : undefined}
+          onAddAi={onAddAi ? (environmentId) => onAddAi(creation.flow, environmentId) : undefined}
           onClose={() => setCreation((current) => current === creation ? null : current)}
           onDeployed={(id) => {
             setCreatedPositions((positions) => placeService(positions, id, creation.flow));

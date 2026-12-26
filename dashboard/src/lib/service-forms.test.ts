@@ -214,6 +214,23 @@ describe("a form of a service", () => {
 describe("the notes of a service", () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it("guards a modified notes draft in the drawer's active scope until cancelled", () => {
+    vi.stubGlobal("requestAnimationFrame", vi.fn());
+    expect(drawer().some((node) => node.props.scope === "db" &&
+      elements(node.props.children as ReactNode).some((component) => typeof component.type === "function" && component.type.name === "Header")
+    )).toBe(true);
+    const render = mount(ServiceNotes, { id: "app", description: "Initial" });
+    const edit = render().find((item) => item.props["aria-label"] === "Edit service notes")!;
+    (edit.props.onClick as () => void)();
+    field(0, "textarea")(render()).type("Edited");
+    expect(mocks.useDirtyGuard).toHaveBeenLastCalledWith("Service notes", false);
+    const cancel = render().find((item) => item.props.children === "Cancel")!;
+    expect(mocks.useDirtyGuard).toHaveBeenLastCalledWith("Service notes", true);
+    (cancel.props.onClick as () => void)();
+    render();
+    expect(mocks.useDirtyGuard).toHaveBeenLastCalledWith("Service notes", false);
+  });
+
   it("labels the role control, hides metadata and saves an override or reset separately from notes", async () => {
     mocks.started.length = 0;
     const notes = "Ask Kim\nOnly on weekdays";

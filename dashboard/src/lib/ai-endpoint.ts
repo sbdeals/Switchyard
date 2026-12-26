@@ -1,5 +1,5 @@
 import { isIP } from "node:net";
-import { classifyDomainAddress } from "./domain-status-address";
+import { classifyDomainAddress } from "./domain-status-address.ts";
 
 /** Apply to URL literals and to every address returned by the socket lookup. */
 export function isAiAddressAllowed(address: string): boolean {
@@ -7,13 +7,13 @@ export function isAiAddressAllowed(address: string): boolean {
   if (isIP(address) === 4) {
     // Localhost, private LANs and Tailscale are intended destinations. Never
     // permit link-local (including cloud metadata) or Alibaba's metadata IP.
-    const [a, b] = address.split(".").map(Number);
+    const [a = 0, b] = address.split(".").map(Number);
     return a !== 0 && a < 224 && !(a === 169 && b === 254) && address !== "100.100.100.200";
   }
   if (isIP(address) !== 6) return false;
   const host = new URL(`http://[${address}]/`).hostname.slice(1, -1);
   if (host === "::1") return true;
-  if (/^f[cd]/.test(host)) return host !== "fd00:ec2::254" && host !== "fd20:ce::254";
+  if (/^f[cd][0-9a-f]{2}:/.test(host)) return host !== "fd00:ec2::254" && host !== "fd20:ce::254";
   // Disallow mapped IPv4 and transition addresses that can hide blocked IPs.
   return !host.startsWith("::") && classifyDomainAddress(host) === "public";
 }

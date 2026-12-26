@@ -2,7 +2,8 @@ import "server-only";
 import { request as dokployRequest, roleForSession, verifySessionForRequest } from "./dokploy";
 import { apiSessionFailure, authorizationFailure } from "./api-auth";
 import type { AiNode } from "./ai-node";
-import { canEditAiNodes, findAiNode } from "./ai-node-api";
+import { findAiNode } from "./ai-node-api";
+import { canEditWorkspace } from "./workspace-access";
 import { AiNodeError, readAiNodes } from "./ai-node-store";
 import { bindBlueprintAi, recordBlueprintAi } from "./blueprint-ai";
 import { OTHER_PAGE_MESSAGE } from "./action-call";
@@ -14,20 +15,23 @@ import { invalid, isRecord, parseBlueprint } from "./blueprint/schema";
 const headers = { "Cache-Control": "no-store" };
 const json = (data: unknown, status = 200) => Response.json(data, { status, headers });
 const forbidden = (error = "Unknown project or environment.") => json({ error, code: "forbidden" }, 403);
+const actionFields = { generate: ["prompt", "llm"], plan: ["blueprint"], apply: ["blueprint", "autoDeploy"] };
 
 async function bodyFor(request: Request, plan: boolean): Promise<Record<string, unknown>> {
   const reader = request.body?.getReader();
   if (!reader) invalid("$", "Missing request body.");
   let body = "";
+  let bytes = 0;
   const decoder = new TextDecoder();
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
-    body += decoder.decode(value, { stream: true });
-    if (body.length > 1_000_000) {
+    bytes += value.byteLength;
+    if (bytes > 1_000_000) {
       await reader.cancel();
       invalid("$", "Request too large.");
     }
+    body += decoder.decode(value, { stream: true });
   }
   body += decoder.decode();
   let data: unknown;
@@ -79,13 +83,24 @@ export async function blueprintRoute(request: Request, action: "generate" | "pla
       const matches = tree.filter((project) => project.projectId === projectId);
       if (matches.length !== 1) return forbidden();
       target = defaultEnvironmentId(matches[0].environments, environmentId);
-      if (!target) return forbidden();
+      // Dokploy creates resources by environment ID alone.
+      if (!target || tree.some((project) => project !== matches[0] &&
+          project.environments.some((env) => env.environmentId === target))) return forbidden();
     }
+    const fields = ["projectId", "environmentId", "inputs", "aiNodeId", ...actionFields[action]];
+    if (Object.keys(body).some((key) => !fields.includes(key))) invalid("$", "Unknown request field.");
+
+    // A readable project is insufficient for provisioning, using a saved
+    // connection or sending prompts over the dashboard's network.
+    const role = await roleForSession(session);
+    const canApply = canEditWorkspace(role);
+    const usesModel = action === "generate" && (body.llm !== undefined || !!process.env.SWITCHYARD_BLUEPRINT_LLM_URL);
+    if (!canApply && (action === "apply" || usesModel || aiNodeId !== undefined ||
+        (role !== "member" && role !== "viewer"))) return forbidden("Access denied.");
     let node: AiNode | undefined;
     if (aiNodeId !== undefined) {
       if (typeof projectId !== "string" || !target || target !== environmentId) return forbidden();
       if (typeof aiNodeId !== "string" || !aiNodeId) invalid("aiNodeId", "Choose an AI node.");
-      if (!canEditAiNodes(await roleForSession(session))) return forbidden("Access denied.");
       node = findAiNode(await readAiNodes({ projectId, environmentId: target }), aiNodeId).node;
       if (action === "generate" && node.providerType === "anthropic-compatible") {
         invalid("aiNodeId", "For Anthropic, import a blueprint with an ANTHROPIC_BASE_URL input. The built-in connector supports Ollama and OpenAI-compatible APIs.");
@@ -96,11 +111,11 @@ export async function blueprintRoute(request: Request, action: "generate" | "pla
         prompt: body.prompt, inputs, llm: body.llm,
         aiEndpoint: node && (node.providerType === "ollama" ? "OLLAMA_BASE_URL" : "OPENAI_API_BASE_URL"),
       } : { blueprint, inputs });
-      if (!node) return json(preview);
+      if (!node) return json({ ...preview, canApply });
       const binding = bindBlueprintAi(preview.blueprint, node, inputs);
       const plan = planBlueprint(preview.blueprint, binding.inputs);
       plan.warnings = [...new Set([...preview.plan.warnings, ...plan.warnings])];
-      return json({ ...preview, plan, aiInputs: binding.aiInputs });
+      return json({ ...preview, plan, aiInputs: binding.aiInputs, canApply });
     }
     if (!target) return forbidden();
     if (autoDeploy !== undefined && typeof autoDeploy !== "boolean") invalid("autoDeploy", "Expected a boolean.");

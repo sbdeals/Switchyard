@@ -11,14 +11,20 @@ export function POST(request: Request, { params }: AiContext) {
     const snapshot = findAiNode(await readAiNodes(scope), id);
     // A slow check must not block edits, restore deleted nodes or overwrite a new connection.
     const result = await probeAiNode(snapshot.node, aiKey(snapshot));
-    await updateAiNodes(scope, (records) => {
+    const latest = await updateAiNodes(scope, (records) => {
       const current = findAiNode(records, id);
       if (current.sealedKey !== snapshot.sealedKey || current.node.endpointUrl !== snapshot.node.endpointUrl ||
           current.node.defaultModel !== snapshot.node.defaultModel || current.node.providerType !== snapshot.node.providerType) {
         throw new AiNodeError("The connection changed. Test it again.", 409);
       }
+      // Another check may have finished while this one was in flight.
+      // Do not overwrite it with an older observation.
+      if (current.node.lastProbe && current.node.lastProbe.checkedAt !== snapshot.node.lastProbe?.checkedAt) {
+        return current.node.lastProbe;
+      }
       current.node.lastProbe = result;
+      return result;
     });
-    return json(result);
+    return json(latest);
   });
 }

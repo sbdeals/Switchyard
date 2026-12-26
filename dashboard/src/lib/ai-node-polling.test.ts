@@ -42,6 +42,34 @@ afterEach(() => {
 });
 
 describe("AI canvas requests", () => {
+  it("drops stale model details and permissions when role verification becomes unavailable", async () => {
+    ui.fetch.mockResolvedValueOnce(Response.json({ nodes: [model], canEdit: true }))
+      .mockResolvedValueOnce(Response.json({ checkedAt: new Date().toISOString() }));
+    expect((await poll()).canEdit).toBe(true);
+    ui.fetch.mockResolvedValueOnce(Response.json({ code: "unavailable" }, { status: 503 }));
+    expect(await poll()).toMatchObject({ nodes: [], canEdit: false });
+  });
+
+  it("serializes position saves, drops superseded positions and permits retry after failure", async () => {
+    ui.fetch.mockResolvedValueOnce(Response.json({ nodes: [], canEdit: true }));
+    const canvas = await poll();
+    let finish!: (response: Response) => void;
+    ui.fetch.mockReturnValueOnce(new Promise<Response>((done) => { finish = done; }));
+    const first = canvas.move(model, { x: 10, y: 20 });
+    await vi.advanceTimersByTimeAsync(0);
+    const superseded = canvas.move(model, { x: 15, y: 25 });
+    const last = canvas.move(model, { x: 20, y: 30 });
+    expect(ui.fetch).toHaveBeenCalledTimes(2);
+    ui.fetch.mockRejectedValueOnce(new TypeError("private details"));
+    finish(Response.json({}));
+    await Promise.all([first, superseded, last]);
+    expect(ui.fetch.mock.calls.slice(1).map(([, init]) => JSON.parse(init.body).position.x)).toEqual([10, 20]);
+    expect(TestCanvas().issue).toContain("Drag it again");
+    ui.fetch.mockResolvedValueOnce(Response.json({}));
+    await canvas.move(model, { x: 30, y: 40 });
+    expect(TestCanvas().issue).toBe("");
+  });
+
   it("checks at most two stale visible models per workspace refresh without retrying them on every poll", async () => {
     const probe = { checkedAt: new Date().toISOString(), status: "online", latencyMs: 30, reachable: true, models: ["llama3"] };
     const nodes = [

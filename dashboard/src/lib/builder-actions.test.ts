@@ -52,6 +52,9 @@ const github = {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.mocked(listProjects).mockResolvedValue([{
+    projectId: "owned", name: "Owned", environments: [{ environmentId: "environment", name: "Production" }],
+  }]);
   vi.mocked(createApplication).mockResolvedValue(appId);
   vi.mocked(autoDetectAppBuilder).mockResolvedValue(9090);
   vi.mocked(resolveDefaultGitBranch).mockResolvedValue({ status: "resolved", branch: "master" });
