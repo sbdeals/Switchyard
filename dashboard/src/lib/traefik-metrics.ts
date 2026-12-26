@@ -306,7 +306,8 @@ function quantile(buckets: Record<string, number>, q: number): number {
  * a downsampled series over the last `rangeMinutes`. `available:false` means the
  * scraper has never reached the Traefik metrics endpoint.
  */
-export function getHttpMetrics(appName: string, rangeMinutes: number): HttpMetricsResult {
+export function getHttpMetrics(appName: string, rangeMinutes: number, ownedServices?: ReadonlySet<string>): HttpMetricsResult {
+  if (ownedServices?.size === 0) return { available: false, points: [] };
   const state = getState();
   if (!state.everOk) return { available: false, points: [] };
   if (!appName) return { available: true, points: [] };
@@ -317,7 +318,7 @@ export function getHttpMetrics(appName: string, rangeMinutes: number): HttpMetri
   // Gather matching deltas across all routers/entrypoints for this app.
   const matched: RawDelta[] = [];
   for (const [service, ring] of state.rings) {
-    if (!service.includes(appName)) continue;
+    if (ownedServices ? !ownedServices.has(service) : !service.includes(appName)) continue;
     for (const d of ring) if (d.ts >= cutoff) matched.push(d);
   }
   if (matched.length === 0) return { available: true, points: [] };
