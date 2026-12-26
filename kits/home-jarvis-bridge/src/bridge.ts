@@ -1,30 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { HomeAssistant, MqttAdapter, Plex, restEndpoint } from './adapters.js';
+import { brokerURL, HomeAssistant, MqttAdapter, Plex, restEndpoint } from './adapters.js';
 import { createAI } from './ai.js';
 import { byId, interpret, policy } from './commands.js';
 import { lookupContact, repoStatus } from './context.js';
 import { parseCron } from './cron.js';
 import { HttpError } from './http.js';
 import { Action, type Approval, type Routine, type State, type Toggle } from './model.js';
-import { destination } from './network.js';
 import { Store } from './store.js';
 
 const maxQueued = 64;
-
-function brokerURL(value: string) {
-  try {
-    const url = new URL(value);
-    const username = decodeURIComponent(url.username);
-    const password = decodeURIComponent(url.password);
-    if (/^(?:mqtts?|wss?):$/.test(url.protocol) && url.hostname &&
-        !/[\s\\#\p{Cc}]/u.test(value) && !username.includes(':') && !/\p{Cc}/u.test(username + password)) {
-      // Check the literal host separately. MQTT permits URL credentials.
-      destination('https://' + url.host, false);
-      return { url, username, password };
-    }
-  } catch { /* URL errors include the full input, including broker credentials. */ }
-  throw new Error('Expected an MQTT or WebSocket broker URL');
-}
 
 export class Bridge {
   readonly mqtt: MqttAdapter;
@@ -43,13 +27,13 @@ export class Bridge {
     }
     const simulate = env.SIMULATION_MODE === 'true';
     const ha = simulate ? undefined : restEndpoint(env.HA_URL, env.HA_TOKEN);
-    const broker = !simulate && env.MOSQUITTO_URL ? brokerURL(env.MOSQUITTO_URL) : undefined;
-    this.mqttUrl = broker?.url.href;
+    const broker = env.MOSQUITTO_URL ? brokerURL(env.MOSQUITTO_URL) : undefined;
+    this.mqttUrl = simulate ? undefined : broker?.url.href;
     this.secrets = [env.API_TOKEN, env.HA_TOKEN, env.PLEX_TOKEN, env.SWITCHYARD_AI_API_KEY,
       env.MOSQUITTO_URL, broker?.url.password, broker?.password, broker?.username]
       .filter((value): value is string => !!value);
     if (broker) broker.url.password = '';
-    const targets = [broker?.url.href, ha?.url, Intl.DateTimeFormat().resolvedOptions().timeZone];
+    const targets = [simulate ? undefined : broker?.url.href, ha?.url, Intl.DateTimeFormat().resolvedOptions().timeZone];
     this.dispatchProfile = createHash('sha256').update(JSON.stringify(targets)).digest('hex');
     this.mqtt = new MqttAdapter(store);
     this.ha = new HomeAssistant(ha, store);

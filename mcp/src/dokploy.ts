@@ -13,10 +13,12 @@
 
 import { isIPv4 } from "node:net";
 import { defaultEnvironmentId } from "./blueprint/index.js";
+import { storedLogSecrets } from "./blueprint/log-secret-policy.js";
+import { variableValues } from "./blueprint/shared-variables.js";
 import { ToolError } from "./errors.js";
 import { readContextLogs, scaleService } from "./docker.js";
 import { CONTEXT_ID, MAX_CONTEXT_SERVICES, projectContext, type ContextDetail, type ContextService } from "../dist/context/context-graph/project.js";
-import { composeSecrets } from "../dist/context/context-graph/secret-fragments.js";
+import { composeSecrets, variableSecrets } from "../dist/context/context-graph/secret-fragments.js";
 import type { ContextGraphOptions } from "../dist/context/context-graph/types.js";
 
 const BASE = (process.env.DOKPLOY_URL ?? "http://localhost:3000").replace(/\/+$/, "");
@@ -225,8 +227,14 @@ async function rawTree(): Promise<RawProject[]> {
   if (!Array.isArray(projects) || projects.some((p) =>
     typeof p?.projectId !== "string" || !p.projectId.trim() || typeof p.name !== "string" ||
     !Array.isArray(p.environments) || p.environments.some((e) =>
-      typeof e?.environmentId !== "string" || !e.environmentId.trim() || typeof e.name !== "string"))) {
+      typeof e?.environmentId !== "string" || !e.environmentId.trim() || typeof e.name !== "string" ||
+      (e.projectId !== undefined && e.projectId !== p.projectId)))) {
     throw new ToolError("Dokploy returned invalid project metadata.");
+  }
+  const environments = projects.flatMap((project) => project.environments);
+  if (new Set(projects.map((p) => p.projectId)).size !== projects.length ||
+      new Set(environments.map((e) => e.environmentId)).size !== environments.length) {
+    throw new ToolError("Dokploy returned ambiguous project metadata.");
   }
   return projects;
 }
@@ -332,24 +340,22 @@ interface RawDetail extends ContextDetail {
 
 // Metadata is forwarded to clients. Fail closed on nested response data,
 // even when it is under an otherwise public field.
-async function detail(path: string): Promise<RawDetail> {
-  const value = await request<RawDetail>(path);
+async function detail(type: Engine | "application" | "compose", id: string, scope?: Scope): Promise<RawDetail> {
+  const key = `${type}Id` as const;
+  const value = await request<RawDetail>(`${type}.one?${key}=${encodeURIComponent(id)}`);
   if (!value || typeof value !== "object" || Array.isArray(value) ||
       [value.name, value.appName, value.applicationStatus, value.composeStatus, value.env, value.serverId]
         .some((field) => field != null && typeof field !== "string")) {
     throw new ToolError("Dokploy returned invalid service metadata.");
   }
+  const environment = value.environment;
+  if ((value[key] !== undefined && value[key] !== id) || (scope && (
+    [value.environmentId, environment?.environmentId].some((e) => e !== undefined && e !== scope.environmentId) ||
+    [value.projectId, environment?.projectId, environment?.project?.projectId].some((p) => p !== undefined && p !== scope.projectId)
+  ))) {
+    throw new ToolError("Dokploy returned a different service or scope.");
+  }
   return value;
-}
-
-async function dbDetail(engine: Engine, id: string): Promise<RawDetail> {
-  return detail(`${engine}.one?${idKey(engine)}=${encodeURIComponent(id)}`);
-}
-async function appDetail(id: string): Promise<RawDetail> {
-  return detail(`application.one?applicationId=${encodeURIComponent(id)}`);
-}
-async function composeDetail(id: string): Promise<RawDetail> {
-  return detail(`compose.one?composeId=${encodeURIComponent(id)}`);
 }
 
 /** appName + name for a freshly created service, so callers can wire up logs. */
@@ -369,76 +375,45 @@ export interface ServiceRef {
  * Includes raw env for manage_env; discovery responses must project metadata only.
  */
 export async function listServices(): Promise<ServiceSummary[]> {
-  return servicesIn(await rawTree());
+  return (await servicesIn(await rawTree())).map(({ service }) => service);
 }
 
-async function servicesIn(tree: RawProject[], details?: Map<string, RawDetail>): Promise<ServiceSummary[]> {
-  const dbRefs = ENGINES.flatMap((engine) =>
-    collectIds(tree, (env) =>
-      (env[engine] ?? []).map((item) => (item as Record<string, string>)[idKey(engine)]!)
-    ).map((ref) => ({ ...ref, engine }))
-  );
-  const appRefs = collectIds(tree, (env) => (env.applications ?? []).map((a) => a.applicationId));
-  const composeRefs = collectIds(tree, (env) => (env.compose ?? []).map((c) => c.composeId));
+async function servicesIn(tree: RawProject[], forContext = false) {
+  const refs = [
+    ...ENGINES.flatMap((engine) =>
+      collectIds(tree, (env) =>
+        (env[engine] ?? []).map((item) => (item as Record<string, string>)[idKey(engine)]!)
+      ).map((ref) => ({ ...ref, kind: "database" as const, engine }))
+    ),
+    ...collectIds(tree, (env) => (env.applications ?? []).map((a) => a.applicationId))
+      .map((ref) => ({ ...ref, kind: "application" as const })),
+    ...collectIds(tree, (env) => (env.compose ?? []).map((c) => c.composeId))
+      .map((ref) => ({ ...ref, kind: "compose" as const })),
+  ];
 
-  if (details) {
-    const ids = [...dbRefs, ...appRefs, ...composeRefs].map((ref) => ref.id);
+  if (forContext) {
+    const ids = refs.map((ref) => ref.id);
     if (ids.length > MAX_CONTEXT_SERVICES || new Set(ids).size !== ids.length
-      || ids.some((id) => typeof id !== "string" || !CONTEXT_ID.test(id))) {
+      || ids.some((id) => !CONTEXT_ID.test(id))) {
       throw new Error("Cannot verify context services.");
     }
   }
 
-  const [databases, applications, compose] = await Promise.all([
-    Promise.all(
-      dbRefs.map(async ({ engine, ...ref }) => {
-        const d = await dbDetail(engine, ref.id);
-        details?.set(ref.id, d);
-        return {
-          kind: "database" as const,
-          ...ref,
-          engine,
-          name: d.name ?? ref.id,
-          appName: d.appName ?? "",
-          status: d.applicationStatus ?? "idle",
-          env: d.env ?? null,
-          serverId: d.serverId,
-        } satisfies ServiceSummary;
-      })
-    ),
-    Promise.all(
-      appRefs.map(async (ref) => {
-        const d = await appDetail(ref.id);
-        details?.set(ref.id, d);
-        return {
-          kind: "application" as const,
-          ...ref,
-          name: d.name ?? ref.id,
-          appName: d.appName ?? "",
-          status: d.applicationStatus ?? "idle",
-          env: d.env ?? null,
-          serverId: d.serverId,
-        } satisfies ServiceSummary;
-      })
-    ),
-    Promise.all(
-      composeRefs.map(async (ref) => {
-        const d = await composeDetail(ref.id);
-        details?.set(ref.id, d);
-        return {
-          kind: "compose" as const,
-          ...ref,
-          name: d.name ?? ref.id,
-          appName: d.appName ?? "",
-          status: d.composeStatus ?? "idle",
-          env: d.env ?? null,
-          serverId: d.serverId,
-        } satisfies ServiceSummary;
-      })
-    ),
-  ]);
+  const records = await Promise.all(refs.map(async (ref) => {
+    const d = await detail(ref.kind === "database" ? ref.engine : ref.kind, ref.id, ref);
+    const service: ServiceSummary = {
+      ...ref, name: d.name ?? ref.id, appName: d.appName ?? "",
+      status: (ref.kind === "compose" ? d.composeStatus : d.applicationStatus) ?? "idle",
+      env: d.env ?? null, serverId: d.serverId,
+    };
+    return { service, detail: d };
+  }));
+  return records.sort((a, b) => a.service.name.localeCompare(b.service.name));
+}
 
-  return [...databases, ...applications, ...compose].sort((a, b) => a.name.localeCompare(b.name));
+function sessionSecrets() {
+  const cookie = cookieCache ?? "";
+  return [PASSWORD, cookie, ...cookie.split(";").map((pair) => pair.slice(pair.indexOf("=") + 1).trim())];
 }
 
 /** Scope before fetching detail. Dashboard-only pending metadata and runtime
@@ -465,20 +440,14 @@ export async function getProjectContextGraph(options: ContextGraphOptions) {
     }
     return [env.environmentId, { project: project.env ?? "", environment: detail.env ?? "" }] as const;
   })));
-  const details = new Map<string, RawDetail>();
-  const services = await servicesIn([{ ...project, environments }], details);
-  const cookie = cookieCache ?? "";
+  const records = await servicesIn([{ ...project, environments }], true);
   return projectContext(options, {
-    secrets: [PASSWORD, cookie, ...cookie.split(";").map((pair) => pair.slice(pair.indexOf("=") + 1).trim())],
-    shared, readLogs: readContextLogs,
-    services: services.map((service) => {
-      const detail = details.get(service.id)!;
-      return {
-        ...service, detail, serverId: detail.serverId, sourceType: detail.sourceType,
-        secrets: () => composeSecrets(detail.composeFile),
-        domains: detail.domains, deployments: detail.deployments, dockerImage: detail.dockerImage,
-      };
-    }),
+    secrets: sessionSecrets(), shared, readLogs: readContextLogs,
+    services: records.map(({ service, detail }) => ({
+      ...service, detail, sourceType: detail.sourceType,
+      secrets: () => composeSecrets(detail.composeFile),
+      domains: detail.domains, deployments: detail.deployments, dockerImage: detail.dockerImage,
+    })),
   });
 }
 
@@ -487,8 +456,32 @@ export async function getProjectContextGraph(options: ContextGraphOptions) {
  * to a single service. Throws a helpful error when ambiguous or missing.
  */
 export async function findService(query: string): Promise<ServiceSummary> {
+  return selectService(await listServices(), query);
+}
+
+/** A globally unique local app name is the only safe Docker selector. Keep the
+ * selected detail private and prepare its credential masks only for log reads. */
+export async function findLocalService(query: string) {
+  const records = await servicesIn(await rawTree());
+  const services = records.map(({ service }) => service);
+  const service = selectService(services, query);
+  if (service.serverId !== null || !service.appName ||
+      services.some((other) => other !== service && other.appName === service.appName)) {
+    throw new ToolError("Local Docker access is unavailable for remote or unverified services.");
+  }
+  const d = records.find((item) => item.service === service)!.detail;
+  return {
+    service,
+    logSecrets: () => [
+      ...sessionSecrets(), ...storedLogSecrets(d, (text) => Object.entries(variableValues(text))),
+      ...variableSecrets(d.buildSecrets), ...composeSecrets(d.composeFile),
+      d.password ?? "", d.rootPassword ?? "", d.refreshToken ?? "",
+    ],
+  };
+}
+
+function selectService(services: ServiceSummary[], query: string): ServiceSummary {
   const q = query.trim().toLowerCase();
-  const services = await listServices();
   const exactId = services.filter((s) => s.id === query);
   const exactAppName = services.filter((s) => s.appName.toLowerCase() === q);
   const exactName = services.filter((s) => s.name.toLowerCase() === q);
@@ -521,8 +514,8 @@ export async function applicationAction(id: string, action: Action): Promise<voi
 /** Dokploy starts an app with one copy, even if its settings ask for more. */
 async function startAllCopies(id: string): Promise<void> {
   try {
-    const { appName, serverId, replicas } = await appDetail(id);
-    if (appName && !serverId && replicas && replicas > 1) await scaleService(appName, replicas);
+    const { appName, serverId, replicas } = await detail("application", id);
+    if (appName && serverId === null && replicas && Number.isSafeInteger(replicas) && replicas > 1) await scaleService(appName, replicas);
   } catch {
     // The app runs. The next deployment starts the other copies.
   }
@@ -587,7 +580,7 @@ export async function saveApplicationEnvironment(
   env: string,
   settings: { buildArgs?: string; buildSecrets?: string; createEnvFile?: boolean } = {}
 ): Promise<void> {
-  const current = await appDetail(id);
+  const current = await detail("application", id);
   if ((typeof current.buildArgs !== "string" && current.buildArgs !== null) ||
       (typeof current.buildSecrets !== "string" && current.buildSecrets !== null) ||
       (typeof current.createEnvFile !== "boolean" && current.createEnvFile !== null)) {
@@ -622,7 +615,7 @@ export async function deployImage(
   const id = await createApplication(name, environmentId);
   await setAppDockerSource(id, image);
   await applicationAction(id, "deploy");
-  const d = await appDetail(id);
+  const d = await detail("application", id);
   return { id, kind: "application", name: d.name ?? name, appName: d.appName ?? "" };
 }
 
@@ -636,7 +629,7 @@ export async function deployRepo(
   const id = await createApplication(name, environmentId);
   await setAppGitSource(id, url, branch);
   await applicationAction(id, "deploy");
-  const d = await appDetail(id);
+  const d = await detail("application", id);
   return { id, kind: "application", name: d.name ?? name, appName: d.appName ?? "" };
 }
 
@@ -658,7 +651,7 @@ export async function deployCompose(
     body: { composeId: id, sourceType: "raw", composeFile },
   });
   await composeAction(id, "deploy");
-  const d = await composeDetail(id);
+  const d = await detail("compose", id);
   return { id, kind: "compose", name: d.name ?? name, appName: d.appName ?? "" };
 }
 

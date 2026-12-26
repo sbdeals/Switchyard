@@ -25,7 +25,10 @@ switchyard config set adminPassword --no-restart
 When the configured endpoint differs from the local Dokploy installation,
 `switchyard mcp serve` disables access to the local Docker socket. In that case,
 `get_logs` and `get_metrics` are unavailable and starting an app relies on
-Dokploy alone to set the number of replicas.
+Dokploy alone to set the number of replicas. The context graph still works
+without Docker and returns an empty log list. Local Docker reads and replica
+updates require Dokploy to confirm a local service with `serverId: null`. The
+graph also checks ownership labels before reading a container's logs.
 
 ### OpenAI Codex
 
@@ -95,6 +98,12 @@ accept a `service` argument that matches by id, exact `appName` or exact
 display name, in that order. Use the id if a name is ambiguous. For a new
 deployment or database, pass an `environmentId` from `list_projects` when
 multiple projects exist or the default environment is ambiguous.
+
+For a project overview, call `get_project_context_graph` with a `projectId`
+from `list_projects`. Pass `environmentId` to focus on a single environment.
+Log collection defaults to off. Set `includeLogs` to `true` to include up to
+40 lines and 4 KiB per eligible service. Missing or incomplete logs can mean
+the server could not verify ownership or safely mask credentials.
 
 In Codex, send `blueprint` as JSON or YAML text and `inputs` as a JSON string
 mapping names to strings, numbers or booleans. The server also accepts parsed

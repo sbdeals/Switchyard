@@ -162,6 +162,18 @@ it('keeps raw failed commands, queries and credentials out of the audit and pend
   }
 });
 
+it('blocks pasted broker credentials before model calls even when devices are simulated', async () => {
+  const { bridge, command } = await launch({
+    SIMULATION_MODE: 'true', MOSQUITTO_URL: 'mqtt://user:broker%2Dcanary@broker.invalid',
+    SWITCHYARD_AI_BASE_URL: 'http://ollama:11434'
+  });
+  const chat = vi.spyOn(bridge.ai, 'chat').mockResolvedValue({ action: 'list_devices' });
+  await command('turn on porch light broker-canary', 400);
+  await command('turn on porch light broker%2Dcanary', 400);
+  expect(chat).not.toHaveBeenCalled();
+  expect(bridge.store.state.approvals).toEqual([]);
+});
+
 it('requires approval for model-only power requests before touching live hardware', async () => {
   let calls = 0;
   const base = await listen(createServer((req, res) => {

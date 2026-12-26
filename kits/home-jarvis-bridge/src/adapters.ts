@@ -1,8 +1,10 @@
-import { connect, type MqttClient } from 'mqtt';
+import { connect as tcp, isIP } from 'node:net';
+import { connect as tls } from 'node:tls';
+import { connect, MqttClient } from 'mqtt';
 import { z } from 'zod';
 import { HttpError, parseJSON } from './http.js';
 import { MqttTopic, Power, type Device, type Toggle } from './model.js';
-import { destination, headerToken, parseReply, requestJSON } from './network.js';
+import { checkedLookup, destination, headerToken, parseReply, requestJSON } from './network.js';
 import type { Store } from './store.js';
 
 type UpdateDevice = (id: string, state: Toggle['state']) => Promise<void>;
@@ -21,6 +23,46 @@ export function readPowerReport(payload: Buffer, format: Device['metadata']['for
   if (state === 'on' || state === 'off') return state;
 }
 
+export function brokerURL(value: string) {
+  try {
+    const url = new URL(value);
+    const username = decodeURIComponent(url.username);
+    const password = decodeURIComponent(url.password);
+    if (/^(?:mqtts?|wss?):$/.test(url.protocol) && url.hostname &&
+        !/[\s\\#\p{Cc}]/u.test(value) && !username.includes(':') && !/\p{Cc}/u.test(username + password)) {
+      // Check the literal host separately. MQTT permits URL credentials.
+      const { hostname } = destination('https://' + url.host, false);
+      return { url, hostname, username, password };
+    }
+  } catch { /* URL errors include the full input, including broker credentials. */ }
+  throw new Error('Expected an MQTT or WebSocket broker URL');
+}
+
+function connectBroker(value: string) {
+  const { url, hostname, username, password } = brokerURL(value);
+  const lookup = checkedLookup(false);
+  const options = {
+    queueQoSZero: false, resubscribe: false, reconnectPeriod: 5000,
+    username: username || undefined, password: password || undefined,
+    clientId: url.searchParams.get('clientId') ?? undefined,
+    log: () => {}, // MQTT debug output can include broker credentials.
+  };
+  if (url.protocol === 'ws:' || url.protocol === 'wss:') {
+    return connect({
+      ...options, protocol: url.protocol === 'ws:' ? 'ws' : 'wss', hostname,
+      port: Number(url.port) || undefined, path: url.pathname + url.search,
+      wsOptions: { lookup, agent: false },
+    });
+  }
+  // MQTT.js' default TCP transport discards custom lookup functions.
+  const host = hostname.replace(/^\[|\]$/g, '');
+  const secure = url.protocol === 'mqtts:';
+  const port = Number(url.port) || (secure ? 8883 : 1883);
+  return new MqttClient(() => secure
+    ? tls({ host, port, lookup, servername: isIP(host) ? undefined : host })
+    : tcp({ host, port, lookup }), options);
+}
+
 export class MqttAdapter {
   private client?: MqttClient;
 
@@ -37,7 +79,7 @@ export class MqttAdapter {
     // Avoid replaying stale power commands after a broker outage.
     let client: MqttClient;
     try {
-      client = connect(url, { queueQoSZero: false, resubscribe: false, reconnectPeriod: 5000 });
+      client = connectBroker(url);
     } catch {
       throw new Error('Invalid MQTT broker configuration');
     }

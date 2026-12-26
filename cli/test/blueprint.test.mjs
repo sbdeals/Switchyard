@@ -39,10 +39,16 @@ const mock = `
         { environmentId: "e1", name: "development" },
         { environmentId: "e2", name: "production" },
       ] },
-      { projectId: "p2", name: "other", environments: [{ environmentId: process.env.FAIL_PATH === "duplicate" ? "e2" : "e3", name: "other-env" }] },
+      { projectId: "p2", name: "other", environments: [{
+        environmentId: process.env.FAIL_PATH === "duplicate" ? "e2" : "e3", name: "other-env",
+        applications: process.env.FAIL_PATH === "existing" ? [{ applicationId: "a1" }] : [],
+      }] },
     ]);
     if (path === "application.create" || path === "application.one") {
-      return Response.json({ applicationId: "a1", appName: "web-1", name: "web" });
+      return Response.json({
+        applicationId: "a1", appName: "web-1", name: "web",
+        projectId: process.env.FAIL_PATH === "foreign" ? "p2" : "p1",
+      });
     }
     if (path === process.env.FAIL_PATH) return Response.json({ ...body, error: "backend-secret" }, { status: 400 });
     return Response.json({});
@@ -174,3 +180,13 @@ test("apply rejects an environment id duplicated across projects", (t) => {
   assert.match(run(["apply", "web.json", "--project", "p1", ...inputs, "--yes"], 1), /existing environment/);
   assert.ok(calls().every(({ path }) => ["auth/sign-in/email", "project.all"].includes(path)));
 });
+
+for (const reply of ["existing", "foreign"]) {
+  test(`apply refuses an unsafe create response (${reply} resource) before configuration`, (t) => {
+    const { run, calls } = fixture(t, reply);
+    const result = run(["apply", "web.json", "--project", "p1", ...inputs, "--yes", "--deploy", "--json"], 1);
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.created, []);
+    assert.deepEqual(calls().map(({ path }) => path), ["auth/sign-in/email", "project.all", "application.create"]);
+  });
+}

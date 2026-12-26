@@ -154,7 +154,8 @@ async function provision(preview: BlueprintPreview, inputs: Record<string, strin
   }
   const { config, path } = loadConfig();
   const client = await connectDeployClient(config, path);
-  const { project, environment } = await resolveTarget(await client.request<Project[]>("project.all"), flags);
+  const projects = await client.request<Project[]>("project.all");
+  const { project, environment } = await resolveTarget(projects, flags);
   if (!flags.json) printPreview(preview);
   if (!flags.yes && !await askConfirm({
     message: line(`${flags.deploy ? "Create and deploy" : "Create"} these resources in ${project.name}/${environment.name}?`),
@@ -165,6 +166,7 @@ async function provision(preview: BlueprintPreview, inputs: Record<string, strin
   }
   const result = await applyBlueprint({
     blueprint: preview.blueprint, inputs, environmentId: environment.environmentId, autoDeploy: !!flags.deploy,
+    scope: { projectId: project.projectId, projects },
   }, client.request);
   if (flags.json) {
     console.log(JSON.stringify(result, null, 2));

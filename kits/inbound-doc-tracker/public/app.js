@@ -370,4 +370,3 @@ detail.onclick = event => {
 }
 
 start()
-

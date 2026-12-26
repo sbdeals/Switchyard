@@ -80,4 +80,3 @@ it("checks Docker DNS answers and refuses redirects", async () => {
   await expect(createAI({ SWITCHYARD_AI_BASE_URL: base }).chat("test", "test")).rejects.toThrow(/307/);
   expect(requests).toEqual(["/api/chat"]);
 });
-

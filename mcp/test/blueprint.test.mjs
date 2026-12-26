@@ -142,3 +142,14 @@ test("apply rejects an environment id repeated under a different project", async
   assert.match(output(await apply.handler(args), true).error, /ambiguous/);
   assert.deepEqual(calls.map(({ path }) => path), ["project.all"]);
 });
+
+test("apply cannot reconfigure an existing service returned by create", async (t) => {
+  const calls = dokploy(t);
+  const other = projects[1].environments[0];
+  other.applications = [{ applicationId: "app-1" }];
+  t.after(() => { delete other.applications; });
+  const result = output(await apply.handler({ ...args, autoDeploy: true }), true);
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.created, []);
+  assert.deepEqual(calls.map(({ path }) => path), ["project.all", "application.create"]);
+});

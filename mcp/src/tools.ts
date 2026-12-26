@@ -21,6 +21,7 @@ import {
   deployCompose,
   deployImage,
   deployRepo,
+  findLocalService,
   findService,
   getProjectContextGraph,
   listProjects,
@@ -38,6 +39,7 @@ import { parseImageRef } from "./blueprint/image-ref.js";
 import { variableValues } from "./blueprint/shared-variables.js";
 import { ToolError } from "./errors.js";
 import { readLogs, readMetrics } from "./docker.js";
+import { envShapes } from "../dist/context/context-graph/redact.js";
 import { CONTEXT_ID } from "../dist/context/context-graph/project.js";
 
 // --- small helpers ----------------------------------------------------------
@@ -198,7 +200,9 @@ export const TOOLS: ToolDef[] = [
         if (!target || defaultEnvironmentId(projects.flatMap((p) => p.environments), target) !== target) {
           return { ...text({ ok: false, error: "Unknown or ambiguous project or environment. Check list_projects." }), isError: true };
         }
-        const result = await applyBlueprint({ blueprint, inputs, environmentId: target, autoDeploy: autoDeploy ?? false }, request);
+        const result = await applyBlueprint({
+          blueprint, inputs, environmentId: target, autoDeploy: autoDeploy ?? false, scope: { projectId, projects },
+        }, request);
         return result.ok ? text(result) : { ...text(result), isError: true };
       } catch (error) {
         return blueprintFailure(error);
@@ -341,9 +345,8 @@ export const TOOLS: ToolDef[] = [
     },
     annotations: { readOnlyHint: true },
     handler: guard(async ({ service, tail }) => {
-      const svc = await findService(service);
-      if (svc.serverId) throw new ToolError("Logs are unavailable for remote services.");
-      const { running, lines } = await readLogs(svc.appName, tail ?? 200, svc.env);
+      const { service: svc, logSecrets } = await findLocalService(service);
+      const { running, lines } = await readLogs(svc.appName, tail ?? 200, svc.env, logSecrets());
       if (!running) {
         return text({ service: svc.name, appName: svc.appName, running: false, note: "No running container found for this service." });
       }
@@ -357,8 +360,7 @@ export const TOOLS: ToolDef[] = [
     inputSchema: { service: serviceQuery },
     annotations: { readOnlyHint: true },
     handler: guard(async ({ service }) => {
-      const svc = await findService(service);
-      if (svc.serverId) throw new ToolError("Metrics are unavailable for remote services.");
+      const { service: svc } = await findLocalService(service);
       const sample = await readMetrics(svc.appName);
       return text({ service: svc.name, appName: svc.appName, ...sample });
     }),
@@ -376,7 +378,11 @@ export const TOOLS: ToolDef[] = [
     handler: guard(async ({ service, mode, env }) => {
       const svc = await findService(service);
       if (mode === "read") {
-        return text({ service: svc.name, kind: svc.kind, keys: Object.keys(variableValues(svc.env ?? "")) });
+        // PEM continuations and unterminated multiline credentials can look like
+        // variable declarations. Apply the graph's key filter in source order.
+        const safe = new Set(envShapes(svc.env, "service").map(({ key }) => key));
+        const keys = Object.keys(variableValues(svc.env ?? "")).filter((key) => safe.has(key));
+        return text({ service: svc.name, kind: svc.kind, keys });
       }
       if (env === undefined) throw new ToolError("env is required when mode is 'replace'.");
       // Dokploy fills in shared variables and the service's own, for a database

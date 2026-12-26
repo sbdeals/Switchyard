@@ -257,6 +257,29 @@ describe("Blueprint v1", () => {
     expect(defaultEnvironmentId([])).toBeUndefined();
   });
 
+  it("checks the preflight project binding before submitting a create", async () => {
+    const request = vi.fn();
+    const env = { environmentId: "prod", projectId: "foreign" };
+    const scope = { projectId: "p", projects: [{ projectId: "p", environments: [env] }] };
+    await expect(applyBlueprint({ blueprint: base, environmentId: "prod", scope }, request))
+      .rejects.toThrow(/does not belong/);
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { applicationId: "other-app" }, { applicationId: "new-app", projectId: "foreign" },
+  ])("stops before configuring a conflicting create result (%j)", async (record) => {
+    const request = vi.fn().mockResolvedValue(record);
+    const other = { environmentId: "other-env", applications: [{ applicationId: "other-app" }] };
+    const scope = { projectId: "p", projects: [
+      { projectId: "p", environments: [{ environmentId: "prod" }] },
+      { projectId: "foreign", environments: [other] },
+    ] };
+    const result = await applyBlueprint({ blueprint: base, environmentId: "prod", scope, autoDeploy: true }, request);
+    expect(result).toMatchObject({ ok: false, created: [] });
+    expect(request).toHaveBeenCalledOnce();
+  });
+
   it.each([
     ["input", "input"], ["ai", "ai"], ["worker", "worker"], ["automation", "worker"],
     ["dashboard", "dashboard"], ["api", "dashboard"], ["web", "dashboard"], ["media", "dashboard"], [undefined, null],

@@ -24,6 +24,7 @@ function fixture(t) {
     ...process.env,
     HOME: home, USERPROFILE: home, SWITCHYARD_CONFIG: config,
     PATH: home, DOKPLOY_PASSWORD: "private-fixture-env", OPENAI_API_KEY: "private-fixture-key",
+    SWITCHYARD_SESSION_COOKIE: "private-fixture-dashboard-session".repeat(2),
     NO_COLOR: "1",
   };
   // Prevent the developer's actual Codex or npm from running, even on Windows.
@@ -38,6 +39,7 @@ function fixture(t) {
   function installFake(name = "codex") {
     const shim = join(home, name + ".cjs");
     writeFileSync(shim, `
+      if (process.env.SWITCHYARD_SESSION_COOKIE) process.exit(91);
       const args = process.argv.slice(2);
       require("node:fs").appendFileSync("calls", JSON.stringify(args) + "\\n");
       if (args.length === 1 && args[0] === "--version") {
@@ -90,6 +92,40 @@ test("mcp help, missing and invalid client flags and missing Codex are actionabl
   assert.match(preview.stdout, /^codex mcp add switchyard -- switchyard mcp serve$/m);
   assert.match(preview.stdout, /\[mcp_servers\.switchyard\]/);
   assert.equal(existsSync(join(home, ".codex")), false);
+});
+
+test("the packaged CLI exposes each command once and scopes dry-run flags to the right group", (t) => {
+  const { run } = fixture(t);
+  const commands = run("--help").stdout.split("Commands:")[1];
+  const names = [...commands.matchAll(/^  ([\w|-]+)\s/gm)].flatMap(([, name]) => name.split("|"));
+  assert.deepEqual(names.sort(), [
+    "up", "status", "blueprint", "deploy", "link", "variables", "backup", "dr", "down",
+    "config", "local-ingress", "doctor", "logs", "open", "codex", "claude", "mcp", "help",
+  ].sort());
+  assert.match(run("blueprint", "--help").stdout, /validate[\s\S]*plan[\s\S]*apply/);
+  const backup = run("backup", "--help").stdout;
+  assert.match(backup, /schedules[\s\S]*rotations[\s\S]*pitr/);
+  assert.equal(run("dr", "--help").stdout, backup);
+  assert.match(run("dr", "pitr", "--help").stdout, /--dry-run/);
+  assert.equal(run("dr", "pitr").status, 1);
+  assert.equal(run("backup", "schedules", "--dry-run").status, 1);
+  assert.equal(run("blueprint", "apply", "--dry-run").status, 1);
+  assert.equal(run("mcp", "--client", "cursor", "--dry-run").status, 0);
+});
+
+test("argument errors never print misplaced credentials in commands, flags or values", (t) => {
+  const { run } = fixture(t);
+  const value = "private-fixture-token";
+  for (const args of [
+    [value], ["mcp", "--cookie=" + value], ["blueprint", "apply", "--token=" + value],
+    ["dr", "pitr", "--cookie=" + value], ["deploy", "--builder", value], ["up", "--dashboard-port", value],
+    ["config", value], ["config", "get", value], ["config", "set", "httpLogs", value],
+    ["config", "set", "dashboardPort", value],
+  ]) {
+    const result = run(...args);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /--help|--dry-run|port number|Unknown config|must be/);
+  }
 });
 
 test("Codex setup honors CODEX_HOME, previews safely and avoids rewriting a converged config", (t) => {
@@ -147,12 +183,13 @@ for (const [client, name] of [["claude", ".mcp.json"], ["cursor", ".cursor/mcp.j
 test("mcp serve discovers tools and authenticates only against the saved endpoint over stdio", async (t) => {
   const { home, config } = fixture(t);
   const requests = [];
+  let projects = [];
   const server = createServer(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
     requests.push({ url: req.url, origin: req.headers.origin, body, cookie: req.headers.cookie });
     res.setHeader("set-cookie", "session=private-fixture-cookie");
-    res.end("[]");
+    res.end(JSON.stringify(projects));
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const endpoint = "http://127.0.0.1:" + server.address().port;
@@ -171,9 +208,17 @@ test("mcp serve discovers tools and authenticates only against the saved endpoin
   t.after(async () => { await client.close(); server.close(); });
   await client.connect(transport);
   const listing = await client.listTools();
-  assert.equal(listing.tools.length, 13);
+  assert.equal(listing.tools.length, 14);
+  assert.equal(new Set(listing.tools.map(({ name }) => name)).size, 14);
   assert.ok(listing.tools.every(({ inputSchema }) => inputSchema.additionalProperties === false));
   assert.ok(listing.tools.some(({ name }) => name === "apply_blueprint"));
+  const graphTool = listing.tools.find(({ name }) => name === "get_project_context_graph");
+  assert.equal(graphTool.annotations.readOnlyHint, true);
+  assert.deepEqual(graphTool.inputSchema.required, ["projectId"]);
+  const invalid = await client.callTool({
+    name: graphTool.name, arguments: { projectId: "shop", "private-fixture-extra": "private-fixture-value" },
+  });
+  assert.equal(invalid.isError, true);
   const preview = await client.callTool({ name: "plan_blueprint", arguments: { blueprint: {
     version: 1, name: "Gateway", description: "Web app for testing",
     services: [{ id: "web", name: "web", source: { type: "docker", image: "nginx:alpine" }, port: 80 }],
@@ -186,7 +231,17 @@ test("mcp serve discovers tools and authenticates only against the saved endpoin
   assert.equal(requests[0].origin, endpoint);
   assert.deepEqual(JSON.parse(requests[0].body), { email: account.adminEmail, password: account.adminPassword });
   assert.equal(requests[1].cookie, "session=private-fixture-cookie");
-  assert.doesNotMatch(diagnostics + JSON.stringify([listing, response]), canary);
+  projects = [{
+    projectId: "shop", name: "Shop", env: "TOKEN=private-fixture-project",
+    environments: [{ environmentId: "live", name: "Production", env: "API_KEY=private-fixture-env" }],
+  }];
+  const scope = { projectId: "shop", environmentId: "live" };
+  const graph = await client.callTool({ name: graphTool.name, arguments: scope });
+  assert.deepEqual(JSON.parse(graph.content[0].text).scope, scope);
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].url, "/dokploy/api/project.all");
+  assert.equal(requests[2].cookie, "session=private-fixture-cookie");
+  assert.doesNotMatch(diagnostics + JSON.stringify([listing, response, invalid, graph]), canary);
 });
 
 test("mcp serve rejects malformed credentials without logging the values", (t) => {

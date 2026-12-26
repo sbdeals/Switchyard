@@ -94,3 +94,42 @@ test("discovery rejects nested secrets in public metadata and malformed project 
     assert.doesNotMatch(JSON.stringify(result), /secret-private/);
   }
 });
+
+test("service resolution checks detail identity and ownership before writes or Docker access", async (t) => {
+  const calls = [];
+  let detail;
+  t.mock.method(globalThis, "fetch", async (input) => {
+    const path = new URL(input).pathname;
+    if (path.endsWith("sign-in/email")) return new Response(null, { headers: { "set-cookie": "session=test" } });
+    if (path.endsWith("project.all")) return Response.json([{ projectId: "shop", name: "Shop",
+      environments: [{ name: "Production", environmentId: "prod", applications: [{ applicationId: "api" }] }],
+    }]);
+    calls.push(path);
+    return Response.json({ appName: "api", name: "canary", serverId: null, ...detail });
+  });
+  for (detail of [
+    { projectId: "foreign" }, { applicationId: "other" }, { environmentId: "dev" },
+    { environment: { project: { projectId: "foreign" } } }, { environment: { environmentId: "dev" } },
+  ]) {
+    for (const name of ["service_action", "get_logs", "get_metrics"]) {
+      const args = name === "service_action" ? { service: "api", action: "remove" } : { service: "api" };
+      const result = await TOOLS.find((tool) => tool.name === name).handler(args);
+      assert.equal(result.isError, true);
+      assert.match(result.content[0].text, /different service or scope/);
+      assert.doesNotMatch(JSON.stringify(result), /canary/);
+    }
+  }
+  assert.deepEqual(calls, Array(15).fill("/api/application.one"));
+});
+
+test("manage_env omits apparent keys inside credentials", async (t) => {
+  const web = fixture.details["application.one?applicationId=app-web"];
+  const previous = web.env;
+  t.after(() => { web.env = previous; });
+  web.env = "KEY=-----BEGIN PRIVATE KEY-----\nCANARYBASE64=\n-----END PRIVATE KEY-----\nPUBLIC=yes\n" +
+    'VALUE="unclosed\nCANARYLINE=secret';
+  mockDokploy(t);
+  const result = await TOOLS.find(({ name }) => name === "manage_env").handler({ service: "app-web", mode: "read" });
+  assert.deepEqual(JSON.parse(result.content[0].text).keys, ["KEY", "PUBLIC"]);
+  assert.doesNotMatch(JSON.stringify(result), /canary/i);
+});

@@ -1,16 +1,54 @@
 import { randomBytes } from "node:crypto";
 import { buildDatabaseReferenceVariables } from "../database-reference-variables.ts";
+import { ENGINES } from "../engines.ts";
 import { serializeServiceDescription, type CanvasNodeRole } from "../service-notes.ts";
 import { healthCommand } from "./compose.ts";
 import { environment, type CreatedResource } from "./environment.ts";
 import { databaseCredentials, databaseFields } from "./graph.ts";
 import { compileBlueprint } from "./planner.ts";
-import { invalid } from "./schema.ts";
+import { invalid, isRecord } from "./schema.ts";
 import type { ApplyResult, BlueprintStep, PlannedResource, StepResult } from "./types.ts";
 
 type Request = <T>(path: string, init?: { method?: "GET" | "POST"; body?: unknown }) => Promise<T>;
-interface ApplyOptions { blueprint: unknown; environmentId: string; inputs?: unknown; autoDeploy?: boolean }
+interface ApplyOptions {
+  blueprint: unknown;
+  environmentId: string;
+  inputs?: unknown;
+  autoDeploy?: boolean;
+  scope?: { projectId: string; projects: { projectId: string; environments: { environmentId: string }[] }[] };
+}
 type Post = (path: string, body: Record<string, unknown>) => Promise<Record<string, unknown>>;
+
+/** Capture the caller's preflight tree before making any writes. A malformed
+ * create reply must never authorize changes to a pre-existing service. */
+function existingServices(scope: ApplyOptions["scope"], environmentId: string) {
+  const ids = new Set<string>();
+  if (!scope) return ids;
+  let targets = 0;
+  for (const project of scope.projects) {
+    for (const env of project.environments) {
+      if (env.environmentId === environmentId) {
+        if (project.projectId !== scope.projectId ||
+            ("projectId" in env && env.projectId !== undefined && env.projectId !== scope.projectId)) {
+          invalid("environmentId", "Environment does not belong to this project.");
+        }
+        targets++;
+      }
+      const row: Record<string, unknown> = env;
+      for (const kind of ["application", "compose", ...ENGINES]) {
+        const services = row[kind === "application" ? "applications" : kind] ?? [];
+        if (!Array.isArray(services)) invalid("environmentId", "Cannot verify existing services.");
+        for (const service of services) {
+          const id = isRecord(service) && service[kind + "Id"];
+          if (typeof id !== "string" || !id) invalid("environmentId", "Cannot verify existing services.");
+          ids.add(id);
+        }
+      }
+    }
+  }
+  if (targets !== 1) invalid("environmentId", "Choose one existing environment.");
+  return ids;
+}
 
 const canvasRole: Record<NonNullable<PlannedResource["role"]>, CanvasNodeRole> = {
   input: "input", ai: "ai", worker: "worker", automation: "worker",
@@ -47,9 +85,10 @@ async function configure(r: PlannedResource, id: string, post: Post) {
 
 /** Validate synchronously before a route opens a progress stream. */
 export function prepareApply(options: ApplyOptions) {
-  const { environmentId, autoDeploy = false } = options;
+  const { environmentId, autoDeploy = false, scope } = options;
   if (typeof environmentId !== "string" || !environmentId.trim()) invalid("environmentId", "Choose an environment.");
   if (typeof autoDeploy !== "boolean") invalid("autoDeploy", "Expected a boolean.");
+  const existing = existingServices(scope, environmentId);
   const compiled = compileBlueprint(options.blueprint, options.inputs);
   const { plan, nodes, order } = compiled;
   if (!plan.readyToDeploy) invalid("inputs", `Missing required inputs: ${plan.missingInputs.join(", ")}.`);
@@ -83,13 +122,15 @@ export function prepareApply(options: ApplyOptions) {
       const record = await post(`${r.kind}.create`, body);
       const id = record?.[key];
       if (typeof id !== "string" || !/^[\w-]{1,256}$/.test(id) || Object.hasOwn(Object.prototype, id) ||
-          reflectsPassword(id) || result.created.some((item) => item.id === id) ||
+          reflectsPassword(id) || existing.has(id) || result.created.some((item) => item.id === id) ||
+          (scope && record.projectId !== undefined && record.projectId !== scope.projectId) ||
           (record.environmentId !== undefined && record.environmentId !== environmentId)) throw new Error();
       result.created.push({ resourceId: r.id, id, kind: r.kind });
       let appName = record.appName;
       if (!appName && plan.connections.some((wire) => wire.from === r.id)) {
         const detail = await request<Record<string, unknown>>(`${r.kind}.one?${key}=${encodeURIComponent(id)}`);
         if ((detail[key] !== undefined && detail[key] !== id) ||
+            (scope && detail.projectId !== undefined && detail.projectId !== scope.projectId) ||
             (detail.environmentId !== undefined && detail.environmentId !== environmentId)) throw new Error();
         appName = detail.appName;
         if (!appName) throw new Error();

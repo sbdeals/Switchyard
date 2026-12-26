@@ -26,6 +26,13 @@ http://127.0.0.1:3001.
 | `switchyard doctor` | Checks that your computer has what it needs |
 | `switchyard codex` or `switchyard claude` | Launches OpenAI Codex or Claude Code here |
 | `switchyard mcp --client codex` | Connects Codex to the bundled MCP server. Also accepts `claude` or `cursor` |
+| `switchyard backup schedules` or `switchyard dr rotations` | Lists scheduled backups or managed key rotation stages |
+| `switchyard backup pitr --dry-run < manifest.json` | Checks a restore manifest without restoring data |
+
+For `backup` and its alias `dr`, set `SWITCHYARD_DASHBOARD_URL` to your trusted
+public HTTPS dashboard origin. Supply the sealed `switchyard_session` value
+through `SWITCHYARD_SESSION_COOKIE` in the environment of that command only.
+Keep the cookie out of command arguments, shell history and manifest files.
 
 These work after `npm install -g switchyard-cli`. Without installing, put `npx
 switchyard-cli` where it says `switchyard`. For [MCP](https://github.com/sbdeals/switchyard/blob/main/mcp/README.md),

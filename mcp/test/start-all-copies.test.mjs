@@ -15,7 +15,8 @@ test("remote MCP mode never reads or scales a local service with the same name",
   process.env.SWITCHYARD_MCP_DISABLE_DOCKER = "1";
   const inspect = t.mock.method(Docker.prototype, "listContainers", async () => []);
   const scale = t.mock.method(Docker.prototype, "getService", () => ({}));
-  const { readLogs, readMetrics, scaleService } = await import("../dist/docker.js?remote");
+  const { readContextLogs, readLogs, readMetrics, scaleService } = await import("../dist/docker.js?remote");
+  await assert.rejects(readContextLogs("web"), /Local Docker access is disabled/);
   await assert.rejects(readLogs("web"), /Local Docker access is disabled/);
   await assert.rejects(readMetrics("web"), /Local Docker access is disabled/);
   await assert.rejects(scaleService("web", 3), /Local Docker access is disabled/);
@@ -61,7 +62,7 @@ test("starting an app starts all its copies, because Dokploy starts one", async 
     DOKPLOY_URL: "http://localhost:3000", DOKPLOY_EMAIL: "test@example.com", DOKPLOY_PASSWORD: "test-password",
     DOCKER_SOCKET: path, SWITCHYARD_MCP_DISABLE_DOCKER: "0",
   });
-  const app = { appName: "web-abc", replicas: 1 };
+  const app = { appName: "web-abc", replicas: 1, serverId: null };
   t.mock.method(globalThis, "fetch", async (url) => (String(url).endsWith("/sign-in/email")
     ? new Response("{}", { headers: { "set-cookie": "session=test-session" } })
     : Response.json(String(url).includes("application.one") ? app : {})));
@@ -72,7 +73,9 @@ test("starting an app starts all its copies, because Dokploy starts one", async 
   app.replicas = 3;
   await act("stop");
   await act("deploy");
+  for (app.serverId of ["remote", "", undefined]) await act("start");
   assert.deepEqual(updates, []);
+  app.serverId = null;
   await act("start");
   assert.deepEqual(updates, [["/services/web-abc/update?version=7", { ...spec, Mode: { Replicated: { Replicas: 3 } } }]]);
 

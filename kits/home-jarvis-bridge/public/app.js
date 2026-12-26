@@ -271,4 +271,3 @@ $('main').onclick = event => {
 }
 
 start()
-

@@ -2,8 +2,8 @@
 import { Command } from "commander";
 
 import { agentCommand, agents } from "./commands/agent.js";
-import { createBlueprintCommand } from "./commands/blueprint.js";
 import { createBackupCommand } from "./commands/backup.js";
+import { createBlueprintCommand } from "./commands/blueprint.js";
 import { configCommand } from "./commands/config.js";
 import { createDeployCommand } from "./commands/deploy.js";
 import { doctorCommand } from "./commands/doctor.js";
@@ -22,10 +22,15 @@ import { parsePort } from "./core/util.js";
 import { CLI_VERSION, VIA_NPX } from "./version.js";
 
 const program = new Command();
+const backup = createBackupCommand();
 
 program
   .name("switchyard")
   .enablePositionalOptions()
+  .hook("preAction", (_, command) => {
+    // A recovery session must not reach agent launchers, npm or Docker.
+    if (command.parent !== backup) delete process.env.SWITCHYARD_SESSION_COOKIE;
+  })
   .description(
     "One-command install & management for the Dokploy + Switchyard stack.\n" +
       "Stands up Dokploy, registers the admin, and runs the Switchyard dashboard as a managed container.",
@@ -58,7 +63,7 @@ program.addCommand(createBlueprintCommand());
 program.addCommand(createDeployCommand());
 program.addCommand(createLinkCommand());
 program.addCommand(createVariablesCommand());
-program.addCommand(createBackupCommand());
+program.addCommand(backup);
 
 program
   .command("down")
@@ -112,6 +117,21 @@ program
   .option("--dry-run", "preview the setup without changing files")
   .option("--print", "alias for --dry-run")
   .action(mcpCommand);
+
+// Commander can quote a whole flag (including its value) or an unrecognized
+// subcommand. Keep static diagnostics and the backup group's own safe hints.
+function protectArguments(command: Command, path = command.name()) {
+  if (command === backup) return;
+  command.configureOutput({
+    outputError(message, write) {
+      if (/^error: (unknown |command-argument value |option '[^']+' argument ')/.test(message)) {
+        write(`Invalid arguments. See ${path} --help.\n`);
+      } else write(message);
+    },
+  });
+  for (const child of command.commands) protectArguments(child, path + " " + child.name());
+}
+protectArguments(program);
 
 program.parseAsync().catch((err: unknown) => {
   if (err instanceof UserError) {

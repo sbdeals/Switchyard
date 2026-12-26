@@ -43,8 +43,6 @@ services:
     role: automation
     port: 3002
     healthCheck: { path: /health, intervalSeconds: 30 }
-    volumes:
-      - { name: bridge-state, mountPath: /app/.data }
     source:
       type: compose
       yaml: |

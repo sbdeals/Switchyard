@@ -197,13 +197,13 @@ export function coerceConfigValue(key: ConfigKey, raw: string): number | boolean
     try {
       return parsePort(raw);
     } catch {
-      throw new UserError(`${key} must be an integer between 1 and 65535, got: ${raw}`);
+      throw new UserError(`${key} must be an integer between 1 and 65535.`);
     }
   }
   if (kind === "boolean") {
     if (raw === "true" || raw === "1") return true;
     if (raw === "false" || raw === "0") return false;
-    throw new UserError(`${key} must be true or false, got: ${raw}`);
+    throw new UserError(`${key} must be true or false.`);
   }
   return raw;
 }

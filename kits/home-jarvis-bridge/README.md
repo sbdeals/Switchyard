@@ -97,7 +97,7 @@ Run one bridge per state file. It replaces the JSON snapshot atomically and appe
 
 Devices and contacts files are limited to 1 MiB each. Snapshots are limited to 8 MiB. The bridge caps routines and pending approvals at 500 each, queued operations at 64 and the in-memory audit at 1,000 events. A routine supports up to 32 actions, including the starter shutdown routine. Use unique device targets and concrete MQTT topics without wildcards or control characters. Device metadata accepts only `format` and `statusTopic`.
 
-Use dedicated, private directories for all file paths. The bridge rejects parent traversal and symlinks, including in parent directories. Use a trusted MQTT broker and DNS. Prefer `mqtts://` for real hardware.
+Use dedicated, private directories for all file paths. The bridge rejects parent traversal and symlinks, including in parent directories. Use a trusted MQTT broker and DNS. The bridge checks every address returned for the broker on each connection and rejects metadata and link-local addresses. Prefer `mqtts://` for real hardware.
 
 Repository status uses fixed Git arguments to read the branch, short status and five recent commits. Use a trusted ordinary checkout. Linked worktrees with a `.git` file, external Git storage, local filter drivers and configuration includes are unsupported. Contacts use an array such as `[{"name":"Alex Moon","email":"alex@example.test","phone":"555-0100"}]`. Lookup matches names and returns at most 20 entries. Commands cannot select paths. In containers, mount each context read-only and configure its in-container path.
 

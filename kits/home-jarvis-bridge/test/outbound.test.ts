@@ -132,6 +132,27 @@ it("checks dynamic MQTT topics at dispatch and subscribe time and masks broker U
   expect(await store.audit(100, null)).toEqual([]);
 });
 
+it.each(["mqtt", "mqtts", "ws", "wss"])("rejects mixed broker DNS answers on %s connections", async protocol => {
+  const store = await Store.open({});
+  const adapter = new MqttAdapter(store);
+  const hits = vi.fn();
+  const base = await listen(createServer().on("connection", socket => {
+    hits();
+    socket.destroy();
+  }));
+  const broker = base.replace("http://127.0.0.1", protocol + "://user:broker-canary@broker.invalid");
+  answers.mockReturnValue(["127.0.0.1", "169.254.169.254"]);
+  try {
+    await adapter.start(broker, async () => {});
+    await expect.poll(() => answers.mock.calls.length).toBe(1);
+    await expect.poll(async () => (await store.audit(10, null)).some(entry => entry.event === "mqtt.error")).toBe(true);
+    expect(hits).not.toHaveBeenCalled();
+    expect(JSON.stringify(await store.audit(10, null))).not.toContain("broker-canary");
+  } finally {
+    await adapter.close();
+  }
+});
+
 it("accepts only string power states from bounded Zigbee2MQTT reports", () => {
   const parse = (payload: string) => readPowerReport(Buffer.from(payload), "zigbee2mqtt");
   expect(parse('{"state":"ON"}')).toBe("on");

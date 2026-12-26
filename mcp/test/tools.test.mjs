@@ -175,6 +175,9 @@ test("stdio server rejects invalid arguments before sign-in and handles missing 
   for (const [name, args] of [
     ...Object.entries(MINIMAL_ARGS).map(([name, args]) => [name, { ...args, unexpected: "diagnostic-canary" }]),
     ["list_projects", { unexpected: true }],
+    ["get_project_context_graph", { projectId: "../diagnostic-canary" }],
+    ["get_project_context_graph", { projectId: "test", environmentId: " " }],
+    ["get_project_context_graph", { projectId: "test", includeLogs: "true" }],
     ["list_projects", { "diagnostic-canary": true }],
     ["deploy_image", { image: "nginx", environmentId: " " }],
     ["deploy_image", { image: "https://side.test/tag" }],

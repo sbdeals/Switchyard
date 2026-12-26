@@ -1,7 +1,7 @@
 import { lookup } from "node:dns";
 import { request as http, type IncomingMessage } from "node:http";
 import { request as https } from "node:https";
-import { BlockList, isIP } from "node:net";
+import { BlockList, isIP, type LookupFunction } from "node:net";
 import { HttpError, parseJSON, readBytes } from "./http.js";
 
 const privateIPs = new BlockList();
@@ -24,7 +24,10 @@ blockedIPs.addAddress("fd00:ec2::254", "ipv6");
 blockedIPs.addSubnet("64:ff9b::", 96, "ipv6"); // NAT64 can embed a blocked IPv4 address
 blockedIPs.addSubnet("64:ff9b:1::", 48, "ipv6");
 
-class DestinationError extends Error {}
+class DestinationError extends Error {
+  // MQTT.js forwards socket errors to the audit handler only if they carry a code.
+  readonly code = "ERR_INVALID_DESTINATION";
+}
 
 function checkAddress(ip: string, localOnly: boolean) {
   const version = isIP(ip);
@@ -90,6 +93,23 @@ async function readReply(res: IncomingMessage) {
   }
 }
 
+// Revalidate all answers on each connection, including MQTT reconnects.
+// A separate DNS preflight would let the socket receive a different address.
+export function checkedLookup(localOnly: boolean): LookupFunction {
+  return (host, options, callback) => {
+    lookup(host, { ...options, all: true }, (error, addresses) => {
+      if (error || !addresses?.length) return callback(new DestinationError("DNS resolution failed"), []);
+      try {
+        for (const { address } of addresses) checkAddress(address, localOnly);
+      } catch (e) {
+        return callback(e as Error, []);
+      }
+      if (options.all) callback(null, addresses);
+      else callback(null, addresses[0].address, addresses[0].family);
+    });
+  };
+}
+
 // Direct sockets only. Validate literals at the point of use and pass all
 // validated DNS results straight to the socket. Never follow redirects.
 export async function requestJSON(url: URL, body: string | undefined, headers: Record<string, string>, localOnly: boolean, timeout: number) {
@@ -104,18 +124,7 @@ export async function requestJSON(url: URL, body: string | undefined, headers: R
         },
         signal: AbortSignal.timeout(timeout),
         agent: false,
-        lookup(host, options, callback) {
-          lookup(host, { ...options, all: true }, (error, addresses) => {
-            if (error || !addresses?.length) return callback(new DestinationError("DNS resolution failed"), []);
-            try {
-              for (const { address } of addresses) checkAddress(address, localOnly);
-            } catch (e) {
-              return callback(e as Error, []);
-            }
-            if (options.all) callback(null, addresses);
-            else callback(null, addresses[0].address, addresses[0].family);
-          });
-        },
+        lookup: checkedLookup(localOnly),
       }, res => resolve(readReply(res)));
       req.on("error", reject);
       req.on("upgrade", (_, socket) => {

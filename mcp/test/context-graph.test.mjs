@@ -6,6 +6,8 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { z } from "zod";
 
+process.env.DOKPLOY_URL = "http://localhost:3000";
+process.env.SWITCHYARD_MCP_DISABLE_DOCKER = "0";
 process.env.DOKPLOY_EMAIL = "test@example.com";
 process.env.DOKPLOY_PASSWORD = "canary-password";
 process.env.DOKPLOY_API_KEY = "canary-dokploy-api";
@@ -42,7 +44,7 @@ test("the context tool validates a strict scope before any Dokploy or Docker acc
   }
 });
 
-function mockWorkspace(t) {
+function mockWorkspace(t, overrides = {}) {
   const paths = [];
   t.mock.method(globalThis, "fetch", async (input, init) => {
     const { pathname, search } = new URL(input);
@@ -60,7 +62,7 @@ function mockWorkspace(t) {
       case "/api/environment.one?environmentId=prod": return Response.json({ env: "LOCAL=canary-environment" });
       case "/api/application.one?applicationId=api": return Response.json({
         name: "Frontend\u001b[31m\u202e\u0000 canary-cookie canary-runtime canary-build", appName: "web-app",
-        applicationStatus: "done", environmentId: "prod",
+        applicationStatus: "done", environmentId: "prod", serverId: null, ...overrides,
         env: 'EMPTY=\nTOKEN=canary-token\nPUBLIC=canary-ordinary\nURL=${{Data.canary_reference}}\n'
           + 'LINE="canary-first\ncanary-second"\nCERT=-----BEGIN PRIVATE KEY-----\nCANARYBASE64=\n-----END PRIVATE KEY-----\n'
           + 'canary-malformed\ncanary-build=literal',
@@ -154,6 +156,23 @@ test("allows only keys and metadata from the selected scope and sanitizes bounde
   assert.ok(Buffer.byteLength(graph.logs[0].lines.join("\n")) <= 4096);
 });
 
+test("missing locality and missing runtime masks cannot authorize Docker log reads", async (t) => {
+  const local = { serverId: undefined };
+  mockWorkspace(t, local);
+  const Labels = { "com.docker.swarm.service.name": "web-app" };
+  const list = t.mock.method(Docker.prototype, "listContainers", async () => [{ Id: "right", Labels }]);
+  t.mock.method(Docker.prototype, "getContainer", () => ({ inspect: async () => ({ Config: { Labels } }) }));
+  const dial = t.mock.method(Object.getPrototypeOf(new Docker().modem), "dial", () => {
+    throw new Error("Unverified log request");
+  });
+  for (local.serverId of [undefined, "", "remote", null]) {
+    const response = await tool.handler({ ...scope, includeLogs: true });
+    assert.deepEqual(JSON.parse(response.content[0].text).logs, []);
+    assert.equal(list.mock.callCount(), local.serverId === null ? 1 : 0);
+    assert.equal(dial.mock.callCount(), 0);
+  }
+});
+
 test("combines complete frames before masking and drops truncated or interleaved records", async (t) => {
   mockWorkspace(t);
   const Labels = { "com.docker.swarm.service.name": "web-app" };
@@ -196,13 +215,13 @@ test("rejects mixed scopes, duplicate service IDs and unsafe detail IDs before r
     const { pathname } = new URL(url);
     if (pathname === "/api/auth/sign-in/email") return Response.json({}, { headers: { "set-cookie": "session=canary-cookie" } });
     paths.push(pathname);
-    return Response.json([{ projectId: scope.projectId, environments: [environment] }]);
+    return Response.json([{ projectId: scope.projectId, name: "Sample", environments: [environment] }]);
   });
   for (const input of [
     { projectId: "foreign" }, { applications: [{ applicationId: "../canary" }] },
     { applications: [{ applicationId: "api" }, { applicationId: "api" }] },
   ]) {
-    environment = { environmentId: "prod", env: "", ...input };
+    environment = { name: "Production", environmentId: "prod", env: "", ...input };
     const response = await tool.handler(scope);
     assert.equal(response.isError, true);
     assert.doesNotMatch(JSON.stringify(response), /canary/);
@@ -211,7 +230,7 @@ test("rejects mixed scopes, duplicate service IDs and unsafe detail IDs before r
 });
 
 test("rejects duplicate projects and excessive environment counts before detail fanout", async (t) => {
-  const project = { projectId: scope.projectId, environments: [] };
+  const project = { projectId: scope.projectId, name: "Sample", environments: [] };
   let tree;
   t.mock.method(globalThis, "fetch", async (url) => {
     const { pathname } = new URL(url);
@@ -220,7 +239,7 @@ test("rejects duplicate projects and excessive environment counts before detail 
     return Response.json(tree);
   });
   for (tree of [[project, project], [{
-    ...project, environments: Array.from({ length: 257 }, (_, i) => ({ environmentId: "e" + i })),
+    ...project, environments: Array.from({ length: 257 }, (_, i) => ({ environmentId: "e" + i, name: "Env" })),
   }]]) assert.equal((await tool.handler({ projectId: scope.projectId })).isError, true);
 });
 
