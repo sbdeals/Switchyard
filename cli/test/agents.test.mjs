@@ -14,9 +14,14 @@ const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
 const canary = /private-fixture/;
 const win = process.platform === "win32";
 
-function fixture(t) {
+// deferCleanup lets a test that leaves a child process running remove its home
+// only after that child has exited. After hooks run in registration order, and on
+// Windows a child's working directory cannot be removed (EBUSY); that failure
+// would skip the later hook that stops the child, and node --test never exits.
+function fixture(t, { deferCleanup = false } = {}) {
   const home = mkdtempSync(join(tmpdir(), "switchyard-agent-"));
-  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const cleanup = () => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  if (!deferCleanup) t.after(cleanup);
   const config = join(home, "config.json");
   writeFileSync(config, JSON.stringify({ adminEmail: "user@example.test", adminPassword: "private-fixture-password",
     sessionSecret: "private-fixture-session", storePassword: "private-fixture-store" }));
@@ -54,7 +59,7 @@ function fixture(t) {
       win ? `@echo off\r\n${command} %*\r\n` : `#!/bin/sh\nexec ${command} "$@"\n`, { mode: 0o755 });
     return () => readFileSync(join(home, "calls"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
   }
-  return { run, installFake, env, home, config };
+  return { run, installFake, env, home, config, cleanup };
 }
 
 test("switchyard codex fails with an installation hint and never runs npm without a TTY", (t) => {
@@ -181,7 +186,7 @@ for (const [client, name] of [["claude", ".mcp.json"], ["cursor", ".cursor/mcp.j
 }
 
 test("mcp serve discovers tools and authenticates only against the saved endpoint over stdio", async (t) => {
-  const { home, config } = fixture(t);
+  const { home, config, cleanup } = fixture(t, { deferCleanup: true });
   const requests = [];
   let projects = [];
   const server = createServer(async (req, res) => {
@@ -205,7 +210,15 @@ test("mcp serve discovers tools and authenticates only against the saved endpoin
   let diagnostics = "";
   transport.stderr.on("data", (chunk) => { diagnostics += chunk; });
   const client = new Client({ name: "switchyard-test", version: "1.0" });
-  t.after(async () => { await client.close(); server.close(); });
+  t.after(async () => {
+    try {
+      await client.close();
+    } finally {
+      server.closeAllConnections();
+      await new Promise((resolve) => server.close(resolve));
+      cleanup();
+    }
+  });
   await client.connect(transport);
   const listing = await client.listTools();
   assert.equal(listing.tools.length, 14);
