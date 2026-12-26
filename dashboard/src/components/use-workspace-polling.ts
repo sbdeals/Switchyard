@@ -8,7 +8,8 @@ import { startWorkspacePolling, type ServiceSnapshot, type WorkspaceData } from 
 import { offerWorkspaceRefresh } from "@/lib/workspace-refresh";
 
 /** One snapshot feeds every surface without remounting an unsaved drawer. */
-export function useWorkspacePolling(initial: WorkspaceData, projectId: string | null): WorkspaceData {
+export function useWorkspacePolling(initial: WorkspaceData, projectId: string | null): WorkspaceData & { accessDenied: boolean } {
+  const [accessDenied, setAccessDenied] = useState(false);
   // Server actions run inside async React transitions. An external store makes
   // optimistic status visible immediately instead of waiting for that transition.
   const [store] = useState(() => {
@@ -42,14 +43,21 @@ export function useWorkspacePolling(initial: WorkspaceData, projectId: string | 
         const query = new URLSearchParams(volumes ? { volumes: "1" } : undefined);
         serviceIds?.forEach((id) => query.append("serviceId", id));
         const response = await fetch(`/api/workspace?${query}`, { cache: "no-store", signal });
-        if (response.status === 401 || (response.redirected && new URL(response.url).pathname === "/login")) {
+        const expired = response.status === 401 || (response.redirected && new URL(response.url).pathname === "/login");
+        // Drop tab-only recordings on access loss, independently of whether
+        // the user dismisses the banner to keep editing an unsaved form.
+        if (!signal.aborted && (expired || response.status === 403)) setAccessDenied(true);
+        if (expired) {
           // Keep unsaved forms mounted, matching the shared action boundary.
           noticeSessionExpired();
           throw new Error("Session expired");
         }
         if (!response.ok) throw new Error("Workspace refresh failed");
         const next = await response.json() as WorkspaceData | ServiceSnapshot;
-        if (!signal.aborted) setSessionExpired(false);
+        if (!signal.aborted) {
+          if (!serviceIds) setAccessDenied(false);
+          setSessionExpired(false);
+        }
         return next;
       },
       onData: store.publish,
@@ -77,5 +85,5 @@ export function useWorkspacePolling(initial: WorkspaceData, projectId: string | 
     poller.current?.replace(source.current);
   }, [initial.services, initial.projects, initial.graph]);
   useEffect(() => { poller.current?.setScope(projectId, selectedId); }, [projectId, selectedId]);
-  return snapshot;
+  return { ...snapshot, accessDenied };
 }

@@ -15,7 +15,8 @@
 import "server-only";
 import { hasSystemCredentials, withSystemSession, loadWorkspace, notifyThroughDokploy, type Service } from "./dokploy";
 import { sampleStatsOnce, containerHealth, readRecentLogs } from "./docker";
-import { storeEnabled, writeMetric, writeLogs, pruneOld } from "./store";
+import { storeEnabled, writeMetric, writeLogs, pruneOld, writeReplayObservation, type ReplayIdentity } from "./store";
+import { captureObservation, recordingTargets } from "./replay/capture";
 import {
   observe,
   newCrashLoopState,
@@ -46,6 +47,7 @@ interface CollectorRuntime {
   timer: NodeJS.Timeout | null;
   crash: Map<string, CrashLoopState>;
   lastLogTs: Map<string, number>;
+  lastReplayTs?: number;
   ticks: number;
 }
 
@@ -72,20 +74,27 @@ function isUnhealthy(service: Service, state: string | null, running: boolean): 
   return state === "restarting" || state === "dead" || state === "exited";
 }
 
-async function collectOne(service: Service, now: number): Promise<void> {
+async function collectOne(service: Service, now: number, previousTs: number, target?: ReplayIdentity): Promise<void> {
   const app = service.appName;
   if (!app) return;
 
   if (storeEnabled()) {
-    const sample = await sampleStatsOnce(app);
+    // Each source can fail independently. A stopped container or a failed
+    // stats request must still leave replica evidence and allow alert checks.
+    const sample = await sampleStatsOnce(app).catch(() => null);
     if (sample) await writeMetric(app, sample);
 
-    const lines = await readRecentLogs(app, LOG_TAIL);
+    const lines = await readRecentLogs(app, LOG_TAIL).catch(() => null);
     const since = rt.lastLogTs.get(app) ?? 0;
-    const fresh = lines.filter((l) => l.ts > since);
-    if (fresh.length > 0) {
+    const fresh = lines?.filter((l) => l.ts > since);
+    if (fresh?.length) {
       await writeLogs(app, fresh);
       rt.lastLogTs.set(app, fresh[fresh.length - 1].ts);
+    }
+
+    if (target) {
+      const observation = captureObservation(service, now, sample, lines, INTERVAL_MS, previousTs);
+      await writeReplayObservation(target, observation).catch(() => {});
     }
   }
 
@@ -119,12 +128,16 @@ async function tick(): Promise<void> {
   } catch {
     return; // Dokploy unreachable this cycle — try again next tick.
   }
-  const now = Date.now();
+  // All replica observations in a workspace share one server timestamp.
+  const now = services.find((s) => s.runtimeObservedAt)?.runtimeObservedAt ?? Date.now();
+  const previousTs = rt.lastReplayTs ?? 0;
+  rt.lastReplayTs = now;
+  const targets = storeEnabled() ? recordingTargets(services) : undefined;
   const seen = new Set<string>();
   for (const s of services) {
     if (s.appName) seen.add(s.appName);
     try {
-      await collectOne(s, now);
+      await collectOne(s, now, previousTs, targets?.get(s));
     } catch (e) {
       console.warn(`[collector] ${s.appName || s.name} failed:`, e instanceof Error ? e.message : e);
     }

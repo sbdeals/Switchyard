@@ -16,7 +16,7 @@ Open http://localhost:3001. The header has, from left to right:
 
 - the **project** to show,
 - a **bell** with recent deployments,
-- the views **Canvas**, **Grid** and **Logs** (the logs of all services of a project),
+- the views **Canvas**, **Grid**, **Logs** (project logs) and **Replay** (incident history),
 - **Projects**, **Activity** (all deployments, with filters), **Refresh**, and **?** for keyboard shortcuts,
 - **Add AI Node** on the canvas when you can edit a project with an environment, and **Blueprint** to plan a stack,
 - the purple **New service** button.
@@ -42,6 +42,12 @@ Click **Grid** in the header for a flat card list — handy once the canvas gets
 ![Grid of the same seven services as cards with their status, and checkboxes to select several](images/grid-view.png)
 
 Each card shows the same identity, status badge, and project/environment scope; click a card to open the drawer. Services that have never been deployed show a one-click **Deploy** button on the card, stopped ones **Start**. With the checkboxes you can redeploy, restart, stop or start several services at once.
+
+### Replay view
+
+Choose **Replay** to see deployments, observed runtime and possible dependency impact in one environment. Select a turning point to move the map to that interval. **Pin to compare** holds a baseline while you step through later observations. **Simulate loss** lets you explore what depends on one or more services without stopping them. The map uses current connections, including optional name-based hints.
+
+**Try example** opens a five-service shop with a recorded database interruption, even on an empty installation. See the [Replay walkthrough and architecture](astra-creation.md) for sampling limits, history storage and how to share an investigation brief.
 
 ### Projects and environments
 

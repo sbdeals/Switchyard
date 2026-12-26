@@ -4,7 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import type { ServiceReferenceGraph } from "@/lib/service-references";
 import type { FlowTab } from "@/lib/canvas-flow";
-import { Activity, Bot, Boxes, BrainCircuit, Cable, RefreshCw, Network, LayoutGrid, FolderGit2, Search, ScrollText, Workflow } from "lucide-react";
+import { Activity, Bot, Boxes, BrainCircuit, Cable, History, RefreshCw, Network, LayoutGrid, FolderGit2, Search, ScrollText, Workflow } from "lucide-react";
+import dynamic from "next/dynamic";
 import { useSearchParams } from "next/navigation";
 import type { Service, ProjectNode} from "@/lib/dokploy";
 import { ServiceCard } from "@/components/ServiceCard";
@@ -49,7 +50,11 @@ import {
 import { emptySelection, reconcileSelection, replaceSelection, toggleSelection } from "@/lib/bulk-selection";
 import { BULK_ACTION_LABELS, type BulkAction } from "@/lib/bulk-actions";
 
-type View = "canvas" | "grid" | "logs";
+const ReplayView = dynamic(() => import("./replay/ReplayView"), {
+  loading: () => <p role="status" className="text-sm text-[var(--color-fg-muted)]">Opening Replay…</p>,
+});
+
+type View = "canvas" | "grid" | "logs" | "replay";
 
 type WorkspaceProps = {
   services: Service[];
@@ -79,7 +84,7 @@ function WorkspaceContent({
   const [activityOpen, setActivityOpen] = useState(false);
   const [agentOpen, setAgentOpen] = useState(false);
   const [wiresOpen, setWiresOpen] = useState(false);
-  const { services, projects, graph } = useWorkspacePolling({
+  const { services, projects, graph, accessDenied } = useWorkspacePolling({
     services: initialServices,
     projects: initialProjects,
     graph: initialGraph,
@@ -152,14 +157,14 @@ function WorkspaceContent({
         overlayOpen: !!document.querySelector("[role='dialog'], [aria-modal='true'], [role='menu'], [role='combobox'][aria-expanded='true']"),
         searchFocused: target === searchRef.current,
       });
-      if (!action) return;
+      if (!action || view === "replay") return;
       event.preventDefault();
       if (action === "focus") searchRef.current?.focus();
       else updateFilter({ ...readServiceFilter(new URLSearchParams(window.location.search)), q: "" });
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [updateFilter]);
+  }, [updateFilter, view]);
 
 
   // Deploy progress for the checklist comes from useWorkspacePolling above.
@@ -240,7 +245,7 @@ function WorkspaceContent({
               drawer.open(event.serviceId, "logs");
             })}
           />
-          <div className="flex rounded-lg border border-[var(--color-border-strong)] p-0.5 max-sm:w-full">
+          <div className="flex flex-wrap rounded-lg border border-[var(--color-border-strong)] p-0.5 max-sm:w-full max-[400px]:[&_svg]:hidden">
             <ViewToggle active={view === "canvas"} onClick={() => setView("canvas")}>
               <Network className="size-3.5" /> Canvas
             </ViewToggle>
@@ -249,6 +254,9 @@ function WorkspaceContent({
             </ViewToggle>
             <ViewToggle active={view === "logs"} onClick={() => setView("logs")}>
               <ScrollText className="size-3.5" /> Logs
+            </ViewToggle>
+            <ViewToggle active={view === "replay"} onClick={() => setView("replay")}>
+              <History className="size-3.5" /> Replay
             </ViewToggle>
           </div>
           <button
@@ -303,7 +311,7 @@ function WorkspaceContent({
           </button>
           <QuickDeployMenu key={scope.project?.projectId ?? "all"} projects={scope.projects} onDeployed={onDeployed} onBlueprint={openBlueprint} menuOpen={deployOpen} onMenuOpenChange={setDeployOpen} />
         </div>
-        <div className="flex w-full flex-wrap items-center gap-3">
+        {view !== "replay" && <div className="flex w-full flex-wrap items-center gap-3">
           <div className="relative w-full sm:w-72">
             <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-2.5 size-4 text-[var(--color-fg-subtle)]" />
             <input
@@ -352,10 +360,10 @@ function WorkspaceContent({
           >
             <Cable className="size-3.5" /> Wire Bus
           </button>
-        </div>
+        </div>}
       </header>
 
-      {selection.ids.length > 0 && (
+      {view !== "replay" && selection.ids.length > 0 && (
         <div role="region" aria-label="Bulk service actions" className="sticky top-2 z-20 mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] p-3 shadow-lg">
           <span className="mr-auto text-sm font-medium">{selection.ids.length} selected</span>
           {(Object.keys(BULK_ACTION_LABELS) as BulkAction[]).map((action) => (
@@ -379,7 +387,7 @@ function WorkspaceContent({
         {view === "canvas" && ai.issue && (
           <p role="status" className="mb-2 text-xs text-[var(--color-warn)]">{ai.issue}</p>
         )}
-        {view !== "logs" && visibleServices.length > 0 && matches.length === 0 && (
+        {view !== "logs" && view !== "replay" && visibleServices.length > 0 && matches.length === 0 && (
           <div className={cn(
             "flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-[var(--color-border-strong)] bg-[var(--color-surface)] p-5",
             view === "canvas" ? "absolute inset-x-4 top-1/2 z-10 -translate-y-1/2" : "mb-4"
@@ -398,7 +406,15 @@ function WorkspaceContent({
           </div>
         )}
 
-        {view === "logs" ? (
+        {view === "replay" ? (
+          <PanelErrorBoundary key={JSON.stringify([userId, currentProject])}>
+            <ReplayView projects={scope.projects} services={visibleServices} graph={visibleGraph} accessDenied={accessDenied}
+              onOpen={(id, tab) => navigate(() => {
+                setDeployment(null);
+                drawer.open(id, tab);
+              })} />
+          </PanelErrorBoundary>
+        ) : view === "logs" ? (
           <ProjectLogs key={currentProject ?? "all"} projects={projects} selectedProjectId={currentProject} />
         ) : scope.services.length === 0 && (view !== "canvas" || !aiGraph.cards.length) ? (
           <EmptyState key={scope.project?.projectId ?? "all"} projects={scope.projects} projectName={scope.project?.name} onDeployed={onDeployed} />
@@ -437,7 +453,7 @@ function WorkspaceContent({
         )}
       </div>
 
-      <GettingStarted key={userId} projects={projects} services={services} userId={userId} onNavigate={navigateChecklist} />
+      {view !== "replay" && <GettingStarted key={userId} projects={projects} services={services} userId={userId} onNavigate={navigateChecklist} />}
       {aiDialog && (!aiDialog.id || inspected) && (
         <AiNodeDialog
           node={inspected ?? null}

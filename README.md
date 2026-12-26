@@ -266,6 +266,10 @@ for the native Codex command, TOML and standalone setup.
   basic-auth), Deploys, Schedules, Volumes, **Metrics** (CPU/memory, live +
   history), Logs, **Console** (run commands inside the container), Settings
   (limits + reservations, danger zone).
+- **[Replay](docs/astra-creation.md)** lets you rewind an incident, compare
+  replica health and resource peaks, trace possible effects on connected
+  services, and rehearse an outage safely. Open **Replay → Try example** to
+  investigate a fictional shop, even on an empty installation.
 - **Live logs & metrics**: straight from the Docker Engine API, plus
   **persisted metric history** and **crash-loop alerts** through Dokploy's
   notification channels.
