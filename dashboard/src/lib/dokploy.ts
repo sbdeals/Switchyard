@@ -26,6 +26,8 @@ import { redirect, unstable_rethrow } from "next/navigation";
 
 import { normalizeDeploymentMetadata, type DeploymentMetadata } from "./deployment-metadata";
 import { SESSION_COOKIE, openSession, sessionFromRequest } from "./session";
+import { REPLAY_SERVICE_LIMIT } from "./replay/types";
+import type { ReplayIdentity } from "./store";
 import { randomServiceName } from "./names";
 import { buildDeployOptionsPayload, getDeployOptionsState, type DeployOptionsRequest } from "./deploy-options";
 import { environmentAppPort, parseAppPort, resolveAppPort } from "./app-port";
@@ -169,6 +171,8 @@ export interface ServiceBase {
    * Undefined when the Docker socket wasn't reachable at load time.
    */
   runtime?: ServiceRuntime;
+  /** Server time of this Docker snapshot. A partial poll may leave it unchanged. */
+  runtimeObservedAt?: number;
 }
 
 export interface Database extends ServiceBase {
@@ -1040,7 +1044,7 @@ async function listDatabases(tree: RawProject[], serviceIds?: ReadonlySet<string
         name: d.name ?? s.id,
         description: d.description ?? null,
         appName: d.appName ?? "",
-        serverId: d.serverId ?? null,
+        serverId: d.serverId,
         status: d.applicationStatus ?? "idle",
         dockerImage: d.dockerImage ?? null,
         databaseName: d.databaseName ?? null,
@@ -3303,7 +3307,10 @@ export async function loadWorkspace({ includeRuntime = true, serviceIds }: {
   // Runtime lookup is best-effort and never substitutes for user authorization.
   if (!includeRuntime || services.length === 0) return { services, projects: projectsFromTree(tree) };
   try {
-    const [runtime] = await Promise.all([listRuntimeStates(), suggestImagePorts(services)]);
+    const [{ runtime, observedAt }] = await Promise.all([
+      listRuntimeStates().then((runtime) => ({ runtime, observedAt: Date.now() })),
+      suggestImagePorts(services),
+    ]);
     for (const s of services) {
       if (s.serverId || !s.appName) continue;
       const stack = s.kind === "compose" && s.composeType === "stack";
@@ -3320,6 +3327,7 @@ export async function loadWorkspace({ includeRuntime = true, serviceIds }: {
           s.runtime = deriveSwarmRuntime(absent ? [] : states, replicas);
         }
       }
+      if (s.runtime) s.runtimeObservedAt = observedAt;
     }
   } catch {
     // dockerode unavailable in this deployment — leave runtime undefined.
@@ -3328,15 +3336,75 @@ export async function loadWorkspace({ includeRuntime = true, serviceIds }: {
 }
 
 /** Decrypt first, then validate with Dokploy using this request's own cookie. */
-export async function verifySessionForRequest(request: Request) {
+export async function verifySessionForRequest(request: Request, signal?: AbortSignal) {
   const session = sessionFromRequest(request);
   if (!session) throw Object.assign(new Error("Not signed in."), { status: 401 });
-  const tree = await fetchDokploy<RawProject[]>(session.dokployCookie, "project.all");
+  const tree = await fetchDokploy<RawProject[]>(session.dokployCookie, "project.all", { signal });
   // Invalid upstream responses must never become an authorization success.
   if (!Array.isArray(tree) || tree.some((p) => !p || !Array.isArray(p.environments))) {
     throw new Error("Workspace unavailable.");
   }
   return { session, tree };
+}
+
+export class ReplayScopeTooLarge extends Error {}
+
+/**
+ * A replay follows the services in one visible environment. Recheck membership
+ * and locality with the request's own session, even on a warm app-name cache.
+ * Details also establish the current app name, so historical rows from a
+ * different deployment target cannot be selected by reusing its service ID.
+ */
+export async function replayIdentitiesForRequest(
+  request: Request, projectId: string, environmentId: string, signal: AbortSignal,
+): Promise<ReplayIdentity[]> {
+  signal.throwIfAborted();
+  const { session, tree } = await verifySessionForRequest(request, signal);
+  const environments = tree.filter((p) => p.projectId === projectId)
+    .flatMap((p) => p.environments.filter((e) => e.environmentId === environmentId));
+  const denied = () => Object.assign(new Error("Access denied."), { status: 403 });
+  if (environments.length !== 1) throw denied();
+  const [environment] = environments;
+
+  const refs: { kind: MountServiceType; id: string }[] = [];
+  const ids = new Set<string>();
+  for (const kind of ["application", "compose", ...ENGINES] as const) {
+    const entries = environment[kind === "application" ? "applications" : kind] ?? [];
+    if (!Array.isArray(entries)) throw new Error("Invalid workspace response.");
+    if (refs.length + entries.length > REPLAY_SERVICE_LIMIT) throw new ReplayScopeTooLarge();
+    for (const entry of entries) {
+      const id = (entry as Record<string, unknown>)?.[`${kind}Id`];
+      // IDs on the canvas are unqualified. A collision cannot safely be
+      // associated with one of two different kinds in the history response.
+      if (typeof id !== "string" || !/^[\w-]{1,128}$/.test(id) || ids.has(id)) throw denied();
+      ids.add(id);
+      refs.push({ kind, id });
+    }
+  }
+
+  const result: ReplayIdentity[] = [];
+  const concurrency = 4;
+  for (let i = 0; i < refs.length; i += concurrency) {
+    signal.throwIfAborted();
+    const batch = await Promise.all(refs.slice(i, i + concurrency).map(async ({ kind, id }) => {
+      const key = `${kind}Id`;
+      const detail = await fetchDokploy<Record<string, unknown>>(
+        session.dokployCookie, `${kind}.one?${key}=${encodeURIComponent(id)}`, { signal },
+      ).catch((error) => {
+        // A deletion or transfer between project.all and .one invalidates this scope.
+        if (error?.status === 404) throw denied();
+        throw error;
+      });
+      if (detail?.[key] !== id ||
+          (detail.environmentId !== undefined && detail.environmentId !== environmentId) ||
+          (detail.projectId !== undefined && detail.projectId !== projectId)) throw denied();
+      const { appName, serverId } = detail;
+      if (serverId !== null || typeof appName !== "string" || !appName.trim()) return null;
+      return { projectId, environmentId, kind, id, appName };
+    }));
+    for (const identity of batch) if (identity) result.push(identity);
+  }
+  return result;
 }
 
 // Cache name resolution, never authorization. At most 500 session/service pairs

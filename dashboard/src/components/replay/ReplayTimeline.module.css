@@ -1,0 +1,17 @@
+/* The native slider measures from thumb center to thumb center. One frame
+   of thumb width aligns the first and last stops with the outer bars. */
+@media (forced-colors: none) {
+  .scrubber {
+    appearance: none;
+  }
+  .scrubber::-webkit-slider-thumb {
+    appearance: none;
+    width: var(--frame-width);
+    height: 3.5rem;
+  }
+  .scrubber::-moz-range-thumb {
+    width: var(--frame-width);
+    height: 3.5rem;
+    border: 0;
+  }
+}

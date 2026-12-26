@@ -2,18 +2,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(), cookies: vi.fn(), sampleStatsOnce: vi.fn(), readRecentLogs: vi.fn(),
+  writeMetric: vi.fn(), writeLogs: vi.fn(), writeReplayObservation: vi.fn(),
+  containerHealth: vi.fn(), deriveSwarmRuntime: vi.fn(),
 }));
 vi.mock("server-only", () => ({}));
 // Collector auth/timer tests do not depend on local builder provenance files.
 vi.mock("./builder-selection-store", () => ({ readBuilderSelection: async () => undefined }));
 vi.mock("next/headers", () => ({ cookies: mocks.cookies }));
 vi.mock("./docker", () => ({
-  listRuntimeStates: vi.fn(async () => ({ compose: new Map(), swarm: new Map() })),
-  deriveSwarmRuntime: vi.fn(), deriveComposeRuntime: vi.fn(),
+  listRuntimeStates: vi.fn(async () => ({ compose: new Map(), swarm: new Map(), swarmReplicas: new Map() })),
+  deriveSwarmRuntime: mocks.deriveSwarmRuntime, deriveComposeRuntime: vi.fn(), containerHealth: mocks.containerHealth,
   sampleStatsOnce: mocks.sampleStatsOnce, readRecentLogs: mocks.readRecentLogs,
 }));
 vi.mock("./store", () => ({
-  storeEnabled: () => true, writeMetric: vi.fn(), writeLogs: vi.fn(), pruneOld: vi.fn(),
+  storeEnabled: () => true, writeMetric: mocks.writeMetric, writeLogs: mocks.writeLogs, pruneOld: vi.fn(),
+  writeReplayObservation: mocks.writeReplayObservation,
 }));
 
 beforeEach(() => {
@@ -90,8 +93,10 @@ describe("explicit collector session", () => {
     expect(mocks.cookies).not.toHaveBeenCalled();
   });
 
-  it("runs actual collector ticks with its own credentials and no request context", async () => {
+  function setupCollector(serverId?: string | null) {
     vi.useFakeTimers();
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    mocks.writeReplayObservation.mockResolvedValue(undefined);
     mocks.fetch.mockImplementation(async (url: string, init: RequestInit) => {
       if (url.endsWith("/api/auth/sign-in/email")) {
         return new Response("{}", { headers: { "set-cookie": "dokploy=collector; Path=/" } });
@@ -99,8 +104,12 @@ describe("explicit collector session", () => {
       expect(new Headers(init.headers).get("cookie")).toBe("dokploy=collector");
       return url.endsWith("/api/project.all")
         ? Response.json([{ projectId: "system", name: "system", environments: [{ environmentId: "env", name: "env", applications: [{ applicationId: "app" }] }] }])
-        : Response.json({ appName: "system-app" });
+        : Response.json({ appName: "system-app", serverId, env: "TOKEN=private-secret" });
     });
+  }
+
+  it("runs actual collector ticks with its own credentials and no request context", async () => {
+    setupCollector();
     mocks.sampleStatsOnce.mockResolvedValue(null);
     mocks.readRecentLogs.mockResolvedValue([]);
     const { ensureCollector } = await import("./collector");
@@ -108,7 +117,62 @@ describe("explicit collector session", () => {
     await vi.advanceTimersByTimeAsync(20_000);
     expect(mocks.sampleStatsOnce).toHaveBeenCalledWith("system-app");
     expect(mocks.readRecentLogs).toHaveBeenCalledWith("system-app", 100);
+    expect(mocks.writeReplayObservation).not.toHaveBeenCalled();
     expect(mocks.cookies).not.toHaveBeenCalled();
     vi.clearAllTimers();
+  });
+
+  it("persists scoped Replay evidence from the same Docker calls without log text or secrets", async () => {
+    setupCollector(null);
+    const ts = Date.now();
+    const sample = { ts, cpu: 2.5, memLimit: 10, memPct: 40 };
+    const lines = [{ ts, text: "ERROR private-log" }];
+    mocks.deriveSwarmRuntime.mockReturnValue({ health: "running", running: 1, total: 1 });
+    mocks.sampleStatsOnce.mockResolvedValue(sample);
+    mocks.readRecentLogs.mockResolvedValue(lines);
+    const { ensureCollector } = await import("./collector");
+    ensureCollector();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(mocks.sampleStatsOnce).toHaveBeenCalledTimes(2);
+    expect(mocks.readRecentLogs).toHaveBeenCalledTimes(2);
+    expect(mocks.writeMetric).toHaveBeenCalledWith("system-app", sample);
+    expect(mocks.writeLogs).toHaveBeenCalledExactlyOnceWith("system-app", lines);
+    const identity = { id: "app", appName: "system-app", projectId: "system", environmentId: "env", kind: "application" };
+    const reading = { id: "app", ts, health: "running", running: 1, total: 1, cpu: 2.5, memory: 40, errors: 1, samples: 1 };
+    expect(mocks.writeReplayObservation.mock.calls).toEqual([
+      [identity, reading],
+      [identity, { ...reading, ts: ts + 20_000, errors: null }],
+    ]);
+    expect(mocks.cookies).not.toHaveBeenCalled();
+  });
+
+  it("keeps stopped-service evidence and alert checks alive through failed reads and a Replay outage", async () => {
+    setupCollector(null);
+    vi.stubEnv("SWITCHYARD_ALERTS", "on");
+    mocks.deriveSwarmRuntime.mockReturnValue({ health: "not-running", running: 0, total: 1, desired: 1 });
+    mocks.sampleStatsOnce.mockRejectedValue(new Error("Docker unavailable"));
+    mocks.readRecentLogs.mockRejectedValue(new Error("Logs unavailable"));
+    mocks.writeReplayObservation.mockRejectedValue(new Error("Replay unavailable"));
+    mocks.containerHealth.mockResolvedValue({ running: false, state: null, restartCount: null });
+    const { ensureCollector } = await import("./collector");
+    ensureCollector();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.writeReplayObservation).toHaveBeenCalledWith(expect.objectContaining({ id: "app" }), {
+      id: "app", ts: Date.now(), health: "not-running", running: 0, total: 1,
+      cpu: null, memory: null, errors: null, samples: 1,
+    });
+    expect(mocks.containerHealth).toHaveBeenCalledExactlyOnceWith("system-app");
+    expect(mocks.writeMetric).not.toHaveBeenCalled();
+    expect(mocks.writeLogs).not.toHaveBeenCalled();
+  });
+
+  it("does not record local evidence under a remote service's identity", async () => {
+    setupCollector("remote");
+    mocks.sampleStatsOnce.mockResolvedValue(null);
+    mocks.readRecentLogs.mockResolvedValue([]);
+    const { ensureCollector } = await import("./collector");
+    ensureCollector();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.writeReplayObservation).not.toHaveBeenCalled();
   });
 });
