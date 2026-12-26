@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   useState: vi.fn(),
   useServiceDeeplink: vi.fn(),
   navigate: vi.fn(),
+  push: vi.fn(),
   close: vi.fn(),
   refreshWorkspace: vi.fn(),
 }));
@@ -24,7 +25,10 @@ vi.mock("react", async (importOriginal) => ({
   useRef: <T,>(value: T) => ({ current: value }),
   useEffect: () => {},
 }));
-vi.mock("next/navigation", () => ({ useSearchParams: () => new URLSearchParams() }));
+vi.mock("next/navigation", () => ({
+  useSearchParams: () => new URLSearchParams(),
+  useRouter: () => ({ push: mocks.push }),
+}));
 vi.mock("@/components/use-service-deeplink", () => ({ useServiceDeeplink: mocks.useServiceDeeplink }));
 vi.mock("@/components/DirtyGuard", () => ({
   DirtyGuardProvider: () => null,
@@ -86,6 +90,8 @@ function mount() {
     return {
       projects: nodes.find((node) => node.type === ProjectsPanel)!.props,
       serviceDrawer: nodes.find((node) => node.type === ServiceDrawer)!.props,
+      openCalls: nodes.find((node) => node.props.href === "/calls")!.props.onNavigate as
+        (event: { preventDefault: () => void }) => void,
       openProjects: nodes.find((node) => node.type === "button" &&
         Children.toArray(node.props.children).includes(" Projects"))!.props.onClick as () => void,
       refresh: nodes.find((node) => node.type === "button" &&
@@ -98,6 +104,15 @@ function mount() {
 beforeEach(() => vi.resetAllMocks());
 
 describe("project settings in the deep-linked workspace", () => {
+  it("opens Call Agent Studio only after the workspace's unsaved-edit guard proceeds", () => {
+    const preventDefault = vi.fn();
+    mount().render().openCalls({ preventDefault });
+    expect(preventDefault).toHaveBeenCalledOnce();
+    expect(mocks.push).not.toHaveBeenCalled();
+    mocks.navigate.mock.calls[0][0]();
+    expect(mocks.push).toHaveBeenCalledExactlyOnceWith("/calls");
+  });
+
   it("retains the deep-linked service's project after closing and follows later service selection", () => {
     const ui = mount();
     expect(ui.render().projects.selectedProjectId).toBe("project");

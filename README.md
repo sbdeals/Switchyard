@@ -22,6 +22,11 @@ https://github.com/user-attachments/assets/60ac31d6-b5f5-452b-a597-b0219133c061
 
 ## What to expect
 
+- Open [Call Agent Studio](docs/call-agent-studio.md) to design an intake
+  flow, try it with sample callers and review the resulting tickets.
+- Deploy the [Reconciliation Bot](kits/reconciliation-bot/README.md) to
+  compare statements with invoices and payouts, review discrepancies and
+  download an audit report. Both tools work without an AI subscription.
 - The catalog has more than 850 ready-made apps, including Immich,
   Paperless-ngx, n8n and Plex.
 - On **Linux**, Traefik routes traffic to your apps. You can also manage your

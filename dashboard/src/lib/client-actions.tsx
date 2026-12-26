@@ -179,6 +179,7 @@ export const runDatabaseBackupAction = guardAction(serverActions.runDatabaseBack
 export const listBackupFilesAction = guardRead(serverActions.listBackupFilesAction);
 export const restoreBackupAction = guardAction(serverActions.restoreBackupAction);
 export const listTemplatesAction = guardRead(serverActions.listTemplatesAction);
+export const quickDeployReconciliationAction = guardAction(serverActions.quickDeployReconciliationAction);
 export const quickDeployTemplateAction = guardAction(serverActions.quickDeployTemplateAction);
 export const listMountsAction = guardRead(serverActions.listMountsAction);
 export const createMountAction = guardAction(serverActions.createMountAction);

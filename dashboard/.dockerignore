@@ -2,6 +2,8 @@ node_modules
 .next
 out
 coverage
+.switchyard
+data/calls
 **/*.test.ts
 vitest.config.ts
 .env*

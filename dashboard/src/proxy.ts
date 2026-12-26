@@ -52,6 +52,14 @@ export function authDecision(
 
 export function proxy(request: NextRequest): NextResponse {
   const { pathname } = request.nextUrl;
+  // Only this machine-to-machine POST has its own authentication. The handler
+  // verifies a signed timestamp, nonce and payload before accessing any agent.
+  // Keep browser sessions and Server Actions on the normal origin/auth path.
+  if (pathname === "/api/call-agent/webhook" && !request.nextUrl.search && request.method === "POST" &&
+      !request.cookies.has(SESSION_COOKIE) && !request.headers.has("next-action") &&
+      !request.headers.has("origin") && !request.headers.has("sec-fetch-site")) {
+    return NextResponse.next();
+  }
   if (!["GET", "HEAD", "OPTIONS"].includes(request.method) && !isDashboardMutation(request)) {
     return pathname.startsWith("/api/")
       ? NextResponse.json({ error: OTHER_PAGE_MESSAGE, code: "forbidden" }, { status: 403 })
@@ -66,6 +74,14 @@ export function proxy(request: NextRequest): NextResponse {
   );
 
   if (decision === "allow") {
+    if (!pathname.startsWith("/api/") && (request.method === "GET" || request.method === "HEAD")) {
+      // Client-side navigation keeps the initial document's framing policy.
+      // Protect every page from which a visitor can reach the Studio.
+      const response = NextResponse.next();
+      response.headers.set("Content-Security-Policy", "frame-ancestors 'none'");
+      response.headers.set("X-Frame-Options", "DENY");
+      return response;
+    }
     // Next also compares Origin with the first forwarded host on Server
     // Actions. Pass the validated public host upstream if a proxy rewrote it.
     const origin = request.headers.get("origin");

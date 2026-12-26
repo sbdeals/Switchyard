@@ -1,0 +1,175 @@
+.panel {
+  min-width: 0;
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-card);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.panel button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.panel button:disabled,
+.panel button[aria-busy="true"] {
+  cursor: not-allowed;
+  color: var(--color-fg-muted);
+}
+
+.panel :focus-visible:not(input),
+.composer:focus-within {
+  outline: 2px solid var(--color-brand);
+  outline-offset: 2px;
+}
+
+.reset {
+  min-height: 32px;
+  padding: 0 6px;
+  font-size: 12px;
+  color: var(--color-fg-muted);
+}
+
+.hours {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border-strong);
+}
+
+.hours button {
+  font-size: 12px;
+  min-height: 30px;
+  color: var(--color-fg-muted);
+}
+
+.hours button[aria-pressed="true"] {
+  color: var(--color-fg);
+  font-weight: 600;
+  background: var(--color-surface-hover);
+}
+
+.hours button[aria-pressed="true"] svg {
+  color: var(--color-teal);
+}
+
+.thread {
+  display: grid;
+  gap: 12px;
+  max-height: 260px;
+  overflow-y: auto;
+  border-radius: 10px;
+}
+
+.thread > div {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+}
+
+.thread svg {
+  margin-top: 10px;
+  flex-shrink: 0;
+}
+
+.thread p {
+  max-width: calc(100% - 42px);
+  padding: 10px 13px;
+  color: var(--color-fg);
+  white-space: pre-wrap;
+  line-height: 1.55;
+}
+
+.agent { color: var(--color-teal); }
+.agent p {
+  border-radius: 3px 12px 12px;
+  background: var(--color-teal-soft);
+}
+
+.caller {
+  flex-direction: row-reverse;
+  color: var(--color-violet);
+}
+
+.caller p {
+  border-radius: 12px 3px 12px 12px;
+  background: var(--color-violet-soft);
+}
+
+.panel .example {
+  justify-content: space-between;
+  text-align: left;
+  padding: 7px 10px;
+  font-size: 12px;
+  border: 1px solid var(--color-border-strong);
+}
+
+.example svg { color: var(--color-violet); }
+.example:enabled:hover,
+.reset:enabled:hover,
+.hours button:enabled:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-fg);
+}
+
+.composer {
+  display: flex;
+  padding: 5px;
+  border: 1px solid var(--color-border-control);
+  border-radius: 11px;
+  background: var(--color-bg);
+}
+
+.panel .composer input:focus-visible { outline: none; }
+.composer input {
+  flex: 1;
+  min-width: 0;
+  padding: 0 8px;
+  outline: none;
+}
+
+.composer button {
+  width: 32px;
+  height: 32px;
+  color: white;
+  background: var(--color-brand-strong);
+}
+
+.composer button:enabled:hover { background: var(--color-brand-deep); }
+.composer button:disabled { background: var(--color-surface-hover); }
+
+.fields > div {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.fields dt { color: var(--color-fg-muted); }
+.fields dd { text-align: right; }
+
+.save {
+  min-height: 38px;
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-surface);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.save:enabled {
+  border-color: var(--color-violet);
+  color: var(--color-violet);
+  background: var(--color-violet-soft);
+}
+
+.save:enabled:hover {
+  color: white;
+  background: var(--color-brand-strong);
+}

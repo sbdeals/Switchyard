@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Reconciliation Bot · Switchyard</title>
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#queue">Skip to review queue</a>
+  <header>
+    <div class="wrap bar">
+      <div class="brand">
+        <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M7 6v5l18 10v5M25 6v5l-18 10v5"/></svg>
+        Switchyard
+      </div>
+      <nav aria-label="Download audit reports">
+        <span>Audit report</span>
+        <a class="button" download href="/api/audit.csv" aria-label="Download CSV audit report">CSV <span aria-hidden="true">↓</span></a>
+        <a class="button" download href="/api/audit.json" aria-label="Download JSON audit report">JSON <span aria-hidden="true">↓</span></a>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="intro bar">
+      <div>
+        <h1>Reconciliation Bot</h1>
+        <p id="scope">Review bank movements against invoices and payouts.</p>
+      </div>
+      <div class="actions">
+        <button id="sample" aria-haspopup="dialog" disabled>Load Sample SMB Month</button>
+        <button id="import" class="primary" aria-haspopup="dialog" disabled>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 13V3M6 7l4-4 4 4M3 12v5h14v-5"/></svg>
+          Import data
+        </button>
+      </div>
+    </div>
+    <div class="error" role="alert" id="error"></div>
+    <div id="notice" role="status">Loading records…</div>
+    <section class="metrics" aria-label="Summary" id="metrics" hidden>
+      <div><h2>Bank transactions</h2><strong id="bank"></strong><p id="ledger"></p></div>
+      <div><h2>Linked to ledger</h2><strong id="rate"></strong><p id="linked"></p></div>
+      <div><h2>Pending review</h2><strong id="pending"></strong><p id="risk"></p></div>
+      <div><h2>Review progress</h2><strong id="reviewed"></strong><progress aria-label="Review progress"></progress></div>
+    </section>
+    <section id="queue" tabindex="-1" aria-labelledby="queue-title">
+      <h2 id="queue-title">Review queue</h2>
+      <div class="filters">
+        <label class="search">
+          <span class="sr">Search entries</span>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M13 13l5 5"/></svg>
+          <input type="search" id="search" autocomplete="off" spellcheck="false" placeholder="Search vendor, ID or reference">
+        </label>
+        <label><span class="sr">Match type</span>
+          <select id="kind">
+            <option value="">All matches &amp; flags</option>
+            <option value="exact">Exact</option>
+            <option value="fuzzy">Fuzzy</option>
+            <option value="split">Split</option>
+            <option value="duplicate">Duplicate</option>
+            <option value="missing-receipt">Missing receipt</option>
+            <option value="unmatched">Unmatched</option>
+          </select>
+        </label>
+        <label><span class="sr">Risk</span>
+          <select id="severity">
+            <option value="">All risks</option>
+            <option value="high">High</option>
+            <option value="medium">Medium</option>
+            <option value="low">Low</option>
+          </select>
+        </label>
+        <label><span class="sr">Review status</span>
+          <select id="status">
+            <option value="">All statuses</option>
+            <option value="pending">Pending</option>
+            <option value="approved">Approved</option>
+            <option value="resolved">Resolved</option>
+            <option value="ignored">Ignored</option>
+          </select>
+        </label>
+      </div>
+      <div class="scroll" tabindex="0" role="region" aria-label="Reconciliation results">
+        <table>
+          <caption class="sr">Select an entry to see its evidence and review actions. All amounts in US dollars.</caption>
+          <thead>
+            <tr>
+              <th scope="col">Entry</th><th scope="col">Match or flag</th><th scope="col">Risk</th>
+              <th scope="col" class="money">Bank</th><th scope="col" class="money">Expected</th>
+              <th scope="col" class="money">Difference</th><th scope="col">Status</th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+      <div id="empty" hidden>
+        <h3 id="empty-title"></h3>
+        <p id="empty-message"></p>
+        <button id="reset">Clear filters</button>
+      </div>
+      <div class="pages bar">
+        <span id="results" role="status"></span>
+        <div class="actions" id="paging" hidden>
+          <button id="previous">Previous</button>
+          <button id="next">Next</button>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="replace" aria-labelledby="replace-title" aria-describedby="replace-warning">
+    <h2 id="replace-title">Load the sample month?</h2>
+    <p id="replace-warning">This replaces every source and resets reviews to pending. Earlier decisions stay in the audit report. Download a copy before continuing if you need it.</p>
+    <div role="alert" class="error"></div>
+    <div class="actions">
+      <button data-close autofocus>Cancel</button>
+      <button class="primary" id="confirm-sample">Load sample</button>
+    </div>
+  </dialog>
+
+  <dialog id="upload" aria-labelledby="upload-title">
+    <div class="bar">
+      <h2 id="upload-title">Import data</h2>
+      <button class="close" aria-label="Close import" data-close>×</button>
+    </div>
+    <p>Drop, choose or paste a CSV or JSON array for each source you want to replace. Use signed dollars, positive for money in and negative for money out. Limit each source to 2 MiB and 5,000 rows.</p>
+    <details>
+      <summary>File format and examples</summary>
+      <p>Include <code>id</code>, <code>date</code> (YYYY-MM-DD) and <code>amount</code>. Add <code>vendor</code>, <code>description</code>, <code>ref</code> and a positive <code>fee</code> for gross payouts where applicable.</p>
+      <pre>id,date,amount,vendor,ref
+TX-01,2026-05-04,120.00,Acme,INV-03</pre>
+      <pre>[{"id":"P-01","date":"2026-05-04","amount":125,"fee":5}]</pre>
+    </details>
+    <form id="import-form" autocomplete="off" spellcheck="false">
+      <div id="sources"></div>
+      <div class="settings">
+        <label>Date window (days)<input id="window" type="number" min="0" max="90" required></label>
+        <label>Tolerance (cents)<input id="tolerance" type="number" min="0" max="10000" required></label>
+      </div>
+      <label id="keep-label"><input type="checkbox" id="keep"> Keep existing sources where input is blank</label>
+      <p>Importing starts a new review. Earlier decisions stay in the audit report.</p>
+      <div role="alert" class="error"></div>
+      <div class="actions">
+        <button type="button" data-close>Cancel</button>
+        <button type="submit" class="primary">Reconcile</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="detail" aria-labelledby="item-title">
+    <div class="bar">
+      <h2 id="item-title" tabindex="-1" autofocus>Review entry</h2>
+      <button class="close" aria-label="Close entry" data-close>×</button>
+    </div>
+    <div id="summary"></div>
+    <h3>Source records</h3>
+    <div id="records"></div>
+    <h3>Explanation</h3>
+    <div role="status" id="explanation"></div>
+    <div id="journal"></div>
+    <h3>Review history</h3>
+    <div id="history"></div>
+    <form id="review-form" autocomplete="off" spellcheck="false">
+      <label for="note">Resolution note <span>(optional)</span></label>
+      <textarea id="note" rows="3" maxlength="1000" placeholder="Record your decision. Leave out personal details."></textarea>
+      <p>This records your decision without posting to your books.</p>
+      <div role="alert" class="error"></div>
+      <div class="actions">
+        <button name="action" value="approve" class="primary">Approve</button>
+        <button name="action" value="resolve">Resolve</button>
+        <button name="action" value="ignore">Ignore</button>
+        <button name="action" value="reopen">Reopen</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

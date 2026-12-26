@@ -1,0 +1,12 @@
+id,date,amount,vendor,description,ref
+TX-001,2026-11-02,720.00,Harbor Hotel,Conference breakfast,INV-401
+TX-002,2026-11-03,-218.75,Mill Street Flour,"Flour, 8 sacks",BILL-902
+TX-003,2026-11-05,485.50,Market Square Pay,Card settlement,SET-1103
+TX-004,2026-11-06,155.00,Oak Library,Book club and board meeting,
+TX-005,2026-11-10,250.00,Clifftop Events,Wedding cake deposit,INV-404
+TX-006,2026-11-12,375.00,Clifftop Events,Wedding cake balance,INV-404
+TX-007,2026-11-15,-42.00,Cold Room Repair,Door gasket,BILL-903
+TX-008,2026-11-15,-42.00,Cold Room Repair,Door gasket,BILL-903
+TX-009,2026-11-17,-63.80,Corner Hardware,Card purchase,
+TX-010,2026-11-19,189.50,Cedar Row School,Fundraiser catering,
+TX-011,2026-11-23,56.00,,ATM deposit,
