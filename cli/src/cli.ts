@@ -16,6 +16,7 @@ import { createVariablesCommand } from "./commands/variables.js";
 import { UserError } from "./core/errors.js";
 import { pc } from "./core/prompts.js";
 import { parsePort } from "./core/util.js";
+import { registerPlannerCommands } from "./index.js";
 import { CLI_VERSION, VIA_NPX } from "./version.js";
 
 const program = new Command();
@@ -53,6 +54,7 @@ program.command("status").description("Show stack status, container health, and 
 program.addCommand(createDeployCommand());
 program.addCommand(createLinkCommand());
 program.addCommand(createVariablesCommand());
+registerPlannerCommands(program);
 
 program
   .command("down")

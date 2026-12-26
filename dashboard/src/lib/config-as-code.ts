@@ -170,7 +170,7 @@ export function resolveConfig(dashboard: RepoConfig, parsed: ParsedConfig): {
  * decimal numbers, booleans, and arrays. Other TOML syntax fails explicitly.
  * Null-prototype tables and own-property checks keep untrusted keys inert.
  */
-class ConfigTomlParser {
+export class ConfigTomlParser {
   private source: string;
   private offset = 0;
   private root: Record<string, unknown> = Object.create(null);
@@ -214,6 +214,7 @@ class ConfigTomlParser {
         this.offset += key.length;
       }
       if (keys.length > 20) this.fail("Keys are nested too deeply");
+      if (keys.join(".").length > 256) this.fail("Key path is too long");
       this.space();
       if (this.source[this.offset] !== ".") break;
       this.offset++;
@@ -222,7 +223,7 @@ class ConfigTomlParser {
   }
 
   private string(allowMultiline: boolean): string {
-    const quote = this.source[this.offset];
+    const quote = this.source.charAt(this.offset);
     const multiline = this.source.startsWith(quote.repeat(3), this.offset);
     if (multiline && !allowMultiline) this.fail("Multiline keys are unsupported");
     this.offset += multiline ? 3 : 1;
@@ -248,7 +249,7 @@ class ConfigTomlParser {
         while (/[ \t\n]/.test(this.source[this.offset] ?? "") && this.offset < this.source.length) this.offset++;
         continue;
       }
-      const escape = this.source[this.offset++];
+      const escape = this.source.charAt(this.offset++);
       const escapes: Record<string, string> = { b: "\b", t: "\t", n: "\n", f: "\f", r: "\r", '"': '"', "\\": "\\" };
       if (Object.hasOwn(escapes, escape)) value += escapes[escape];
       else if (escape === "u" || escape === "U") {
@@ -295,15 +296,21 @@ class ConfigTomlParser {
   private table(path: string[], mode: "implicit" | "dotted", sectionLength = 0): Record<string, unknown> {
     if (path.length > 20) this.fail("Keys are nested too deeply");
     let table = this.root;
-    for (let index = 0; index < path.length; index++) {
-      const key = path[index];
+    for (const [index, key] of path.entries()) {
+      // The section already exists. Avoid rebuilding its serialized prefixes
+      // for each individual assignment beneath a deeply nested header.
+      if (index < sectionLength) {
+        if (!Object.hasOwn(table, key) || !isObject(table[key])) this.fail("Invalid section");
+        table = table[key];
+        continue;
+      }
       const id = JSON.stringify(path.slice(0, index + 1));
       if (!Object.hasOwn(table, key)) {
         table[key] = Object.create(null);
         this.tables.set(id, mode);
       }
       if (!isObject(table[key])) this.fail("Key conflicts with a value");
-      if (mode === "dotted" && index >= sectionLength) {
+      if (mode === "dotted") {
         if (this.tables.get(id) === "header") this.fail("Dotted key redefines an existing table");
         this.tables.set(id, "dotted");
       }
@@ -331,7 +338,7 @@ class ConfigTomlParser {
         this.space();
         const value = this.value();
         const table = this.table(path.slice(0, -1), "dotted", section.length);
-        const key = path[path.length - 1];
+        const key = path.at(-1) ?? this.fail("Expected a key");
         if (Object.hasOwn(table, key)) this.fail("Duplicate key or key conflicts with a table");
         table[key] = value;
       }

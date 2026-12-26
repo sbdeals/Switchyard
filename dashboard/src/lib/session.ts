@@ -100,7 +100,7 @@ export function openSession(token: string | undefined, now = Date.now()): Switch
 }
 
 /** Open only the cookie carried by this request, never a background session. */
-export function sessionFromRequest(request: Request): SwitchyardSession | null {
+export function sessionFromRequest(request: Pick<Request, "headers">): SwitchyardSession | null {
   const token = request.headers.get("cookie")?.split(";")
     .map((part) => part.trim())
     .find((part) => part.startsWith(`${SESSION_COOKIE}=`))

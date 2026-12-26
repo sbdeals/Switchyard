@@ -24,6 +24,9 @@ https://github.com/user-attachments/assets/60ac31d6-b5f5-452b-a597-b0219133c061
 
 - The catalog has more than 850 ready-made apps, including Immich,
   Paperless-ngx, n8n and Plex.
+- [Fleet and Migrations](docs/fleet-migrations.md) let you explore a sample
+  tailnet, check tunnel policies, import provider configurations and rehearse
+  a database cutover before changing traffic.
 - On **Linux**, Traefik routes traffic to your apps. You can also manage your
   services in Dokploy's own dashboard on port 3000 by default.
 - On **Windows and macOS**, the

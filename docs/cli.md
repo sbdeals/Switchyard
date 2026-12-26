@@ -128,6 +128,8 @@ Starting the dashboard leaves any key saved by the former built-in chat untouche
 | Command | What it does |
 |---|---|
 | `switchyard up` | Install/converge/upgrade the whole stack (idempotent) |
+| `switchyard fleet` | [Plan node access, validate policy and generate ACLs and tunnel ingress](fleet-migrations.md#plan-a-fleet) offline |
+| `switchyard migrate` | [Import services](fleet-migrations.md#map-an-existing-application) or [rehearse and validate a cutover](fleet-migrations.md#rehearse-the-cutover) offline |
 | `switchyard deploy [path]` | Upload and deploy a local directory to Dokploy (see flags below) |
 | `switchyard link` | Remember an existing project, environment, and application for this directory |
 | `switchyard variables [list\|set\|unset]` | List or edit application variables (values are masked by default) |
