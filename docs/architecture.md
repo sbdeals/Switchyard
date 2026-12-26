@@ -212,6 +212,14 @@ Service references in the graph come from the authored source. [Server-side refe
 
 Clicking a service node or grid card opens the service drawer. Clicking a model node opens the AI node dialog.
 
+### Service Overview
+
+The drawer's [Connections diagram](dashboard-guide.md#service-connections) shows likely data flow through one service. For example, a model can supply a worker that writes to a database. The project canvas points from that worker to both dependencies.
+
+[`buildServiceWireDiagram()`](../dashboard/src/lib/service-wire-diagram.ts) combines public domains, service references, AI links, mounts and [integration hints](../dashboard/src/lib/service-integration-hints.ts) from recognized variable names. Within the same project and environment, retained [Wire Bus routes](../dashboard/README.md#wire-bus-and-compute-routing) take precedence over inferred directions for the same peer. The diagram uses route metadata without message bodies or variable values. Inferred links are hints, even when both services are healthy.
+
+[`ServiceWireDiagram`](../dashboard/src/components/service/ServiceWireDiagram.tsx) tracks pan, zoom and node offsets in the drawer. Moving a node updates its wire endpoints as you drag. Changing services or fitting the diagram clears those adjustments. The saved canvas layout and service configuration stay unchanged.
+
 ## Engine metadata
 
 [`src/lib/engines.ts`](../dashboard/src/lib/engines.ts) holds per-engine display and provisioning metadata (`ENGINE_META`): label and short label, Docker image base plus a curated version list, an accent color, `hasDatabaseName` / `hasUser` flags (Redis takes neither; Mongo takes no database name), and the default in-container port. It feeds:

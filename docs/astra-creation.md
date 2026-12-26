@@ -4,7 +4,7 @@
 
 A successful deploy can sit beside an empty database service. Both web replicas can be running while checkout logs errors. By the time a customer calls, every badge might be green again. Switchyard already knew how to draw the connections. Replay gives those connections a timeline.
 
-Open **Services → Replay → Try example** after signing in. It works even in an empty workspace.
+After signing in, open **More tools → Replay → Try example**. In Pro, you can also open **Replay** from the Workspace toolbar. The example works even in an empty workspace.
 
 ![Replay showing the fictional shop during a database interruption, with three dependent services highlighted and both Storefront replicas running](images/replay.png)
 

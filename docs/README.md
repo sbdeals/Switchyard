@@ -6,13 +6,14 @@
 |---|---|
 | [CLI reference](cli.md) | Use the one-command installer (`npx switchyard-cli up` / `install.sh`): commands, flags, the config file, security notes, migrations |
 | [Getting started](getting-started.md) | Install and run the stack — the fast path on any platform, or manually (Linux `make up`, Windows 11 Docker Desktop) — and connect the dashboard |
-| [Dashboard guide](dashboard-guide.md) | Tour every Switchyard feature: canvas, databases, applications, compose stacks, logs, metrics, projects |
-| [AI model nodes](ai-nodes.md) | Connect a service to a model server and check discovery and latency |
+| [Dashboard guide](dashboard-guide.md) | Start in Simple or Pro, find tools with Cmd+K or Ctrl+K and trace a service's connections |
+| [AI model nodes](ai-nodes.md) | Compare hardware and privacy goals, connect a model and check discovery and latency |
 | [Blueprints](blueprints.md) | Describe, preview and deploy a stack from the dashboard, CLI or MCP |
 | [MCP server](../mcp/README.md) | Connect OpenAI Codex, Claude Code or Cursor to Dokploy |
-| [Agent Workbench](../dashboard/AGENT_RUNTIME.md) | Configure model drivers and review project actions |
+| [Agent Workbench](../dashboard/AGENT_RUNTIME.md) | Configure model drivers, review project actions and draft automations with an agent |
 | [Wire Bus](../dashboard/README.md#wire-bus-and-compute-routing) | Inspect message history, privacy rules and failed deliveries |
-| [Platform guide](PLATFORM.md) | Configure workflows, publishing, operations, backups and stacks |
+| [Platform guide](PLATFORM.md) | Build workflows, plan team access to project sites, publish releases and manage health, backups and stacks |
+| [Backup storage](BACKUP_STORAGE.md) | Compare Everything and Data only, configure exporters and verify a backup |
 | [Application kits](../kits/README.md) | Run the document tracker or home automation bridge |
 | [Switchyard Replay](astra-creation.md) | Investigate an incident on the service map and rehearse an outage in the example shop |
 | [Undeployed changes](pending-changes.md) | See what the "changes not deployed" bar counts, and when it clears |
@@ -32,6 +33,6 @@ browser ──> Switchyard (Next.js BFF, :3001) ──> Dokploy API (:3000)
 
 - **Switchyard** lives in [`dashboard/`](../dashboard/) — see its [README](../dashboard/README.md) for the code-level layout.
 - The **launch scripts** live in [`scripts/`](../scripts/) and are driven by the root [`Makefile`](../Makefile).
-- The Replay screenshot shows the built-in example in a production dashboard build. Other screenshots show a local deployment with Dokploy in Docker Swarm and Switchyard in development mode.
+- See [Simple mode](images/dx-simple-mode.png), [service connections](images/dx-overview-wire-diagram.png), [Add AI Node](images/dx-add-ai-node-progressive.png) and the [Local AI planner](images/dx-local-ai-prosumer.png). The Replay screenshot shows the built-in example.
 
 > **Security note:** You sign in to Switchyard with your Dokploy account, but a login is not encryption: the dashboard speaks plain HTTP. Keep it on localhost (the default), or put an HTTPS proxy in front of it before exposing it.

@@ -6,9 +6,10 @@ YAML file. The built-in composer works without an API key.
 
 ## Dashboard
 
-1. Open **Blueprint** in the workspace, **Describe a stack (Blueprint)** in
-   **New service**, or **Build with Blueprint** in the **App catalog**. The
-   latter two carry over your deployment destination. Choose a starter,
+1. In Workspace, open **More tools → Blueprint**. To carry over your deployment
+   destination, choose **Add app → Describe an app** in Simple,
+   **New service → Describe a stack (Blueprint)** in Pro, or **Build with
+   Blueprint** in the **App catalog**. Choose a starter,
    describe your stack or select **Import JSON or YAML** and paste a file.
 2. Select **Preview blueprint**. Inspect the graph and expand each resource.
    Review image sources, Compose commands, mounts, public domains and variables.

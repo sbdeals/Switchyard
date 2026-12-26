@@ -1,8 +1,9 @@
-# Switchyard 1.0 · DX Council decision
+# Switchyard 1.1.0 · DX Council decision
 
-Approved before implementation on 26 December 2026 against `c2f1593` on
-`codex/uncluttered-dx-prosumer-ai`. The lead architect and all four reviewers
-agree on the following design and acceptance criteria.
+The council approved the original design on 26 December 2026 against the
+Switchyard 1.0 baseline (`c2f1593`) on `codex/uncluttered-dx-prosumer-ai`.
+The audit below describes that baseline. The [release checks](#release-checks)
+also cover the follow-up changes to Overview and the platform tools.
 
 | Reviewer | Vote | Decision |
 | --- | --- | --- |
@@ -52,8 +53,9 @@ agree on the following design and acceptance criteria.
 * First run has **1. Pick a goal** (launch an app, private AI, business
   automation), **2. Connect or run Local AI** (hardware-matched model or
   cloud privacy preference, optional for non-AI goals), and **3. Launch**.
-  Go directly to a template/blueprint, prefilled AI setup or the workflow
-  editor. If a project or environment is missing, lead to creation first.
+  Open app templates, prefilled AI setup or the workflow editor. App and AI
+  setup prompt for a missing project or environment. Automations can start
+  without either. Keep Blueprint available from Add app and More tools.
   Back, dismissal and resuming the guide must be possible without side effects.
 
 ## Visual and motion contract
@@ -79,8 +81,10 @@ animations and scrolling. All state, health and loading text survives without mo
 
 ## Local AI and privacy schema
 
-The catalog is local data supplied for this release brief. Show hardware figures,
-licenses, latency and compression as planning guidance requiring verification.
+The [Local AI catalog](ai-nodes.md#plan-hardware-and-privacy) has 17 entries
+with hardware badges. Six can prefill a chat model connection. The other 11
+describe companion tools. Treat hardware figures, licenses, latency and
+compression as planning guidance that users should verify.
 No download, remote verification, agent execution or installation follows a
 selection. Keep catalog and plan data free of URLs, credentials and prompts.
 
@@ -114,9 +118,33 @@ selection. Keep catalog and plan data free of URLs, credentials and prompts.
   unsupported guarantees. Preserve existing routing, budgets, hard-local
   stacks and private/restricted-PII locality.
 
+## Release checks
+
+* In **Overview**, use the service role for the Open link and prefer a valid
+  HTTPS URL. For apps and Compose without a valid URL, **Add domain / Expose URL**
+  opens Networking. Keep the service centered between its upstream inputs
+  and downstream outputs in the [wire diagram](dashboard-guide.md#service-connections).
+* Keep wires attached while dragging nodes. Drag the background to pan.
+  Support Ctrl/Cmd+wheel, trackpad pinch and zoom controls from 45% to 220%.
+  Arrow keys move a focused node or pan the diagram. `+` and `-` zoom, and
+  `0` fits and resets the layout. Respect reduced motion and keep these
+  adjustments separate from the saved project canvas.
+* For a new **Add AI Node** connection, start with **Cloud / ChatGPT & Hosted**
+  or **Self-Hosted / Local AI**, then ask for a provider or runtime. Reveal
+  fields as needed. Keep **Advanced options** collapsed by default.
+* In **Website**, let people open project sites and return to Workspace to
+  manage deployments. Owners and administrators can record a shared team
+  access plan. Each site still enforces visitor authentication.
+* In **Automations**, preserve the **Agents** tab in the URL and keep edits
+  across tab switches. Show connection status, support prompt handoff and
+  require review of drafts before saving.
+* In **Backups**, explain both starting modes under **What does this store?**
+  Each schedule covers one database or volume. **Back up Everything** needs
+  extra setup for other sources.
+
 ## Acceptance
 
-Review the six dashboard paths, login, 59 API route files and server actions for
+Review the six dashboard paths, login, API routes and server actions for
 compatibility. Test persistence, filtering, navigation, keyboard handling, service
 tab applicability, guard behavior, planner data, privacy boundaries and all
 preset families with Vitest. Run npm test, npx tsc --noEmit, npm run lint and

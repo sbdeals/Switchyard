@@ -4,6 +4,27 @@ What is new in each version, for the people who use it. The text of a version
 also opens its page under [Releases](https://github.com/sbdeals/switchyard/releases),
 where older versions are described too.
 
+## 1.1.0
+
+- Start in **Simple** or switch to **Pro** for the full toolbar. Five navigation
+  groups keep common tasks in reach. Open **More tools** with Cmd+K or Ctrl+K
+  to find a page, a service tab or the three-step **Getting started** guide.
+  Short transitions respect your device's reduced-motion setting.
+- In **Overview**, open a site's configured URL or choose **Add domain / Expose URL**
+  to jump to Networking. Trace inputs and outputs around the selected service.
+  Drag nodes, pan the background, zoom from 45% to 220% or press `0` to fit.
+- Compare 17 [Local AI models and tools](docs/ai-nodes.md) by hardware and
+  privacy goal. **Add AI Node** walks through hosted or self-hosted setup one
+  choice at a time. Check provider claims before sharing data.
+- In **Website**, pick a project, open a site and record a shared access plan
+  for your teams. Each website still enforces visitor sign-in and permissions.
+- Use **Automations → Agents** to check connections and draft a workflow with
+  Claude Code, OpenAI Codex or a saved local or hosted provider. You can also
+  copy the prompt and bring back a draft for review.
+- In **Backups**, compare **Back up Everything** and **Back up Data only** under
+  **What does this store?** Each schedule copies one database or volume.
+  Everything needs [extra setup](docs/BACKUP_STORAGE.md) for other files and settings.
+
 ## 1.0.0
 
 - Follow typed connections on the service canvas, check local AI nodes and

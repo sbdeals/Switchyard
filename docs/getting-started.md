@@ -75,9 +75,18 @@ The full command/flag/config reference — including `--headless` for
 cloud-init, `--expose` (and why not to), and migration notes for existing
 installs — is in [cli.md](cli.md).
 
+### First sign-in
+
+An empty **Workspace** starts in **Simple**. The [three-step guide](dashboard-guide.md#first-run)
+helps you pick a goal, review AI setup and open the app catalog, AI setup
+or automation editor. Choose **Continue without AI** for an app or workflow.
+To reopen the guide, press `Cmd+K` or `Ctrl+K` and search for **Getting started**.
+Switch to **Pro** to keep more tools visible.
+
 ### Optional agent access
 
-Open **Connect AI agent** in the workspace or desktop tray for setup commands.
+Open **More tools → Connect AI agent** in Workspace or **Connect AI agent**
+in the desktop tray for setup commands.
 Use a trusted client. The tools can read secrets and remove services.
 Install the CLI on the machine where you run the agent, and use your own
 [Switchyard user config](../mcp/README.md#connect-with-the-switchyard-cli) for the Dokploy account.
@@ -466,9 +475,10 @@ Work through these in order; each has a
 2. **Dokploy answers.** Open http://localhost:3000 (Path A) or
    http://localhost:3300 (Path B): you get the Dokploy login (or `/register`
    on the first run) and can sign in as the admin.
-3. **Switchyard loads.** Open http://localhost:3001: you see the workspace
-   canvas (empty on a fresh install) — *not* "Can't reach Dokploy".
-4. **End to end.** Create a database from Switchyard: it appears on the
+3. **Switchyard loads.** Open http://localhost:3001 and sign in. Look for
+   **Getting started** on a fresh install or the canvas on an existing project.
+4. **End to end.** Create a database from **Add app → Add a database**
+   (**New service** in Pro). It appears on the
    canvas, reaches a running state, and its Logs and Metrics tabs stream live
    data. On Windows this requires the `DOCKER_SOCKET` line above.
 

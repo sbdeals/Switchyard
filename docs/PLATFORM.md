@@ -1,6 +1,8 @@
-# Switchyard 1.0 platform guide
+# Switchyard 1.1.0 platform guide
 
-Sign in to the dashboard and choose a tool next to Workspace. An owner or administrator can use all five tools. Members can browse Stacks and read setup guides. Members, editors and viewers can read the site directory for projects they can access. Generating a blueprint, running a simulation and reading operational data require an owner or administrator. Site access plans are shared within the organization. Workflow, publisher history and backup records belong to the current user in the current organization.
+Sign in and choose **Workspace**, **Automations**, **Website**, **Stacks & AI** or **Health & Backups**. The last group opens two separate pages. **Simple** shows common tasks first. **Pro** keeps more controls open. In either mode, search **More tools** (`Cmd+K` or `Ctrl+K`) for a task like **Run history** or **Check a domain**. See the [dashboard guide](dashboard-guide.md#the-workspace) for first run and service controls.
+
+Owners and administrators can use all these tools. Members can browse Stacks and read setup guides. Members, editors and viewers can read the site directory for projects they can access. Generating a stack blueprint, running a simulation and reading operational data require an owner or administrator. Site access plans are shared within the organization. Workflows, publisher history and backup records belong to the current user in the current organization.
 
 ## Before using real data
 
@@ -13,7 +15,7 @@ Sign in to the dashboard and choose a tool next to Workspace. An owner or admini
 
 ## Workflows
 
-1. Open `/workflows`. Choose a schedule, webhook or forwarded email. Add up to 24 steps including both sides of each branch. Use internal steps to record or require a field, and conditions to select the next steps.
+1. Open **Automations → Builder & runs** (`/workflows`). Choose a schedule, webhook or forwarded email. Add up to 24 steps including both sides of each branch. Use internal steps to record or require a field, and conditions to select the next steps.
 2. Try a sample JSON payload. A dry run traces branches and validates internal fields without sending requests, messages or prompts. Simulated external steps supply no real response data.
 3. Save the workflow. Confirm a live run when ready. The inspector shows timings and outcomes for up to 20 runs. Pause to stop future triggers. An in-flight request can still complete. Re-enter URLs, message text and prompts when editing because the server withholds them on reads.
 
@@ -21,9 +23,13 @@ HTTP steps call public HTTP or HTTPS endpoints using GET or POST. Notifications 
 
 ### Workflow agents
 
-Open **Agents** at `/workflows?tab=agents`. Choose a [configured driver](../dashboard/AGENT_RUNTIME.md) or a saved AI provider. For an API key, use the Local AI setup link, save the connection in Workspace and refresh the list in Agents. A model key authenticates to the provider only.
+Open **Automations → Agents** (`/workflows?tab=agents`). The URL remembers the selected tab. Switching tabs preserves unsaved edits while the page stays open.
 
-Describe the automation without secrets or URLs. **Create draft** sends the description to the selected provider. You can also copy the prompt, use your own agent and paste its JSON reply. Review the draft in the builder, fill in any destinations and try a dry run. Saving a new workflow activates it. Replacing an existing workflow overwrites its steps.
+- Choose [Claude Code, OpenAI Codex or another server connection](../dashboard/AGENT_RUNTIME.md#drafting-automations). **CLI detected** means the launcher is present. Login is checked when you use it.
+- For a saved Local AI or hosted provider, check its last status or choose **Test connection**. To add one, use **Connect Local AI or an API key**, save the connection in Workspace and choose **Refresh** in Agents. A model key authenticates to the provider only.
+- Describe the automation without secrets, URLs or code. **Create draft** sends the description to the selected provider and may use paid credits. To use your own agent, choose **Copy prompt**, give it your goal and paste its JSON reply under **Paste a draft**. Choose **Check draft**.
+
+Choose **Review in builder**, fill in destinations and try a dry run. Saving a new workflow activates it. Replacing an existing workflow overwrites its steps.
 
 For an agent working in an authorized browser session, expand **Create, edit and run via the API** and copy the instructions. Review each save and approve live runs separately. Never paste session cookies into a prompt.
 
@@ -51,11 +57,23 @@ The dashboard rejects clock differences greater than five minutes and duplicate 
 
 ## Project sites and publishing
 
-Manage deployments in Workspace. In `/publisher`, select a project to open its configured websites and dashboards. Expand **Role & team delegation** to review or edit the shared access plan. Public includes everyone. Role-restricted includes the selected teams. Private reserves access for Admin / C-Suite, who have full access in every plan.
+### Role-based access directory
 
-These plans record who should have access. Configure and verify sign-in and permissions on the website itself. Saving a plan leaves visitor access unchanged. For applications, **Review sign-in settings in Workspace** opens Basic auth settings for the entire app.
+Open **Website** (`/publisher`) for the **Project sites** directory. Choose a project, then select **Open** beside a website or dashboard to visit it in a new tab. Use **Manage deployments in Workspace** to deploy a service or connect a domain, then **Refresh** the directory.
 
-Owners and administrators can expand **Advanced** and select an application for domain checks, previews, releases and publishing. To publish an existing app, connect a source in Workspace first. You can inspect filenames or a package manifest locally to detect the framework. Publishing builds the connected source. The selected local files stay in the browser.
+Expand **Role & team delegation** to review a site's shared access plan. Owners and administrators can choose **Visibility** and **Save access plan**.
+
+| Visibility | Who the plan includes |
+| --- | --- |
+| Public | Everyone |
+| Role-restricted | One or more of Operations, Backend and Sales, plus Admin / C-Suite |
+| Private | Admin / C-Suite only |
+
+**Admin / C-Suite always has full access in the plan.** Saving a plan leaves visitor permissions unchanged. Each website must authenticate visitors and enforce access itself. For applications, **Review sign-in settings in Workspace** opens Basic auth settings for the entire app.
+
+### Domains and releases
+
+Owners and administrators can expand **Advanced · Domain settings and publishing** and select an application for domain checks, previews, releases and publishing. To publish an existing app, connect a source in Workspace first. You can inspect filenames or a package manifest locally to detect the framework. Publishing builds the connected source. The selected local files stay in the browser.
 
 | Preset | Expected output |
 | --- | --- |
@@ -75,7 +93,9 @@ Preview an action and review its effects before confirming. Restart stops and st
 
 ## Backups and recovery
 
-Follow [Backup storage](BACKUP_STORAGE.md) to grant access to individual PostgreSQL, Redis and volume exporters. In `/backups`, choose a starting mode and create one schedule per approved source. **Everything** requires separate copies of settings, environment variables, workflows and logs outside those sources. Keep 1 to 100 verified copies per schedule. Check the first run and keep an independent off-site copy.
+Open **Health & Backups → Backups** (`/backups`) and expand **What does this store?** The mode sets the starting source type for a new schedule. **Back up Data only** starts with Postgres. **Back up Everything** starts with a Docker volume and needs extra setup. Arrange separate copies of settings, environment variables, workflows and logs outside scheduled sources.
+
+Follow [Backup storage](BACKUP_STORAGE.md) to grant access to individual PostgreSQL, Redis and volume exporters. Create one schedule per approved source. Each snapshot includes the entire source. Keep 1 to 100 verified copies per schedule. Check the first run and keep an independent off-site copy.
 
 For a restore dry run, provide a base snapshot and consecutive PostgreSQL WAL segments or Redis or volume increments. Each part links to the previous ID. Use UTC timestamps, uncompressed byte counts and independently measured SHA-256 checksums. The dry run compares the submitted data, tests reachability and adds 20% working space. Redis and volume targets must be exact part end times. The exporter captures full snapshots. Arrange WAL archiving separately. Test a real restore on an isolated host.
 
@@ -114,6 +134,8 @@ switchyard backup pitr --dry-run < manifest.json
 ```
 
 ## Stacks
+
+In **Stacks & AI** (`/stacks`), expand **Plan your AI setup** to compare 17 models and companion tools with hardware badges. Choose a [privacy goal](ai-nodes.md#plan-hardware-and-privacy) and review a model connection in Workspace. The plan leaves stack files and privacy rules unchanged. Set up companion tools separately.
 
 Search `/stacks` or choose Business, Home or Regulated. Read the guide and adjust public settings. Preview and download the Compose file, provision its required secrets in the deployment environment and review networking before deploying. Imports for staff intake use inactive n8n workflows. Bind credentials in n8n, test the Kanboard queue with a reference number and activate the workflow only after access is restricted.
 

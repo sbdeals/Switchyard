@@ -1,6 +1,6 @@
 # Agent Workbench
 
-Open **Agent Workbench** in a project workspace. The built-in analyzer needs a live
+Open **More tools → Agent Workbench** in Workspace. The built-in analyzer needs a live
 Dokploy session and works without a model. Each turn tries only the selected
 driver. If it fails, times out or returns an invalid reply, the turn is labeled
 **Built-in analyzer**. A failed availability check does not disable later calls.
@@ -58,18 +58,32 @@ profile. Leave CLI settings unset on installations without that isolation.
 ## Drafting automations
 
 Owners and admins can open **Automations → Agents** at `/workflows?tab=agents`.
-Choose a server connection or a saved Local AI or hosted provider. To add an
-API key, follow the Workspace setup link, save the provider and refresh the
-list. A CLI check detects its launcher. Login is checked when drafting.
+The URL keeps the selected tab. Switching between **Agents** and
+**Builder & runs** preserves unsaved edits while the page stays open.
+
+Under **Agent or provider**, choose a connection and check its status.
+
+- **Server connections** include Claude Code, OpenAI Codex CLI, Gemini CLI
+  and the model endpoints above. **CLI detected** means the launcher was
+  found. Login is checked when drafting.
+- **Saved Local AI and hosted providers** show the last model check and
+  whether a key is saved. Choose **Test connection** to refresh discovery.
+  To add an API key, choose **Connect Local AI or an API key**, save the
+  [AI node](../docs/ai-nodes.md) in Workspace, then return to Agents and
+  choose **Refresh**.
 
 **Create draft** sends your description and the workflow format to the chosen
-agent. Keep credentials, URLs and private data out of the description.
-No other provider is tried on failure. You can also copy a prompt, run it
-in your own agent and paste its JSON reply. Both paths validate the draft,
-clear destinations and start AI steps in local-only mode. The agent used to
-write the draft does not change the server adapters used by live AI steps.
+agent. Saved workflows and run history stay out of the prompt. Keep credentials,
+URLs, code and private data out of the description. Drafting can use paid
+credits. No other provider is tried on failure.
 
-Choose **Review in builder** to create a new automation. To replace an existing
+To use your own agent, choose **Copy prompt** and give it the prompt and your
+goal. Open **Paste a draft**, paste its JSON reply and choose **Check draft**.
+Both paths validate the draft, clear HTTP and notification destinations and
+start AI steps in local-only mode. The [server adapters for live AI steps](../docs/PLATFORM.md#workflows)
+stay unchanged.
+
+Choose **Review in builder** to start a new automation. To replace an existing
 one, select it in **Builder & runs** first and choose the replacement option
 when the draft is ready. Fill in destinations and try **Dry run**. Saving a
 new automation activates it. **Run live** requires separate confirmation.

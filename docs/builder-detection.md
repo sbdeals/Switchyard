@@ -85,7 +85,7 @@ and when it names another port than the URL uses.
 
 ## Verification on a test Dokploy host
 
-1. Deploy a public fixture repository through **New service → Git repo URL**.
+1. Deploy a public fixture repository through **Add app → From a public Git link**. In Pro, use the **git repo url** field in **New service**.
    Use a multi-stage Dockerfile whose final stage contains `EXPOSE 9090`, with
    no env `PORT` or existing domain. Verify Dokploy shows `buildType=dockerfile`,
    `dockerfile=Dockerfile`, and `dockerContextPath=.` before the build; logs

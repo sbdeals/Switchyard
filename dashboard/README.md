@@ -5,6 +5,20 @@ A Railway-style control plane for [Dokploy](https://dokploy.com). First mileston
 
 Built with Next.js 16 (App Router) + TypeScript + Tailwind v4 + Framer Motion.
 
+## Navigation and motion
+
+The [dashboard guide](../docs/dashboard-guide.md#the-workspace) covers the
+five navigation groups and the three-step first run. **Simple** is the default.
+**Pro** exposes more of the toolbar, canvas and advanced sections. The choice
+syncs across tabs through `switchyard:workspace-density` in localStorage.
+It changes presentation only. **More tools** (Cmd+K or Ctrl+K) uses the
+[command catalog](src/lib/platform/commands.ts) in both modes.
+
+CSS in `src/app/globals.css` uses 120 ms for quick feedback, 180 ms for
+reveals and 240 ms for panels and wire highlights. With
+`prefers-reduced-motion: reduce`, CSS disables animation and transitions,
+`MotionProvider` skips Framer Motion animations and canvas moves are immediate.
+
 ## Themes
 
 Choose **Light**, **Dark**, or **System** beside Sign out (also available on the
@@ -72,8 +86,14 @@ browser ──> Switchyard (Next.js server) ──> Dokploy API (:3000)
 
 ## Wire Bus and compute routing
 
-Open **Wire Bus** in the workspace and choose a project. The inspector refreshes every
-10 seconds. **Policy preview** checks eligibility and available budget without a lease.
+Open **More tools → Wire Bus** in Workspace and choose a project. The inspector
+refreshes every 10 seconds. **More tools → Compute Router** opens **Policy preview**
+to check eligibility and available budget without a lease. Compare a
+[privacy goal](../docs/ai-nodes.md#plan-hardware-and-privacy) to restrict the
+preview to self-hosted workers (`local`) or check a cloud requirement. The
+router declines `tee` and `policy` because worker records lack attestation
+and reviewed retention terms. A preview leaves delivery rules unchanged.
+
 **Safe Replay** rechecks the current project and environment grant, privacy rules,
 and the receipt for the original destination. A second click on a recovered delivery
 returns the existing receipt.
@@ -93,10 +113,11 @@ Provide micro-USD as nonnegative decimal integers up to 9,007,199,254,740,991.
 | Method and route | Input |
 | --- | --- |
 | `GET /api/wires/traces` | Query `projectId`, optionally `wireId`, `dataClass`, `status`, `limit` (1–100, default 50). Counts cover all matching retained records. |
+| `GET /api/wires/traces` for Overview | Query `projectId`, `environmentId` and `connectionsFor` (service ID) without trace filters. Returns distinct routes with source, target and topic in that scope. |
 | `POST /api/wires/ingest` | JSON `{ wireId, envelope, targetNodeId?, estimatedCostMicroUsd?, preferredWorkerKind? }` up to 128 KiB. The target defaults to the wire ID and the estimate to zero. |
 | `POST /api/wires/dlq/[envelopeId]/replay` | JSON `{ projectId }`. The server supplies the original envelope, classification, route request and destination. |
 | `GET /api/compute-router/status` | Optional query `projectId`. Returns installation-wide telemetry without credentials or endpoints. |
-| `POST /api/compute-router/route-preview` | JSON `{ projectId?, dataClass, estimatedCostMicroUsd, preferredWorkerKind? }`. Requires an authorized workspace. |
+| `POST /api/compute-router/route-preview` | JSON `{ projectId?, dataClass, estimatedCostMicroUsd, preferredWorkerKind?, privacyTier? }`. Requires an authorized workspace. |
 
 Use the [v1 envelope contract](src/lib/wire-bus/types.ts) for intake. Provide opaque
 identifiers and schema field names. Keep customer data out of keys and metadata.
@@ -207,16 +228,17 @@ deployable on one canvas. See `src/lib/dokploy.ts` (`listServices`).
 - [x] **Databases** (5 engines): one-click deploy (auto name/password/latest
       version), editable Settings (rename, version, port, CPU/memory), connection
       string, env editor
-- [x] **Applications**: one-click deploy from a **Docker image** or a **public
-      Git repo** (Nixpacks build); drawer tabs for Source, **Domains** (attach
-      domain + auto-SSL), Variables, Metrics, Logs, editable Settings
+- [x] **Applications** deploy from a Docker image or a Git repo. See the
+      source in Overview and manage domains and auto-SSL in **Networking**.
+      The drawer also includes Variables, Metrics, Logs and editable Settings.
 - [x] **Compose**: create a `docker-compose` stack with an in-app YAML editor →
       Save & deploy
 - [x] **Projects & environments**: create / rename / delete from the dashboard
 - [x] Lifecycle for every kind: deploy / start / stop / redeploy / destroy
-- [x] **Railway-style canvas** (React Flow): draggable nodes (per-kind icon &
-      colour), persisted layout, env-inferred connection arrows, minimap;
-      live-syncs on data change
+- [x] **Railway-style canvas** (React Flow) with draggable nodes, saved layout,
+      inferred connection arrows, live updates and a minimap in Pro
+- [x] **[Service Overview](../docs/dashboard-guide.md#service-connections)** with
+      role-specific Open links and an interactive diagram of inputs and outputs
 - [x] Live **Logs** + **Metrics** straight from the Docker API
 - [x] **Dashboard auth** — per-user Dokploy login at `/login`; every route and
       Server Action is gated by `src/proxy.ts`, and log/metric streams only

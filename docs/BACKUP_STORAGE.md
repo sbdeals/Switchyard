@@ -4,14 +4,16 @@ The backup scheduler runs inside the dashboard. A server operator grants each ac
 
 ## Choose a backup mode
 
-On the Backups page (`/backups#backup-mode`), the mode sets the starting type for new schedules. Create one schedule per registered source. Changing the mode leaves existing schedules unchanged.
+Open **Health & Backups → Backups** (`/backups#backup-mode`) and expand **What does this store?** to compare the two modes. The mode sets the starting **Backup type** for a new schedule. Changing it leaves existing schedules and drafts with a target name untouched.
 
-- **Back up Data only** starts with Postgres. Choose your core databases and file volumes. Each exporter copies a full snapshot, so check that the sources exclude any logs or app settings you want to skip.
-- **Back up Everything** starts with a Docker volume. Schedule each volume and database, then arrange separate secure backups for app configuration, environment variables, workflows and full logs. Switchyard cannot collect those automatically.
+- **Back up Data only** is the default and starts with Postgres. Choose your core databases and file volumes. Each exporter copies the entire source, including any settings or logs stored there.
+- **Back up Everything** starts with a Docker volume and **needs extra setup**. Switchyard schedules only databases and volumes. For app configuration, environment variables, workflows and full logs, arrange separate secure copies of anything outside those sources.
+
+In either mode, create one schedule per registered Postgres database, Redis database or Docker volume. In Simple, expand the sections below the schedules to check a restore plan, replace signing keys or review activity. Pro opens these sections by default.
 
 ## Set up the dashboard host
 
-1. Sign in with the account that owns the schedules. Copy the 64-character scope shown in Backups or returned by `GET /api/dr-backups`. Use the same account when configuring schedules.
+1. Sign in with the account that owns the schedules. Under **Backup schedules**, expand **Set up storage with your administrator before enabling backups** and copy the 64-character account scope. You can also get it from `GET /api/dr-backups`. Use the same account when configuring schedules.
 2. Mount a dedicated persistent directory with mode `0700` owned by the dashboard user. Set `SWITCHYARD_BACKUP_DIR` to its absolute path inside the dashboard container. The filesystem must support hard links. Keep this directory outside the application and public web roots.
 3. Generate a separate 32-byte random key with `openssl rand -hex 32`. Supply it as `SWITCHYARD_BACKUP_KEY` through the host's secret manager. Keep a protected, independent copy for disaster recovery. Changing this value affects future backups. Retain each old key until all its backups have expired.
 4. Mount one trusted executable per source in a read-only directory. Use canonical absolute paths with no symlinks. Only root or the dashboard account should own these files and their parent directories. Prevent other users from modifying them. Each executable accepts **no arguments**, receives only a fixed `PATH` and `NODE_ENV=production` and runs from its own directory. Use dedicated read-only credentials in mounted files. Never pass credentials through dashboard fields. Avoid giving exporters control of the Docker socket.

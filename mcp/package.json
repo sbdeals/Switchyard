@@ -1,6 +1,6 @@
 {
   "name": "switchyard-mcp",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "license": "MIT",
   "private": true,
   "description": "Model Context Protocol server exposing Dokploy operations to OpenAI Codex, Claude Code and Cursor",

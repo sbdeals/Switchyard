@@ -22,13 +22,27 @@ https://github.com/user-attachments/assets/60ac31d6-b5f5-452b-a597-b0219133c061
 
 ## What to expect
 
-- In **Services**, inspect connections on the canvas, investigate incidents in
+**[Switchyard 1.1.0](CHANGELOG.md#110)** starts in **Simple**. The
+[three-step guide](docs/dashboard-guide.md#first-run) helps you launch an app,
+connect AI or build an automation. Switch to **Pro** to keep more controls in
+view. In either mode, **More tools** (`Cmd+K` or `Ctrl+K`) finds pages and
+actions. Short transitions follow your system's reduced-motion setting.
+
+- In **Workspace**, inspect connections on the canvas, investigate incidents in
   [Replay](docs/astra-creation.md), review changes in [Agent Workbench](dashboard/AGENT_RUNTIME.md)
   and inspect private message routing in [Wire Bus](dashboard/README.md#wire-bus-and-compute-routing).
+- In **Automations → Agents**, check a connection and draft a workflow with
+  Claude Code, OpenAI Codex or a saved provider. You can also copy the prompt
+  and paste your agent's reply for review.
+- In **Website**, open a project's sites and record which teams should have
+  access. Each website still handles visitor authentication and permissions.
+- In **Stacks & AI**, compare 17 [Local AI models and companion tools](docs/ai-nodes.md#plan-hardware-and-privacy)
+  by hardware and privacy goal, or choose a business or home stack.
+- In **Health & Backups**, investigate issues or schedule [backups](docs/BACKUP_STORAGE.md).
+  Each schedule copies one database or volume. **Back up Everything** needs
+  extra setup for settings, workflows and logs outside those sources.
 - Try the [document tracker and home automation kits](kits/README.md) as standalone apps
   or preview their deployment plans with [Blueprints](docs/blueprints.md).
-- Open [the platform guide](docs/PLATFORM.md) to set up workflows, publish a
-  site, review service health, schedule backups or choose a business or home stack.
 - The catalog has more than 850 ready-made apps, including Immich,
   Paperless-ngx, n8n and Plex.
 - On **Linux**, Traefik routes traffic to your apps. You can also manage your
@@ -222,7 +236,8 @@ Claude Code here), `make codex` (launch OpenAI Codex) and `make doctor` (check p
 
 ### Connect an AI agent with MCP
 
-Choose **Connect AI agent** in the workspace or desktop tray. For Codex, run
+Choose **More tools → Connect AI agent** in Workspace or **Connect AI agent**
+in the desktop tray. For Codex, run
 these commands as the user who runs the agent, with a
 [Dokploy account configured locally](mcp/README.md#connect-with-the-switchyard-cli).
 
@@ -243,11 +258,16 @@ for the native Codex command, TOML and standalone setup.
 - **Unified canvas** shows databases, applications and Compose stacks as
   draggable React Flow nodes. See service roles, references and inferred
   connections. Use **Flow & Health** to trace dependencies and investigate
-  warnings. The canvas includes a left-to-right layout, a minimap and saved
-  positions per browser. Grid and per-project views are also available.
+  warnings. The canvas includes a left-to-right layout, a minimap in Pro and
+  saved positions per browser. Grid and per-project views are also available.
+- **[Service Overview](docs/dashboard-guide.md#service-connections)** puts the
+  service between its inputs and outputs. Wires follow as you drag nodes.
+  Pan or zoom and press `0` to fit. For apps and Compose, use a role-specific
+  link like **Open API** or jump to Networking with **Add domain / Expose URL**.
 - **[AI model nodes](docs/ai-nodes.md)** connect applications and Compose
-  services to local, tailnet, or hosted models. Check latency, pick a discovered
-  model, and review the variables before saving them for deployment.
+  services to local, tailnet or hosted models. In **Add AI Node**, choose
+  cloud or self-hosted, then a provider or runtime. Check latency,
+  pick a discovered model and review the variables before saving them for deployment.
 - **App catalog** includes curated Switchyard templates for business and home
   alongside the Dokploy community catalog. To design your own stack, open
   **[Build with Blueprint](docs/blueprints.md)** and review the plan before deploying.
@@ -267,10 +287,10 @@ for the native Codex command, TOML and standalone setup.
   logs, console.
 - **Per-service drawer**: Overview (public URL + private-DNS hostname +
   lifecycle), Variables, **Deploy** (replicas, restart policy, healthcheck),
-  Build, **Networking** (domains, proxy redirects, published ports, HTTP
-  basic-auth), Deploys, Schedules, Volumes, **Metrics** (CPU/memory, live +
+  Build, **Networking** (domains and published ports), Deploys, Schedules,
+  Volumes, **Metrics** (CPU/memory, live +
   history), Logs, **Console** (run commands inside the container), Settings
-  (limits + reservations, danger zone).
+  (app redirects and Basic auth, limits + reservations, danger zone).
 - **[Replay](docs/astra-creation.md)** lets you rewind an incident, compare
   replica health and resource peaks, trace possible effects on connected
   services, and rehearse an outage safely. Open **Replay → Try example** to
@@ -307,7 +327,9 @@ for the native Codex command, TOML and standalone setup.
 |---|---|
 | [CLI reference](docs/cli.md) | `switchyard up/config/status/...`: the one-command install, every flag, config keys, migration notes |
 | [Getting started](docs/getting-started.md) | The fast path on all platforms, plus the manual installs (Linux `make up`, Windows Docker Desktop) and the verification checklist |
-| [Dashboard guide](docs/dashboard-guide.md) | Feature tour with screenshots |
+| [Dashboard guide](docs/dashboard-guide.md) | First run, Simple and Pro, keyboard shortcuts and the interactive service diagram |
+| [AI model nodes](docs/ai-nodes.md) | Compare hardware and privacy goals, connect a model and wire it to a service |
+| [Platform guide](docs/PLATFORM.md) | Set up automations, publish sites, review health, schedule backups and choose a stack |
 | [Blueprints](docs/blueprints.md) | Describe a stack, review its wiring and deploy it from the dashboard, CLI or MCP |
 | [Architecture](docs/architecture.md) | The BFF design, data model, live logs and metrics, canvas internals |
 | [Launch tooling](docs/launch-tooling.md) | Every make target and script, and why they exist |
@@ -359,11 +381,11 @@ can't route service VIPs). Details and symptoms live in
       alerts via Dokploy notifications
 - [x] MCP server so Claude Code drives Dokploy directly (`mcp/`, `.mcp.json`)
 - [x] Private-repo deploys via the Dokploy **GitHub App**
-- [x] Dokploy **template catalog** in the New-service menu
+- [x] Dokploy **template catalog** under Add app (New service in Pro)
 - [x] **Build config**, **cron schedules**, and **volume mounts** per service
 - [x] **Custom-domain management** + opt-in local ingress for Docker Desktop
       (HTTP only, Traefik v3.6.7)
-- [x] Railway-parity drawer: **Networking** (redirects/ports/basic-auth),
+- [x] Service drawer with **Networking** (domains and ports), HTTP settings,
       **Deploy** (replicas/restart/healthcheck), **Console** (in-container
       commands), full **compose parity** (variables/domains/deploys/metrics)
 - [ ] HTTP metrics (traffic / requests / error rate / latency percentiles)
