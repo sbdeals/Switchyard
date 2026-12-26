@@ -45,6 +45,7 @@ import { ConsoleTab } from "@/components/service/ConsoleTab";
 import { DataTab } from "@/components/service/DataTab";
 import { DeploymentCommitInfo } from "@/components/service/DeploymentCommitInfo";
 import { ServiceNotes } from "@/components/service/ServiceNotes";
+import { inferNodeRole } from "@/lib/canvas-node-roles";
 import { ImageUpdatePanel } from "@/components/service/ImageUpdatePanel";
 import { CopyLinkButton } from "@/components/service/CopyLinkButton";
 import { ConnectTab } from "@/components/service/ConnectTab";
@@ -499,7 +500,7 @@ function Header({
   const latest = newestDeployment(service.deployments ?? []);
   const lastDeploy = resolveLastDeployLabel(service.status, service);
   return (
-    <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--color-border)] p-4 pt-[max(1rem,env(safe-area-inset-top))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))]">
+    <div className="flex max-h-[45dvh] shrink-0 items-start justify-between gap-3 overflow-y-auto border-b border-[var(--color-border)] p-4 pt-[max(1rem,env(safe-area-inset-top))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))]">
       <div className="flex min-w-0 flex-1 items-start gap-3">
         <ServiceLogo
           service={service}
@@ -520,7 +521,7 @@ function Header({
           </div>
           {lastDeploy && <div className="text-[11px] text-[var(--color-fg-subtle)]">{`Last deploy: ${lastDeploy}`}</div>}
           <DeploymentCommitInfo commit={latest?.commit ?? null} />
-          <ServiceNotes key={service.id} id={service.id} description={service.description} />
+          <ServiceNotes key={service.id} id={service.id} description={service.description} inferredRole={inferNodeRole(service)} />
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-2">

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import type { ServiceReferenceGraph } from "@/lib/service-references";
+import type { FlowTab } from "@/lib/canvas-flow";
 import { Activity, Boxes, RefreshCw, Network, LayoutGrid, FolderGit2, Search, ScrollText } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import type { Service, ProjectNode} from "@/lib/dokploy";
@@ -76,10 +77,6 @@ function WorkspaceContent({
   const currentProject = projects.some((p) => p.projectId === projectId) ? projectId : null;
   const drawer = useServiceDeeplink(services);
   const { navigate } = useGuardedNavigation();
-  const openService = (id: string) => navigate(() => {
-    setDeployment(null);
-    drawer.open(id);
-  }, drawer.service?.id === id && drawer.tab === "overview");
   const { onDeployed } = drawer;
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
 
@@ -165,6 +162,13 @@ function WorkspaceContent({
   const onCanvasSelection = useCallback((ids: string[]) => {
     setBulkSelection((current) => replaceSelection(current, serviceIds, ids));
   }, [serviceIds]);
+  const openService = (id: string, flowTab?: FlowTab) => navigate(() => {
+    setDeployment(null);
+    // Panel jumps originate outside React Flow. Select only after the dirty
+    // guard accepts the jump and leave ordinary multi-selection untouched.
+    if (flowTab) onCanvasSelection([id]);
+    drawer.open(id, flowTab ?? "overview");
+  }, drawer.service?.id === id && drawer.tab === (flowTab ?? "overview"));
 
   return (
     <MotionConfig reducedMotion="user">
@@ -311,7 +315,7 @@ function WorkspaceContent({
         {view !== "logs" && visibleServices.length > 0 && matches.length === 0 && (
           <div className={cn(
             "flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-[var(--color-border-strong)] bg-[var(--color-surface)] p-5",
-            view === "canvas" ? "absolute inset-x-4 top-4 z-10" : "mb-4"
+            view === "canvas" ? "absolute inset-x-4 top-1/2 z-10 -translate-y-1/2" : "mb-4"
           )}>
             <div>
               <h2 className="text-sm font-medium">No services match your filters</h2>
@@ -333,7 +337,7 @@ function WorkspaceContent({
           <EmptyState key={scope.project?.projectId ?? "all"} projects={scope.projects} projectName={scope.project?.name} onDeployed={onDeployed} />
         ) : view === "canvas" ? (
           <PanelErrorBoundary>
-            <FlowCanvas key={scope.project?.projectId ?? "all"} services={visibleServices} allServices={services} graph={visibleGraph} matchingIds={matchingIds} projects={projects} onDeployed={onDeployed} onSelect={(s) => openService(s.id)} selectedIds={selection.ids} onSelectionChange={onCanvasSelection} selectionDisabled={bulkRequest !== null} onDuplicate={setDuplicateSource} />
+            <FlowCanvas key={scope.project?.projectId ?? "all"} services={visibleServices} allServices={services} graph={visibleGraph} matchingIds={matchingIds} projects={projects} onDeployed={onDeployed} onSelect={(s, tab) => openService(s.id, tab)} selectedIds={selection.ids} onSelectionChange={onCanvasSelection} selectionDisabled={bulkRequest !== null} onDuplicate={setDuplicateSource} />
           </PanelErrorBoundary>
         ) : (
           <>
