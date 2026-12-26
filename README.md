@@ -215,6 +215,10 @@ Claude Code here), `make doctor` (check prerequisites).
 
 ## Switchyard at a glance
 
+- **[Flowprint](docs/astra-creation-2.md)** turns CSV or local Postgres event
+  history into a journey map. See which handoffs take time and how many jobs
+  could meet a target if one step ran faster. Choose **Flowprint** in Services
+  or try the interactive demo from the sign-in screen.
 - **Unified canvas**: databases, applications, and compose stacks as draggable
   nodes (React Flow), laid out from left to right, with connection arrows inferred from
   env vars, a minimap, and per-browser persisted layout. Grid and per-project
