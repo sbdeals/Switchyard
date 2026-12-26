@@ -38,10 +38,10 @@ function parse(expression: string) {
   const months = field(fields[3], 1, 12, MONTHS);
   const weekdays = field(fields[4], 0, 7, WEEKDAYS);
   if (!minutes || !hours || !days || !months || !weekdays) return null;
-  if (!months.some((month) => days[0] <= MAX_DAYS[month - 1])) return null;
   // Traditional cron accepts either day when both are restricted. Wildcard
   // fields, including wildcard steps, narrow the match to their intersection.
   const eitherDay = !fields[2].startsWith("*") && !fields[4].startsWith("*");
+  if (!eitherDay && !months.some((month) => days[0] <= MAX_DAYS[month - 1])) return null;
   return { minutes, hours, days, months, weekdays, eitherDay };
 }
 
