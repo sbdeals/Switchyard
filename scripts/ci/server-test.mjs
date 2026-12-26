@@ -352,7 +352,7 @@ async function add(page, choose, { linked = true } = {}) {
   await page.getByRole("button", { name: "New service" }).first().click();
   await choose(page);
   await page.getByRole("button", { name: "Close service details" }).waitFor();
-  const url = linked && await page.getByText("Public URL", { exact: true }).locator("..").getByRole("link").getAttribute("href");
+  const url = linked && await page.getByText("Public URL", { exact: true }).locator("xpath=ancestor::*[.//a[@href]][1]").getByRole("link").first().getAttribute("href");
   await page.getByRole("button", { name: "Close service details" }).click();
   return url;
 }
