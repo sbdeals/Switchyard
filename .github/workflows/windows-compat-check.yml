@@ -376,7 +376,9 @@ jobs:
           # Verify v0.2.0 switchyard container & seed data volume + desktop.json
           $img = docker inspect switchyard --format '{{.Config.Image}}'
           Write-Host "v0.2.0 switchyard container image: $img"
-          docker exec switchyard sh -c "echo preserved-from-0.2.0 > /app/data/upgrade-marker.txt"
+          $written = (wsl --distribution Ubuntu-24.04 --user root -- docker exec switchyard sh -c "echo preserved-from-0.2.0 > /app/data/upgrade-marker.txt && cat /app/data/upgrade-marker.txt").Trim()
+          Write-Host "v0.2.0 switchyard-data marker written: $written"
+          if ($written -ne "preserved-from-0.2.0") { throw "Failed to write upgrade marker into switchyard-data" }
           [System.IO.File]::WriteAllText("$env:APPDATA\switchyard\desktop.json", '{"openAtLogin":false}')
 
           # Save service IDs before upgrade
@@ -441,7 +443,9 @@ jobs:
           Write-Host "Upgraded switchyard container image: $img"
           if ($img -ne "ghcr.io/sbdeals/switchyard:1.1.0") { throw "Unexpected image: $img" }
 
-          $marker = (docker exec switchyard cat /app/data/upgrade-marker.txt).Trim()
+          $mounts = docker inspect switchyard --format '{{range .Mounts}}{{.Type}}:{{.Name}}->{{.Destination}} {{end}}'
+          Write-Host "Upgraded switchyard mounts: $mounts"
+          $marker = (wsl --distribution Ubuntu-24.04 --user root -- docker exec switchyard cat /app/data/upgrade-marker.txt).Trim()
           Write-Host "switchyard-data marker after upgrade: $marker"
           if ($marker -ne "preserved-from-0.2.0") { throw "switchyard-data volume lost!" }
 
@@ -541,13 +545,13 @@ jobs:
           npx --yes --package "$env:RUNNER_TEMP\cli.tgz" switchyard local-ingress up
 
           Start-Sleep 6
+          $PSNativeCommandUseErrorActionPreference = $false
           docker ps --filter name=switchyard-traefik --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
           Write-Host "=== switchyard-traefik logs ==="
-          docker logs --tail 30 switchyard-traefik 2>&1
+          wsl --distribution Ubuntu-24.04 --user root -- docker logs --tail 30 switchyard-traefik 2>&1
 
           # Still fails on port 80 (the URL dashboard shows!)
           Write-Host "=== After local-ingress: port 80 check (URL shown by dashboard) ==="
-          $PSNativeCommandUseErrorActionPreference = $false
           $after80 = & curl.exe -sS --max-time 5 --resolve "node-app-test.localhost:80:127.0.0.1" "http://node-app-test.localhost/" 2>&1
           Write-Host "Port 80 exit=$LASTEXITCODE output=$after80"
 
@@ -597,12 +601,20 @@ jobs:
             process.exit(r.status ?? 1);
           ' $exe
 
-          $marker = (docker exec switchyard cat /app/data/upgrade-marker.txt).Trim()
+          $marker = (wsl --distribution Ubuntu-24.04 --user root -- docker exec switchyard cat /app/data/upgrade-marker.txt).Trim()
           if ($marker -ne "preserved-from-0.2.0") { throw "switchyard-data lost after restart!" }
           Write-Host "Post-restart switchyard-data marker OK: $marker"
 
           $traefikStatus = (docker inspect switchyard-traefik --format '{{.State.Running}}').Trim()
           Write-Host "Post-restart switchyard-traefik running: $traefikStatus"
+
+          $PSNativeCommandUseErrorActionPreference = $false
+          for ($i = 0; $i -lt 10; $i++) {
+            $postRestart8080 = & curl.exe -sS --max-time 5 --resolve "node-app-test.localhost:8080:127.0.0.1" "http://node-app-test.localhost:8080/" 2>&1
+            if ($LASTEXITCODE -eq 0 -and $postRestart8080 -match "hello from a folder") { break }
+            Start-Sleep 2
+          }
+          Write-Host "Post-restart node-app via local-ingress :8080 exit=$LASTEXITCODE output=$postRestart8080"
 
           $PSNativeCommandUseErrorActionPreference = $true
           Write-Host "=== PowerShell CLI checks ==="
