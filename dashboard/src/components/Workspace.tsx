@@ -16,6 +16,7 @@ import { ServiceDrawer } from "@/components/service/ServiceDrawer";
 import { DuplicateServiceDialog } from "@/components/service/DuplicateServiceDialog";
 import { PanelErrorBoundary } from "@/components/PanelErrorBoundary";
 import { GettingStarted } from "@/components/GettingStarted";
+import { PlatformNav } from "@/components/platform/PlatformNav";
 import { getWorkspaceScope, type OnboardingItem } from "@/lib/onboarding";
 import { KeyboardShortcuts } from "@/components/KeyboardShortcuts";
 import { ProjectLogs } from "@/components/ProjectLogs";
@@ -169,6 +170,7 @@ function WorkspaceContent({
     <MotionConfig reducedMotion="user">
     <SessionExpiredBanner />
     <div className="mx-auto max-w-7xl pt-[max(5rem,env(safe-area-inset-top))] pb-[max(6rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:pt-[max(2rem,env(safe-area-inset-top))] sm:pl-[max(1.5rem,env(safe-area-inset-left))] sm:pr-[max(1.5rem,env(safe-area-inset-right))]">
+      <PlatformNav path="/" navigate={navigate} />
       <header className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
           <div className="flex items-center gap-2.5 max-sm:pr-24">
