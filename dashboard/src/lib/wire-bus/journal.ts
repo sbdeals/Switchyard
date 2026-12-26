@@ -3,7 +3,7 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { readdirSync } from "node:fs";
 import path from "node:path";
 import type { RouteRequest } from "../compute-router/types";
-import { directoryStamp, publish, readRegular, storageFailure } from "./storage";
+import { canonicalExistingDir, directoryStamp, publish, readRegular, storageFailure } from "./storage";
 import type { DeadLetterEntry, SwitchyardEnvelope, WireTraceRecord } from "./types";
 import { isWireId, requireValid, safeTrace, WireBusError } from "./validation";
 
@@ -35,8 +35,10 @@ export function digest(...fields: string[]) {
 
 export function defaultDirectory() {
   const key = process.env.SWITCHYARD_AGENT_KEY_FILE?.trim();
-  return process.env.SWITCHYARD_WIRE_BUS_DIR?.trim()
-    || path.join(key ? path.dirname(key) : path.join(process.cwd(), "data"), "wire-bus");
+  return canonicalExistingDir(
+    process.env.SWITCHYARD_WIRE_BUS_DIR?.trim()
+      || path.join(key ? path.dirname(key) : path.join(process.cwd(), "data"), "wire-bus"),
+  );
 }
 
 export function projectPath(baseDir: string, projectId: string) {

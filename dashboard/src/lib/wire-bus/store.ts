@@ -7,7 +7,7 @@ import { allowsCloud, workerRef } from "../compute-router/policy";
 import { ownRecord, projectEnvelope, replayEnvelope } from "./envelope";
 import { conflict, defaultDirectory, ProjectJournal, projectPath, type Delivery } from "./journal";
 import { serverSecret } from "./redaction";
-import { withProjectLock } from "./storage";
+import { canonicalExistingDir, withProjectLock } from "./storage";
 import { append, fail, failureCode, requireHopCapacity } from "./transitions";
 import type {
   DeadLetterEntry, DeliveryResult, Scope, ServiceWire, SwitchyardEnvelope, WireAccess, WireFilters, WireHopStatus, WireTraceRecord,
@@ -58,7 +58,7 @@ export class WireBusStore {
   private readonly now: () => number;
 
   constructor(private readonly options: WireStoreOptions = {}) {
-    this.baseDir = options.baseDir ?? defaultDirectory();
+    this.baseDir = canonicalExistingDir(options.baseDir ?? defaultDirectory());
     this.secret = options.secret ?? serverSecret();
     this.maxTraces = options.maxTraces ?? 2_048;
     this.now = options.now ?? Date.now;

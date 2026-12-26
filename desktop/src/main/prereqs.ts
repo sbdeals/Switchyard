@@ -15,7 +15,7 @@ import { delimiter, join } from "node:path";
 
 import { app } from "electron";
 
-import { dockerAvailability, run } from "../../../cli/src/core/docker.js";
+import { probeDocker, run } from "../../../cli/src/core/docker.js";
 import { sleep } from "../../../cli/src/core/util.js";
 import { log } from "./logging.js";
 
@@ -85,7 +85,7 @@ export async function waitDockerReady(
 ): Promise<boolean> {
   const start = Date.now();
   for (;;) {
-    if ((await dockerAvailability()) === "ok") return true;
+    if ((await probeDocker()).availability === "ok") return true;
     const elapsed = Date.now() - start;
     if (elapsed >= timeoutMs) return false;
     onTick?.(elapsed);

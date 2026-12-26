@@ -87,6 +87,11 @@ export async function dockerOk(args: string[]): Promise<boolean> {
 export const dockerInherit = (args: string[], opts: Omit<RunOptions, "input"> = {}): Promise<number> =>
   runInherit(dockerCommand, args, { ...opts, env: { ...(opts.env ?? process.env), ...dockerExtraEnv } });
 
+/** DOCKER_HOST probeDocker() adopted, else the caller's environment. */
+export function adoptedDockerHost(): string {
+  return dockerExtraEnv.DOCKER_HOST || process.env.DOCKER_HOST || "";
+}
+
 export type DockerAvailability = "ok" | "no-cli" | "no-daemon";
 
 export async function dockerAvailability(): Promise<DockerAvailability> {

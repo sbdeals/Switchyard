@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { STORE_SERVICE, STORE_VOLUME } from "../core/config.js";
 import { downControlPlane } from "../core/control-plane.js";
-import { docker, dockerInherit, dockerOk } from "../core/docker.js";
+import { adoptedDockerHost, docker, dockerInherit, dockerOk } from "../core/docker.js";
 import { UserError } from "../core/errors.js";
 import { ensureLocalIngress, removeLocalIngress } from "../core/local-ingress.js";
 import { inspectPurgeResources } from "../core/purge.js";
@@ -21,8 +21,9 @@ import type { PlatformModule } from "./types.js";
  * with Swarm support — on macOS, OrbStack and Colima qualify too (both run
  * `docker swarm init` in their VMs) and are auto-adopted by probeDocker()
  * in core/docker.ts. Two deliberate differences from Linux:
- *   - Dokploy publishes in ingress mode (host-mode ports don't reliably
- *     forward to Windows localhost).
+ *   - Dokploy publishes in ingress mode on Docker Desktop (host-mode ports
+ *     don't reliably forward to Windows localhost). Colima uses host-mode
+ *     so Lima's QEMU user-mode forwarder can reach the port from macOS.
  *   - No dnsrr: Docker Desktop's Linux VM kernel (WSL2 on Windows, LinuxKit
  *     on macOS) ships IPVS, so default VIP routing works. Verified on
  *     Windows; assumed on macOS.
@@ -30,6 +31,18 @@ import type { PlatformModule } from "./types.js";
 
 const DEFAULT_DOKPLOY_VERSION = "v0.32.0"; // Keep in sync with scripts/dokploy-up.sh.
 const SECRETS = ["dokploy_postgres_password", "dokploy_auth_secret"] as const;
+
+/**
+ * Swarm ingress published ports do not reach the macOS host through Lima's
+ * QEMU user-mode forwarder (Colima). Host-mode publish does. Docker Desktop
+ * keeps ingress: host-mode ports do not reliably appear on Windows localhost.
+ */
+export function dokployPublishSpec(port: number, dockerHost = ""): string {
+  const colima = /colima/i.test(dockerHost);
+  return colima
+    ? `published=${port},target=3000,mode=host`
+    : `published=${port},target=3000`;
+}
 
 async function ensureSwarm(): Promise<void> {
   const res = await docker(["info", "--format", "{{ .Swarm.LocalNodeState }}"]);
@@ -135,7 +148,8 @@ async function createServices(dokployPort: number, oldDatabase: boolean, log: (m
     if (addrRes.code !== 0) throw new UserError(`docker node inspect self failed:\n${addrRes.stderr.trim()}`);
     const advertiseAddr = addrRes.stdout.trim();
     const version = process.env.DOKPLOY_VERSION || DEFAULT_DOKPLOY_VERSION;
-    log(`Creating service dokploy (published on :${dokployPort}, ingress mode) ...`);
+    const publish = dokployPublishSpec(dokployPort, adoptedDockerHost());
+    log(`Creating service dokploy (published on :${dokployPort}, ${publish.includes("mode=host") ? "host" : "ingress"} mode) ...`);
     const code = await dockerInherit([
       "service", "create", "--detach", "--name", "dokploy",
       "--replicas", "1",
@@ -149,7 +163,7 @@ async function createServices(dokployPort: number, oldDatabase: boolean, log: (m
       "--mount", "type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock",
       "--mount", "type=bind,source=/etc/dokploy,target=/etc/dokploy",
       "--mount", "type=volume,source=dokploy,target=/root/.docker",
-      "--publish", `published=${dokployPort},target=3000`,
+      "--publish", publish,
       `dokploy/dokploy:${version}`,
     ]);
     if (code !== 0) throw new UserError("Creating the dokploy service failed.");

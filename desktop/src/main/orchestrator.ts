@@ -12,7 +12,7 @@ import { EventEmitter } from "node:events";
 
 import type { SwitchyardConfig } from "../../../cli/src/core/config.js";
 import { assertLocalDokployEndpoint, loadHostConfig, saveConfig } from "../../../cli/src/core/config.js";
-import { dockerAvailability, dockerOk } from "../../../cli/src/core/docker.js";
+import { dockerOk, probeDocker } from "../../../cli/src/core/docker.js";
 import { hasNoAdmin, replaceWeakPassword, signInProbe, signUp, waitHttpReady } from "../../../cli/src/core/dokploy-api.js";
 import { clearSession } from "../../../cli/src/core/dokploy-session.js";
 import { repairComposeStacks } from "../../../cli/src/core/repair.js";
@@ -337,11 +337,13 @@ export class Orchestrator extends EventEmitter {
     this.setStep("engine", "active");
     prereqs.augmentPath();
     for (;;) {
-      const avail = await dockerAvailability();
-      if (avail === "ok") {
+      const probe = await probeDocker();
+      if (probe.availability === "ok") {
+        if (probe.engine) log(`Using the ${probe.engine} Docker engine.`);
         this.setStep("engine", "done");
         return;
       }
+      const avail = probe.availability;
 
       if (avail === "no-daemon" || prereqs.dockerDesktopInstalled()) {
         // Installed but not running (a fresh install lands here too, once
