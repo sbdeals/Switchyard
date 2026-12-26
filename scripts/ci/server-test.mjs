@@ -384,6 +384,9 @@ const repo = (url) => async (page) => {
 };
 const fromCatalog = (name) => async (page) => {
   await openStep(page, "App catalog");
+  // Community templates such as Uptime Kuma live under the Community tab.
+  const community = page.getByRole("tab", { name: /^Community/ });
+  if (await community.count()) await community.first().click();
   await page.getByLabel("Search app catalog").fill(name);
   await page.getByRole("button", { name: new RegExp(`^${name}`) }).first().click();
 };
