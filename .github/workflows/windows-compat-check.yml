@@ -1,0 +1,617 @@
+# Temporary read-only Windows compatibility verification workflow (NO PUBLISH).
+# Triggers only on push to agy/windows-verify-2026-12-26.
+name: Windows Compatibility Check (No Publish)
+
+on:
+  push:
+    branches: ["agy/windows-verify-2026-12-26"]
+
+permissions:
+  contents: read
+
+jobs:
+  nsis-build-and-upgrade-install:
+    name: NSIS build, metadata, silent install & v0.2.0 upgrade check
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Verify release version guard & script line endings on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          node --test scripts/release/*.test.mjs
+          node -e '
+            const fs = require("node:fs");
+            for (const f of ["scripts/http-logs.mjs", "scripts/http-logs-rotate.mjs", "scripts/http-logs-yaml.mjs", "scripts/dokploy-up.sh"]) {
+              const b = fs.readFileSync(f, "utf8");
+              const crlf = b.includes("\r\n");
+              console.log(`${f}: length=${b.length} hasCRLF=${crlf}`);
+              if (crlf) process.exitCode = 1;
+            }
+          '
+
+      - name: Desktop npm ci, typecheck, test, and build on Windows
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+          node -e '
+            const fs = require("node:fs");
+            const main = fs.readFileSync("dist/main.cjs", "utf8");
+            const idx = main.indexOf("MAX_LOG_BYTES");
+            console.log("dist/main.cjs size:", main.length, "has MAX_LOG_BYTES:", idx >= 0);
+            console.log("embedded rotate snippet CRLF check:", main.slice(Math.max(0, idx - 80), idx + 200).includes("\\r\\n"));
+          '
+
+      - name: Build NSIS installer (--publish never)
+        working-directory: desktop
+        shell: bash
+        run: |
+          set -eux
+          npx electron-builder --publish never
+
+      - name: Inspect NSIS build outputs, updater metadata, and SignPath prerequisites
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Write-Host "=== desktop/release contents ==="
+          Get-ChildItem release | Format-Table Name, Length, LastWriteTime
+
+          $exe = "release\Switchyard-Setup-1.1.0.exe"
+          $blockmap = "release\Switchyard-Setup-1.1.0.exe.blockmap"
+          $latestYml = "release\latest.yml"
+          $appUpdateYml = "release\win-unpacked\resources\app-update.yml"
+
+          if (-not (Test-Path $exe)) { throw "Missing $exe" }
+          if (-not (Test-Path $blockmap)) { throw "Missing $blockmap" }
+          Write-Host "latest.yml generated with --publish never: $(Test-Path $latestYml)"
+          if (Test-Path $latestYml) {
+            Write-Host "=== release/latest.yml ==="
+            Get-Content $latestYml
+          }
+          Write-Host "app-update.yml exists: $(Test-Path $appUpdateYml)"
+          if (Test-Path $appUpdateYml) {
+            Write-Host "=== win-unpacked/resources/app-update.yml ==="
+            Get-Content $appUpdateYml
+          }
+
+          Write-Host "=== Authenticode signature of 1.1.0 installer ==="
+          Get-AuthenticodeSignature $exe | Format-List Status, StatusMessage, SignerCertificate
+
+          Write-Host "=== SHA-512 (base64) and size of 1.1.0 installer ==="
+          node -e '
+            const c = require("node:crypto"), fs = require("node:fs");
+            const buf = fs.readFileSync("release/Switchyard-Setup-1.1.0.exe");
+            console.log("size:", buf.length);
+            console.log("sha512:", c.createHash("sha512").update(buf).digest("base64"));
+          '
+
+          Write-Host "=== Check app.asar payload ==="
+          npx --no-install asar list release/win-unpacked/resources/app.asar | Select-Object -First 40
+
+          Write-Host "=== Check SignPath step prerequisite: ./node_modules/.bin/app-builder ==="
+          Write-Host "node_modules/.bin/app-builder exists: $(Test-Path 'node_modules/.bin/app-builder')"
+          Write-Host "node_modules/.bin/app-builder.cmd exists: $(Test-Path 'node_modules/.bin/app-builder.cmd')"
+          Write-Host "node_modules/.bin contents:"
+          (Get-ChildItem node_modules/.bin | Select-Object -ExpandProperty Name) -join ", "
+
+          Write-Host "=== Verify app-builder-lib buildBlockMap JS API on Windows ==="
+          node -e '
+            const { buildBlockMap } = require("app-builder-lib/out/targets/blockmap/blockmap");
+            buildBlockMap("release/Switchyard-Setup-1.1.0.exe", "gzip", "release/test-rebuilt.blockmap")
+              .then((info) => {
+                const fs = require("node:fs");
+                console.log("buildBlockMap result:", info);
+                console.log("rebuilt blockmap size:", fs.statSync("release/test-rebuilt.blockmap").size);
+                console.log("original blockmap size:", fs.statSync("release/Switchyard-Setup-1.1.0.exe.blockmap").size);
+                fs.rmSync("release/test-rebuilt.blockmap", { force: true });
+              });
+          '
+
+      - name: Test silent install of v0.2.0 and in-place NSIS upgrade to 1.1.0
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $oldInstaller = "$env:RUNNER_TEMP\Switchyard-Setup-0.2.0.exe"
+          $newInstaller = (Resolve-Path "desktop\release\Switchyard-Setup-1.1.0.exe").Path
+          Invoke-WebRequest -Uri "https://github.com/sbdeals/Switchyard/releases/download/v0.2.0/Switchyard-Setup-0.2.0.exe" -OutFile $oldInstaller
+
+          Write-Host "=== Authenticode signature of published v0.2.0 installer ==="
+          Get-AuthenticodeSignature $oldInstaller | Format-List Status, StatusMessage, SignerCertificate
+
+          Write-Host "=== Silent install v0.2.0 ==="
+          $p1 = Start-Process -FilePath $oldInstaller -ArgumentList "/S" -Wait -PassThru
+          Write-Host "v0.2.0 installer exit code: $($p1.ExitCode)"
+          if ($p1.ExitCode -ne 0) { throw "v0.2.0 silent install failed" }
+
+          $installedExe = "$env:LOCALAPPDATA\Programs\Switchyard\Switchyard.exe"
+          if (-not (Test-Path $installedExe)) { throw "v0.2.0 did not install to $installedExe" }
+          $v020Info = (Get-Item $installedExe).VersionInfo
+          Write-Host "v0.2.0 installed FileVersion=$($v020Info.FileVersion) ProductVersion=$($v020Info.ProductVersion)"
+
+          $v020UpdateYml = "$env:LOCALAPPDATA\Programs\Switchyard\resources\app-update.yml"
+          Write-Host "=== v0.2.0 installed app-update.yml ==="
+          Get-Content $v020UpdateYml
+
+          $v020Uninstall = Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall" |
+            ForEach-Object { $props = Get-ItemProperty $_.PSPath; if ($props.DisplayName -like "*Switchyard*") { [PSCustomObject]@{ Key = $_.PSChildName; DisplayName = $props.DisplayName; DisplayVersion = $props.DisplayVersion; InstallLocation = $props.InstallLocation } } }
+          Write-Host "=== v0.2.0 Uninstall registry entries ==="
+          $v020Uninstall | Format-Table -AutoSize
+
+          # Seed user config and desktop settings before upgrade
+          $cfgDir = "$env:APPDATA\switchyard"
+          New-Item -ItemType Directory -Force -Path $cfgDir | Out-Null
+          $seedConfig = '{"schemaVersion":1,"platform":"docker-desktop","adminEmail":"keep@example.com","adminPassword":"OldWeakPassword12345678"}'
+          $seedDesktop = '{"openAtLogin":false}'
+          [System.IO.File]::WriteAllText("$cfgDir\config.json", $seedConfig)
+          [System.IO.File]::WriteAllText("$cfgDir\desktop.json", $seedDesktop)
+
+          # Stop any stray app process before upgrading
+          Get-Process -Name "Switchyard" -ErrorAction SilentlyContinue | Stop-Process -Force
+
+          Write-Host "=== Silent upgrade to 1.1.0 ==="
+          $p2 = Start-Process -FilePath $newInstaller -ArgumentList "/S" -Wait -PassThru
+          Write-Host "1.1.0 installer exit code: $($p2.ExitCode)"
+          if ($p2.ExitCode -ne 0) { throw "1.1.0 silent upgrade failed" }
+          Get-Process -Name "Switchyard" -ErrorAction SilentlyContinue | Stop-Process -Force
+
+          $v110Info = (Get-Item $installedExe).VersionInfo
+          Write-Host "1.1.0 installed FileVersion=$($v110Info.FileVersion) ProductVersion=$($v110Info.ProductVersion)"
+          if ($v110Info.ProductVersion -ne "1.1.0") { throw "Expected ProductVersion 1.1.0, got $($v110Info.ProductVersion)" }
+
+          Write-Host "=== 1.1.0 installed app-update.yml ==="
+          Get-Content "$env:LOCALAPPDATA\Programs\Switchyard\resources\app-update.yml"
+
+          $v110Uninstall = Get-ChildItem "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall" |
+            ForEach-Object { $props = Get-ItemProperty $_.PSPath; if ($props.DisplayName -like "*Switchyard*") { [PSCustomObject]@{ Key = $_.PSChildName; DisplayName = $props.DisplayName; DisplayVersion = $props.DisplayVersion; InstallLocation = $props.InstallLocation } } }
+          Write-Host "=== 1.1.0 Uninstall registry entries ==="
+          $v110Uninstall | Format-Table -AutoSize
+          if (($v110Uninstall | Measure-Object).Count -ne 1) { throw "Expected exactly 1 uninstall entry after upgrade" }
+          if ($v110Uninstall[0].Key -ne $v020Uninstall[0].Key) { throw "Uninstall registry key changed across upgrade!" }
+
+          $afterConfig = [System.IO.File]::ReadAllText("$cfgDir\config.json")
+          $afterDesktop = [System.IO.File]::ReadAllText("$cfgDir\desktop.json")
+          if ($afterConfig -ne $seedConfig) { throw "config.json modified by NSIS upgrade!" }
+          if ($afterDesktop -ne $seedDesktop) { throw "desktop.json modified by NSIS upgrade!" }
+          Write-Host "PASS: NSIS in-place upgrade preserved install path, registry GUID, config.json, and desktop.json."
+
+      - name: Verify url-policy.ts with Windows paths (spaces and drive letter case)
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          node -e '
+            const fs = require("node:fs");
+            const { pathToFileURL } = require("node:url");
+            const ts = require("typescript");
+            const src = fs.readFileSync("src/main/url-policy.ts", "utf8");
+            const { outputText } = ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } });
+            const mod = { exports: {} };
+            new Function("exports", "require", "module", outputText)(mod.exports, require, mod);
+            const { isStatusViewUrl } = mod.exports;
+            const withSpace = "C:\\Users\\John Doe\\AppData\\Local\\Programs\\Switchyard\\resources\\app.asar\\dist\\index.html";
+            const fileUrl = pathToFileURL(withSpace).href;
+            console.log("space path match:", isStatusViewUrl(fileUrl, withSpace), fileUrl);
+            const lowerDrive = "c:\\Users\\John Doe\\AppData\\Local\\Programs\\Switchyard\\resources\\app.asar\\dist\\index.html";
+            console.log("lower-drive fileUrl vs upper-drive statusFilePath:", isStatusViewUrl(pathToFileURL(lowerDrive).href, withSpace));
+            if (!isStatusViewUrl(fileUrl, withSpace)) process.exit(1);
+          '
+
+      - name: Render desktop status UI screenshots on Windows (demo)
+        working-directory: desktop
+        shell: pwsh
+        timeout-minutes: 3
+        continue-on-error: true
+        env:
+          SWITCHYARD_DISABLE_GPU: "1"
+          UI_SHOT_DIR: ${{ runner.temp }}\ui-shots
+        run: |
+          npx electron scripts/ui-shot-main.cjs
+          Get-ChildItem "$env:UI_SHOT_DIR" -ErrorAction SilentlyContinue | Format-Table Name, Length
+
+      - name: Test standalone mcp package on Windows (diagnostic)
+        working-directory: mcp
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          npm ci
+          npm run build
+          npm run typecheck
+          npm test
+
+      - name: Upload built NSIS installer, metadata, and screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: win-nsis-1.1.0
+          path: |
+            desktop/release/Switchyard-Setup-1.1.0.exe
+            desktop/release/Switchyard-Setup-1.1.0.exe.blockmap
+            desktop/release/latest.yml
+            desktop/release/win-unpacked/resources/app-update.yml
+            ${{ runner.temp }}/ui-shots/**
+          retention-days: 7
+
+  e2e-upgrade-restart-urls:
+    name: E2E v0.2.0->1.1.0 upgrade, data preservation, issue #170 URLs & restart
+    needs: nsis-build-and-upgrade-install
+    runs-on: windows-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    env:
+      DOCKER_HOST: tcp://127.0.0.1:2375
+      WSL_UTF8: 1
+    steps:
+      - run: git config --global core.autocrlf input
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+
+      - name: Download 1.1.0 NSIS installer artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: win-nsis-1.1.0
+          path: ${{ runner.temp }}/installer-1.1.0
+
+      - name: Start Docker in WSL (Ubuntu-24.04)
+        timeout-minutes: 10
+        run: |
+          set -x
+          printf '[wsl2]\nkernelCommandLine=ipv6.disable=1\n' > "$USERPROFILE/.wslconfig"
+          wsl --install --distribution Ubuntu-24.04 --no-launch
+          wsl --distribution Ubuntu-24.04 --user root -- bash -s <<'END'
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -qq
+          apt-get install -qq --yes docker.io docker-buildx > /dev/null
+          systemctl disable --now docker.socket docker
+          END
+          wsl --distribution Ubuntu-24.04 --user root -- bash -s > "$RUNNER_TEMP/dockerd.log" 2>&1 <<'END' &
+          exec dockerd --host unix:///var/run/docker.sock --host tcp://127.0.0.1:2375 --tls=false
+          END
+          for i in $(seq 60); do docker info > /dev/null 2>&1 && break; sleep 2; done
+          docker version || { cat "$RUNNER_TEMP/dockerd.log"; exit 1; }
+          # Pre-init Swarm so v0.2.0 (which lacked the --advertise-addr WSL fallback) can bootstrap cleanly.
+          docker swarm init --advertise-addr 127.0.0.1
+
+      - name: Build 1.1.0 dashboard image locally (tagged ghcr.io/sbdeals/switchyard:1.1.0)
+        timeout-minutes: 10
+        run: |
+          wsl --distribution Ubuntu-24.04 --user root -- docker build \
+            --build-arg SWITCHYARD_VERSION=1.1.0 \
+            --tag ghcr.io/sbdeals/switchyard:1.1.0 dashboard
+
+      - name: Pack 1.1.0 CLI tarball
+        working-directory: cli
+        run: |
+          npm ci
+          npm pack --pack-destination "$RUNNER_TEMP"
+          mv "$RUNNER_TEMP"/switchyard-cli-*.tgz "$RUNNER_TEMP/cli.tgz"
+
+      - name: "Step A: Install published v0.2.0 desktop app, bootstrap stack, deploy app & seed data"
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $oldInstaller = "$env:RUNNER_TEMP\Switchyard-Setup-0.2.0.exe"
+          Invoke-WebRequest -Uri "https://github.com/sbdeals/Switchyard/releases/download/v0.2.0/Switchyard-Setup-0.2.0.exe" -OutFile $oldInstaller
+          $p = Start-Process -FilePath $oldInstaller -ArgumentList "/S" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "v0.2.0 install failed: $($p.ExitCode)" }
+          Get-Process -Name "Switchyard" -ErrorAction SilentlyContinue | Stop-Process -Force
+
+          $exe = "$env:LOCALAPPDATA\Programs\Switchyard\Switchyard.exe"
+          Write-Host "Running installed v0.2.0 Switchyard.exe in smoke mode (DOKPLOY_VERSION=v0.31.4, default %APPDATA%\switchyard\config.json)..."
+          $env:DOKPLOY_VERSION = "v0.31.4"
+          node -e '
+            const { spawnSync } = require("node:child_process");
+            const r = spawnSync(process.argv[1], [], {
+              env: { ...process.env, SWITCHYARD_DESKTOP_SMOKE: "1" },
+              stdio: "inherit",
+              timeout: 10 * 60_000,
+            });
+            console.log("v0.2.0 smoke exit:", r.status, r.signal, r.error);
+            process.exit(r.status ?? 1);
+          ' $exe
+
+          $cfgPath = "$env:APPDATA\switchyard\config.json"
+          if (-not (Test-Path $cfgPath)) { throw "Expected default config at $cfgPath" }
+
+          # Record v0.2.0 state (hashes only for secrets)
+          node -e '
+            const fs = require("node:fs"), crypto = require("node:crypto");
+            const h = (v) => crypto.createHash("sha256").update(String(v)).digest("hex").slice(0, 16);
+            const cfg = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const snap = {
+              platform: cfg.platform,
+              dokployPort: cfg.dokployPort,
+              dashboardPort: cfg.dashboardPort,
+              localIngress: cfg.localIngress,
+              skipTraefik: cfg.skipTraefik,
+              adminEmail: cfg.adminEmail,
+              adminPasswordHasSpecial: /[^A-Za-z0-9]/.test(cfg.adminPassword || ""),
+              adminPasswordHash: h(cfg.adminPassword),
+              sessionSecretHash: h(cfg.sessionSecret),
+              storePasswordHash: h(cfg.storePassword),
+            };
+            fs.writeFileSync(process.argv[2], JSON.stringify(snap, null, 2));
+            console.log("v0.2.0 config snapshot:", snap);
+          ' $cfgPath "$env:RUNNER_TEMP\v020-snap.json"
+
+          # Verify v0.2.0 switchyard container & seed data volume + desktop.json
+          $img = docker inspect switchyard --format '{{.Config.Image}}'
+          Write-Host "v0.2.0 switchyard container image: $img"
+          docker exec switchyard sh -c "echo preserved-from-0.2.0 > /app/data/upgrade-marker.txt"
+          [System.IO.File]::WriteAllText("$env:APPDATA\switchyard\desktop.json", '{"openAtLogin":false}')
+
+          # Save service IDs before upgrade
+          $dokployId = docker service inspect dokploy --format '{{.ID}}'
+          $pgId = docker service inspect dokploy-postgres --format '{{.ID}}'
+          "$dokployId|$pgId" | Set-Content "$env:RUNNER_TEMP\v020-services.txt"
+          Write-Host "v0.2.0 services: dokploy=$dokployId postgres=$pgId"
+
+          # Deploy a sample Node app before upgrading (proves Dokploy DB + workload survive upgrade)
+          $appDir = New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\node-app"
+          Push-Location $appDir
+          '{ "name": "node-app", "private": true, "scripts": { "start": "node server.js" } }' | Set-Content package.json
+          'require("node:http").createServer((_, res) => res.end("hello from a folder")).listen(process.env.PORT || 3000);' | Set-Content server.js
+          $PSNativeCommandUseErrorActionPreference = $true
+          npx --yes --package "$env:RUNNER_TEMP\cli.tgz" switchyard deploy
+          $deadline = (Get-Date).AddMinutes(3)
+          while ((docker service ls --filter name=node-app --format '{{.Replicas}}') -ne '1/1') {
+            if ((Get-Date) -gt $deadline) { throw "node-app did not converge to 1/1" }
+            Start-Sleep 2
+          }
+          Write-Host "node-app deployed and 1/1 before upgrade."
+          Pop-Location
+
+      - name: "Step B: In-place NSIS upgrade to 1.1.0 and verify full data preservation"
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Remove-Item Env:\DOKPLOY_VERSION -ErrorAction SilentlyContinue
+          Get-Process -Name "Switchyard" -ErrorAction SilentlyContinue | Stop-Process -Force
+
+          $newInstaller = "$env:RUNNER_TEMP\installer-1.1.0\Switchyard-Setup-1.1.0.exe"
+          $p = Start-Process -FilePath $newInstaller -ArgumentList "/S" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "1.1.0 silent upgrade failed: $($p.ExitCode)" }
+          Get-Process -Name "Switchyard" -ErrorAction SilentlyContinue | Stop-Process -Force
+
+          $exe = "$env:LOCALAPPDATA\Programs\Switchyard\Switchyard.exe"
+          $ver = (Get-Item $exe).VersionInfo.ProductVersion
+          Write-Host "Upgraded Switchyard.exe ProductVersion=$ver"
+          if ($ver -ne "1.1.0") { throw "Expected 1.1.0 after upgrade, got $ver" }
+
+          Write-Host "Running upgraded 1.1.0 Switchyard.exe in smoke mode..."
+          node -e '
+            const { spawnSync } = require("node:child_process");
+            const r = spawnSync(process.argv[1], [], {
+              env: { ...process.env, SWITCHYARD_DESKTOP_SMOKE: "1" },
+              stdio: "inherit",
+              timeout: 10 * 60_000,
+            });
+            console.log("1.1.0 upgrade smoke exit:", r.status, r.signal, r.error);
+            process.exit(r.status ?? 1);
+          ' $exe
+
+          # Verify health, version, config preservation, volume preservation, service continuity
+          $health = Invoke-RestMethod -Uri "http://127.0.0.1:3001/api/health"
+          $deep = Invoke-RestMethod -Uri "http://127.0.0.1:3001/api/health?deep=1"
+          Write-Host "Health: $($health | ConvertTo-Json -Compress)"
+          Write-Host "Deep health: $($deep | ConvertTo-Json -Compress)"
+          if ($health.version -ne "1.1.0") { throw "Expected dashboard version 1.1.0, got $($health.version)" }
+
+          $img = docker inspect switchyard --format '{{.Config.Image}}'
+          Write-Host "Upgraded switchyard container image: $img"
+          if ($img -ne "ghcr.io/sbdeals/switchyard:1.1.0") { throw "Unexpected image: $img" }
+
+          $marker = (docker exec switchyard cat /app/data/upgrade-marker.txt).Trim()
+          Write-Host "switchyard-data marker after upgrade: $marker"
+          if ($marker -ne "preserved-from-0.2.0") { throw "switchyard-data volume lost!" }
+
+          $desktopJson = [System.IO.File]::ReadAllText("$env:APPDATA\switchyard\desktop.json")
+          if ($desktopJson -ne '{"openAtLogin":false}') { throw "desktop.json not preserved: $desktopJson" }
+
+          $beforeSvc = (Get-Content "$env:RUNNER_TEMP\v020-services.txt").Trim()
+          $afterSvc = "$(docker service inspect dokploy --format '{{.ID}}')|$(docker service inspect dokploy-postgres --format '{{.ID}}')"
+          Write-Host "Services before=$beforeSvc after=$afterSvc"
+          if ($beforeSvc -ne $afterSvc) { throw "Control-plane services were unexpectedly recreated on upgrade!" }
+
+          node -e '
+            const fs = require("node:fs"), crypto = require("node:crypto");
+            const h = (v) => crypto.createHash("sha256").update(String(v)).digest("hex").slice(0, 16);
+            const before = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const cfg = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+            const checks = {
+              adminEmail: cfg.adminEmail === before.adminEmail,
+              adminPasswordHash: h(cfg.adminPassword) === before.adminPasswordHash,
+              sessionSecretHash: h(cfg.sessionSecret) === before.sessionSecretHash,
+              storePasswordHash: h(cfg.storePassword) === before.storePasswordHash,
+              dokployPort: cfg.dokployPort === before.dokployPort,
+              dashboardPort: cfg.dashboardPort === before.dashboardPort,
+              localIngressDefaultFalse: cfg.localIngress === false,
+              httpLogsEnabled: cfg.httpLogs === true,
+              httpLogsSource: cfg.httpLogsSource,
+            };
+            console.log("Upgrade config checks:", checks);
+            for (const [k, v] of Object.entries(checks)) {
+              if (k !== "httpLogsSource" && v !== true) {
+                console.error("FAILED check:", k, v);
+                process.exit(1);
+              }
+            }
+          ' "$env:RUNNER_TEMP\v020-snap.json" "$env:APPDATA\switchyard\config.json"
+
+          $nodeAppReplicas = (docker service ls --filter name=node-app --format '{{.Replicas}}').Trim()
+          Write-Host "node-app replicas after upgrade: $nodeAppReplicas"
+          if ($nodeAppReplicas -ne "1/1") { throw "Deployed workload disrupted by upgrade!" }
+
+      - name: "Step C: Reproduce Issue #170 & test opt-in local-ingress on Windows"
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          # Confirm SWITCHYARD_HOST_IP is unset on the switchyard container
+          $hasHostIp = (docker inspect switchyard --format '{{range .Config.Env}}{{println .}}{{end}}') | Select-String "^SWITCHYARD_HOST_IP="
+          Write-Host "Container has SWITCHYARD_HOST_IP: $([bool]$hasHostIp)"
+
+          # Attach a *.localhost domain just like Dashboard "Generate URL" does on Docker Desktop
+          node -e '
+            const fs = require("node:fs");
+            const cfg = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const base = `http://localhost:${cfg.dokployPort}`;
+            (async () => {
+              const login = await fetch(`${base}/api/auth/sign-in/email`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json", Origin: base },
+                body: JSON.stringify({ email: cfg.adminEmail, password: cfg.adminPassword }),
+              });
+              if (!login.ok) throw new Error("login failed: " + login.status);
+              const cookie = login.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+              const projRes = await fetch(`${base}/api/project.all`, { headers: { Cookie: cookie, Origin: base } });
+              const projects = await projRes.json();
+              const apps = projects.flatMap((p) => (p.environments || []).flatMap((e) => e.applications || []));
+              const app = apps.find((a) => a.name === "node-app");
+              if (!app) throw new Error("node-app not found in Dokploy after upgrade!");
+              console.log("Found node-app in Dokploy:", { id: app.applicationId, appName: app.appName, domainsBefore: app.domains?.length ?? 0 });
+              const createRes = await fetch(`${base}/api/domain.create`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json", Cookie: cookie, Origin: base },
+                body: JSON.stringify({
+                  applicationId: app.applicationId,
+                  host: "node-app-test.localhost",
+                  port: 3000,
+                  https: false,
+                  certificateType: "none",
+                  path: "/",
+                }),
+              });
+              console.log("domain.create status:", createRes.status);
+              if (!createRes.ok) throw new Error("domain.create failed: " + createRes.status);
+            })().catch((e) => { console.error(e); process.exit(1); });
+          ' "$env:APPDATA\switchyard\config.json"
+
+          # Reproduce Issue #170: default install -> http://node-app-test.localhost/ fails (no Traefik on :80)
+          Write-Host "=== Issue #170 check (before local-ingress): http://node-app-test.localhost/ ==="
+          $before80 = & curl.exe -sS --max-time 5 --resolve "node-app-test.localhost:80:127.0.0.1" "http://node-app-test.localhost/" 2>&1
+          Write-Host "Port 80 exit=$LASTEXITCODE output=$before80"
+
+          # Test opt-in `switchyard local-ingress up` on Windows
+          Write-Host "=== Testing opt-in: switchyard local-ingress up ==="
+          $PSNativeCommandUseErrorActionPreference = $true
+          npx --yes --package "$env:RUNNER_TEMP\cli.tgz" switchyard local-ingress up
+
+          Start-Sleep 6
+          docker ps --filter name=switchyard-traefik --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+          Write-Host "=== switchyard-traefik logs ==="
+          docker logs --tail 30 switchyard-traefik 2>&1
+
+          # Still fails on port 80 (the URL dashboard shows!)
+          Write-Host "=== After local-ingress: port 80 check (URL shown by dashboard) ==="
+          $PSNativeCommandUseErrorActionPreference = $false
+          $after80 = & curl.exe -sS --max-time 5 --resolve "node-app-test.localhost:80:127.0.0.1" "http://node-app-test.localhost/" 2>&1
+          Write-Host "Port 80 exit=$LASTEXITCODE output=$after80"
+
+          # Check port 8080 with explicit --resolve AND native Windows DNS resolution for *.localhost
+          Write-Host "=== After local-ingress: port 8080 with --resolve ==="
+          for ($i = 0; $i -lt 10; $i++) {
+            $body8080 = & curl.exe -sS --max-time 5 --resolve "node-app-test.localhost:8080:127.0.0.1" "http://node-app-test.localhost:8080/" 2>&1
+            if ($LASTEXITCODE -eq 0 -and $body8080 -match "hello from a folder") { break }
+            Start-Sleep 2
+          }
+          Write-Host "Port 8080 (--resolve) exit=$LASTEXITCODE output=$body8080"
+
+          Write-Host "=== After local-ingress: port 8080 native Windows *.localhost resolution ==="
+          $native8080 = & curl.exe -sS --max-time 5 "http://node-app-test.localhost:8080/" 2>&1
+          Write-Host "Port 8080 (native *.localhost) exit=$LASTEXITCODE output=$native8080"
+
+      - name: "Step D: Simulate engine restart (restart WSL dockerd) & relaunch 1.1.0 Switchyard.exe"
+        timeout-minutes: 10
+        run: |
+          set -eux
+          wsl --distribution Ubuntu-24.04 --user root -- pkill -TERM dockerd || true
+          for i in $(seq 30); do
+            docker info > /dev/null 2>&1 || break
+            sleep 2
+          done
+          wsl --distribution Ubuntu-24.04 --user root -- bash -s > "$RUNNER_TEMP/dockerd-restart.log" 2>&1 <<'END' &
+          exec dockerd --host unix:///var/run/docker.sock --host tcp://127.0.0.1:2375 --tls=false
+          END
+          for i in $(seq 60); do docker info > /dev/null 2>&1 && break; sleep 2; done
+          docker info --format 'Server={{.ServerVersion}} Swarm={{.Swarm.LocalNodeState}}'
+
+      - name: "Step E: Verify 1.1.0 Switchyard.exe recovery after restart + PowerShell CLI checks"
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $exe = "$env:LOCALAPPDATA\Programs\Switchyard\Switchyard.exe"
+          Write-Host "Relaunching installed 1.1.0 Switchyard.exe after Docker restart..."
+          node -e '
+            const { spawnSync } = require("node:child_process");
+            const r = spawnSync(process.argv[1], [], {
+              env: { ...process.env, SWITCHYARD_DESKTOP_SMOKE: "1" },
+              stdio: "inherit",
+              timeout: 10 * 60_000,
+            });
+            console.log("Post-restart 1.1.0 smoke exit:", r.status, r.signal, r.error);
+            process.exit(r.status ?? 1);
+          ' $exe
+
+          $marker = (docker exec switchyard cat /app/data/upgrade-marker.txt).Trim()
+          if ($marker -ne "preserved-from-0.2.0") { throw "switchyard-data lost after restart!" }
+          Write-Host "Post-restart switchyard-data marker OK: $marker"
+
+          $traefikStatus = (docker inspect switchyard-traefik --format '{{.State.Running}}').Trim()
+          Write-Host "Post-restart switchyard-traefik running: $traefikStatus"
+
+          $PSNativeCommandUseErrorActionPreference = $true
+          Write-Host "=== PowerShell CLI checks ==="
+          npx --yes --package "$env:RUNNER_TEMP\cli.tgz" switchyard status
+          npx --yes --package "$env:RUNNER_TEMP\cli.tgz" switchyard doctor
+          npx --yes --package "$env:RUNNER_TEMP\cli.tgz" switchyard config list
+          npx --yes --package "$env:RUNNER_TEMP\cli.tgz" switchyard mcp --client codex --dry-run
+
+      - name: Collect desktop & docker logs
+        if: always()
+        shell: pwsh
+        run: |
+          $out = "$env:RUNNER_TEMP\e2e-logs"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          foreach ($p in @(
+            "$env:APPDATA\Switchyard\logs\switchyard-desktop.log",
+            "$env:APPDATA\switchyard-desktop\logs\switchyard-desktop.log",
+            "$env:RUNNER_TEMP\dockerd.log",
+            "$env:RUNNER_TEMP\dockerd-restart.log"
+          )) {
+            if (Test-Path $p) {
+              Copy-Item $p -Destination $out -Force
+              Write-Host "Copied $p"
+            }
+          }
+          if (Test-Path "$env:APPDATA\Switchyard\logs\switchyard-desktop.log") {
+            Write-Host "=== Tail of switchyard-desktop.log ==="
+            Get-Content "$env:APPDATA\Switchyard\logs\switchyard-desktop.log" -Tail 80
+          }
+
+      - name: Upload E2E logs artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: win-e2e-logs
+          path: ${{ runner.temp }}/e2e-logs/**
+          if-no-files-found: ignore
+          retention-days: 7
