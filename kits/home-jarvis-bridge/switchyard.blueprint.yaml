@@ -1,0 +1,101 @@
+version: 1
+name: Home Jarvis Bridge
+description: Run a private control dashboard with durable approvals, scheduled routines and local AI.
+tags: [automation, mqtt, local-ai]
+inputs:
+  - key: APP_IMAGE
+    label: Published bridge image with tag or digest
+    type: string
+    required: true
+  - key: MODEL
+    label: Ollama model
+    type: string
+    default: llama3.1:8b
+  - key: TIMEZONE
+    label: IANA time zone
+    type: string
+    default: UTC
+  - key: MQTT
+    label: Optional MQTT broker URI with credentials
+    type: secret
+  - key: HA_URL
+    label: Home Assistant URL
+    type: url
+  - key: HA_TOKEN
+    label: Home Assistant token
+    type: secret
+  - key: PLEX_URL
+    label: Plex server URL
+    type: url
+  - key: PLEX_TOKEN
+    label: Plex token
+    type: secret
+services:
+  - id: ollama
+    name: Home command AI
+    role: ai
+    source: { type: docker, image: "ollama/ollama:0.5.7" }
+    port: 11434
+    volumes:
+      - { name: models, mountPath: /root/.ollama }
+  - id: bridge
+    name: Jarvis control
+    role: automation
+    port: 3002
+    healthCheck: { path: /health, intervalSeconds: 30 }
+    volumes:
+      - { name: bridge-state, mountPath: /app/.data }
+    source:
+      type: compose
+      yaml: |
+        services:
+          bridge:
+            image: "${APP_IMAGE:?Set APP_IMAGE}"
+            restart: unless-stopped
+            cap_drop: [ALL]
+            security_opt: ["no-new-privileges:true"]
+            read_only: true
+            networks: [dokploy-network]
+            volumes: [bridge-state:/app/.data]
+            environment:
+              API_TOKEN: ${API_TOKEN:?Set API_TOKEN}
+              STATE_FILE: ${STATE_FILE:?Set STATE_FILE}
+              TZ: ${TZ}
+              SIMULATION_MODE: ${SIMULATION_MODE:?Set SIMULATION_MODE}
+              MOSQUITTO_URL: ${MOSQUITTO_URL}
+              HA_URL: ${HA_URL}
+              HA_TOKEN: ${HA_TOKEN}
+              PLEX_URL: ${PLEX_URL}
+              PLEX_TOKEN: ${PLEX_TOKEN}
+              SWITCHYARD_AI_BASE_URL: ${SWITCHYARD_AI_BASE_URL}
+              SWITCHYARD_AI_MODEL: ${SWITCHYARD_AI_MODEL}
+              SWITCHYARD_AI_API_KEY: ${SWITCHYARD_AI_API_KEY:-}
+              SWITCHYARD_AI_PROVIDER: ${SWITCHYARD_AI_PROVIDER:-}
+              LOCAL_AI_ONLY: ${LOCAL_AI_ONLY}
+              AI_FALLBACK: ${AI_FALLBACK}
+        volumes:
+          bridge-state:
+        networks:
+          dokploy-network:
+            external: true
+    env:
+      APP_IMAGE: "${{input.APP_IMAGE}}"
+      API_TOKEN: "${{secret:32}}"
+      STATE_FILE: /app/.data/state.json
+      TZ: "${{input.TIMEZONE}}"
+      SIMULATION_MODE: "true"
+      MOSQUITTO_URL: "${{input.MQTT}}"
+      HA_URL: "${{input.HA_URL}}"
+      HA_TOKEN: "${{input.HA_TOKEN}}"
+      PLEX_URL: "${{input.PLEX_URL}}"
+      PLEX_TOKEN: "${{input.PLEX_TOKEN}}"
+      SWITCHYARD_AI_BASE_URL: "${{ollama.BASE_URL}}"
+      SWITCHYARD_AI_MODEL: "${{input.MODEL}}"
+      LOCAL_AI_ONLY: "true"
+      AI_FALLBACK: "true"
+connections:
+  - { from: ollama, to: bridge, label: Private command parsing, envVar: SWITCHYARD_AI_BASE_URL }
+postDeployNotes:
+  - Pull the selected model in Ollama. Route port 3002 privately over HTTPS and verify /health.
+  - Retrieve API_TOKEN from Variables and test commands and approvals in simulation.
+  - Check the time zone, topics, entity IDs, credentials and approved schedules before setting SIMULATION_MODE to false and redeploying.

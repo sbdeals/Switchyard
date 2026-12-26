@@ -22,3 +22,8 @@ desktop/src/renderer/window.png
 # Shared engine staged by scripts/prepare-blueprints.mjs
 cli/src/blueprint/
 mcp/src/blueprint/
+
+# Self-contained app kits
+kits/*/node_modules/
+kits/*/dist/
+kits/*/.data/
