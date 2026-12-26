@@ -15,6 +15,11 @@
     "shows": "Projects & environments panel with the project shop, its environments production and staging, and the fields for new ones"
   },
   {
+    "file": "call-agent-studio.png",
+    "title": "Call Agent Studio",
+    "shows": "Plumbing and HVAC dispatcher settings, a call flow with the capture step highlighted, and a simulated caller reporting a leaking water heater"
+  },
+  {
     "file": "new-service-menu.png",
     "title": "New service menu",
     "shows": "New service menu for shop / production: a Docker image with an optional port, a Git URL, From GitHub, Compose stack, App catalog, and the five databases"
