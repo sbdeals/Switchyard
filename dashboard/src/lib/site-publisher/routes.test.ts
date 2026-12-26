@@ -45,13 +45,16 @@ beforeEach(() => {
   vi.stubGlobal("fetch", backend);
   backend.mockImplementation(async (url: string, init: RequestInit) => {
     if (new Headers(init.headers).get("cookie") !== "dokploy=test") return new Response(null, { status: 401 });
-    if (url.endsWith("/api/project.all")) return Response.json([]);
+    if (url.endsWith("/api/project.all")) return Response.json([{
+      projectId: "p", organizationId: "org",
+      environments: [{ environmentId: "e", applications: [{ applicationId: "app" }] }],
+    }]);
     if (url.endsWith("/api/user.get")) return Response.json(actor);
     throw new Error("Unexpected request");
   });
   workspace.mockResolvedValue({
     services: [{
-      id: "app", name: "Shop", kind: "application", status: "done", sourceType: "github",
+      id: "app", projectId: "p", environmentId: "e", name: "Shop", kind: "application", status: "done", sourceType: "github",
       env: "PASSWORD=private-value",
       domains: [{ domainId: "domain", host: "example.org", https: true, path: "/" }],
       deployments: [

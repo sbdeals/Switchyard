@@ -29,8 +29,7 @@ function displayName(service: Service): string {
   return redact(name) === name ? name : "Service";
 }
 
-async function telemetry(service: Service, checks: Probe[], now: number): Promise<Telemetry> {
-  const local = !service.serverId && !!service.appName;
+async function telemetry(service: Service, checks: Probe[], now: number, local: boolean): Promise<Telemetry> {
   const created = Date.parse(service.createdAt ?? "") || 0;
   const [samples, logs] = local ? await Promise.all([
     queryMetrics(service.appName, Math.max(created, now - 5 * 60_000), now),
@@ -40,12 +39,19 @@ async function telemetry(service: Service, checks: Probe[], now: number): Promis
   // Substring matching an app name can include unrelated tenants' routers.
   const labels = service.kind !== "database" && service.domains
     ? accessLogRoutes(service).flatMap(route => route.services) : [];
+  // Route labels and probe targets can be reused after a service is recreated.
+  // Limit the scraper before bucketing. For its one-minute minimum window,
+  // also discard any bucket that could include the former service.
+  const ageMinutes = (now - created) / 60_000;
+  const traffic = local && ageMinutes > 0
+    ? getHttpMetrics(service.appName, Math.min(24 * 60, ageMinutes), new Set(labels)).points
+      .filter(point => ageMinutes >= 1 || point.ts >= created)
+    : [];
   return {
     serviceId: service.id, name: displayName(service),
-    runtime: service.runtime?.health, deployment: service.status,
+    runtime: local ? service.runtime?.health : undefined, deployment: service.status,
     memoryPct: latest?.memPct ?? null, cpuPct: latest?.cpu ?? null,
-    logs: logs.map((line) => line.text), checks,
-    traffic: local ? getHttpMetrics(service.appName, 24 * 60, new Set(labels)).points : [],
+    logs: logs.map((line) => line.text), checks: checks.filter(check => check.at >= created), traffic,
     playbooks: plansFor(service).map((plan) => plan.option),
   };
 }
@@ -55,6 +61,13 @@ async function telemetry(service: Service, checks: Probe[], now: number): Promis
 export async function getOpsCenter(scope: string): Promise<OpsOverview> {
   const { services } = await loadWorkspace();
   const ids = new Set(services.map((service) => service.id));
+  if (ids.size !== services.length) throw new OpsAccessError("Ambiguous service identity.");
+  // Local metrics and logs are keyed only by appName. Older responses lacking
+  // serverId cannot establish locality, and two owners cannot share a sample.
+  const localNames = new Map<string, number>();
+  for (const { serverId, appName } of services) {
+    if (serverId === null && appName) localNames.set(appName, (localNames.get(appName) ?? 0) + 1);
+  }
   const bindings = new Map(services.filter(service => service.kind === "application").map(service => [
     service.id, new Map((service.domains ?? []).map(domain => [domain.domainId, targetUrl(domain)])),
   ]));
@@ -73,7 +86,8 @@ export async function getOpsCenter(scope: string): Promise<OpsOverview> {
     history.set(check.serviceId, samples);
   }
   const cards = await Promise.all(services.map(async (service) =>
-    healthCard(await telemetry(service, history.get(service.id) ?? [], now), state.budgets),
+    healthCard(await telemetry(service, history.get(service.id) ?? [], now,
+      service.serverId === null && localNames.get(service.appName) === 1), state.budgets),
   ));
   const alerts = evaluateAlerts(cards, state.budgets, date, state.acknowledged);
   return {

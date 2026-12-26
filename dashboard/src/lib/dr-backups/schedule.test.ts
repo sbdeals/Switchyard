@@ -137,6 +137,23 @@ describe("automatic encrypted backup schedules", () => {
     expect((await getRecovery(scope)).schedules[0]).toMatchObject({ status: "failed", retained: 2 });
   });
 
+  it("stops a retention retry when another worker takes the lease during storage I/O", async () => {
+    const provider = adapter();
+    await saveSchedule(scope, input);
+    await runDueBackups(scope, provider, first);
+    provider.remove.mockRejectedValueOnce(new Error("locked"));
+    await runDueBackups(scope, provider, second);
+    provider.remove.mockImplementationOnce(async () => {
+      await changeRecovery(scope, state => {
+        state.schedules[0].lease = { runId: randomUUID(), expires: third.getTime() + 3_600_000 };
+      });
+    });
+    await runDueBackups(scope, provider, third);
+    expect(provider.remove).toHaveBeenCalledTimes(2);
+    expect(provider.create).toHaveBeenCalledTimes(2);
+    expect((await getRecovery(scope)).schedules[0].status).toBe("running");
+  });
+
   it("reclaims an interrupted export only once its lease expires", async () => {
     const provider = adapter();
     await saveSchedule(scope, input);

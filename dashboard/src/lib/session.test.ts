@@ -90,6 +90,13 @@ describe("sealed session lifetime and compatibility", () => {
     expect(openSession(valid)).toBeNull();
   });
 
+  it("requires the same canonical token spelling from both session issuers", () => {
+    const token = sealSession(payload);
+    for (const malformed of [`%${token}`, `${token}===`, `${token}=ignored`, `${token} `]) {
+      expect(openSession(malformed)).toBeNull();
+    }
+  });
+
   it("reads only the exact session cookie from the supplied request", () => {
     const token = sealSession(payload);
     const read = (cookie: string) => sessionFromRequest(new Request("http://dashboard.test", { headers: { cookie } }));
@@ -98,5 +105,9 @@ describe("sealed session lifetime and compatibility", () => {
     expect(read("switchyard_session=%xx")).toBeNull();
     const other = sealSession({ ...payload, dokployCookie: "another-user" });
     expect(read(`switchyard_session=${token}; switchyard_session=${other}`)).toBeNull();
+    for (const extra of ["switchyard_session", "switchyard_session =x", "switchyard_session=%xx"]) {
+      expect(read(`switchyard_session=${token}; ${extra}`)).toBeNull();
+      expect(read(`${extra}; switchyard_session=${token}`)).toBeNull();
+    }
   });
 });

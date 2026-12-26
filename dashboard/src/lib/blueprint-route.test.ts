@@ -58,7 +58,14 @@ beforeEach(async () => {
     const body = JSON.parse(String(init.body ?? "{}"));
     if (path === fail) return new Response("SENSITIVE " + init.body, { status: 500 });
     switch (path) {
-      case "project.all": return Response.json([project]);
+      case "project.all": {
+        // The first discovery precedes both creates. The reference resolver
+        // later re-reads the workspace to find the newly created services.
+        if (dbPassword) return Response.json([project]);
+        return Response.json([{ ...project, environments: project.environments.map((env) => ({
+          ...env, applications: [], postgres: [],
+        })) }]);
+      }
       case "user.get": return Response.json({ role: "editor" });
       case "environment.one": return Response.json({});
       case "postgres.create":
@@ -94,7 +101,11 @@ describe.each([
     expect(state.fetch).toHaveBeenCalledOnce();
   });
   it("checks same-origin evidence before reading a body or credentials", async () => {
-    for (const headers of [{ origin: "https://evil.test" }, { "sec-fetch-site": "same-site" }, { "sec-fetch-site": "cross-site" }]) {
+    const invalid: Record<string, string>[] = [
+      { origin: "https://evil.test" }, { "sec-fetch-site": "same-site" }, { "sec-fetch-site": "cross-site" },
+      { origin: "https://evil.test", "sec-fetch-site": "same-origin" },
+    ];
+    for (const headers of invalid) {
       const req = post(data, headers);
       expect((await route(req)).status).toBe(403);
       expect(req.bodyUsed).toBe(false);
@@ -158,6 +169,25 @@ it("rejects ambiguous destinations and misspelled scope fields before falling th
   expect(state.fetch.mock.calls.every(([url]) => url.endsWith("/project.all"))).toBe(true);
 });
 
+it("rejects conflicting project or organization ownership before provisioning", async () => {
+  const moved = { ...project, environments: [{ ...project.environments[1], projectId: "foreign" }] };
+  state.fetch.mockResolvedValueOnce(Response.json([moved]));
+  expect((await apply(post(scope, stream))).status).toBe(403);
+  state.fetch.mockResolvedValueOnce(Response.json([{ ...project, organizationId: "other" }]))
+    .mockResolvedValueOnce(Response.json({ role: "owner", organizationId: "org" }));
+  expect((await apply(post(scope, stream))).status).toBe(403);
+  expect(state.fetch.mock.calls.every(([url]) => /\/(project.all|user.get)$/.test(url))).toBe(true);
+});
+
+it.each([true, false])("binds all writes to the verified request if the ambient cookie differs (stream %s)", async (streaming) => {
+  const request = post(scope, streaming ? stream : {});
+  state.cookie = sealSession({ dokployCookie: "session=bob", email: "bob@example.test" });
+  const response = await apply(request);
+  expect(await response.text()).toContain('"ok":true');
+  expect(state.fetch.mock.calls.some(([url]) => url.endsWith("application.deploy"))).toBe(true);
+  for (const [, init] of state.fetch.mock.calls) expect(init.headers.Cookie).toBe("session=alice");
+});
+
 it("limits incoming bodies by bytes before parsing multibyte JSON", async () => {
   const response = await plan(post({ blueprint: "é".repeat(500_000) }));
   expect(response.status).toBe(400);
@@ -213,6 +243,18 @@ it("returns 403 if Dokploy refuses creation despite a readable project", async (
   expect(response.status).toBe(403);
   expect(await response.text()).not.toContain("SENSITIVE");
   expect(state.fetch).toHaveBeenCalledTimes(3);
+});
+
+it.each([true, false])("stops on a create reply naming an existing service (stream %s)", async (streaming) => {
+  state.fetch.mockResolvedValueOnce(Response.json([project]));
+  const response = await apply(post(scope, streaming ? stream : {}));
+  const text = await response.text();
+  const last = JSON.parse(text.trim().split("\n").at(-1)!);
+  expect(streaming ? last.result : last).toMatchObject({ ok: false, created: [] });
+  expect(text).not.toContain("db-id");
+  expect(state.fetch.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+    "/api/project.all", "/api/user.get", "/api/postgres.create",
+  ]);
 });
 
 it.each([true, false])("reports sanitized partial failure and manual recovery (stream %s)", async (streaming) => {

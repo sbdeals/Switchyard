@@ -1,5 +1,5 @@
 import "server-only";
-import { request as dokployRequest, roleForSession, verifySessionForRequest } from "./dokploy";
+import { request as dokployRequest, roleForSession, verifySessionForRequest, withVerifiedSession } from "./dokploy";
 import { apiSessionFailure, authorizationFailure } from "./api-auth";
 import type { AiNode } from "./ai-node";
 import { findAiNode } from "./ai-node-api";
@@ -69,9 +69,10 @@ function streamApply(run: ReturnType<typeof prepareApply>) {
 }
 
 export async function blueprintRoute(request: Request, action: "generate" | "plan" | "apply") {
-  if (!isDashboardMutation(request)) return forbidden(OTHER_PAGE_MESSAGE);
+  if (!isDashboardMutation(request, { requireMatchingOrigin: true })) return forbidden(OTHER_PAGE_MESSAGE);
   try {
-    const { tree, session } = await verifySessionForRequest(request);
+    const verified = await verifySessionForRequest(request);
+    const { tree } = verified;
     const body = await bodyFor(request, action === "plan");
     const { projectId, environmentId, blueprint, inputs, autoDeploy, aiNodeId } = body;
     let target: string | undefined;
@@ -81,7 +82,8 @@ export async function blueprintRoute(request: Request, action: "generate" | "pla
         invalid("environmentId", "Choose an environment.");
       }
       const matches = tree.filter((project) => project.projectId === projectId);
-      if (matches.length !== 1) return forbidden();
+      if (matches.length !== 1 || matches[0].environments.some((env) =>
+        env.projectId !== undefined && env.projectId !== projectId)) return forbidden();
       target = defaultEnvironmentId(matches[0].environments, environmentId);
       // Dokploy creates resources by environment ID alone.
       if (!target || tree.some((project) => project !== matches[0] &&
@@ -92,7 +94,7 @@ export async function blueprintRoute(request: Request, action: "generate" | "pla
 
     // A readable project is insufficient for provisioning, using a saved
     // connection or sending prompts over the dashboard's network.
-    const role = await roleForSession(session);
+    const role = await roleForSession(verified);
     const canApply = canEditWorkspace(role);
     const usesModel = action === "generate" && (body.llm !== undefined || !!process.env.SWITCHYARD_BLUEPRINT_LLM_URL);
     if (!canApply && (action === "apply" || usesModel || aiNodeId !== undefined ||
@@ -117,12 +119,15 @@ export async function blueprintRoute(request: Request, action: "generate" | "pla
       plan.warnings = [...new Set([...preview.plan.warnings, ...plan.warnings])];
       return json({ ...preview, plan, aiInputs: binding.aiInputs, canApply });
     }
-    if (!target) return forbidden();
+    if (!target || typeof projectId !== "string") return forbidden();
     if (autoDeploy !== undefined && typeof autoDeploy !== "boolean") invalid("autoDeploy", "Expected a boolean.");
     const binding = node && bindBlueprintAi(parseBlueprint(blueprint), node, inputs, true);
-    const apply = prepareApply({ environmentId: target, blueprint, inputs: binding?.inputs ?? inputs, autoDeploy });
+    const apply = prepareApply({
+      environmentId: target, blueprint, inputs: binding?.inputs ?? inputs, autoDeploy,
+      scope: { projectId, projects: tree },
+    });
     const run: typeof apply = async (request, report) => {
-      const result = await apply(request, report);
+      const result = await withVerifiedSession(verified, () => apply(request, report));
       if (node && binding) await recordBlueprintAi(node, binding.consumers, result);
       return result;
     };

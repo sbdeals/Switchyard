@@ -40,6 +40,8 @@ describe("context redaction", () => {
     "sk-proj-canary_123",
     "sk_live_canary",
     "# switchyard:reference-source:v1:canary",
+    "switchyard-ai-key:canary",
+    "switchyard-ai-saved:canary",
     '{"dbPassword":"canary"}',
     "-----BEGIN OPENSSH PRIVATE KEY-----\ncanary\n-----END OPENSSH PRIVATE KEY-----",
     "-----BEGIN CERTIFICATE-----\ncanary",
@@ -104,10 +106,11 @@ describe("context redaction", () => {
 
   it("masks bare credentials extracted from stored headers and JSON scalar values", () => {
     const values = [
+      "${{switchyard-ai-key:canary-envelope}}",
       "Bearer canary-authorization", "Cookie: sid=canary-session; user=canary-user",
       '{"pin":74296,"endpoint":"postgres://host:canary-json@private","auth":"Basic canary-basic"}',
     ];
-    expect(redactText("canary-authorization canary-session canary-user 74296 canary-json canary-basic", values))
+    expect(redactText("canary-envelope canary-authorization canary-session canary-user 74296 canary-json canary-basic", values))
       .not.toMatch(/canary|74296/);
     expect(envShapes("KEY=material\nQWJjZA==\nEMPTY=", "service").map((entry) => entry.key)).toEqual(["EMPTY", "KEY"]);
     expect(redactText("timeout 07", ["postgres://u:07@host"])).toBe("timeout [REDACTED]");

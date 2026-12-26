@@ -28,7 +28,7 @@ const host = "web-abcdef.203.0.113.10.traefik.me";
 type Domain = { domainId: string; host: string; port: number; applicationId?: string; uniqueConfigKey?: number; enabled?: boolean; https: boolean; certificateType: "none"; path: string };
 let detail: {
   appName: string; sourceType: string; buildType: string; env: string; dockerImage: string;
-  registryUrl?: string; username?: string; serverId?: string; replicas?: number;
+  registryUrl?: string; username?: string; serverId?: string | null; replicas?: number;
   domains: Domain[]; buildArgs: string; buildSecrets: string; createEnvFile: boolean;
   applicationStatus?: string; deployments?: { deploymentId: string; status: string }[];
   ports?: { portId: string; publishedPort: number; publishMode: string }[];
@@ -44,7 +44,7 @@ beforeEach(() => {
   vi.stubEnv("SWITCHYARD_HOST_IP", "203.0.113.10");
   vi.mocked(readImageExposedPorts).mockResolvedValue([]);
   detail = {
-    appName: "web", sourceType: "git", buildType: "nixpacks", env: "OTHER=keep-me",
+    appName: "web", serverId: null, sourceType: "git", buildType: "nixpacks", env: "OTHER=keep-me",
     dockerImage: "", domains: [], buildArgs: "BUILD_ARG=keep-me",
     buildSecrets: "BUILD_SECRET=keep-me", createEnvFile: true,
   };

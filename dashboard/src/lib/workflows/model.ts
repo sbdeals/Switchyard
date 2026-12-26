@@ -32,16 +32,20 @@ function text(value: unknown, max: number): string {
 function publicText(value: unknown) {
   const input = text(value, 80);
   if (input.includes("://") || redactErrorMessage(input, "") !== input
-    || /\b(?:password|token|secret|api[_-]?key)\s*[:=]/i.test(input)) {
+    || /\b(?:password|token|secret|api[_-]?key|(?:switchyard_)?session(?:[_-]?id)?|cookie)\s*[:=]/i.test(input)) {
     throw new WorkflowError("Keep credentials and URLs out of names and comparison values.");
   }
   return input;
 }
 
+export function protectedField(key: string) {
+  return isSecretLogKey(key) || /(?:cookie|session(?:_?id)?)$/i.test(key);
+}
+
 function field(value: unknown) {
   const key = text(value, 48);
   if (!/^[a-zA-Z][a-zA-Z0-9_]*$/.test(key) || Object.hasOwn(Object.prototype, key)
-    || key === "prototype" || isSecretLogKey(key)) invalid();
+    || key === "prototype" || protectedField(key)) invalid();
   return key;
 }
 

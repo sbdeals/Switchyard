@@ -2,7 +2,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { publicRequest } from "@/lib/platform/network";
 import { infer } from "./ai";
-import { promptField, validateWorkflow } from "./model";
+import { promptField, protectedField, validateWorkflow } from "./model";
 import type { Step, StepTrace, WorkflowRun } from "./types";
 
 export function startRun(workflowId: string, dryRun: boolean): WorkflowRun {
@@ -18,6 +18,8 @@ function valuesFor(payload: unknown) {
   const values = new Map<string, string>();
   if (payload && typeof payload === "object" && !Array.isArray(payload)) {
     for (const [key, value] of Object.entries(payload)) {
+      // Previously saved workflows may predate the current field restrictions.
+      if (protectedField(key)) continue;
       if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
         values.set(key, String(value).slice(0, 2048));
       }

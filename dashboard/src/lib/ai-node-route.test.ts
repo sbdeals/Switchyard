@@ -132,6 +132,7 @@ describe("AI node authorization", () => {
   it.each(mutations)("checks Origin and Sec-Fetch-Site for %s even without the proxy", async (route) => {
     const invalid: HeadersInit[] = [
       {}, { origin: "https://other.test" }, { origin, "sec-fetch-site": "cross-site" }, { origin, "sec-fetch-site": "same-site" },
+      { origin: "https://other.test", "sec-fetch-site": "same-origin" },
     ];
     for (const headers of invalid) {
       expect(await call(route, { headers }, 403)).toMatchObject({ code: "forbidden" });
@@ -200,6 +201,26 @@ describe("AI node authorization", () => {
     await call("remove", { id }, 403);
     expect(probeAiNode).not.toHaveBeenCalled();
     expect(workspace.writes).toBe(0);
+  });
+
+  it("checks environment ownership and active membership before loading a saved connection", async () => {
+    const { id } = await createNode();
+    Object.assign(workspace.prod, { projectId: "other" });
+    await call("probe", { id }, 403);
+    Object.assign(workspace.prod, { projectId: "p" });
+    Object.assign(workspace.tree[0], { organizationId: "org" });
+    for (const user of [
+      { role: "owner" },
+      { role: "editor", organizationId: "foreign" },
+      { role: "admin", organizationId: "org", activeOrganizationId: "foreign" },
+    ]) {
+      vi.mocked(fetch).mockResolvedValueOnce(Response.json(workspace.tree)).mockResolvedValueOnce(Response.json(user));
+      await call("probe", { id }, 403);
+    }
+    expect(probeAiNode).not.toHaveBeenCalled();
+    vi.mocked(fetch).mockResolvedValueOnce(Response.json(workspace.tree))
+      .mockResolvedValueOnce(Response.json({ role: "owner", activeOrganizationId: "org", organizationId: "org" }));
+    expect(await call("probe", { id })).toEqual(result);
   });
 
   it("denies access by node ID across visible scopes, including probe, wire and delete", async () => {
@@ -280,6 +301,16 @@ describe("AI node CRUD and probes", () => {
 });
 
 describe("AI node wire route", () => {
+  it("keeps preview and apply on the request principal if the ambient cookie differs", async () => {
+    const { id } = await createNode();
+    const cookie = session.token;
+    session.token = sealSession({ ...identity, dokployCookie: "dokploy=unrelated" });
+    const body = { serviceId: "app" };
+    const { preview } = await call("wire", { id, body, cookie });
+    await call("wire", { id, body: { ...body, revision: preview.revision }, cookie });
+    expect(workspace.writes).toBe(1);
+  });
+
   it("rejects unowned, cross-environment, database and malformed targets before loading service variables", async () => {
     const { id } = await createNode();
     for (const serviceId of ["staging", "foreign", "db", "unmanaged"]) {

@@ -3,7 +3,7 @@
  *
  * Lifecycle: a lazy singleton started on the first workspace render
  * (`ensureCollector()` is called from `app/page.tsx`). It samples container
- * stats and tails logs for every known service on a fixed interval — tab open
+ * stats and tails logs for verified local services on a fixed interval — tab open
  * or not — so history survives a closed drawer, and it watches the same signal
  * for crash-loops. It runs inside the long-lived Next.js Node server; the
  * `globalThis` guard makes it start exactly once across HMR reloads and repeated
@@ -15,6 +15,11 @@
 import "server-only";
 import { hasSystemCredentials, withSystemSession, loadWorkspace, notifyThroughDokploy, type Service } from "./dokploy";
 import { sampleStatsOnce, containerHealth, readRecentLogs } from "./docker";
+import { serviceLogSecrets } from "./deployment-log-secrets";
+import { redactDeploymentRuntimeLines } from "./deployment-runtime-redaction";
+import { serverSecrets } from "./context-graph/redact";
+import { createTextRedactor } from "./error-redaction";
+import { stripAnsi } from "./log-export";
 import { storeEnabled, writeMetric, writeLogs, pruneOld, writeReplayObservation, type ReplayIdentity } from "./store";
 import { captureObservation, recordingTargets } from "./replay/capture";
 import {
@@ -74,9 +79,15 @@ function isUnhealthy(service: Service, state: string | null, running: boolean): 
   return state === "restarting" || state === "dead" || state === "exited";
 }
 
-async function collectOne(service: Service, now: number, previousTs: number, target?: ReplayIdentity): Promise<void> {
-  const app = service.appName;
-  if (!app) return;
+function targetKey({ projectId, environmentId, kind, id, appName }: ReplayIdentity): string {
+  return JSON.stringify([projectId, environmentId, kind, id, appName]);
+}
+
+async function collectOne(service: Service, now: number, previousTs: number, target: ReplayIdentity): Promise<void> {
+  const app = target.appName;
+  const identity = targetKey(target);
+  const secrets = [...serviceLogSecrets(service), ...serverSecrets()];
+  let runtimeSecrets: string[] = [];
 
   if (storeEnabled()) {
     // Each source can fail independently. A stopped container or a failed
@@ -84,26 +95,28 @@ async function collectOne(service: Service, now: number, previousTs: number, tar
     const sample = await sampleStatsOnce(app).catch(() => null);
     if (sample) await writeMetric(app, sample);
 
-    const lines = await readRecentLogs(app, LOG_TAIL).catch(() => null);
-    const since = rt.lastLogTs.get(app) ?? 0;
-    const fresh = lines?.filter((l) => l.ts > since);
-    if (fresh?.length) {
+    const lines = await readRecentLogs(app, LOG_TAIL, undefined, values => { runtimeSecrets = values; }).catch(() => null);
+    const since = rt.lastLogTs.get(identity) ?? 0;
+    if (lines?.some(line => line.ts > since)) {
+      // Mask before persistence. The deployment's credentials may already
+      // have rotated by the time someone downloads this history. Redact
+      // across the entire tail before slicing through a multiline PEM.
+      const fresh = redactDeploymentRuntimeLines(lines, [...secrets, ...runtimeSecrets])
+        .filter(line => line.ts > since).map(({ ts, text }) => ({ ts, text }));
       await writeLogs(app, fresh);
-      rt.lastLogTs.set(app, fresh[fresh.length - 1].ts);
+      rt.lastLogTs.set(identity, fresh[fresh.length - 1].ts);
     }
 
-    if (target) {
-      const observation = captureObservation(service, now, sample, lines, INTERVAL_MS, previousTs);
-      await writeReplayObservation(target, observation).catch(() => {});
-    }
+    const observation = captureObservation(service, now, sample, lines, INTERVAL_MS, previousTs);
+    await writeReplayObservation(target, observation).catch(() => {});
   }
 
   if (alertsEnabled) {
     const health = await containerHealth(app);
-    let st = rt.crash.get(app);
+    let st = rt.crash.get(identity);
     if (!st) {
       st = newCrashLoopState();
-      rt.crash.set(app, st);
+      rt.crash.set(identity, st);
     }
     const unhealthy = isUnhealthy(service, health.state, health.running);
     const fire = observe(st, { unhealthy, restartCount: health.restartCount }, crashCfg, now);
@@ -113,9 +126,10 @@ async function collectOne(service: Service, now: number, previousTs: number, tar
         `Dokploy status "${service.status}", container ${health.state ?? "missing"}` +
         `${health.restartCount != null ? `, restarts ${health.restartCount}` : ""}. ` +
         `Project ${service.projectName} / ${service.environmentName}.`;
-      const res = await notifyThroughDokploy(text, ALERT_SELECTOR);
-      if (res.sent) console.warn(`[collector] crash-loop alert sent for ${app} via ${res.channel} (${res.name})`);
-      else console.warn(`[collector] crash-loop on ${app} but no alert sent: ${res.reason}`);
+      const redact = createTextRedactor([...secrets, ...runtimeSecrets], "Switchyard crash-loop alert");
+      const res = await notifyThroughDokploy(redact(stripAnsi(text)), ALERT_SELECTOR);
+      // Channel names and upstream diagnostics can contain webhook credentials.
+      console.warn(res.sent ? "[collector] crash-loop alert sent" : "[collector] crash-loop alert delivery failed");
     }
   }
 }
@@ -132,14 +146,16 @@ async function tick(): Promise<void> {
   const now = services.find((s) => s.runtimeObservedAt)?.runtimeObservedAt ?? Date.now();
   const previousTs = rt.lastReplayTs ?? 0;
   rt.lastReplayTs = now;
-  const targets = storeEnabled() ? recordingTargets(services) : undefined;
+  // The local Docker socket cannot establish ownership for remote services,
+  // ambiguous names, or incomplete details. Apply one scope to every source.
+  const targets = recordingTargets(services);
   const seen = new Set<string>();
-  for (const s of services) {
-    if (s.appName) seen.add(s.appName);
+  for (const [service, target] of targets) {
+    seen.add(targetKey(target));
     try {
-      await collectOne(s, now, previousTs, targets?.get(s));
-    } catch (e) {
-      console.warn(`[collector] ${s.appName || s.name} failed:`, e instanceof Error ? e.message : e);
+      await collectOne(service, now, previousTs, target);
+    } catch {
+      console.warn("[collector] service sample unavailable");
     }
   }
   // Forget state for services that no longer exist.

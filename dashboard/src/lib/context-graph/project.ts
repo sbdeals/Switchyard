@@ -128,7 +128,7 @@ function projectService(
     name: redact(service.name).replace(/[\n<>\x60]/g, " ").slice(0, 128),
     appName: /^[\w.-]{1,128}$/.test(service.appName) && redact(service.appName) === service.appName ? service.appName : "",
     status: status(service.status),
-    health: health === "running" || health === "degraded" || health === "checking" || health === "not-running"
+    health: service.serverId === null && (health === "running" || health === "degraded" || health === "checking" || health === "not-running")
       ? health : "unavailable",
     domains: [...new Set((service.domains ?? []).map((d) => d.host)
       .filter((host) => typeof host === "string" && /^[\w.-]{1,253}$/.test(host) && redact(host) === host))].sort(),
@@ -258,8 +258,10 @@ export async function projectContext(
   const pendingChanges = summarize(baseline);
   const graphRevision = hash({ scope, services: baseline, edges, pendingChanges, policyRevision: POLICY });
 
+  // Dokploy uses an explicit null for local services. Missing placement
+  // metadata cannot authorize inspecting a same-name container on this host.
   const tails = includeLogs && input.readLogs
-    ? await Promise.all(selected.filter((s) => s.serverId == null && /^[\w.-]{1,128}$/.test(s.appName)
+    ? await Promise.all(selected.filter((s) => s.serverId === null && /^[\w.-]{1,128}$/.test(s.appName)
       && !selected.some((other) => other !== s && other.appName === s.appName))
       .slice(0, MAX_LOG_SERVICES).map(async (s) => {
         try { return { id: s.id, tail: await input.readLogs!(s.appName) }; }

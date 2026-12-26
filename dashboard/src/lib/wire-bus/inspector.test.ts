@@ -91,6 +91,7 @@ describe("wire inspector", () => {
     cycle.push(cycle);
     for (const patch of [
       { payload: { email: "name@example.test" } }, { payload: "<script>" }, { payload: 123456789 },
+      { payload: { password: "approved" } }, { payload: { ssn: { count: 123 } } },
       { payload: { "123-45-6789": false } }, { payload: { pin: 1234 } }, { payload: cycle },
       { redaction: { ...trace.envelope.redaction, masked: ["/rows/0/name@example.test"] } },
       { redaction: { ...trace.envelope.redaction, omitted: ["/a~2b/token"] } },

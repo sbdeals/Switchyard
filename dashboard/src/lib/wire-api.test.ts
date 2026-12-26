@@ -112,6 +112,20 @@ describe.each([...writes, ...reads])("$path authorization", ({ path, handler, bo
     expect(readdirSync(directory)).toEqual([]);
   });
 
+  it("denies ambiguous project grants and contradictory environment ownership", async () => {
+    const [office] = workspace(projectId);
+    const [other] = workspace("other", "lab");
+    for (const tree of [
+      [office, ...workspace(projectId, "dev"), other],
+      [{ ...office, environments: [{ environmentId }, { environmentId }] }, other],
+      [{ ...office, environments: [{ environmentId, projectId: "other" }] }, other],
+    ]) {
+      dokploy.mockResolvedValueOnce(Response.json(tree));
+      await check(await handler(req(path, body)), 403);
+    }
+    expect(readdirSync(directory)).toEqual([]);
+  });
+
   it("is also covered by the proxy session gate", async () => {
     await check(proxy(new NextRequest(req(path, body, ""))), 401);
     const pass = proxy(new NextRequest(req(path, body)));

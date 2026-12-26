@@ -3,7 +3,7 @@ import { saveChosenAppBuilder } from "@/lib/builder-auto";
 import { isGitSource } from "@/lib/deploy-triggers";
 import { newestDeployment } from "@/lib/deployment-commit";
 import {
-  applyDeployOptions, loadWorkspace, rollbackToDeployment, type Application, type BuildTypePatch,
+  applyDeployOptions, loadWorkspace, requireServiceOwnership, rollbackToDeployment, type Application, type BuildTypePatch,
 } from "@/lib/dokploy";
 import { serviceRedactor } from "@/lib/platform/service-redaction";
 import { checkDomain, probe, targetUrl } from "./domains";
@@ -19,7 +19,14 @@ export type { PublisherView, PublisherCommand } from "./model";
 async function applications() {
   // loadWorkspace enumerates the current session's tree before fetching details.
   const { services } = await loadWorkspace({ includeRuntime: false });
-  return services.filter((app): app is Application => app.kind === "application" && validId(app.id));
+  const apps = services.filter((app): app is Application => app.kind === "application" && validId(app.id));
+  // The browser selects applications and bindings by ID. A duplicate would
+  // let a preview, probe or rollback act on a different row than the one shown.
+  if (new Set(apps.map(app => app.id)).size !== apps.length ||
+      apps.some(app => new Set(app.domains.map(domain => domain.domainId)).size !== app.domains.length)) {
+    throw new PublisherError("Ambiguous application or domain. Refresh the workspace.", 409);
+  }
+  return apps;
 }
 
 function deploying(app: Application) {
@@ -92,6 +99,9 @@ async function deploy(app: Application, summary: PublisherApp,
     const snapshot = summary.releases.find(release => release.id === command.releaseId && release.restorable);
     const deployment = app.deployments.find(item => item.deploymentId === snapshot?.id);
     if (!snapshot || !validId(deployment?.rollbackId)) throw new PublisherError("This release cannot be restored.", 409);
+    // The rollback RPC accepts only the opaque snapshot handle. Recheck the
+    // selected application in its original scope immediately before using it.
+    await requireServiceOwnership("application", app.id, { projectId: app.projectId, environmentId: app.environmentId });
     await rollbackToDeployment(deployment.rollbackId);
   }
   // A successful mutation means queued, not that the release is already live.

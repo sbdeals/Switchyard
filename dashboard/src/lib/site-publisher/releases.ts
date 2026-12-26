@@ -13,7 +13,13 @@ export function releaseSnapshots(deployments: readonly AppDeployment[]): Release
   // A rollback must refer to the exact successful row the operator reviewed.
   // With duplicate IDs a lookup could instead select a failed build's handle.
   const ids = new Set<string>();
-  for (const { deploymentId } of deployments) {
+  const handles = new Set<string>();
+  const ambiguous = new Set<string>();
+  for (const { deploymentId, rollbackId } of deployments) {
+    if (validId(rollbackId)) {
+      if (handles.has(rollbackId)) ambiguous.add(rollbackId);
+      handles.add(rollbackId);
+    }
     if (!validId(deploymentId)) continue;
     if (ids.has(deploymentId)) return [];
     ids.add(deploymentId);
@@ -31,7 +37,7 @@ export function releaseSnapshots(deployments: readonly AppDeployment[]): Release
     return Object.freeze({
       id: item.deploymentId,
       createdAt: new Date(item.createdAt).toISOString(),
-      commit, current, restorable: !current && validId(item.rollbackId),
+      commit, current, restorable: !current && validId(item.rollbackId) && !ambiguous.has(item.rollbackId),
       diff: current ? "Latest successful build." :
         `${index} release${index === 1 ? "" : "s"} earlier. ${changes} Settings and data stay unchanged.`,
     });

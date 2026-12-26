@@ -40,6 +40,17 @@ afterEach(() => {
 });
 
 describe("scoped health evidence", () => {
+  it("does not attribute local telemetry to unknown servers or duplicate local app names", async () => {
+    backend.loadWorkspace.mockResolvedValue({ services: [
+      { ...shop, serverId: undefined, id: "unknown", appName: "unknown" },
+      shop, { ...shop, id: "second" },
+    ] });
+    const report = await getOpsCenter(randomUUID());
+    expect(store.queryMetrics).not.toHaveBeenCalled();
+    expect(store.queryLogs).not.toHaveBeenCalled();
+    expect(report.cards.map(card => card.status)).toEqual(Array(3).fill("Waiting for a check"));
+  });
+
   it("counts only current, exact Traefik routes, excluding a similarly named service and outdated labels", async () => {
     const point = {
       ts: Date.now(), ingress: 0, egress: 0, c2xx: 2, c3xx: 0, c4xx: 0, c5xx: 0, durBuckets: {},
@@ -69,8 +80,14 @@ describe("scoped health evidence", () => {
 
   it("excludes data predating creation of a new service reusing a name", async () => {
     const created = Date.now() - 5000;
+    const scope = randomUUID();
+    await observe(scope, { serviceId: "shop", domainId: "front", url: "https://shop.example.com/" }, {
+      sample: { at: created - 1, ok: true, status: 200, latencyMs: 1 }, threshold: 3,
+    });
+    const point = { ts: created - 1, ingress: 0, egress: 0, c2xx: 2, c3xx: 0, c4xx: 0, c5xx: 0, durBuckets: {} };
+    vi.stubGlobal("__switchyardTraefikScraper", { everOk: true, rings: new Map([["shop-service-1@file", [point]]]) });
     backend.loadWorkspace.mockResolvedValue({ services: [{ ...shop, createdAt: new Date(created).toISOString() }] });
-    await getOpsCenter(randomUUID());
+    expect((await getOpsCenter(scope)).cards[0]).toMatchObject({ requests: 0, checks: 0 });
     expect(store.queryMetrics).toHaveBeenCalledWith("shop", created, expect.any(Number));
     expect(store.queryLogs).toHaveBeenCalledWith("shop", created, 50);
   });
@@ -105,6 +122,10 @@ describe("recovery reservations and eligibility", () => {
   });
 
   it("does not select an ambiguous or malformed snapshot", () => {
+    expect(options({ deployments: [shop.deployments[0], { ...shop.deployments[1], rollbackId: "current" }] }))
+      .not.toContain("rollback");
+    expect(options({ deployments: [shop.deployments[0], { ...shop.deployments[1], rollbackId: ["previous"] }] }))
+      .not.toContain("rollback");
     expect(options({ deployments: [...shop.deployments, { ...shop.deployments[1], rollbackId: "tie" }] }))
       .not.toContain("rollback");
     expect(options({ deployments: [shop.deployments[0], { ...shop.deployments[1], rollbackId: "../other" }] }))

@@ -37,7 +37,8 @@ describe("wire projection", () => {
 
   it("omits credential subtrees including case and punctuation variants", () => {
     const keys = ["Password", "secret", "token", "apiKey", "API_KEY", "AUTHORIZATION", "cookie",
-      "Set-Cookie", "privateKey", "clientSecret", "bearer", "jwt", "sessionId", "db_pass", "passwordHash"];
+      "Set-Cookie", "privateKey", "clientSecret", "bearer", "jwt", "sessionId", "db_pass", "passwordHash",
+      "pa_ss_code", "d.b.pa-ss", "k_e_y"];
     const data = Object.fromEntries(keys.map(key => [key, { value: "raw-canary" }]));
     const result = redactPayload(data, "public");
     expect(result.redactedPayload).toEqual({});

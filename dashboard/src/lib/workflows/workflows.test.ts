@@ -2,6 +2,7 @@ import { createHmac, randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { publicRequest } from "@/lib/platform/network";
 import { infer } from "./ai";
+import { execute, startRun } from "./engine";
 import {
   deleteWorkflow, dryRun, generateWebhookSecret, getWorkflow, listWorkflows, receiveWebhook,
   rotateWebhook, runDueWorkflows, runHistory, runWorkflow, saveWorkflow, setPaused, validateWorkflow, WorkflowError,
@@ -109,6 +110,13 @@ describe("signed deliveries", () => {
 });
 
 describe("execution and history", () => {
+  it("prevents old prompt templates from forwarding session credentials", async () => {
+    vi.mocked(infer).mockResolvedValue({ urgent: true });
+    const step = { ...ai, localOnly: false, prompt: "{{priority}} {{cookie}} {{switchyard_session}}" };
+    await execute(startRun("saved", false), [step], { priority: "high", cookie: "secret-value", switchyard_session: "sealed" });
+    expect(infer).toHaveBeenCalledWith(step, "high  ");
+  });
+
   it("records both branches during simulation without sending or echoing sensitive inputs", async () => {
     const input = { ...definition, steps: [recordStep,
       { type: "condition", field: "recorded", equals: "high", then: [ai, notice], else: [http] }] };

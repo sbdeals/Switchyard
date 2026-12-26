@@ -261,6 +261,30 @@ describe("failure, replay and queries", () => {
 });
 
 describe("producer and adapter boundaries", () => {
+  it.each(["private", "restricted-pii"])("checks the %s reservation before dispatch and cold replay", dataClass => {
+    router.registerWorker({
+      id: "provider", kind: "cloud-openai", locality: "cloud", name: "Cloud", endpoint: "https://provider.invalid",
+      models: [], status: "online", supportsDataClasses: ["public", "private", "restricted-pii"],
+      heartbeatTtlMs: 5000, lastHeartbeatAt: new Date(now).toISOString(), maxSlots: 1, activeSlots: 0,
+      costPer1kTokensMicroUsd: 1,
+    });
+    // Simulate a faulty provider fallback returning a real lease for the wrong class.
+    const reserve = router.routeEnvelope.bind(router);
+    vi.spyOn(router, "routeEnvelope").mockImplementationOnce((envelope, request) =>
+      reserve({ ...envelope, dataClass: "public" }, request));
+    const failed = store.ingestEnvelope({ ...input({ dataClass }), preferredWorkerKind: "cloud-openai" });
+    expect(failed.deadLetter?.status).toBe("pending");
+    expect(compute).not.toHaveBeenCalled();
+    expect(router.getStatus().budget).toMatchObject({ spentMicroUsd: 0, reservedMicroUsd: 0 });
+    const retried = new WireBusStore(options).replayDeadLetter(project, original.id);
+    expect(retried.committed).toBe(true);
+    expect(compute).toHaveBeenCalledExactlyOnceWith(
+      { id: "mini", kind: "local-ollama", locality: "local" },
+      expect.objectContaining({ dataClass }),
+      { estimatedCostMicroUsd: 10, preferredWorkerKind: "local-ollama" },
+    );
+  });
+
   it("reads only own data properties and refuses ambiguous or sensitive identities", () => {
     const getter = vi.fn(() => "public");
     const inherited = Object.assign(Object.create({ dataClass: "public" }), original);

@@ -46,7 +46,7 @@ export async function publicAddresses(hostname: string): Promise<string[]> {
   return addresses;
 }
 
-type RequestOptions = { method?: "GET" | "HEAD" | "POST"; body?: string };
+type RequestOptions = { method?: "GET" | "HEAD" | "POST"; body?: string; headers?: Record<string, string> };
 type RequestResult = { status: number; latencyMs: number; hasHsts: boolean; redirectOrigin?: string };
 
 function redirectOrigin(status: number, location: string | undefined, base: URL): string | undefined {
@@ -69,6 +69,14 @@ export async function publicRequest(input: string, options: RequestOptions = {})
   const { method = "GET", body } = options;
   if (!["GET", "HEAD", "POST"].includes(method) || (body !== undefined &&
     (method !== "POST" || typeof body !== "string" || Buffer.byteLength(body) > 65536))) throw failed();
+  // A configured webhook may need its own authentication. It cannot override
+  // the vetted destination, HTTP framing or the caller's identity.
+  const headers = options.headers ?? {};
+  if (Object.keys(headers).length > 32 || Object.entries(headers).some(([name, value]) =>
+    !/^[a-z0-9_-]{1,128}$/i.test(name) ||
+    /^(?:host|content-length|transfer-encoding|connection|upgrade|expect|trailer|te|cookie|forwarded|origin|referer)$/i.test(name) ||
+    /^(?:x-forwarded-|proxy-|sec-)/i.test(name) ||
+    typeof value !== "string" || value.length > 8192 || /[\r\n\0]/.test(value))) throw failed();
 
   const [address] = await publicAddresses(host);
   const https = url.protocol === "https:";
@@ -82,6 +90,7 @@ export async function publicRequest(input: string, options: RequestOptions = {})
       method,
       path: url.pathname + url.search,
       headers: {
+        ...headers,
         Host: url.host,
         ...(body === undefined ? {} : { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) }),
       },

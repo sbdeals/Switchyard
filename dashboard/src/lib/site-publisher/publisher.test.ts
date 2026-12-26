@@ -16,6 +16,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/dokploy", () => ({
   loadWorkspace: mocks.workspace, applyDeployOptions: mocks.deploy, rollbackToDeployment: mocks.rollback,
+  requireServiceOwnership: vi.fn(),
 }));
 vi.mock("@/lib/builder-auto", () => ({ saveChosenAppBuilder: mocks.builder }));
 vi.mock("@/lib/platform/network", async original => ({

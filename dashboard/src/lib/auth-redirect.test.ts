@@ -1,3 +1,4 @@
+import { readdirSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { unstable_doesMiddlewareMatch as runsFor } from "next/experimental/testing/server";
 import { NextRequest } from "next/server";
@@ -6,6 +7,7 @@ import type { ReactElement, ReactNode } from "react";
 import { config, proxy } from "../proxy";
 import { OTHER_PAGE_MESSAGE, SESSION_EXPIRED_MESSAGE, signInHref } from "./action-call";
 import { GET as expireSession } from "../app/api/session/expired/route";
+import { GET as health } from "../app/api/health/route";
 import LoginPage from "../app/login/page";
 import { LoginForm } from "../app/login/LoginForm";
 import { loginAction, signupAction } from "../app/login/actions";
@@ -17,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   sealSession: vi.fn(() => "sealed-test-session"),
   signIn: vi.fn(async () => "test-session"),
   signUp: vi.fn(async () => undefined),
+  ping: vi.fn(async () => undefined),
   redirect: vi.fn((path: string): never => { throw new Error(`Redirect: ${path}`); }),
 }));
 
@@ -26,6 +29,7 @@ vi.mock("next/headers", () => ({
 }));
 vi.mock("next/navigation", () => ({ redirect: mocks.redirect }));
 vi.mock("@/lib/dokploy", () => ({
+  ping: mocks.ping,
   signInToDokploy: mocks.signIn,
   signUpToDokploy: mocks.signUp,
 }));
@@ -45,6 +49,43 @@ beforeEach(() => {
 });
 
 describe("login request gate", () => {
+  it("gates every page and API handler except the three public paths", () => {
+    const files = readdirSync(new URL("../app/", import.meta.url), { recursive: true });
+    const paths = files.map(file => file.replaceAll("\\", "/"))
+      .filter(file => /(^|\/)(page\.tsx|route\.ts)$/.test(file))
+      .map(file => "/" + file.replace(/\[\w+\]/g, "example").replace(/\/?(page\.tsx|route\.ts)$/, ""));
+    expect(paths).toEqual(expect.arrayContaining([
+      "/", "/api/projects/replay", "/api/projects/example/context-graph", "/api/wires/ingest",
+      "/workflows", "/publisher", "/ops", "/backups", "/stacks",
+    ]));
+    for (const path of paths) {
+      expect(runsFor({ config, url: path }), path).toBe(true);
+      const response = proxy(new NextRequest("https://dash.test" + path));
+      if (["/login", "/api/health", "/api/session/expired"].includes(path)) {
+        expect(response.headers.get("x-middleware-next"), path).toBe("1");
+      } else {
+        expect(response.headers.has("x-middleware-next"), path).toBe(false);
+        expect(response.status, path).toBe(path.startsWith("/api/") ? 401 : 307);
+      }
+    }
+  });
+
+  it.each(["switchyard_session", "switchyard_session =x", "switchyard_session=other"])(
+    "rejects ambiguous credentials across the API, actions and pages with %s", extra => {
+      const headers = { cookie: "switchyard_session=test-session; " + extra, origin: "https://dash.test" };
+      const api = proxy(new NextRequest("https://dash.test/api/projects/replay", { headers }));
+      const action = proxy(new NextRequest("https://dash.test/", {
+        method: "POST", headers: { ...headers, "next-action": "test" },
+      }));
+      const page = proxy(new NextRequest("https://dash.test/ops", { headers }));
+      expect(api.status).toBe(401);
+      expect(action.status).toBe(401);
+      expect(page.status).toBe(307);
+      expect(new URL(page.headers.get("location")!).pathname).toBe("/api/session/expired");
+      for (const response of [api, action, page]) expect(response.headers.get("cache-control")).toBe("no-store");
+    },
+  );
+
   it("preserves the requested path and query in the login redirect", () => {
     const response = proxy(new NextRequest(`http://localhost:3067${deepLink}`));
     const location = new URL(response.headers.get("location")!);
@@ -157,6 +198,18 @@ describe("requests that change something", () => {
     expect(send(path, { origin, ...signedIn }, method).headers.get("x-middleware-next")).toBe("1");
   });
 
+  it.each([
+    ["POST", "/api/agent-sessions"], ["DELETE", "/api/agent-sessions/one"],
+    ["POST", "/api/agent-sessions/one/approvals/two"], ["POST", "/api/wires/ingest"],
+    ["POST", "/api/compute-router/route-preview"],
+  ])("keeps the strict origin check for %s %s even with same-origin metadata", (method, path) => {
+    const headers = { ...signedIn, "sec-fetch-site": "same-origin" };
+    expect(send(path, { ...headers, origin: "https://other.test" }, method).status).toBe(403);
+    const pass = send(path, { ...headers, origin: "http://192.168.1.5:3001" }, method);
+    expect(pass.headers.get("x-middleware-next")).toBe("1");
+    expect(pass.headers.get("cache-control")).toBe("no-store");
+  });
+
   it("blocks a cookie-authenticated POST with neither origin signal and no action header", () => {
     expect(send("/api/services/exec", signedIn).status).toBe(403);
   });
@@ -191,6 +244,33 @@ describe("requests that change something", () => {
     for (const path of ["/favicon.ico", "/_next/image", "/_next/image?url=%2Flogo.png", "/_next/static/chunks/main.js"]) {
       expect(covered(path), path).toBe(false);
     }
+  });
+});
+
+describe("public health probes", () => {
+  const check = (query = "") => health(new Request("https://dash.test/api/health" + query));
+
+  it("keeps shallow checks independent of credentials and deep checks uncached", async () => {
+    expect(await (await check()).json()).toEqual({ ok: true, version: process.env.SWITCHYARD_VERSION ?? "dev" });
+    expect(mocks.ping).not.toHaveBeenCalled();
+    const response = await check("?deep=1");
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual({ ok: true, dokploy: true });
+    expect(mocks.ping).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [new Error("Dokploy sign-in failed (403): private-canary"), "Dokploy sign-in failed (403)."],
+    [new Error("Dokploy project.all failed (503): private-canary"), "Dokploy project.all failed (503)."],
+    [new TypeError("fetch failed"), "Dokploy fetch failed."],
+    [new Error("session=private-canary"), "Dokploy health check failed."],
+    ["private-canary", "Dokploy health check failed."],
+  ])("only returns installer-safe diagnostics on failure %s", async (cause, message) => {
+    mocks.ping.mockRejectedValueOnce(cause);
+    const response = await check("?deep=1");
+    expect(response.status).toBe(503);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(await response.json()).toEqual({ ok: false, dokploy: false, error: message });
   });
 });
 

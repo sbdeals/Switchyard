@@ -58,6 +58,28 @@ describe("Investigation brief", () => {
     expect(text).not.toMatch(/Storefront|api|worker|Postgres|Redis|SECRET|https?:|__proto__|Infinity|NaN|undefined|4444|fictional/i);
   });
 
+  it("produces the same brief after every service identity and private field changes", () => {
+    const input = example(28, new Set(["postgres"]));
+    input.example = false;
+    const before = investigationBrief(input);
+    const rename = (id: string) => `private-${id}-id`;
+    for (const node of input.graph.nodes) {
+      Object.assign(node, {
+        id: rename(node.id), name: "private-name", host: "private.example.test",
+        env: "PRIVATE_KEY=private-value", logs: ["private log text"],
+      });
+    }
+    for (const edge of input.graph.edges) {
+      edge.source = rename(edge.source);
+      edge.target = rename(edge.target);
+    }
+    input.frame.readings = new Map([...input.frame.readings].map(([id, reading]) =>
+      [rename(id), { ...reading, id: rename(id) }]));
+    input.simulated = new Set([...input.simulated].map(rename));
+    input.impacts = traceImpact(input.graph, input.simulated);
+    expect(investigationBrief(input)).toBe(before);
+  });
+
   it("keeps the local key out of the preview and renders a selectable manual fallback", () => {
     const html = renderToStaticMarkup(createElement(ReplayBrief, example(28)));
     expect(html).toContain("Investigation brief");

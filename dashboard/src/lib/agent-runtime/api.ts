@@ -3,9 +3,10 @@ import { OTHER_PAGE_MESSAGE } from "../action-call";
 import { apiSessionFailure, unauthorized } from "../api-auth";
 import { CONTEXT_ID } from "../context-graph/project";
 import type { UnifiedContextSnapshot } from "../context-graph/types";
-import { request as dokploy, verifySessionForRequest, withVerifiedSession } from "../dokploy";
+import { matchesActiveOrganization, request as dokploy, verifySessionForRequest, withVerifiedSession } from "../dokploy";
 import { SESSION_COOKIE } from "../session";
 import { isDashboardMutation } from "../request-origin";
+import { canEditWorkspace } from "../workspace-access";
 import { AgentError, forbidden } from "./errors";
 import { AgentSessionStore } from "./store";
 import { AgentSupervisor, type DecisionRequest } from "./supervisor";
@@ -103,20 +104,27 @@ export function checkSnapshot(principal: Principal, scope: AgentScope, graph: Un
 
 /** No display email as authority. Older servers without an account ID get
  * session-local storage and no access to subscription launchers. */
-export async function identity() {
-  const user = await dokploy<{ userId?: unknown; id?: unknown; activeOrganizationId?: unknown; organizationId?: unknown }>("user.get");
+export async function identity(principal: Principal) {
+  const user = await dokploy<{ userId?: unknown; id?: unknown; activeOrganizationId?: unknown; organizationId?: unknown; role?: unknown }>("user.get");
   const id = user.userId ?? user.id;
   const org = user.activeOrganizationId ?? user.organizationId;
   if (org != null && (typeof org !== "string" || !CONTEXT_ID.test(org))) forbidden();
-  return { actor: typeof id === "string" && CONTEXT_ID.test(id) ? id : undefined, org };
+  const active = matchesActiveOrganization(user, principal.tree);
+  return { actor: typeof id === "string" && CONTEXT_ID.test(id) ? id : undefined, org, active, canEdit: active && canEditWorkspace(user.role) };
+}
+
+export async function checkGraphOrganization(principal: Principal, projectId: string) {
+  if (principal.tree.some((p) => p.projectId === projectId && p.organizationId !== undefined)
+      && !(await identity(principal)).active) forbidden();
 }
 
 export async function supervisor(principal: Principal) {
-  const { actor, org } = await identity();
+  const { actor, org, active, canEdit } = await identity(principal);
   const owner = actor ? `user:${actor}` : `session:${principal.session.dokployCookie}`;
   const namespace = org ? JSON.stringify([org, owner]) : owner;
   return new AgentSupervisor(new AgentSessionStore(namespace),
-    (scope, resources) => hasAccess(principal, scope, resources), actor, principal.secrets,
+    (scope, resources) => active && hasAccess(principal, scope, resources),
+    canEdit, actor, principal.secrets,
     (projectId) => principal.tree.find((p) => p.projectId === projectId)?.organizationId);
 }
 

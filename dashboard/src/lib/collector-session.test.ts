@@ -109,15 +109,15 @@ describe("explicit collector session", () => {
   }
 
   it("runs actual collector ticks with its own credentials and no request context", async () => {
-    setupCollector();
+    setupCollector(null);
     mocks.sampleStatsOnce.mockResolvedValue(null);
     mocks.readRecentLogs.mockResolvedValue([]);
     const { ensureCollector } = await import("./collector");
     ensureCollector();
     await vi.advanceTimersByTimeAsync(20_000);
     expect(mocks.sampleStatsOnce).toHaveBeenCalledWith("system-app");
-    expect(mocks.readRecentLogs).toHaveBeenCalledWith("system-app", 100);
-    expect(mocks.writeReplayObservation).not.toHaveBeenCalled();
+    expect(mocks.readRecentLogs).toHaveBeenCalledWith("system-app", 100, undefined, expect.any(Function));
+    expect(mocks.writeReplayObservation).toHaveBeenCalledTimes(2);
     expect(mocks.cookies).not.toHaveBeenCalled();
     vi.clearAllTimers();
   });
@@ -166,13 +166,50 @@ describe("explicit collector session", () => {
     expect(mocks.writeLogs).not.toHaveBeenCalled();
   });
 
-  it("does not record local evidence under a remote service's identity", async () => {
-    setupCollector("remote");
+  it.each(["remote", undefined, ""])("does not record local evidence under a remote or unknown service's identity (%s)", async (serverId) => {
+    setupCollector(serverId);
+    vi.stubEnv("SWITCHYARD_ALERTS", "on");
     mocks.sampleStatsOnce.mockResolvedValue(null);
     mocks.readRecentLogs.mockResolvedValue([]);
     const { ensureCollector } = await import("./collector");
     ensureCollector();
     await vi.advanceTimersByTimeAsync(0);
     expect(mocks.writeReplayObservation).not.toHaveBeenCalled();
+    expect(mocks.sampleStatsOnce).not.toHaveBeenCalled();
+    expect(mocks.readRecentLogs).not.toHaveBeenCalled();
+    expect(mocks.containerHealth).not.toHaveBeenCalled();
+  });
+
+  it("redacts saved and runtime credentials before persisting logs, including ANSI-split values", async () => {
+    setupCollector(null);
+    mocks.sampleStatsOnce.mockResolvedValue(null);
+    const ts = Date.now();
+    mocks.readRecentLogs.mockImplementation(async (_app, _tail, _allowed, onSecrets) => {
+      onSecrets(["runtime-secret"]);
+      return [
+        { ts, text: "Error private-secret runtime-\x1b[31msecret Bearer hidden-value" },
+        { ts, text: "-----BEGIN PRIVATE KEY-----" },
+        { ts, text: "key-body-canary" },
+        { ts, text: "-----END PRIVATE KEY-----" },
+      ];
+    });
+    const { ensureCollector } = await import("./collector");
+    ensureCollector();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.writeLogs).toHaveBeenCalledExactlyOnceWith("system-app", [
+      { ts, text: "Error *** *** Bearer ***" },
+      ...Array.from({ length: 3 }, () => ({ ts, text: "[private key redacted]" })),
+    ]);
+  });
+
+  it("keeps backend failure bodies and credentials out of collector warnings", async () => {
+    setupCollector(null);
+    mocks.sampleStatsOnce.mockResolvedValue({ ts: Date.now() });
+    mocks.writeMetric.mockRejectedValue(new Error("database password canary"));
+    const { ensureCollector } = await import("./collector");
+    ensureCollector();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(console.warn).toHaveBeenCalledWith("[collector] service sample unavailable");
+    expect(JSON.stringify(vi.mocked(console.warn).mock.calls)).not.toContain("canary");
   });
 });

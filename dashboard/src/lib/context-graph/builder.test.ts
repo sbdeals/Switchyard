@@ -37,7 +37,7 @@ function dokploy() {
       }]);
       case "/api/environment.one?environmentId=prod": return Response.json({ env: "SHARED=canary-environment" });
       case "/api/application.one?applicationId=web": return Response.json({
-        name: "Web", appName: "web-app", applicationStatus: "done", environmentId: "prod",
+        name: "Web", appName: "web-app", serverId: null, applicationStatus: "done", environmentId: "prod",
         sourceType: "docker", dockerImage: "registry.test/job:1", buildSecrets: "ARG=canary-build",
         env: ref, password: "canary-registry", dependsOn: ["worker", "excluded", "canary-edge"],
         domains: [{ host: "web.test", path: "canary-url" }, { host: "https://user:canary@test" }],
@@ -47,7 +47,7 @@ function dokploy() {
           startedAt: "2026-10-26T10:00:05.000Z", createdAt: "canary-date" }],
       });
       case "/api/postgres.one?postgresId=db": return Response.json({
-        name: "Data", appName: "backend", databasePassword: "canary-db", env: "INNER=canary-inner",
+        name: "Data", appName: "backend", serverId: null, databasePassword: "canary-db", env: "INNER=canary-inner",
       });
       case "/api/compose.one?composeId=worker": return Response.json({
         name: "Worker", appName: "worker-app", serverId: "remote", composeFile: "services: canary-yaml",
@@ -116,7 +116,7 @@ describe("live context graph", () => {
 describe("canonical context revision", () => {
   const shared = new Map([["prod", { environment: "", project: "" }]]);
   const application = (id: string): ContextService => ({
-    ...options, id, name: id, appName: id, status: "done", kind: "application", env: "TOKEN=canary\nOTHER=",
+    ...options, id, name: id, appName: id, serverId: null, status: "done", kind: "application", env: "TOKEN=canary\nOTHER=",
     domains: [{ host: "b.test" }, { host: "a.test" }],
     pendingChanges: { count: 1, revision: "a5530432-ba48-4f9b-b9e1-025e125ec123" },
   });
@@ -143,6 +143,17 @@ describe("canonical context revision", () => {
     await expect(projectContext(options, {
       shared, services: [{ ...service, detail: { environment: { project: { projectId: "foreign" } } } }],
     })).rejects.toThrow("scope");
+  });
+
+  it("uses local health and log data only for an explicitly local target", async () => {
+    const readLogs = vi.fn(async () => ({ lines: ["ok"] }));
+    const services = [undefined, "", "remote", null].map((serverId, i) => ({
+      ...application("service-" + i), serverId, runtime: { health: "running" },
+    }));
+    const result = await projectContext({ ...options, includeLogs: true }, { shared, services, readLogs });
+    expect(readLogs.mock.calls).toEqual([["service-3"]]);
+    expect(result.logs.map(log => log.serviceId)).toEqual(["service-3"]);
+    expect(result.services.map(service => service.health)).toEqual(["unavailable", "unavailable", "unavailable", "running"]);
   });
 
   it("bounds log fanout", async () => {

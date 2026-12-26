@@ -21,6 +21,7 @@ vi.mock("@/lib/traefik-metrics", () => history);
 
 const shop = {
   kind: "application", id: "shop", name: "Shop", appName: "managed-shop", sourceType: "git",
+  projectId: "retail", environmentId: "live", serverId: null,
   status: "done", memoryLimit: "536870912", env: "SECRET=secret-123", command: "show secret-123",
   runtime: { health: "running" },
   deployments: [
@@ -127,7 +128,8 @@ describe("remediation", () => {
     expect((await getOpsCenter(scope)).audit[0].outcome).toBe("preview");
     await applyOpsAction(scope, approved);
     expect(backend.loadWorkspace).toHaveBeenLastCalledWith({ serviceIds: ["shop"] });
-    expect(backend.requireServiceOwnership).toHaveBeenCalledWith("application", "shop");
+    expect(backend.requireServiceOwnership).toHaveBeenCalledWith("application", "shop",
+      { projectId: "retail", environmentId: "live" });
     expect(backend.applicationAction.mock.calls).toEqual([["shop", "stop"], ["shop", "start"]]);
     expect((await getOpsCenter(scope)).audit[0].outcome).toBe("completed");
   });

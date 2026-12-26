@@ -67,7 +67,7 @@ export function envShapes(
 }
 
 function credentialLine(line: string) {
-  if (line.includes("switchyard:reference-source") || line.includes("://")
+  if (line.includes("switchyard:reference-source") || /switchyard-ai-(?:key|saved):/i.test(line) || line.includes("://")
     || /%[\da-f]{2}|\\u[\da-f]{4}|\/api\/deploy\//i.test(line)
     || /\w["']?\s*=|\b(?:basic|bearer|api[-_ ]?key|token|password|secret|cookie|authorization|session)\s+\S/i.test(line)
     || /[a-z\d+/]{32}|[\w+/-]{48}/i.test(line)

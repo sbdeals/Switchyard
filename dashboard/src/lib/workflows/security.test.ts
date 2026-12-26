@@ -81,14 +81,15 @@ describe("workflow trust boundaries", () => {
     expect(await runHistory(scope, id)).toEqual([]);
   });
 
-  it.each(["password", "apiKey", "refresh_token", "constructor", "prototype"])(
+  it.each(["password", "apiKey", "refresh_token", "constructor", "prototype", "cookie", "sessionId", "switchyard_session"])(
     "prevents prompt templates from requesting protected field %s", async name => {
       const step = { type: "ai", localOnly: false, prompt: "Classify {{" + name + "}}", schema: { category: "string" } };
       await expect(dryRun({ ...flow, steps: [step] })).rejects.toThrow(WorkflowError);
     },
   );
 
-  it.each(["Bearer private-value", "token=private-value", "API_KEY: private-value", "https://example.org/hooks/private-value"])(
+  it.each(["Bearer private-value", "token=private-value", "API_KEY: private-value", "https://example.org/hooks/private-value",
+    "switchyard_session=private-value"])(
     "prevents public names and branch comparisons from exposing %s", async input => {
       await expect(saveWorkflow(scope, { ...flow, name: input })).rejects.toThrow(WorkflowError);
       const condition = { type: "condition", field: "priority", equals: input, then: flow.steps, else: [] };

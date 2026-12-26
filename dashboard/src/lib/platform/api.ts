@@ -1,7 +1,7 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { authorizationFailure, unauthorized } from "../api-auth";
-import { membershipForRequest } from "../dokploy";
+import { membershipForRequest, withVerifiedSession } from "../dokploy";
 import { isDashboardMutation } from "../request-origin";
 import { SESSION_COOKIE } from "../session";
 
@@ -58,37 +58,42 @@ const forbidden = () => json({ error: "Access denied.", code: "forbidden" }, 403
 
 /** Only the public stack definitions can be viewed by ordinary members.
  * Neither session.email nor client-supplied IDs, roles or headers grant access. */
-export async function platformActor(request: Request, access: Access): Promise<Actor | Response> {
+async function authorize(request: Request, access: Access) {
   const read = request.method === "GET" || request.method === "HEAD";
-  if (!read && !isDashboardMutation(request)) return forbidden();
+  if (!read && !isDashboardMutation(request, { requireMatchingOrigin: true })) return forbidden();
   // A duplicate would let the raw request parser and Next's cookies() select
   // different principals for the permission check and the subsequent action.
   const cookies = request.headers.get("cookie")?.split(";") ?? [];
   if (cookies.filter(part => part.split("=", 1)[0].trim() === SESSION_COOKIE).length !== 1) return unauthorized();
   try {
-    const membership = await membershipForRequest(request);
-    const role = membership?.role;
+    const { principal, role, userId, organizationId } = await membershipForRequest(request);
     if (role !== "owner" && role !== "admin" && !(role === "member" && access === "catalog" && read)) {
       return forbidden();
     }
-    const user = membership?.userId;
-    const organization = membership?.organizationId;
-    if (typeof user !== "string" || !user.trim() ||
-        typeof organization !== "string" || !organization.trim()) return forbidden();
-    const scope = createHash("sha256").update(JSON.stringify([organization, user])).digest("hex");
-    return { role, scope };
+    if (typeof userId !== "string" || !/^[\w-]{1,128}$/.test(userId) ||
+        typeof organizationId !== "string" || !organizationId) return forbidden();
+    const scope = createHash("sha256").update(JSON.stringify([organizationId, userId])).digest("hex");
+    const actor: Actor = { role, scope };
+    return { principal, actor };
   } catch (error) {
     return authorizationFailure(error);
   }
 }
 
+/** Rendering code receives only the role and opaque scope, never credentials. */
+export async function platformActor(request: Request, access: Access): Promise<Actor | Response> {
+  const result = await authorize(request, access);
+  return result instanceof Response ? result : result.actor;
+}
+
 export async function platformRoute(
   request: Request, access: Access, handle: (actor: Actor) => Promise<Response>,
 ): Promise<Response> {
-  const actor = await platformActor(request, access);
-  if (actor instanceof Response) return actor;
+  const result = await authorize(request, access);
+  if (result instanceof Response) return result;
   try {
-    return await handle(actor);
+    // Pin nested RPCs to the exact session that passed the membership check.
+    return await withVerifiedSession(result.principal, () => handle(result.actor));
   } catch (error) {
     if (error instanceof InvalidBody) return json({ error: "Send a valid JSON request up to 128 KiB." }, 400);
     return authorizationFailure(error);

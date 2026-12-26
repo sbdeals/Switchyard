@@ -79,8 +79,16 @@ async function dispatch(scope: string, adapter: BackupAdapter, id: string, now: 
   const { schedule, retry } = claim;
 
   const removed = new Set<string>();
+  // A slow storage call can outlive the lease. Once another worker has
+  // reclaimed it, stop before launching another exporter or deleting a copy.
+  async function requireClaim() {
+    const state = await readRecovery(scope);
+    check(state.schedules.some(entry => entry.schedule.id === id && entry.lease?.runId === runId),
+      "Backup lease expired.");
+  }
   async function prune(ids: string[]) {
     for (const copyId of ids) {
+      await requireClaim();
       await adapter.remove(scope, schedule, copyId);
       removed.add(copyId);
     }
@@ -90,6 +98,7 @@ async function dispatch(scope: string, adapter: BackupAdapter, id: string, now: 
     // Refuse to accumulate unbounded copies if the storage system can create
     // archives but cannot remove them. The prior verified copy remains safe.
     await prune(retry);
+    await requireClaim();
     const { sha256, observedSha256 } = await adapter.create(scope, schedule, runId);
     check(checksumMatches(sha256, observedSha256), "Backup checksum mismatch.");
     // Commit proof of the new copy before touching any previously verified file.

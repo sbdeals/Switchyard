@@ -41,9 +41,13 @@ export async function requireApiSession(request: Request): Promise<Response | nu
 }
 
 /** Authenticate and check ownership before any Docker/store/cache access. */
-export async function requireAppAccess(request: Request, app: string): Promise<Set<string> | Response> {
+export async function requireAppAccess(
+  request: Request,
+  app: string,
+  options?: { requireEditor?: boolean },
+): Promise<Set<string> | Response> {
   try {
-    const allowed = await knownAppNamesForRequest(request);
+    const allowed = await knownAppNamesForRequest(request, { ...options, app });
     return allowed.has(app) ? allowed : Response.json(
       { error: "Unknown or unmanaged service.", code: "forbidden" },
       { status: 403, headers: { "Cache-Control": "no-store" } });

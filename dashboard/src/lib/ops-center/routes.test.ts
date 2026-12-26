@@ -154,9 +154,10 @@ describe("operations center API", () => {
   });
 
   it("checks ownership again at execution, then records the confirmed result", async () => {
+    const scope = { projectId: "retail", environmentId: "live" };
     mocks.workspace.mockResolvedValue({
       projects: [],
-      services: [{ id: "db", name: "Database", kind: "database", engine: "postgres", status: "running" }],
+      services: [{ ...scope, id: "db", name: "Database", kind: "database", engine: "postgres", status: "running" }],
     });
     const action = { ...preview, serviceId: "db", dryRun: false, confirmed: true };
     mocks.ownership.mockRejectedValueOnce({ status: 403, message: "do-not-echo" });
@@ -165,7 +166,7 @@ describe("operations center API", () => {
     expect(await denied.text()).not.toContain("do-not-echo");
     expect(mocks.restart).not.toHaveBeenCalled();
     expect((await POST(request(action))).status).toBe(200);
-    expect(mocks.ownership.mock.calls).toEqual([["postgres", "db"], ["postgres", "db"]]);
+    expect(mocks.ownership.mock.calls).toEqual([["postgres", "db", scope], ["postgres", "db", scope]]);
     expect(mocks.restart.mock.calls).toEqual([["postgres", "db", "stop"], ["postgres", "db", "start"]]);
     const report = await (await GET(request())).json();
     expect(report.audit).toMatchObject([{ outcome: "completed" }, { outcome: "failed" }]);

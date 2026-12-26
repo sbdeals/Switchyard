@@ -19,6 +19,20 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("copies of a service", () => {
+  it("refuses malformed service names and unrelated IDs resolved by Docker", async () => {
+    const { scaleService, imageAfterUpdate } = await import("./docker");
+    await expect(scaleService("bad/name", 2)).rejects.toThrow("Invalid Docker service name");
+    expect(await imageAfterUpdate("bad/name")).toBeUndefined();
+    expect(mocks.inspect).not.toHaveBeenCalled();
+    mocks.inspect.mockResolvedValue({
+      Spec: { Name: "other", Mode: { Replicated: { Replicas: 1 } }, TaskTemplate: { ContainerSpec: { Image: "private" } } },
+      Version: { Index: 7 }, UpdateStatus: { State: "completed" },
+    });
+    await scaleService("abc", 2);
+    expect(mocks.update).not.toHaveBeenCalled();
+    expect(await imageAfterUpdate("abc")).toBeUndefined();
+  });
+
   it("changes only their number, and nothing for a service that has it or runs on every server", async () => {
     const TaskTemplate = { ContainerSpec: { Image: "nginx" } };
     for (const Mode of [{ Replicated: { Replicas: 1 } }, { Replicated: { Replicas: 3 } }, { Global: {} }]) {
@@ -32,7 +46,7 @@ describe("copies of a service", () => {
 });
 
 describe("the image after an update", () => {
-  const spec = (Image: string) => ({ TaskTemplate: { ContainerSpec: { Image } } });
+  const spec = (Image: string) => ({ Name: "db", TaskTemplate: { ContainerSpec: { Image } } });
 
   it.each([
     ["runs", [["mongo:8"], ["mongo:8", "updating"], ["mongo:8", "updating"], ["mongo:8", "completed"]], "mongo:8", 3000],
@@ -81,6 +95,16 @@ describe("ports of the server", () => {
 });
 
 describe("Swarm runtime replicas", () => {
+  it("does not assign one container to contradictory Compose and Swarm owners", async () => {
+    mocks.containers.mockResolvedValue([{ State: "running", Labels: {
+      "com.docker.swarm.service.name": "one", "com.docker.compose.project": "other",
+    } }]);
+    const { listRuntimeStates } = await import("./docker");
+    const states = await listRuntimeStates();
+    expect(states.compose.size).toBe(0);
+    expect(states.swarm.size).toBe(0);
+  });
+
   it.each([
     { running: 0, desired: 0, health: "not-running" },
     { running: 0, desired: 2, health: "not-running" },

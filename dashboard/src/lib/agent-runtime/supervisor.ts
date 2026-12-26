@@ -71,6 +71,7 @@ export class AgentSupervisor {
   constructor(
     private readonly store: AgentSessionStore,
     private readonly hasAccess: (scope: AgentScope, resources?: AgentSession["resources"]) => boolean,
+    private readonly canEdit: boolean,
     private readonly actorId?: string,
     private readonly secrets: readonly string[] = [],
     private readonly organization: (projectId: string) => string | undefined = () => undefined,
@@ -107,7 +108,9 @@ export class AgentSupervisor {
   }
 
   async list(scope: AgentScope) {
-    if (!this.hasAccess(scope)) forbidden();
+    // checkedScope already verified the caller's project tree. A change
+    // of active organization must not reveal even that a session exists.
+    if (!this.hasAccess(scope)) return [];
     const sessions = await this.store.list(scope);
     return sessions.filter((s) => this.hasAccess(s, s.resources));
   }
@@ -144,7 +147,7 @@ export class AgentSupervisor {
       const result = await runDriverTurn(session.activeDriver, {
         kind: input.kind, snapshot, prompt, history: sessionSummary(session),
         plan: action && { kind: action.kind, targetName: action.targetName, risk: action.risk },
-      }, this.actorId, redact);
+      }, this.actorId, redact, this.canEdit);
       session.turns.push({
         id: randomUUID(), createdAt: new Date().toISOString(), kind: input.kind, driverId: session.activeDriver,
         cursor: snapshot.cursor, prompt, response: result.text, source: result.source,
@@ -169,6 +172,7 @@ export class AgentSupervisor {
         return { session };
       }
       if (input.decision !== "approve") conflict();
+      if (!this.canEdit) forbidden();
       const { snapshot, redact } = await this.observe(session);
       const action = record.action;
       if (snapshot.graphRevision !== action.graphRevision) conflict();

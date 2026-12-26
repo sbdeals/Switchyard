@@ -96,6 +96,21 @@ describe("Replay scope and loading", () => {
     expect(ui.player).not.toHaveBeenCalled();
   });
 
+  it("discards tab observations when history access is denied and resumes after a verified retry", async () => {
+    ui.fetch.mockResolvedValueOnce(Response.json({}, { status: 403 }))
+      .mockResolvedValueOnce(Response.json({ observations: [], range: "1h", until: 3000, store: "unavailable" }));
+    load();
+    await vi.advanceTimersByTimeAsync(0);
+    const fresh = { ...workspace, services: [{ ...service, runtimeObservedAt: 2000 }] };
+    expect(render(fresh)).toContain("Retry");
+    ui.effects[0]();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(render(fresh)).toContain("History storage is unavailable");
+    const input: ReplayInput = ui.player.mock.calls[0][0].input;
+    expect(input.observations).toMatchObject([{ id: "app", ts: 2000 }]);
+    expect(ui.refresh).toHaveBeenCalledTimes(2);
+  });
+
   it("does not show stale graph data after a failed workspace refresh", async () => {
     ui.refresh.mockResolvedValue(false);
     load();

@@ -10,12 +10,14 @@ import type { Observation } from "./types";
  * which of two services produced a sample, even with different database IDs. */
 export function recordingTargets(services: readonly Service[]): Map<Service, ReplayIdentity> {
   const names = new Map<string, number>();
+  const ids = new Map<string, number>();
   for (const service of services) {
-    if (service.serverId == null) names.set(service.appName, (names.get(service.appName) ?? 0) + 1);
+    ids.set(service.id, (ids.get(service.id) ?? 0) + 1);
+    if (!service.serverId) names.set(service.appName, (names.get(service.appName) ?? 0) + 1);
   }
   const targets = new Map<Service, ReplayIdentity>();
   for (const service of services) {
-    if (service.serverId !== null || names.get(service.appName) !== 1) continue;
+    if (service.serverId !== null || names.get(service.appName) !== 1 || ids.get(service.id) !== 1) continue;
     const { id, appName, projectId, environmentId } = service;
     const kind = service.kind === "database" ? service.engine : service.kind;
     if (![id, appName, projectId, environmentId, kind].every((v) => typeof v === "string" && v.trim())) continue;

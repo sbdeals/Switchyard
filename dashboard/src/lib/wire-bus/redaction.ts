@@ -1,9 +1,8 @@
 import "server-only";
 import { createHmac } from "node:crypto";
 import { types } from "node:util";
-import { isSecretLogKey } from "../log-secret-policy";
 import type { ContentId, DataClassification, Json, RedactionManifest } from "./types";
-import { isDataClass, isProjectionKey, isProjectionNumber, isProjectionText, isRecord, requireValid, WireBusError } from "./validation";
+import { isDataClass, isProjectionKey, isProjectionNumber, isProjectionText, isRecord, projectionRule, requireValid, WireBusError } from "./validation";
 
 export const KEY_VERSION = "k1";
 
@@ -78,8 +77,6 @@ export function contentId(tenantId: string, payload: unknown, secret = serverSec
   return `hmac-sha256:${tenantDigest(tenantId, "content", canonicalJson(payload), secret)}`;
 }
 
-const SECRET = /password|passphrase|passwd|secret|token|apikey|authorization|cookie|privatekey|clientkey|bearer|jwt|credential|sessionid|signature|accesskey|^pwd$|^pin$|^auth$|^cv[vc]/;
-const PII = /ssn|socialsecurity|ein$|taxid|taxpayer|^itin$|^tin$|card|^pan$|email|phone|mobile|fax|telephone|bank|routing|account|iban|swiftcode|birth|dob|name|address|postal|zipcode|passport|license|contact|patient|customerid|clientid|^ip$/i;
 const MASK = "[REDACTED]";
 function pointerPart(key: string): string {
   return key.replaceAll("~", "~0").replaceAll("/", "~1");
@@ -129,10 +126,10 @@ function projectJson(json: string, options: { omitKeys?: readonly string[]; mask
     if (keys.some(key => !isProjectionKey(key))) return mask(path);
     for (const [key, child] of Object.entries(value)) {
       const childPath = path + "/" + pointerPart(key);
-      const normalized = key.replace(/[^a-z0-9]/gi, "").toLowerCase();
-      if (isSecretLogKey(key) || SECRET.test(normalized) || options.omitKeys?.includes(key)) {
+      const rule = projectionRule(key);
+      if (rule === "omit" || options.omitKeys?.includes(key)) {
         record(omitted, childPath);
-      } else if (PII.test(normalized) || options.maskKeys?.includes(key)) {
+      } else if (rule === "mask" || options.maskKeys?.includes(key)) {
         result[key] = mask(childPath);
       } else {
         result[key] = visit(child, childPath, key);

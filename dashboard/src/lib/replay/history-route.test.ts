@@ -173,10 +173,29 @@ describe("Replay history authorization", () => {
   it.each([
     { applicationId: "sibling" }, { applicationId: undefined, composeId: "app" },
     { environmentId: "other" }, { projectId: "other" },
+    { environment: { environmentId: "other" } },
+    { environment: { projectId: "other" } },
+    { environment: { project: { projectId: "other" } } },
   ])("denies a mismatched service detail %j", async (mismatch) => {
     mocks.fetch.mockResolvedValueOnce(Response.json(tree()))
       .mockResolvedValueOnce(Response.json({ ...detail("app", "application"), ...mismatch }));
     expect((await read()).status).toBe(403);
+    expectNoHistoryAccess();
+  });
+
+  it.each([
+    ["wrong parent project", tree({ projectId: "other" })],
+    ["wrong service environment", tree({ applications: [{ applicationId: "app", environmentId: "other" }] })],
+    ["duplicate project", [...tree(), { projectId: "p", environments: [] }]],
+    ["duplicate environment", [...tree(), { projectId: "another", environments: [{ environmentId: "e" }] }]],
+    ["service in two environments", tree({ applications: [{ applicationId: "sibling" }] })],
+    ["ambiguous service ID across kinds", tree({ redis: [{ redisId: "sibling" }] })],
+  ])("denies %s before detail reads", async (_reason, inventory) => {
+    mocks.fetch.mockResolvedValueOnce(Response.json(inventory));
+    const response = await read();
+    expect(response.status).toBe(403);
+    expect(await response.text()).not.toContain(sensitive);
+    expect(mocks.fetch).toHaveBeenCalledTimes(1);
     expectNoHistoryAccess();
   });
 

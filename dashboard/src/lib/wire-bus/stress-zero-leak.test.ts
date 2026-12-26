@@ -131,6 +131,7 @@ it("recovers 1,000 inputs after in-flight worker kills, lost acknowledgment and 
     expect(digestList(effects)).toBe(fingerprint);
     const expectedCloud = Array.from({ length: 900 }, (_, n) => n).filter(n => n % 3 !== 2).map(n => "invoice-" + n);
     expect(digestList(cloud.map(packet => JSON.parse(packet).envelope.id))).toBe(digestList(expectedCloud));
+    expect(local.every(packet => !packet.includes("cloud-"))).toBe(true);
     for (const dataClass of ["restricted-pii", "private"]) {
       expect(traces.filter(t => t.envelope.dataClass === dataClass)).toHaveLength(150);
     }

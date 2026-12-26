@@ -27,6 +27,7 @@ const network = vi.fn<typeof fetch>();
 const writes: string[] = [];
 let root: string;
 let actor: string;
+let role: string | undefined;
 let organizationId: string | undefined;
 let projectOrganization: string | undefined;
 let overrides: Record<string, unknown>;
@@ -82,6 +83,7 @@ beforeEach(async () => {
   state.token = sealSession({ email: "same@example.test", dokployCookie: "dokploy=canary" });
   state.logs.mockReset().mockResolvedValue({ lines: [{ text: "failure env-canary Bearer logs-canary" }] });
   actor = "owner";
+  role = "owner";
   organizationId = projectOrganization = undefined;
   overrides = {};
   generated = { composeId: "generated", environmentId: "e" };
@@ -107,13 +109,13 @@ beforeEach(async () => {
         postgres: databasePassword ? [{ postgresId: "database" }] : [] },
         { environmentId: "other", name: "Other" }],
     }] : []);
-    if (path === "user.get") return Response.json({ userId: actor, activeOrganizationId: organizationId });
+    if (path === "user.get") return Response.json({ userId: actor, activeOrganizationId: organizationId, role });
     if (path.startsWith("environment.one?")) return Response.json({ env: "REGION=region-canary" });
     if (path === "postgres.one?postgresId=database") return Response.json({
       postgresId: "database", environmentId: "e", name: "Data", appName: "data-server", databasePassword,
     });
     if (path === "compose.one?composeId=stack") return Response.json({
-      composeId: "stack", environmentId: "e", name: "Backend", appName: "backend", composeStatus: "error",
+      composeId: "stack", environmentId: "e", name: "Backend", appName: "backend", serverId: null, composeStatus: "error",
       env: "TOKEN=" + secret, deployments: [{ status: "error", title: "deployment-canary" }],
       ...overrides,
     });
@@ -243,6 +245,35 @@ describe("agent request boundary", () => {
     overrides = { environmentId: "other" };
     await read(await graph(req("GET", undefined, "?environmentId=e&includeLogs=true"), project()), 403);
     expect(state.logs).not.toHaveBeenCalled();
+  });
+
+  it("rejects a stale organization before fetching graph details or opening a session", async () => {
+    organizationId = "alpha";
+    projectOrganization = "beta";
+    await read(await graph(req("GET", undefined, "?includeLogs=true"), project()), 403);
+    await read(await create(req("POST", initial)), 403);
+    expect(network.mock.calls.every(([url]) => /\/(project\.all|user\.get)$/.test(String(url)))).toBe(true);
+    expect(state.logs).not.toHaveBeenCalled();
+  });
+
+  it("rechecks write access on approval and keeps read-only analysis on the host", async () => {
+    const { id } = await start();
+    const entry = await plan(id);
+    await read(await handoff(req("POST", { driverId: "local-ollama" }), params(id)));
+    vi.stubEnv("SWITCHYARD_OLLAMA_URL", "http://127.0.0.1:11434");
+    vi.stubEnv("SWITCHYARD_OLLAMA_MODEL", "installed");
+    for (role of ["member", "viewer", "unknown", undefined]) {
+      await read(await approve(id, entry), 403);
+      await read(await drivers(req()));
+      const { session } = await read(await turn(req("POST", { kind: "ask", prompt: "Check health" }), params(id)));
+      expect(session.turns.at(-1).source).toBe("builtin");
+      expect(session.approvals[0].status).toBe("pending_approval");
+    }
+    expect(network.mock.calls.some(([url]) => String(url).includes("127.0.0.1:11434"))).toBe(false);
+    expect(writes).toEqual([]);
+    role = "editor";
+    await read(await approve(id, entry));
+    expect(writes).toEqual(["compose.deploy"]);
   });
 
   it("rejects ambiguous, malformed or excessive project membership before any detail request", async () => {
@@ -446,6 +477,24 @@ describe("supervisor through the authenticated API", () => {
     expect(snapshot.graphRevision).toBe(entry.action.graphRevision);
     await read(await approve(id, entry), 409);
     expect(writes).toEqual([]);
+  });
+
+  it("preserves a newer AI wire when the service changes after the approval checkpoint", async () => {
+    const { id } = await start();
+    const entry = await plan(id, { action: "env.update", envKey: "TOKEN", referenceScope: "project", referenceKey: "SHARED" });
+    const remote = network.getMockImplementation()!;
+    const store = new AgentSessionStore("user:owner");
+    network.mockImplementation(async (url, init) => {
+      if (String(url).endsWith("compose.one?composeId=stack") && (await store.get(id)).approvals[0].status === "approved") {
+        overrides = { env: "TOKEN=env-canary\nOPENAI_API_KEY=${{switchyard-ai-key:canary}}" };
+      }
+      return remote(url, init);
+    });
+    const { session } = await read(await approve(id, entry));
+    expect(overrides.env).toContain("switchyard-ai-key");
+    expect(session.approvals[0].status).toBe("failed");
+    expect(writes).toEqual([]);
+    await read(await approve(id, entry), 409);
   });
 
   it.each([

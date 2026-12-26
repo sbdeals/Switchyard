@@ -108,9 +108,23 @@ export async function wireRequest(request: Request, run: (context: WireRequest) 
     const body: Body | Response = mutation ? await readBody(request) : Object.create(null);
     if (body instanceof Response) return body;
     const { tree } = await verifySessionForRequest(request);
-    const grants = tree.filter((p) => Object.hasOwn(p, "projectId") && isWireId(p.projectId)
-      && Object.hasOwn(p, "environments"));
-    if (!grants.length) return forbidden();
+    // Build grants from unambiguous project/environment pairs. Do not let the
+    // order of duplicate project rows decide whose receipts can be replayed.
+    const grants = new Map<string, string[]>();
+    const seen = new Set<string>();
+    for (const p of tree) {
+      if (!Object.hasOwn(p, "projectId") || !isWireId(p.projectId)) continue;
+      if (seen.has(p.projectId)) {
+        grants.delete(p.projectId);
+        continue;
+      }
+      seen.add(p.projectId);
+      if (!Object.hasOwn(p, "environments") || p.environments.some(e =>
+        !e || !Object.hasOwn(e, "environmentId") || (e.projectId !== undefined && e.projectId !== p.projectId))) continue;
+      const ids = p.environments.map(e => e.environmentId).filter(isWireId);
+      if (new Set(ids).size === ids.length) grants.set(p.projectId, ids);
+    }
+    if (!grants.size) return forbidden();
 
     const query = new URL(request.url).searchParams;
     for (const key of ["projectId", "environmentId"]) {
@@ -124,18 +138,15 @@ export async function wireRequest(request: Request, run: (context: WireRequest) 
     const project = (id: unknown): ProjectScope | Response => {
       if (!isWireId(id)) return invalid();
       if (body.projectId !== undefined && body.projectId !== id) return forbidden();
-      const match = grants.find((p) => p.projectId === id);
-      if (!match) return forbidden();
-      const environmentIds = match.environments
-        .filter((e) => e && Object.hasOwn(e, "environmentId") && isWireId(e.environmentId))
-        .map((e) => e.environmentId);
+      const environmentIds = grants.get(id);
+      if (!environmentIds) return forbidden();
       const selected = mutation ? body.environmentId : query.get("environmentId") ?? undefined;
       if (selected !== undefined && (!isWireId(selected) || !environmentIds.includes(selected))) return forbidden();
       // The Dokploy project is the tenant boundary. Never key a lookup or
       // derive a tenant HMAC from the client's claimed tenant or session email.
       return {
-        projectId: match.projectId,
-        tenantId: match.projectId,
+        projectId: id,
+        tenantId: id,
         environmentIds: selected === undefined ? environmentIds : [selected],
       };
     };

@@ -67,6 +67,10 @@ describe("readServiceStats", () => {
       { Id: "exact", Names: ["/app"], State: "running", Labels: {} },
       { Id: "prefix", Names: ["/app-other.1.abcdef"], State: "running", Labels: {} },
       { Id: "suffix", Names: ["/app.1.abcdef.extra"], State: "running", Labels: {} },
+      { Id: "contradiction", Names: ["/app"], State: "running", Labels: {
+        "com.docker.swarm.service.name": "app", "com.docker.stack.namespace": "another",
+      } },
+      { Id: "foreign-stack", Names: ["/app"], State: "running", Labels: { "com.docker.stack.namespace": "another" } },
     ]);
     const { readServiceStats } = await import("./docker");
     expect((await readServiceStats("app", new Set(["app"]))).containers).toBe(3);

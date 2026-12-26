@@ -2,7 +2,7 @@ import "server-only";
 import { canEditWorkspace } from "./workspace-access";
 import { OTHER_PAGE_MESSAGE } from "./action-call";
 import { authorizationFailure } from "./api-auth";
-import { roleForSession, verifySessionForRequest } from "./dokploy";
+import { roleForSession, verifySessionForRequest, withVerifiedSession } from "./dokploy";
 import { isDashboardMutation } from "./request-origin";
 import { AiNodeError, type AiRecord } from "./ai-node-store";
 import type { AiNode, AiScope } from "./ai-node";
@@ -55,12 +55,12 @@ export async function aiRequest(
   request: Request, mode: "list" | "read" | "write",
   handle: (access: Access[], canEdit: boolean) => Promise<Response>,
 ): Promise<Response> {
-  if (mode === "write" && !isDashboardMutation(request)) {
+  if (mode === "write" && !isDashboardMutation(request, { requireMatchingOrigin: true })) {
     return json({ error: OTHER_PAGE_MESSAGE, code: "forbidden" }, 403);
   }
   try {
-    const { tree, session } = await verifySessionForRequest(request);
-    const role = await roleForSession(session);
+    const verified = await verifySessionForRequest(request);
+    const role = await roleForSession(verified);
     const canEdit = canEditWorkspace(role);
     if (!canEdit && (mode === "write" || (role !== "member" && role !== "viewer"))) {
       return json({ error: "Access denied.", code: "forbidden" }, 403);
@@ -76,13 +76,14 @@ export async function aiRequest(
     const access: Access[] = [];
     const projects = new Set<string>();
     const environments = new Set<string>();
-    for (const project of tree) {
+    for (const project of verified.tree) {
       if (typeof project.projectId !== "string" || !project.projectId.trim() || projects.has(project.projectId)) {
         throw new AiNodeError("Invalid or ambiguous workspace.", 403);
       }
       projects.add(project.projectId);
       for (const env of project.environments) {
-        if (typeof env.environmentId !== "string" || !env.environmentId.trim() || environments.has(env.environmentId)) {
+        if (typeof env.environmentId !== "string" || !env.environmentId.trim() || environments.has(env.environmentId) ||
+            (env.projectId !== undefined && env.projectId !== project.projectId)) {
           throw new AiNodeError("Invalid or ambiguous environment.", 403);
         }
         environments.add(env.environmentId);
@@ -102,7 +103,7 @@ export async function aiRequest(
     if (!all && access.length !== 1) {
       return json({ error: "Unknown project or environment.", code: "forbidden" }, 403);
     }
-    return await handle(access, canEdit);
+    return await withVerifiedSession(verified, () => handle(access, canEdit));
   } catch (error) {
     if (error instanceof AiNodeError) return json({ error: error.message }, error.status);
     return authorizationFailure(error);

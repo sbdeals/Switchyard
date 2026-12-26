@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { ArrowLeft, History, LoaderCircle, PlayCircle, RefreshCw } from "lucide-react";
 import type { ProjectNode, Service } from "@/lib/dokploy";
 import type { ServiceReferenceGraph } from "@/lib/service-references";
@@ -92,19 +92,26 @@ type Scope = Pick<Props, "services" | "graph" | "onOpen"> & { range: ReplayRange
 function Recording({ example, ...scope }: Scope & { example: boolean }) {
   const { services, range } = scope;
   const [revision, setRevision] = useState(0);
-  const [local, setLocal] = useState(() => recordWorkspace([], services));
-  const next = recordWorkspace(local, services);
+  // A denial from the history endpoint can precede the next workspace poll.
+  // Drop the tab samples immediately and only resume after a verified retry.
+  const [local, setLocal] = useState<Observation[] | null>(() => recordWorkspace([], services));
+  const onAccess = useCallback((allowed: boolean) => {
+    setLocal((samples) => allowed ? samples ?? [] : null);
+  }, []);
+  const next = local && recordWorkspace(local, services);
   if (local !== next) setLocal(next);
 
   // Only the sample data is mounted in the player during the guided tour.
   // Preserve the tab's bounded observations without passing them to the tour.
   if (example) return <ReplayPlayer input={exampleReplay} />;
-  return <RecordingWindow key={range + revision} {...scope} local={local} onUpdate={() => setRevision((n) => n + 1)} />;
+  return <RecordingWindow key={range + revision} {...scope} local={next ?? []} onAccess={onAccess}
+    onUpdate={() => setRevision((n) => n + 1)} />;
 }
 
-function RecordingWindow({ services, graph, range, local, onOpen, onUpdate }: Scope & {
+function RecordingWindow({ services, graph, range, local, onOpen, onUpdate, onAccess }: Scope & {
   local: Observation[];
   onUpdate: () => void;
+  onAccess: (allowed: boolean) => void;
 }) {
   const { projectId, environmentId } = services[0];
   const query = new URLSearchParams({ projectId, environmentId, range }).toString();
@@ -120,16 +127,20 @@ function RecordingWindow({ services, graph, range, local, onOpen, onUpdate }: Sc
       signal.throwIfAborted();
       const response = await apiFetch(`/api/projects/replay?${query}`, { signal, cache: "no-store" });
       const history: ReplayHistory = await response.json();
-      if (!signal.aborted) setResult({ history });
+      if (!signal.aborted) {
+        onAccess(true);
+        setResult({ history });
+      }
     }
     void load().catch((error) => {
       if (signal.aborted) return;
       const denied = error instanceof ApiError && (error.status === 401 || error.status === 403);
+      if (denied) onAccess(false);
       setResult({ error: denied ? "Access to this recording could not be verified." :
         "Could not load this recording. Check your connection and try again." });
     });
     return () => controller.abort();
-  }, [query]);
+  }, [query, onAccess]);
 
   const history = result?.history;
   const input = useMemo(() => history && ({

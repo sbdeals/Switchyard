@@ -1,6 +1,7 @@
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { proxy } from "@/proxy";
+import { request as dokploy } from "../dokploy";
 import { sealSession } from "../session";
 import { json, platformActor, platformRoute, readBody, readJson } from "./api";
 
@@ -35,6 +36,37 @@ afterEach(() => {
 });
 
 describe("platform membership", () => {
+  it("uses the verified caller for nested RPCs and keeps their credentials out of the actor", async () => {
+    const request = new Request(origin, { headers: { cookie: token("alice") } });
+    const response = await platformRoute(request, "manage", async actor => {
+      await dokploy("user.get");
+      return json(actor);
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ role: "admin", scope: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect(backend).toHaveBeenCalledTimes(3);
+    expect(backend.mock.calls[2][1].headers.Cookie).toBe("session=alice");
+  });
+
+  it("refuses inconsistent organization grants before entering the handler", async () => {
+    const request = new Request(origin, { headers: { cookie: token("alice") } });
+    const handle = vi.fn(async () => json({}));
+    for (const [project, active] of [["other", "org"], ["org", "other"], ["org", ""]]) {
+      backend.mockResolvedValueOnce(Response.json([{ projectId: "p", organizationId: project, environments: [] }]))
+        .mockResolvedValueOnce(Response.json({ role: "admin", userId: "alice", organizationId: "org", activeOrganizationId: active }));
+      expect((await platformRoute(request, "manage", handle)).status).toBe(403);
+    }
+    expect(handle).not.toHaveBeenCalled();
+  });
+
+  it("refuses contradictory origin evidence on platform writes", async () => {
+    const request = new Request(origin, {
+      method: "POST", headers: { cookie: token("alice"), origin: "https://other.test", "sec-fetch-site": "same-origin" },
+    });
+    expect(await platformActor(request, "manage")).toMatchObject({ status: 403 });
+    expect(backend).not.toHaveBeenCalled();
+  });
+
   it("uses only the caller's backend cookie and refuses redirects on both membership checks", async () => {
     const actor = await platformActor(new Request(origin, { headers: { cookie: token("alice") } }), "manage");
     expect(actor).toEqual({ role: "admin", scope: expect.stringMatching(/^[a-f0-9]{64}$/) });

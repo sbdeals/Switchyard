@@ -1,3 +1,4 @@
+import { isSecretLogKey } from "../log-secret-policy";
 import type { DataClassification, WireHopStatus, WireTraceRecord } from "./types";
 
 /** Only fixed, non-reflective errors cross the API boundary. */
@@ -65,6 +66,16 @@ export function isProjectionKey(key: string): boolean {
   });
 }
 
+const SECRET = /password|passphrase|passwd|secret|token|apikey|authorization|cookie|privatekey|clientkey|bearer|jwt|credential|sessionid|signature|accesskey|^pwd$|^pin$|^auth$|^cv[vc]/;
+const PII = /ssn|socialsecurity|ein$|taxid|taxpayer|^itin$|^tin$|card|^pan$|email|phone|mobile|fax|telephone|bank|routing|account|iban|swiftcode|birth|dob|name|address|postal|zipcode|passport|license|contact|patient|customerid|clientid|^ip$/i;
+
+/** Apply the same disclosure rules to intake, restored receipts and the inspector. */
+export function projectionRule(key: string) {
+  const normalized = key.replace(/[^a-z0-9]/gi, "").toLowerCase();
+  if (isSecretLogKey(key) || isSecretLogKey(normalized) || SECRET.test(normalized)) return "omit";
+  return PII.test(normalized) ? "mask" : "allow";
+}
+
 export function isProjectionNumber(field: string, value: number): boolean {
   const key = field.replace(/[^a-z0-9]/gi, "").toLowerCase();
   return /^(?:amount|count|filingyear|quantity|rate|total|year)$/.test(key)
@@ -110,7 +121,12 @@ export function safePreview({ payload, redaction }: WireTraceRecord["envelope"])
     if (value === null || typeof value === "boolean" || isProjectionText(value)) return true;
     if (typeof value === "number") return isProjectionNumber(field, value);
     if (Array.isArray(value)) return value.length <= remaining && value.every(child => visit(child, depth + 1));
-    return isRecord(value) && Object.entries(value).every(([key, child]) => isProjectionKey(key) && visit(child, depth + 1, key));
+    return isRecord(value) && Object.entries(value).every(([key, child]) => {
+      if (!isProjectionKey(key)) return false;
+      const rule = projectionRule(key);
+      if (rule === "omit" || (rule === "mask" && child !== "[REDACTED]")) return false;
+      return visit(child, depth + 1, key);
+    });
   }
   function pointer(path: unknown) {
     return path === "" || (typeof path === "string" && path.length <= 32 * 129 && path.startsWith("/")

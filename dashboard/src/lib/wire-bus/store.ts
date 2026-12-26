@@ -3,6 +3,7 @@ import { types } from "node:util";
 import {
   getComputeRouter, isMicroUsd, isWorkerKind, type ComputeRouter, type RouteRequest, type WorkerRef,
 } from "../compute-router";
+import { allowsCloud, workerRef } from "../compute-router/policy";
 import { ownRecord, projectEnvelope, replayEnvelope } from "./envelope";
 import { conflict, defaultDirectory, ProjectJournal, projectPath, type Delivery } from "./journal";
 import { serverSecret } from "./redaction";
@@ -122,14 +123,23 @@ export class WireBusStore {
       journal.save(skipped);
       return result(skipped);
     }
-    const route = router.routeEnvelope(next.envelope, request);
+    const route = router.routeEnvelope({ id: envelope.id, dataClass: envelope.dataClass }, request);
     if (!route.allowed) return this.saveFailure(journal, delivery, route.code);
-    const { worker, reservation: { reservationId, fencingToken } } = route;
+    const { reservation: { reservationId, fencingToken, workerId, envelopeId } } = route;
     let publishing = false;
     try {
+      // Recheck the reservation at handoff. A rejected cloud preference must
+      // never reach a local adapter as a provider hint, even on cold replay.
+      const worker = workerRef(route.worker);
+      if (worker.id !== workerId || envelope.id !== envelopeId ||
+          (worker.locality !== "local" && !allowsCloud(envelope.dataClass))) {
+        throw new Error("Invalid compute reservation.");
+      }
       if (next.status !== "running") next = append(next, { status: "running", worker }, this.at());
       const cost = this.options.compute
-        ? this.options.compute(structuredClone(worker), structuredClone(next.envelope), structuredClone(request))
+        ? this.options.compute(structuredClone(worker), structuredClone(next.envelope), {
+          estimatedCostMicroUsd: request.estimatedCostMicroUsd, preferredWorkerKind: worker.kind,
+        })
         : request.estimatedCostMicroUsd;
       // A misconfigured async adapter must never emit an unhandled rejection.
       if (types.isPromise(cost)) void cost.catch(() => {});

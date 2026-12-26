@@ -34,7 +34,7 @@ beforeEach(() => {
       }]);
     }
     if (url.includes(`compose.one?composeId=${user}-compose`)) {
-      return Response.json({ name: `${user} service`, appName: `${user}-app` });
+      return Response.json({ name: `${user} service`, serverId: null, appName: `${user}-app` });
     }
     throw new Error(`Unexpected request: ${url}`);
   });

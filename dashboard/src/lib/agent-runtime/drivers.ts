@@ -44,9 +44,10 @@ const registry: Record<AgentDriverId, DriverAdapter> = {
   "openai-compatible": endpoint("openai-compatible", "OpenAI-Compatible", "Custom model endpoint with optional server key"),
 };
 
-export async function listDrivers(actorId?: string): Promise<(AgentDriverSpec & DriverAvailability)[]> {
+export async function listDrivers(actorId?: string, allowExternal = true): Promise<(AgentDriverSpec & DriverAvailability)[]> {
   return Promise.all(DRIVER_IDS.map(async (id) => {
     const { spec, probe } = registry[id];
+    if (!allowExternal) return { ...spec, available: false, detail: "Read-only access uses the built-in analyzer." };
     const available = await probe(actorId).catch(() => false);
     const detail = !available ? "Unavailable at last check. Failed turns use the built-in analyzer."
       : spec.authMode === "subscription" ? "CLI detected. Login checked on use." : "Configured model found.";
@@ -134,14 +135,16 @@ function analyze({ snapshot, kind, prompt, plan }: DriverInput): string {
 }
 
 export async function runDriverTurn(
-  id: AgentDriverId, input: DriverInput, actorId?: string, redact = contextRedactor(serverSecrets()),
+  id: AgentDriverId, input: DriverInput, actorId?: string, redact = contextRedactor(serverSecrets()), allowExternal = true,
 ): Promise<DriverResult> {
-  try {
-    const result = await registry[id].run(providerPrompt(input, redact), actorId);
-    const text = redact(result).trim();
-    if (text) return { source: "external", text: text.slice(0, 8000) };
-  } catch {
-    // Never retry on another provider or retain errors, stderr or raw response bodies.
+  if (allowExternal) {
+    try {
+      const result = await registry[id].run(providerPrompt(input, redact), actorId);
+      const text = redact(result).trim();
+      if (text) return { source: "external", text: text.slice(0, 8000) };
+    } catch {
+      // Never retry on another provider or retain errors, stderr or raw response bodies.
+    }
   }
   return { source: "builtin", text: redact(analyze(input)).slice(0, 8000) };
 }

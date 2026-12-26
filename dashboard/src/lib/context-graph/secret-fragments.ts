@@ -25,6 +25,9 @@ export function secretFragments(values: Iterable<string>): Set<string> {
     }
     // A service may store a complete header yet log only the credential.
     for (const [, token] of decoded.matchAll(/\b(?:Bearer|Basic)\s+([^\s,;]+)/gi)) add(token);
+    // Treat the sealed payload as sensitive even when an SDK strips the
+    // surrounding reference syntax before including it in a diagnostic.
+    for (const [, payload] of decoded.matchAll(/switchyard-ai-(?:key|saved):([\w-]+)/g)) add(payload);
     if (/\b(?:cookie|set-cookie)\s*:|\b(?:sid|session|session_token|token)=/i.test(decoded)) {
       for (const [, token] of decoded.matchAll(/=([^;,\s]+)/g)) add(token);
     }

@@ -1,6 +1,11 @@
 import { isDataClass, isWireId } from "../wire-bus/validation";
 import { WORKER_LOCALITY, type RouteInput, type RoutePreview, type RouterStatus, type WorkerKind, type WorkerRef } from "./types";
 
+/** A newly introduced class must stay local until explicitly cleared. */
+export function allowsCloud(dataClass: RouteInput["dataClass"]): boolean {
+  return dataClass === "public" || dataClass === "internal";
+}
+
 export function isWorkerKind(value: unknown): value is WorkerKind {
   return typeof value === "string" && Object.hasOwn(WORKER_LOCALITY, value);
 }
@@ -41,7 +46,7 @@ export function selectRoute({ workers, budget }: RouterStatus, input: RouteInput
   const preferredWorkerKind = optionalField(input, "preferredWorkerKind");
   const remaining = ownField(budget, "remainingMicroUsd");
   if (!isDataClass(dataClass)) throw new Error("Invalid data class.");
-  const localOnly = dataClass !== "public" && dataClass !== "internal";
+  const localOnly = !allowsCloud(dataClass);
   if (preferredWorkerKind !== undefined && !isWorkerKind(preferredWorkerKind)) throw new Error("Invalid worker kind.");
   assertMicroUsd(estimatedCostMicroUsd);
   assertMicroUsd(remaining);

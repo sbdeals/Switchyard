@@ -1,9 +1,10 @@
 import "server-only";
 import { createHmac } from "node:crypto";
+import { aiEditorSource } from "../ai-service-key";
 import type { ServiceContextNode, UnifiedContextSnapshot } from "../context-graph/types";
 import {
   applicationAction, composeAction, databaseAction, deployTemplate, getSharedVariables,
-  listTemplates, request, saveApplicationEnvironment, saveComposeEnvironment, saveEnvironment,
+  listTemplates, patchServiceEnvironment, request, saveEnvironment,
   type MountServiceType,
 } from "../dokploy";
 import { configurationHashes } from "../pending-changes";
@@ -118,9 +119,14 @@ export async function prepareAction(
         diff: `- ${envKey}=${previous?.maskedPreview ?? "[UNSET]"}\n+ ${envKey}=${reference}\nSave variables only. Deploy separately.`,
       },
       execute: async () => {
-        if (type === "application") await saveApplicationEnvironment(targetId, after, {}, before);
-        else if (type === "compose") await saveComposeEnvironment(targetId, after);
-        else await saveEnvironment(type, targetId, after);
+        if (type === "application" || type === "compose") {
+          // Compare under the same locks used by AI wiring. A competing save
+          // after the approval checkpoint must invalidate this edit.
+          await patchServiceEnvironment(type, targetId, { projectId: scope.projectId, environmentId }, true, (current) => {
+            if (aiEditorSource(current) !== aiEditorSource(before)) conflict();
+            return { env: setVariable(current, envKey, reference), result: undefined };
+          });
+        } else await saveEnvironment(type, targetId, after);
       },
     };
   }

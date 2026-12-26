@@ -8,9 +8,8 @@
  * an HttpOnly, SameSite=Lax cookie. GCM's auth tag also makes the cookie
  * tamper-evident, so `openSession` doubles as signature verification.
  *
- * The proxy (src/proxy.ts) only checks for the cookie's *presence* (it mirrors
- * SESSION_COOKIE as a literal to stay crypto-free); real validation happens
- * here, on the request path that actually serves data.
+ * The proxy checks for a single session cookie. Authentication happens here,
+ * on the request path that actually serves data.
  *
  * KEEP IN SYNC: the desktop app mints this exact cookie format for auto-login
  * (desktop/src/main/autologin.ts) — changing the seal layout, cookie name, or
@@ -18,9 +17,9 @@
  */
 import "server-only";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { requestSessionToken } from "./session-cookie";
 
-/** Cookie name. Kept in sync with the literal in src/proxy.ts. */
-export const SESSION_COOKIE = "switchyard_session";
+export { SESSION_COOKIE } from "./session-cookie";
 
 /** How long a Switchyard session cookie lives (Dokploy's own session may expire sooner). */
 export const SESSION_MAX_AGE = 60 * 60 * 24 * 7; // 7 days
@@ -72,7 +71,8 @@ export function openSession(token: string | undefined, now = Date.now()): Switch
   if (!token) return null;
   try {
     const buf = Buffer.from(token, "base64url");
-    if (buf.length <= IV_LEN + TAG_LEN) return null;
+    // Buffer's decoder silently ignores garbage and data after padding.
+    if (buf.length <= IV_LEN + TAG_LEN || buf.toString("base64url") !== token) return null;
     const iv = buf.subarray(0, IV_LEN);
     const tag = buf.subarray(IV_LEN, IV_LEN + TAG_LEN);
     const ct = buf.subarray(IV_LEN + TAG_LEN);
@@ -101,15 +101,5 @@ export function openSession(token: string | undefined, now = Date.now()): Switch
 
 /** Open only the cookie carried by this request, never a background session. */
 export function sessionFromRequest(request: Request): SwitchyardSession | null {
-  // The framework cookie store used for subsequent writes may choose a
-  // different duplicate than a raw header parser. Require a single caller.
-  const matches = request.headers.get("cookie")?.split(";")
-    .map((part) => part.trim())
-    .filter((part) => part.startsWith(`${SESSION_COOKIE}=`));
-  if (matches?.length !== 1) return null;
-  try {
-    return openSession(decodeURIComponent(matches[0].slice(SESSION_COOKIE.length + 1)));
-  } catch {
-    return null;
-  }
+  return openSession(requestSessionToken(request.headers));
 }

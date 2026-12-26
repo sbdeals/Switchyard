@@ -121,8 +121,9 @@ export function plansFor(service: Service): Plan[] {
     const previous = deployments.find(release =>
       release.at < latest.at && release.status === "done" && release.rollbackId);
     const snapshot = previous?.rollbackId;
-    if (canRun && snapshot && /^[\w-]{1,128}$/.test(snapshot) &&
-      deployments.filter(row => row.at === previous.at).length === 1) plans.push({
+    if (canRun && previous && typeof snapshot === "string" && /^[\w-]{1,128}$/.test(snapshot) &&
+      deployments.filter(row => row.at === previous.at).length === 1 &&
+      deployments.filter(row => row.rollbackId === snapshot).length === 1) plans.push({
       option: {
         id: "rollback", label: "Restore previous version",
         description: "Restore the last successful saved version before the latest update. Database changes will stay in place.",
@@ -137,7 +138,9 @@ export function plansFor(service: Service): Plan[] {
 }
 
 export async function runOwnedPlan(service: Service, plan: Plan, operationId: string): Promise<string> {
-  await requireServiceOwnership(service.kind === "database" ? service.engine : service.kind, service.id);
+  await requireServiceOwnership(service.kind === "database" ? service.engine : service.kind, service.id, {
+    projectId: service.projectId, environmentId: service.environmentId,
+  });
   if (plan.option.id === "memory") return plan.run();
   // The audit trail is private to each administrator. Reserve the actual
   // service across administrators without retaining any account information.

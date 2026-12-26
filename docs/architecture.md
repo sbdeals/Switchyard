@@ -167,7 +167,9 @@ mode), persistence is simply off and live behaviour is unchanged.
   Docker RestartCount climbs) for N consecutive samples. Delivery reuses
   Dokploy's **existing** notification channels: `notification.all` yields the
   configured webhook (Slack/Discord/Telegram/Mattermost/Lark/Teams/custom) and
-  the alert is POSTed there — no new notification infra.
+  sends a POST to the vetted public address. The collector blocks private or
+  mixed DNS results, routing header overrides and redirects. Use an HTTPS
+  webhook with a publicly resolvable hostname for crash-loop alerts.
 
 ## Server-side variable references
 

@@ -37,6 +37,8 @@ describe("Replay recording identity", () => {
     const other = { ...service, id: "other", projectId: "other-project" };
     expect(recordingTargets([service, other]).size).toBe(0);
     expect(recordingTargets([service, { ...other, serverId: undefined }]).size).toBe(0);
+    expect(recordingTargets([service, { ...other, serverId: "" }]).size).toBe(0);
+    expect(recordingTargets([service, { ...other, id: service.id, appName: "different-app" }]).size).toBe(0);
     const remote = { ...other, serverId: "remote" };
     const targets = recordingTargets([remote, service]);
     expect(targets.has(remote)).toBe(false);

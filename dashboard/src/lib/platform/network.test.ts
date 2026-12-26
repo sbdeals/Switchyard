@@ -86,6 +86,31 @@ function fakeConnection(statusCode: number | null, headers = {}) {
 }
 
 describe("public HTTP transport", () => {
+  it.each(["host", "Content-Length", "Transfer-Encoding", "X-Forwarded-Host", "Proxy-Authorization", "cookie"])(
+    "rejects webhook header overrides before DNS (%s)", async name => {
+      await expect(publicRequest("https://example.com", {
+        method: "POST", headers: { [name]: "internal" }, body: "{}",
+      })).rejects.toThrow();
+      expect(domainStatusNetwork.resolve).not.toHaveBeenCalled();
+      expect(clients.https).not.toHaveBeenCalled();
+    },
+  );
+
+  it("passes configured webhook credentials only to the pinned address, never to a redirect", async () => {
+    const connection = fakeConnection(307, { location: "http://localhost/private" });
+    clients.https.mockImplementation(connection.request);
+    const result = await publicRequest("https://example.com/notify", {
+      method: "POST", body: "{}", headers: { Authorization: "Bearer webhook-canary" },
+    });
+    expect(result.status).toBe(307);
+    expect(clients.https).toHaveBeenCalledOnce();
+    expect(clients.https.mock.calls[0][0]).toMatchObject({
+      hostname: "8.8.8.8", headers: { Host: "example.com", Authorization: "Bearer webhook-canary" },
+    });
+    expect(clients.http).not.toHaveBeenCalled();
+    expect(JSON.stringify(result)).not.toContain("webhook-canary");
+  });
+
   it("pins a single vetted address, preserving the TLS name and routing but no ambient cookies", async () => {
     const connection = fakeConnection(200, { "strict-transport-security": "max-age=31536000; includeSubDomains" });
     clients.https.mockImplementation(connection.request);

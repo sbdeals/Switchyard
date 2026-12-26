@@ -5,5 +5,8 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(request: Request) {
-  return agentApi(request, async () => json({ drivers: await listDrivers((await identity()).actor) }));
+  return agentApi(request, async (principal) => {
+    const { actor, canEdit } = await identity(principal);
+    return json({ drivers: await listDrivers(actor, canEdit) });
+  });
 }
