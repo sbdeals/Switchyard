@@ -9,7 +9,7 @@
  */
 import "server-only";
 import Docker from "dockerode";
-import { addAbortSignal, type Duplex } from "node:stream";
+import { addAbortSignal, PassThrough, type Duplex } from "node:stream";
 import type { DockerVolumeUsage } from "./volume-usage";
 import { parseDockerLogLines, type LogStream } from "./log-export";
 import { environmentLogSecrets } from "./log-secret-policy";
@@ -555,7 +555,6 @@ export async function followLogs(
   })) as unknown as Duplex;
 
   // Demux Docker's multiplexed stream into a single text stream.
-  const { PassThrough } = await import("node:stream");
   const out = new PassThrough();
   container.modem.demuxStream(raw, out, out);
   raw.on("end", () => out.end());
@@ -767,7 +766,6 @@ export async function runExec(
     `Starting exec in ${appName}`,
   );
 
-  const { PassThrough } = await import("node:stream");
   const outS = new PassThrough();
   const errS = new PassThrough();
   container.modem.demuxStream(stream, outS, errS);
@@ -1304,7 +1302,6 @@ export async function runPsqlCsv(
     `Starting psql exec in ${target.id}`,
   );
 
-  const { PassThrough } = await import("node:stream");
   const outS = new PassThrough();
   const errS = new PassThrough();
   container.modem.demuxStream(stream, outS, errS);
