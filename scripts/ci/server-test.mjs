@@ -388,7 +388,8 @@ const fromCatalog = (name) => async (page) => {
   const community = page.getByRole("tab", { name: /^Community/ });
   if (await community.count()) await community.first().click();
   await page.getByLabel("Search app catalog").fill(name);
-  await page.getByRole("button", { name: new RegExp(`^${name}`) }).first().click();
+  // Each template card deploys from its own button, labelled "Deploy <name>".
+  await page.getByRole("button", { name: new RegExp(`^Deploy ${name}`) }).first().click();
 };
 
 const showsRunning = async (page, ...names) => {
