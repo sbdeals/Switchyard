@@ -129,6 +129,9 @@ Starting the dashboard leaves any key saved by the former built-in chat untouche
 |---|---|
 | `switchyard up` | Install/converge/upgrade the whole stack (idempotent) |
 | `switchyard deploy [path]` | Upload and deploy a local directory to Dokploy (see flags below) |
+| `switchyard rollback <deployment-id>` | Restore a retained registry image from an earlier successful deployment |
+| `switchyard config export [--format toml\|json]` | Print the live service's portable deployment settings |
+| `switchyard config diff [file]` | Compare a local configuration file with live settings |
 | `switchyard backup schedules` | List backup schedules, retention and last result |
 | `switchyard backup rotations` | Inspect managed key rotation stages |
 | `switchyard backup pitr --dry-run < manifest.json` | Check restore readiness without changing data. The [backup commands](PLATFORM.md#backups-and-recovery) also accept `dr` in place of `backup` |
@@ -344,6 +347,46 @@ The command writes project, environment, and application IDs to
 add `.switchyard/` to your `.gitignore`. It does not edit `.gitignore` for
 you. Re-run `link` to change the target or replace a stale link.
 
+### Export and compare service configuration
+
+Use the linked application or pass `--service <name-or-id>`. With a link,
+Switchyard searches the linked environment. Without one, the service must
+match a single application across all accessible projects and environments.
+
+```bash
+switchyard config export --service api > switchyard.toml
+switchyard config export --format json > switchyard.json
+switchyard config diff railway.toml --service api
+switchyard config diff
+```
+
+Export prints TOML by default. The `--format` option also accepts any of
+`switchyard.json`, `switchyard.toml`, `railway.json` and `railway.toml`.
+With no path, `diff` checks for those files in that order and reads the
+first match. It compares only the fields specified in the local file.
+Use the dashboard to review and apply supported changes.
+
+These commands leave the service and host settings unchanged. Exports
+exclude environment blocks and registry credentials. Check command text
+before sharing files. If Switchyard detects a possible secret, it stops
+the export or hides the affected diff. Only use `--show-secrets` when the
+output will stay private.
+
+### Roll back a deployment
+
+```bash
+switchyard rollback "$DEPLOYMENT_ID" --service api
+```
+
+Use the deployment ID from the application's history. Review the current
+and target IDs before confirming. Omit `--service` for the linked app.
+Automation must pass `--yes` to confirm without a terminal.
+
+Dokploy must have retained the earlier successful deployment's registry
+image. The CLI checks the selected app's history and refuses to roll back
+while a build is active. A commit SHA alone cannot restore an image.
+This operation leaves the service's settings and persistent data in place.
+
 ### Manage application variables
 
 ```bash
@@ -390,7 +433,8 @@ ACL restricts access to your account.
 
 Linux `up` still manages the host installation and reports
 `Run with sudo: needs to write /etc/switchyard` when root is required.
-Client commands (`deploy`, `link`, `variables`, `mcp serve`, and API status) can use a
+Client commands (`deploy`, `rollback`, `config export`, `config diff`,
+`link`, `variables`, `mcp serve`, and API status) can use a
 separate per-user config without reading or copying root's secrets:
 
 ```bash

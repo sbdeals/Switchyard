@@ -81,30 +81,38 @@ describe("fetchPublicRepoConfig", () => {
     },
   );
 
-  it("falls back to railway.json only when switchyard.json is missing", async () => {
-    const fetcher = mockFetch(missing(), new Response('{"deploy":{"startCommand":"node server.js"}}'));
+  it("prefers switchyard.toml over both Railway files", async () => {
+    const fetcher = mockFetch(missing(), new Response('[build]\nwatchPatterns = ["api/**"]'));
+    const result = await fetchPublicRepoConfig(REPOSITORY, "main", fetcher);
+    expect(result?.file).toBe("switchyard.toml");
+    expect(result?.config.build?.watchPatterns).toEqual(["api/**"]);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it("falls back to railway.json only when both Switchyard files are missing", async () => {
+    const fetcher = mockFetch(missing(), missing(), new Response('{"deploy":{"startCommand":"node server.js"}}'));
     const result = await fetchPublicRepoConfig(REPOSITORY, "main", fetcher);
     expect(result?.file).toBe("railway.json");
     expect(result?.errors).toEqual([]);
     expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
-      `${RAW}/main/switchyard.json`, `${RAW}/main/railway.json`,
+      `${RAW}/main/switchyard.json`, `${RAW}/main/switchyard.toml`, `${RAW}/main/railway.json`,
     ]);
   });
 
-  it("falls back to TOML after both JSON files are missing", async () => {
-    const fetcher = mockFetch(missing(), missing(), new Response('[deploy]\nstartCommand = "node server.js"'));
+  it("falls back to railway.toml after all preferred files are missing", async () => {
+    const fetcher = mockFetch(missing(), missing(), missing(), new Response('[deploy]\nstartCommand = "node server.js"'));
     const result = await fetchPublicRepoConfig(REPOSITORY, "main", fetcher);
     expect(result?.file).toBe("railway.toml");
     expect(result?.errors).toEqual([]);
     expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
-      `${RAW}/main/switchyard.json`, `${RAW}/main/railway.json`, `${RAW}/main/railway.toml`,
+      `${RAW}/main/switchyard.json`, `${RAW}/main/switchyard.toml`, `${RAW}/main/railway.json`, `${RAW}/main/railway.toml`,
     ]);
   });
 
   it("returns null when all supported files are missing", async () => {
-    const fetcher = mockFetch(missing(), missing(), missing());
+    const fetcher = mockFetch(missing(), missing(), missing(), missing());
     await expect(fetchPublicRepoConfig(REPOSITORY, "main", fetcher)).resolves.toBeNull();
-    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(fetcher).toHaveBeenCalledTimes(4);
   });
 
   it.each(["not JSON", '{"build":{"builder":false}}'])(
@@ -119,11 +127,11 @@ describe("fetchPublicRepoConfig", () => {
   );
 
   it("does not fall back to TOML after an invalid railway.json", async () => {
-    const fetcher = mockFetch(missing(), new Response("not JSON"));
+    const fetcher = mockFetch(missing(), missing(), new Response("not JSON"));
     const result = await fetchPublicRepoConfig(REPOSITORY, "main", fetcher);
     expect(result?.file).toBe("railway.json");
     expect(result?.errors.length).toBeGreaterThan(0);
-    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher).toHaveBeenCalledTimes(3);
   });
 
   it.each([301, 403, 429, 500])("does not fall back on HTTP %i", async (status) => {

@@ -1,6 +1,5 @@
-import { CONFIG_FILES, parseConfigFile, type ParsedConfig } from "./config-as-code";
+import { CONFIG_FILES, MAX_CONFIG_BYTES, parseConfigFile, type ParsedConfig } from "./config-as-code";
 
-const MAX_CONFIG_BYTES = 64 * 1024;
 const FETCH_TIMEOUT_MS = 10_000;
 
 function publicRepoPath(repoUrl: string): string {

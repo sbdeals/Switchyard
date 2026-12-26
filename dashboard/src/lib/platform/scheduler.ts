@@ -1,6 +1,8 @@
 import "server-only";
+import { scanDeploymentWebhooks } from "../deployment-webhooks";
 import { RECOVERY_NAMESPACE, runDueBackups } from "../dr-backups";
 import { backupAdapter } from "../dr-backups/adapter";
+import { HEALTH_CHECK_NAMESPACE, runDueHealthChecks } from "../health-checks-server";
 import { runDueWorkflows, WORKFLOW_NAMESPACE } from "../workflows";
 import { listScopes } from "./state";
 
@@ -48,9 +50,18 @@ export function startSchedules() {
   if (runtime.__switchyardSchedules) return;
   const workflows = queue(WORKFLOW_NAMESPACE, runDueWorkflows);
   const backups = queue(RECOVERY_NAMESPACE, scope => runDueBackups(scope, backupAdapter));
+  const healthChecks = queue(HEALTH_CHECK_NAMESPACE, runDueHealthChecks);
+  let pollingDeployments = false;
   function run() {
     void workflows();
     void backups();
+    void healthChecks();
+    if (!pollingDeployments) {
+      pollingDeployments = true;
+      void scanDeploymentWebhooks().catch(() => {
+        console.warn("[schedules] Could not check deployment outcomes.");
+      }).finally(() => { pollingDeployments = false; });
+    }
   }
   runtime.__switchyardSchedules = setInterval(run, 15_000);
   runtime.__switchyardSchedules.unref?.();

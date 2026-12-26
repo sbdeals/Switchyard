@@ -2,8 +2,9 @@
 
 import { useEffect, useState, useTransition } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { X, Plus, Settings, Trash2, FolderGit2, Layers, Loader2, GitCompareArrows, Settings2, ArrowLeft } from "lucide-react";
+import { X, Plus, Settings, Trash2, Star, Layers, Loader2, GitCompareArrows, Settings2, ArrowLeft } from "lucide-react";
 import type { ProjectNode, Service } from "@/lib/dokploy";
+import { favoritesFirst } from "@/lib/project-favorites";
 import { deleteImpact } from "@/lib/delete-impact";
 import { DeleteConfirmDialog } from "@/components/DeleteConfirmDialog";
 import {
@@ -19,6 +20,7 @@ import { refreshWorkspace } from "@/lib/workspace-refresh";
 import { SharedVariablesPanel } from "@/components/SharedVariablesPanel";
 import { EnvironmentCompare } from "@/components/EnvironmentCompare";
 import { DuplicateEnvironmentForm } from "@/components/DuplicateEnvironmentForm";
+import { EnvironmentPreviewBadge } from "@/components/EnvironmentPreviewBadge";
 
 export function ProjectsPanel({
   open,
@@ -26,12 +28,16 @@ export function ProjectsPanel({
   projects,
   selectedProjectId,
   services,
+  favorites = new Set(),
+  onToggleFavorite,
 }: {
   open: boolean;
   onClose: () => void;
   projects: ProjectNode[];
   selectedProjectId: string | null;
   services: Service[];
+  favorites?: ReadonlySet<string>;
+  onToggleFavorite?: (projectId: string) => void;
 }) {
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -133,16 +139,26 @@ export function ProjectsPanel({
                   project={duplicate.project}
                   environmentId={duplicate.environmentId}
                   environmentName={duplicate.name}
+                  services={services.filter((s) => s.projectId === duplicate.project.projectId && s.environmentId === duplicate.environmentId)}
                   onBack={() => setDuplicate(null)}
                   onBusyChange={setDuplicating}
                 />
-              ) : projects.map((p) => (
+              ) : favoritesFirst(projects, favorites).map((p) => (
                 <div
                   key={p.projectId}
                   className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3"
                 >
                   <div className="flex items-center gap-2">
-                    <FolderGit2 className="size-4 shrink-0 text-[var(--color-brand)]" />
+                    <button
+                      type="button"
+                      aria-label={`Favorite ${p.name}`}
+                      aria-pressed={favorites.has(p.projectId)}
+                      title={favorites.has(p.projectId) ? "Remove from favorites" : "Add to favorites"}
+                      onClick={() => onToggleFavorite?.(p.projectId)}
+                      className="-ml-1 shrink-0 rounded-md p-1 text-[var(--color-fg-subtle)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-brand)] aria-pressed:text-[var(--color-warn)]"
+                    >
+                      <Star aria-hidden="true" className="size-4" fill={favorites.has(p.projectId) ? "currentColor" : "none"} />
+                    </button>
                     <span className="min-w-0 flex-1 truncate text-sm font-medium">{p.name}</span>
                     <IconBtn title={`Shared variables for ${p.name}`} onClick={() => setSettingsId(p.projectId)}>
                       <Settings2 className="size-3.5" />
@@ -172,7 +188,7 @@ export function ProjectsPanel({
 
                   <div className="mt-2 space-y-1 sm:pl-6">
                     {p.environments.map((e) => (
-                      <div key={e.environmentId} className="flex items-center gap-2 text-xs">
+                      <div key={e.environmentId} className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
                         <Layers className="size-3.5 shrink-0 text-[var(--color-fg-subtle)]" />
                         <span className="min-w-0 flex-1 truncate text-[var(--color-fg-muted)]">{e.name}</span>
                         <button
@@ -198,6 +214,15 @@ export function ProjectsPanel({
                           >
                             <Trash2 className="size-3" />
                           </IconBtn>
+                        )}
+                        {e.preview && !e.isDefault && (
+                          <EnvironmentPreviewBadge
+                            projectId={p.projectId}
+                            environmentId={e.environmentId}
+                            name={e.name}
+                            preview={e.preview}
+                            services={services.filter((s) => s.projectId === p.projectId && s.environmentId === e.environmentId)}
+                          />
                         )}
                       </div>
                     ))}

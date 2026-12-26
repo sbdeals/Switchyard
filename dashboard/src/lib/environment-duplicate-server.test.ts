@@ -2,8 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 vi.mock("./dokploy", () => ({ request: vi.fn() }));
+vi.mock("./environment-preview-server", () => ({ recordPreview: vi.fn() }));
+vi.mock("./project-webhooks", () => ({ emitProjectWebhook: vi.fn() }));
 
 import { request } from "./dokploy";
+import { recordPreview } from "./environment-preview-server";
+import { emitProjectWebhook } from "./project-webhooks";
 import {
   duplicateError,
   duplicateOptions,
@@ -23,6 +27,8 @@ let failPath: string | undefined;
 
 beforeEach(() => {
   call.mockReset();
+  vi.mocked(recordPreview).mockReset();
+  vi.mocked(emitProjectWebhook).mockReset();
   failPath = undefined;
   sourceEnv = { environmentId: "source", name: "development", env: "SHARED=source-value", compose: [{ composeId: "api" }, { composeId: "worker" }] };
   details = {
@@ -32,7 +38,7 @@ beforeEach(() => {
   mounts = {};
   call.mockImplementation(async (path, init) => {
     if (path === failPath) throw new Error("Dokploy response with SECRET=must-never-leak");
-    if (path === "project.all") return [{ projectId: "project", name: "Proof", environments: [{ environmentId: "source", name: "development" }] }];
+    if (path === "project.all") return [{ projectId: "project", organizationId: "org", name: "Proof", environments: [{ environmentId: "source", name: "development", compose: [{ composeId: "api" }, { composeId: "worker" }] }] }];
     if (path.startsWith("environment.one?")) return sourceEnv;
     if (path.includes(".one?")) return details[new URLSearchParams(path.split("?")[1]).values().next().value as string];
     if (path.startsWith("mounts.listByServiceId?")) return mounts[new URLSearchParams(path.split("?")[1]).get("serviceId")!] ?? [];
@@ -73,6 +79,62 @@ function referencedDatabase() {
 }
 
 describe("environment duplicate orchestration", () => {
+  const preview = { serviceIds: ["api"], label: "#42", ttlHours: 72 as const };
+
+  it("reads only the requested sources, records the new IDs, and announces the fork without labels or variables", async () => {
+    sourceEnv.libsql = [{ libsqlId: "skipped" }];
+    const { preflight, events } = await execute({ ...options, preview });
+    expect(preflight.summary.services.map((s) => s.name)).toEqual(["api"]);
+    expect(JSON.stringify(call.mock.calls)).not.toContain("worker");
+    expect(recordPreview).toHaveBeenCalledWith(
+      { projectId: "project", organizationId: "org", environmentId: "target" }, preview,
+      [{ kind: "compose", id: "new-api" }], expect.any(Number),
+    );
+    expect(emitProjectWebhook).toHaveBeenCalledWith("project", "preview.created", { environmentId: "target" }, "org");
+    expect(events.at(-1)).toEqual({ type: "done", failed: 0, environmentId: "target" });
+  });
+
+  it("refuses hidden IDs even when environment.one would return them", async () => {
+    sourceEnv.compose = [{ composeId: "hidden" }];
+    await expect(prepareEnvironmentDuplicate({ ...options, preview: { serviceIds: ["hidden"] } })).rejects.toThrow("unavailable");
+    expect(call.mock.calls.map(([path]) => path)).toEqual(["project.all"]);
+  });
+
+  it("binds the reviewed label, lifetime, organization and service subset to the preflight", async () => {
+    const { fingerprint } = await prepareEnvironmentDuplicate({ ...options, preview });
+    for (const patch of [{ label: "changed" }, { ttlHours: 24 as const }, { serviceIds: ["worker"] }]) {
+      await expect(executeEnvironmentDuplicate({ ...options, preview: { ...preview, ...patch } }, fingerprint, vi.fn()))
+        .rejects.toThrow("changed after preflight");
+    }
+    await expect(executeEnvironmentDuplicate({ ...options, preview }, fingerprint, vi.fn(), { organizationId: "other" }))
+      .rejects.toThrow("changed after preflight");
+    expect(mutations()).toEqual([]);
+    expect(recordPreview).not.toHaveBeenCalled();
+  });
+
+  it("records a partial preview for teardown when service setup fails", async () => {
+    failPath = "compose.update";
+    const { events } = await execute({ ...options, preview });
+    expect(events.at(-1)).toMatchObject({ failed: 1 });
+    expect(vi.mocked(recordPreview).mock.calls[0][2]).toEqual([{ kind: "compose", id: "new-api" }]);
+  });
+
+  it("does not write variables, services or preview metadata to a pre-existing environment", async () => {
+    const original = call.getMockImplementation()!;
+    call.mockImplementation((path, init) => path === "environment.create"
+      ? Promise.resolve({ environmentId: "source" }) : original(path, init));
+    await expect(execute({ ...options, preview })).rejects.toThrow("new environment ID");
+    expect(mutations().map(([path]) => path)).toEqual(["environment.create"]);
+    expect(recordPreview).not.toHaveBeenCalled();
+    expect(emitProjectWebhook).not.toHaveBeenCalled();
+  });
+
+  it.each([null, {}, { serviceIds: [] }, { serviceIds: ["api", "api"] }, { serviceIds: ["../api"] },
+    { ...preview, ttlHours: -1 }, { ...preview, ttlHours: "24" }, { ...preview, label: "bad\nlabel" },
+  ])("rejects malformed preview input %j", (preview) => {
+    expect(() => duplicateOptions({ ...options, preview })).toThrow();
+  });
+
   it("reads through the user's project and returns a preflight without values", async () => {
     const { summary, fingerprint } = await prepareEnvironmentDuplicate(options);
     expect(summary.services).toHaveLength(2);

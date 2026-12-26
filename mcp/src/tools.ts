@@ -38,6 +38,7 @@ import { validHost, httpUrl } from "./blueprint/blueprint/schema.js";
 import { parseImageRef } from "./blueprint/image-ref.js";
 import { variableValues } from "./blueprint/shared-variables.js";
 import { ToolError } from "./errors.js";
+import { evaluateFlag, flagEvaluation, flagScope, listFlags } from "./feature-flags.js";
 import { readLogs, readMetrics } from "./docker.js";
 import { envShapes } from "../dist/context/context-graph/redact.js";
 import { CONTEXT_ID } from "../dist/context/context-graph/project.js";
@@ -217,6 +218,22 @@ export const TOOLS: ToolDef[] = [
     inputSchema: {},
     annotations: { readOnlyHint: true },
     handler: guard(async () => text(await listProjects())),
+  },
+  {
+    name: "list_feature_flags",
+    title: "List feature flags",
+    description: "Read project flag keys, global enabled states, rollout percentages and any selected environment override. Requires a dashboard session.",
+    inputSchema: flagScope.shape,
+    annotations: { readOnlyHint: true },
+    handler: guard(async (input: unknown) => text(await listFlags(input))),
+  },
+  {
+    name: "evaluate_feature_flag",
+    title: "Evaluate a feature flag",
+    description: "Check one flag for an optional environment and rollout subject using the dashboard rules. Requires a dashboard session.",
+    inputSchema: flagEvaluation.shape,
+    annotations: { readOnlyHint: true },
+    handler: guard(async (input: unknown) => text(await evaluateFlag(input))),
   },
   {
     name: "get_project_context_graph",

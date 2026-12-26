@@ -1,8 +1,10 @@
 "use server";
 
 import { unstable_rethrow } from "next/navigation";
-import { getSharedVariables, getSharedVariableKeys, saveSharedVariables } from "@/lib/dokploy";
+import { getSharedVariables, getSharedVariableKeys, request, saveSharedVariables, type MountServiceType } from "@/lib/dokploy";
 import { ReferenceVariableError } from "@/lib/reference-environment";
+import { referenceCatalog } from "@/lib/reference-variables-server";
+import type { ReferenceCatalog } from "@/lib/variable-references";
 import type { SharedScope, SharedVariables, SharedVariableKeys } from "@/lib/shared-variables";
 import { keepOutsideChanges } from "@/lib/variable-merge";
 
@@ -28,6 +30,17 @@ export async function getSharedVariableKeysAction(
   } catch (e) {
     unstable_rethrow(e);
     return { ok: false, error: "Could not load shared variables." };
+  }
+}
+
+export async function getReferenceCatalogAction(
+  projectId: string, environmentId: string, type: MountServiceType, id: string,
+): Promise<{ ok: true; catalog: ReferenceCatalog } | { ok: false; error: string }> {
+  try {
+    return { ok: true, catalog: await referenceCatalog(request, type, id, { projectId, environmentId }) };
+  } catch (error) {
+    unstable_rethrow(error);
+    return { ok: false, error: "Could not check service references. Reopen Variables to retry." };
   }
 }
 

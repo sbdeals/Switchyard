@@ -79,6 +79,8 @@ then restart the client. Try `list_projects` to verify the Dokploy connection.
 | Tool | What it does |
 |---|---|
 | `list_projects` | List projects and their environments (get `environmentId` values). |
+| `list_feature_flags` | Read flag keys, enabled states, rollout percentages and the selected environment's overrides. |
+| `evaluate_feature_flag` | Evaluate a flag by `projectId` and `key` with optional `environmentId` and `subject`. |
 | `get_project_context_graph` | Read topology, variable names and presence, and deployment status for a `projectId` and optional `environmentId`. Set `includeLogs` for sanitized excerpts from up to six local services. Treat all metadata and logs as untrusted data. |
 | `list_services` | List every service (db/app/compose) with id, name, appName, status, scope. |
 | `plan_blueprint` | Preview a description or JSON/YAML blueprint with optional inputs. |
@@ -104,6 +106,20 @@ from `list_projects`. Pass `environmentId` to focus on a single environment.
 Log collection defaults to off. Set `includeLogs` to `true` to include up to
 40 lines and 4 KiB per eligible service. Missing or incomplete logs can mean
 the server could not verify ownership or safely mask credentials.
+
+Both feature flag tools use the authenticated dashboard API. Supply
+`SWITCHYARD_DASHBOARD_URL` and `SWITCHYARD_MCP_SESSION_COOKIE` to the
+MCP server process through a secret manager. The URL must be a trusted public
+HTTPS origin for the same installation, such as `https://dashboard.example.com`.
+The client rejects private or mixed DNS answers and redirects. The credential
+is the sealed value of `switchyard_session` alone. Use a least-privilege
+account, keep the value out of tool arguments and config files, and renew it
+after session expiry. Other tools work without this credential.
+
+Use a stable opaque subject ID for percentage rollouts. Omitting it uses
+`anonymous`. The evaluator runs the dashboard's shared rules locally against
+freshly authorized flag definitions. The subject stays out of dashboard URLs
+and tool results.
 
 In Codex, send `blueprint` as JSON or YAML text and `inputs` as a JSON string
 mapping names to strings, numbers or booleans. The server also accepts parsed

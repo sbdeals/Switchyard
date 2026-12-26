@@ -1,7 +1,5 @@
-import { isIP } from "node:net";
-
 import { UserError } from "./errors.js";
-import { requestDashboard, type RecoveryRequest } from "./recovery-transport.js";
+import { dashboardOrigin, readJson, requestDashboard, validSessionToken, type Bytes, type RecoveryRequest } from "./recovery-transport.js";
 
 // The CLI is distributed independently. These are the public fields it consumes
 // from /api/dr-backups, excluding audit data and free text from the server.
@@ -102,38 +100,14 @@ function manifest(value: unknown): value is RestoreInput {
       integer(part.bytes, 1) && hash(part.sha256) && hash(part.observedSha256));
 }
 
-type Bytes = AsyncIterable<Uint8Array | string>;
-
-async function readJson(stream: Bytes, maxBytes: number): Promise<unknown> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of stream) {
-    size += Buffer.byteLength(chunk);
-    if (size > maxBytes) throw new Error("Input too large.");
-    chunks.push(Buffer.from(chunk));
-  }
-  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
-}
-
-function dashboardOrigin(env: NodeJS.ProcessEnv): string {
-  const raw = env.SWITCHYARD_DASHBOARD_URL;
-  if (raw && /^https:\/\/[a-z0-9.-]+(:\d+)?\/?$/i.test(raw) && URL.canParse(raw)) {
-    const { hostname, origin, port } = new URL(raw);
-    if (port !== "0" && hostname.length <= 253 && hostname.includes(".") && !isIP(hostname) &&
-        hostname.split(".").every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) &&
-        !/\.(?:localhost|local|internal|home|lan|home\.arpa)$/.test(hostname) &&
-        env.NODE_TLS_REJECT_UNAUTHORIZED !== "0") return origin;
-  }
-  throw new UserError("Set SWITCHYARD_DASHBOARD_URL to a trusted HTTPS dashboard origin, such as https://dashboard.example.com.");
-}
-
 export function recoveryClient(env: NodeJS.ProcessEnv, send: RecoveryRequest = requestDashboard) {
   const origin = dashboardOrigin(env);
+  if (!origin) throw new UserError("Set SWITCHYARD_DASHBOARD_URL to a trusted HTTPS dashboard origin, such as https://dashboard.example.com.");
   const token = env.SWITCHYARD_SESSION_COOKIE;
-  if (!token || !/^[A-Za-z0-9_-]{40,8192}$/.test(token)) {
+  if (!validSessionToken(token)) {
     throw new UserError("Set SWITCHYARD_SESSION_COOKIE to the sealed value of your switchyard_session cookie.");
   }
-  const cookie = `switchyard_session=${token}`;
+  const headers = { Cookie: `switchyard_session=${token}`, Origin: origin, "Content-Type": "application/json" };
   const invalid = () => new UserError("The dashboard returned an invalid recovery response.");
 
   async function request(input?: RestoreInput): Promise<unknown> {
@@ -141,7 +115,7 @@ export function recoveryClient(env: NodeJS.ProcessEnv, send: RecoveryRequest = r
     try {
       response = await send(`${origin}/api/dr-backups${input ? "/pitr" : ""}`, {
         method: input ? "POST" : "GET",
-        headers: { Cookie: cookie, Origin: origin, "Content-Type": "application/json" },
+        headers: { ...headers },
         body: input ? JSON.stringify(input) : undefined,
         redirect: "error",
         signal: AbortSignal.timeout(15_000),

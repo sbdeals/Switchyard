@@ -2,6 +2,8 @@
 
 import { useEffect, useState, useTransition } from "react";
 import { ArrowLeft, Layers, Loader2, Pencil, Trash2 } from "lucide-react";
+import { FeatureFlags } from "./FeatureFlags";
+import { ProjectWebhooks } from "./ProjectWebhooks";
 import { getProjectSettingsAction, type ActionResult } from "@/app/actions";
 import { updateProjectAction, renameEnvironmentAction, removeProjectAction } from "@/lib/client-actions";
 import {
@@ -172,6 +174,8 @@ export function ProjectSettings({
                 {project.environments.length === 0 && <p className="text-xs text-[var(--color-fg-muted)]">No environments.</p>}
                 <p className="text-xs text-[var(--color-fg-subtle)]">Production and default environments cannot be renamed.</p>
               </section>
+              <FeatureFlags projectId={project.projectId} environments={project.environments} />
+              {project.canDelete && <ProjectWebhooks key={project.projectId} projectId={project.projectId} />}
             </div>
           ) : (
             <section className="space-y-4 rounded-xl border border-[var(--color-danger)]/40 p-4" aria-labelledby="delete-project-title">

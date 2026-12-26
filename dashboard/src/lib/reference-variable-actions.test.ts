@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { duplicateServiceAction, loadServiceEnvAction, saveApplicationEnvAction, saveComposeEnvAction, saveEnvironmentAction } from "../app/actions";
 import { deployOptionsAction } from "../app/deploy-actions";
+import { getReferenceCatalogAction } from "../app/shared-variable-actions";
 import { applicationAction, request } from "./dokploy";
 import { readReferenceEnvironment, storeReferenceEnvironment } from "./reference-environment";
 import { variableValues } from "./shared-variables";
@@ -81,6 +82,68 @@ beforeEach(() => {
   vi.stubGlobal("fetch", mocks.fetch);
 });
 afterEach(() => vi.unstubAllGlobals());
+
+describe("service reference picker", () => {
+  const catalog = () => getReferenceCatalogAction("project-1", "env-1", "application", "app-1");
+
+  it("uses the caller's session and returns names only from the authorized environment", async () => {
+    const state = installApi("KEY=private-env-value\nAI=${{switchyard-ai-key:sealed-key}}");
+    state.tree[0].environments[1].applications.push({ applicationId: "other-project" });
+    const result = await catalog();
+    expect(result).toMatchObject({ ok: true, catalog: { services: [
+      { name: "Web", keys: ["KEY"], current: true },
+      { name: "Postgres", keys: expect.arrayContaining(["DATABASE_URL", "PGPASSWORD"]), engine: "postgres" },
+    ] } });
+    const payload = JSON.stringify(result);
+    for (const secret of [password, "private-env-value", "sealed-key", "private-build-secret", "postgresql://"]) {
+      expect(payload).not.toContain(secret);
+    }
+    expect(state.calls.map(call => call.path)).toEqual([
+      "project.all", "application.one?applicationId=app-1", "postgres.one?postgresId=db-1",
+    ]);
+    for (const call of state.calls) expect(call.headers.get("Cookie")).toBe("current-user-cookie");
+    expect(state.mutations()).toEqual([]);
+  });
+
+  it("checks the consumer scope before reading any siblings, including nested ownership columns", async () => {
+    const state = installApi();
+    expect((await getReferenceCatalogAction("project-1", "env-2", "application", "app-1")).ok).toBe(false);
+    expect(state.calls.map(call => call.path)).toEqual(["project.all"]);
+    Object.assign(state.database, { environment: { project: { projectId: "different" } } });
+    expect((await catalog()).ok).toBe(false);
+  });
+
+  it("rejects duplicate sibling ownership before reading service details", async () => {
+    const state = installApi();
+    Object.assign(state.tree[0].environments[1], { postgres: [{ postgresId: "db-1" }] });
+    expect((await catalog()).ok).toBe(false);
+    expect(state.calls.map(call => call.path)).toEqual(["project.all"]);
+  });
+
+  it("omits restricted services and preserves expired-session redirects", async () => {
+    const state = installApi();
+    state.failures.set("postgres.one?postgresId=db-1", { status: 403, body: "private-error" });
+    const result = await catalog();
+    expect(result).toMatchObject({ ok: true, catalog: { services: [{ name: "Web" }] } });
+    expect(JSON.stringify(result)).not.toMatch(/Postgres|private-error/);
+    state.failures.set("postgres.one?postgresId=db-1", { status: 401, body: "expired" });
+    await expect(catalog()).rejects.toBe(mocks.redirect);
+  });
+
+  it("retains shared alias source while refreshing its runtime scope", async () => {
+    const state = installApi("");
+    Object.assign(state.tree[0], { env: "TOKEN=first" });
+    const raw = "VALUE=${{shared.TOKEN}}";
+    expect(await saveApplicationEnvAction("app-1", raw)).toEqual({ ok: true, env: raw });
+    expect(variableValues(state.app.env).VALUE).toBe("${{project.TOKEN}}");
+    const api = mocks.fetch.getMockImplementation()!;
+    mocks.fetch.mockImplementation(async (url: string, init?: RequestInit) =>
+      url.includes("environment.one") ? Response.json({ env: "TOKEN=second" }) : api(url, init));
+    await applicationAction("app-1", "deploy");
+    expect(variableValues(state.queuedEnvironments[0]).VALUE).toBe("${{environment.TOKEN}}");
+    expect(readReferenceEnvironment(state.app.env)).toBe(raw);
+  });
+});
 
 describe("reference variable actions and request interception", () => {
   it("requires ownership even when the caller omits the original editor contents", async () => {

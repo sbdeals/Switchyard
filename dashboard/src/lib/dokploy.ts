@@ -11,7 +11,7 @@
  *
  * The env admin credentials (`DOKPLOY_EMAIL`/`DOKPLOY_PASSWORD`) serve only the
  * system self-probe `ping()` behind /api/health?deep=1 and the background
- * collector's explicit withSystemSession context. That admin session is never
+ * collectors' explicit withSystemSession context. That admin session is never
  * used to serve user requests.
  *
  * Dokploy models a database as a service nested under project -> environment.
@@ -39,6 +39,7 @@ import { rewriteDataBindsToVolumes } from "./template-volumes";
 import { isGitSource, parseDeployTriggers, type DeployTriggerKind } from "./deploy-triggers";
 import { hasPublicLetsEncryptEmail } from "./domain-https";
 import { sortEnvironments } from "./project-settings";
+import { withEnvironmentPreviews } from "./environment-preview-server";
 import type { ComposeVolumesResult } from "./compose-volumes";
 import { variableValues, type SharedScope, type SharedVariables, type SharedVariableKeys } from "./shared-variables";
 import { readReferenceEnvironment, ReferenceVariableError } from "./reference-environment";
@@ -378,6 +379,7 @@ export type Service = Database | Application | ComposeService;
 export interface EnvironmentNode {
   environmentId: string;
   name: string;
+  preview?: import("./environment-preview").EnvironmentPreview;
   /** Dokploy creates it with the project and doesn't delete it on its own. */
   isDefault?: boolean;
 }
@@ -711,7 +713,7 @@ async function fetchDokploy<T>(cookie: string, path: string, init: ReqInit = {})
 }
 
 // --- system probe (admin session) -------------------------------------------
-// Only the health probe and explicit background collector use these credentials.
+// Only the health probe and explicit background collectors use these credentials.
 // User-request validation always passes the caller's cookie to fetchDokploy.
 
 let adminCookieCache: string | null = null;
@@ -969,10 +971,35 @@ export async function requireServiceOwnership(
   return matches[0];
 }
 
+/** Bind an application ID to exactly one project and environment in the
+ * caller's original grant. A second, broader tree must never grant a write. */
+export function applicationScope(tree: RawProject[], applicationId: string) {
+  const denied = () => Object.assign(new Error("Application unavailable."), { status: 403 });
+  if (typeof applicationId !== "string" || !CONTEXT_ID.test(applicationId)) throw denied();
+  let match: { projectId: string; environmentId: string; organizationId?: string } | undefined;
+  for (const { projectId, organizationId, environments } of tree) {
+    for (const environment of environments) {
+      const { environmentId } = environment;
+      for (const entry of environment.applications ?? []) {
+        if (entry.applicationId !== applicationId) continue;
+        if (match || typeof projectId !== "string" || !CONTEXT_ID.test(projectId) ||
+          typeof environmentId !== "string" || !CONTEXT_ID.test(environmentId) ||
+          (environment.projectId !== undefined && environment.projectId !== projectId)) throw denied();
+        match = { projectId, environmentId, organizationId };
+        checkServiceDetail("application", applicationId, match, entry);
+      }
+    }
+  }
+  if (!match || tree.filter(p => p.projectId === match.projectId).length !== 1 ||
+      tree.flatMap(p => p.environments).filter(e => e.environmentId === match.environmentId).length !== 1) throw denied();
+  return match;
+}
+
 // Older Dokploy versions omit some scope columns. Reject any supplied
 // identity that disagrees with the tree used to authorize this read.
-function checkServiceDetail(
-  type: MountServiceType, id: string, scope: Pick<Scope, "projectId" | "environmentId">, detail: object,
+export function checkServiceDetail(
+  type: MountServiceType, id: string,
+  scope: Pick<Scope, "projectId" | "environmentId"> & { organizationId?: string }, detail: object,
 ) {
   const denied = () => Object.assign(new Error("Service unavailable."), { status: 403 });
   const object = (value: unknown) => {
@@ -984,6 +1011,8 @@ function checkServiceDetail(
   const project = env?.project == null ? undefined : object(env.project);
   const key = type + "Id";
   if ((key in row && row[key] !== id) ||
+      (scope.organizationId !== undefined && [row, env, project].some(item =>
+        item && "organizationId" in item && item.organizationId !== scope.organizationId)) ||
       [row, env].some(item => item && "environmentId" in item && item.environmentId !== scope.environmentId) ||
       [row, env, project].some(item => item && "projectId" in item && item.projectId !== scope.projectId)) {
     throw denied();
@@ -1318,7 +1347,7 @@ export async function deployDatabaseImage(
 
 // --- applications -----------------------------------------------------------
 
-interface RawApplicationDetail extends DeploymentSource {
+export interface RawApplicationDetail extends DeploymentSource {
   serverId?: string | null;
   name?: string;
   appName?: string;
@@ -1918,7 +1947,7 @@ export async function saveAppBuildType(id: string, patch: BuildTypePatch): Promi
   await ensureApplicationPort(id);
 }
 
-function primaryApplicationDomain(detail: RawApplicationDetail): RawDomain | undefined {
+export function primaryApplicationDomain(detail: RawApplicationDetail): RawDomain | undefined {
   // Dokploy's nested domains have no ORDER BY. The serial key retains creation
   // order even when an update moves the underlying row.
   const domains = (detail.domains ?? []).filter(({ port, enabled }) => enabled !== false &&
@@ -2677,6 +2706,7 @@ export interface Schedule {
 
 interface RawSchedule {
   scheduleId: string;
+  applicationId?: string;
   name?: string;
   cronExpression?: string;
   command?: string;
@@ -2704,11 +2734,15 @@ export async function listSchedules(applicationId: string): Promise<Schedule[]> 
   const raw = await request<RawSchedule[]>(
     `schedule.list?id=${encodeURIComponent(applicationId)}&scheduleType=application`
   );
+  if (raw?.some(row => row.applicationId !== undefined && row.applicationId !== applicationId)) {
+    throw Object.assign(new Error("Schedule unavailable."), { status: 403 });
+  }
   return (raw ?? []).map(toSchedule);
 }
 
 export interface CreateScheduleInput {
   applicationId: string;
+  timezone?: string;
   name: string;
   cronExpression: string;
   command: string;
@@ -2723,6 +2757,7 @@ export async function createSchedule(input: CreateScheduleInput): Promise<void> 
     body: {
       scheduleType: "application",
       applicationId: input.applicationId,
+      ...(input.timezone ? { timezone: input.timezone } : {}),
       name: input.name,
       cronExpression: input.cronExpression,
       command: input.command,
@@ -2738,6 +2773,7 @@ export async function createSchedule(input: CreateScheduleInput): Promise<void> 
  * even an enable/disable toggle must resend them.
  */
 export interface UpdateScheduleInput {
+  timezone?: string;
   name: string;
   cronExpression: string;
   command: string;
@@ -3501,17 +3537,20 @@ export async function loadWorkspace({ includeRuntime = true, serviceIds, scope }
   })) : visible;
   if (scope) checkContextTree(tree);
   const selected = serviceIds ? new Set(serviceIds) : undefined;
-  const [databases, applications, compose] = await Promise.all([
+  const [databases, applications, compose, projects] = await Promise.all([
     listDatabases(tree, selected),
     listApplications(tree, selected),
     listCompose(tree, selected),
+    scope || selected || systemSession.getStore()
+      ? projectsFromTree(tree)
+      : withEnvironmentPreviews(projectsFromTree(tree), tree),
   ]);
   const services = [...databases, ...applications, ...compose].sort((a, b) =>
     a.name.localeCompare(b.name)
   );
   // Compose uses local containers; Swarm uses manager-wide replica summaries.
   // Runtime lookup is best-effort and never substitutes for user authorization.
-  if (!includeRuntime || services.length === 0) return { services, projects: projectsFromTree(tree) };
+  if (!includeRuntime || services.length === 0) return { services, projects };
   try {
     const [{ runtime, observedAt }] = await Promise.all([
       listRuntimeStates().then((runtime) => ({ runtime, observedAt: Date.now() })),
@@ -3538,7 +3577,7 @@ export async function loadWorkspace({ includeRuntime = true, serviceIds, scope }
   } catch {
     // dockerode unavailable in this deployment — leave runtime undefined.
   }
-  return { services, projects: projectsFromTree(tree) };
+  return { services, projects };
 }
 
 /** Decrypt first, then validate with Dokploy using this request's own cookie. */

@@ -66,7 +66,9 @@ export async function invokeCli(id: CliId, actorId?: string, prompt?: string): P
     }
     const output = await new Promise<string>((resolve, reject) => {
       const group = process.platform !== "win32";
-      const cli = spawn(join(dir, name), probe ? ["--version"] : args, {
+      // The operator provides these executables at runtime, outside the image.
+      const executable = join(/* turbopackIgnore: true */ dir, name);
+      const cli = spawn(/* turbopackIgnore: true */ executable, probe ? ["--version"] : args, {
         cwd, shell: false, detached: group, stdio: ["pipe", "pipe", "ignore"],
         env: { HOME: cwd, PATH: "/usr/local/bin:/usr/bin:/bin", NODE_ENV: "production" },
       });

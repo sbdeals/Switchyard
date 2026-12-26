@@ -13,6 +13,7 @@ import { createLinkCommand } from "./commands/link.js";
 import { logsCommand } from "./commands/logs.js";
 import { mcpCommand } from "./commands/mcp.js";
 import { openCommand } from "./commands/open.js";
+import { createRollbackCommand } from "./commands/rollback.js";
 import { statusCommand } from "./commands/status.js";
 import { upCommand } from "./commands/up.js";
 import { createVariablesCommand } from "./commands/variables.js";
@@ -28,8 +29,9 @@ program
   .name("switchyard")
   .enablePositionalOptions()
   .hook("preAction", (_, command) => {
-    // A recovery session must not reach agent launchers, npm or Docker.
+    // Dashboard sessions must not reach agent launchers, npm or Docker.
     if (command.parent !== backup) delete process.env.SWITCHYARD_SESSION_COOKIE;
+    if (command.name() !== "mcp" || command.args[0] !== "serve") delete process.env.SWITCHYARD_MCP_SESSION_COOKIE;
   })
   .description(
     "One-command install & management for the Dokploy + Switchyard stack.\n" +
@@ -61,6 +63,7 @@ program.command("status").description("Show stack status, container health, and 
 
 program.addCommand(createBlueprintCommand());
 program.addCommand(createDeployCommand());
+program.addCommand(createRollbackCommand());
 program.addCommand(createLinkCommand());
 program.addCommand(createVariablesCommand());
 program.addCommand(backup);
@@ -74,12 +77,15 @@ program
 
 program
   .command("config")
-  .description("Read or change persisted settings (host settings can recreate the container)")
-  .argument("<action>", "list | get | set")
-  .argument("[key]")
+  .description("Manage persisted settings or export and compare service configuration")
+  .argument("<action>", "list | get | set | export | diff")
+  .argument("[key]", "setting name, or a local TOML or JSON file for diff")
   .argument("[value]", "setting value (omit a secret to use a masked prompt or standard input)")
+  .option("--service <name>", "application name or ID for export/diff (default: linked service)")
+  .option("--format <format>", "export as toml (default), json, or a Switchyard or Railway filename")
   .option("--no-restart", "save only; don't recreate the container")
-  .option("--show-secrets", "print secret values in list/set output")
+  .option("--show-secrets", "allow secrets in list/set output and service command text")
+  .addHelpText("after", "\nExamples\n  switchyard config export --service api > switchyard.toml\n  switchyard config diff railway.json --service api")
   .action(configCommand);
 
 program

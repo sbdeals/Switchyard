@@ -29,7 +29,7 @@ import {
   setAppGitSource,
   updateAppGitBranch,
   setAppAutoDeploy,
-  rollbackToDeployment,
+  matchesActiveOrganization,
   setAppGithubSource,
   listGithubProviders,
   listGithubRepositories,
@@ -155,6 +155,7 @@ import { redactErrorMessage } from "@/lib/error-redaction";
 import { ReferenceVariableError } from "@/lib/reference-environment";
 import { PendingChangesError } from "@/lib/pending-changes";
 import { validateRedirect, validateBasicAuth } from "@/lib/app-security";
+import { rollbackApplication } from "@/lib/rollback-server";
 
 type ActionFailure = { ok: false; error: string; code?: "unauthenticated" };
 export type ActionResult = { ok: true } | ActionFailure;
@@ -985,13 +986,24 @@ export async function updateGitDeployAction(
   }, "Could not save Git deploy settings.", secrets);
 }
 
-/**
- * Roll an application back to a past deployment's image snapshot. `rollbackId`
- * comes from a deployment history row (non-null only when that deploy recorded
- * a registry image); see `rollbackToDeployment`.
- */
-export async function rollbackDeploymentAction(rollbackId: string): Promise<ActionResult> {
-  return wrap(() => rollbackToDeployment(rollbackId));
+/** The history shortcut follows the same application/snapshot checks as the drawer. */
+export async function rollbackDeploymentAction(
+  deploymentId: string, serviceId: string, currentDeploymentId?: string,
+): Promise<ActionResult> {
+  try {
+    const tree = await request<Parameters<typeof rollbackApplication>[0]>("project.all");
+    const member = await request<{ role?: string; organizationId?: string; activeOrganizationId?: string }>("user.get");
+    if (!canEditWorkspace(member?.role) || !matchesActiveOrganization(member, tree)) {
+      return { ok: false, error: "Access denied." };
+    }
+    const result = await rollbackApplication(tree, { serviceId, deploymentId, currentDeploymentId });
+    return result.ok ? { ok: true } : { ok: false, error: result.error };
+  } catch (error) {
+    const expired = sessionExpiredResult(error);
+    if (expired) return expired;
+    unstable_rethrow(error);
+    return { ok: false, error: "Could not confirm the rollback. Check access and deployment history before retrying." };
+  }
 }
 
 // --- schedules --------------------------------------------------------------

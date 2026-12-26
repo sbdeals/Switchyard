@@ -70,6 +70,8 @@ export { inspectHttpLogsEnabled, statusCommand } from "./commands/status.js";
 export { doctorCommand } from "./commands/doctor.js";
 export { openCommand } from "./commands/open.js";
 export { configCommand } from "./commands/config.js";
+export { serviceConfig } from "./commands/service-config.js";
+export { createRollbackCommand, rollback } from "./commands/rollback.js";
 export { ensureAdmin, upCommand } from "./commands/up.js";
 export { ensureHttpLogs, renderHttpLogsRotation } from "./core/http-logs.js";
 export { mergeCodexConfig, mergeJsonConfig } from "./core/mcp-config.js";

@@ -107,6 +107,17 @@ describe("getWorkspaceScope", () => {
     expect(scope.edges).toEqual([]);
   });
 
+  it("narrows deployment targets, services and graph edges to the chosen environment", () => {
+    const tenant = project("populated", ["production", "preview"]);
+    const preview = database({ id: "preview-db", projectId: "populated", environmentId: "preview" });
+    const scope = getWorkspaceScope([tenant], [...services, preview], edges, "populated", "preview");
+    expect(scope.projects[0].environments).toEqual([tenant.environments[1]]);
+    expect(scope.services).toEqual([preview]);
+    expect(scope.edges).toEqual([]);
+    expect(getWorkspaceScope([tenant], services, edges, "populated", "gone").services).toEqual(services);
+    expect(tenant.environments).toHaveLength(2);
+  });
+
   it("limits deploy environments, services and edges to the selected project", () => {
     const scope = getWorkspaceScope(projects, [...services, database({ id: "other", projectId: "empty" })], [
       ...edges, { source: "one", target: "other" },

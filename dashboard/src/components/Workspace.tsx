@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import type { ServiceReferenceGraph } from "@/lib/service-references";
 import type { FlowTab } from "@/lib/canvas-flow";
@@ -28,6 +28,12 @@ import { GettingStarted } from "@/components/GettingStarted";
 import { PlatformNav } from "@/components/platform/PlatformNav";
 import { getWorkspaceScope, type OnboardingItem } from "@/lib/onboarding";
 import { KeyboardShortcuts } from "@/components/KeyboardShortcuts";
+import { CommandPalette } from "@/components/CommandPalette";
+import type { CommandTarget } from "@/lib/command-palette";
+import { shouldOpenCommandPalette } from "@/lib/shortcuts";
+import { createProjectFavorites, favoritesFirst } from "@/lib/project-favorites";
+import { previewLabel } from "@/lib/environment-preview";
+import { EnvironmentPreviewDialog } from "@/components/EnvironmentPreviewBadge";
 import { ConnectAgent } from "@/components/ConnectAgent";
 import { ProjectLogs } from "@/components/ProjectLogs";
 import { useServiceDeeplink } from "@/components/use-service-deeplink";
@@ -82,6 +88,12 @@ function WorkspaceContent({
   const [duplicateSource, setDuplicateSource] = useState<Service | null>(null);
   const [panel, setPanel] = useState<ProjectPanel | null>(null);
   const [projectId, setProjectId] = useState<string | null>(null);
+  const [environmentId, setEnvironmentId] = useState<string>();
+  const [previewId, setPreviewId] = useState<string>();
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [pins] = useState(() => createProjectFavorites(userId));
+  const favorites = useSyncExternalStore(pins.subscribe, pins.getSnapshot, pins.getServerSnapshot);
   const [deployOpen, setDeployOpen] = useState(false);
   const [deployment, setDeployment] = useState<DeploymentEvent | null>(null);
   const { services, projects, graph, accessDenied } = useWorkspacePolling({
@@ -105,6 +117,18 @@ function WorkspaceContent({
   // A denied poll retains the snapshot for unsaved service edits. Drop scoped
   // tools and their cached data even if the sign-in banner was dismissed.
   if (accessDenied && panel) setPanel(null);
+  if (accessDenied && paletteOpen) setPaletteOpen(false);
+  if (accessDenied && previewId) setPreviewId(undefined);
+  useEffect(() => {
+    if (accessDenied) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (!shouldOpenCommandPalette(event)) return;
+      event.preventDefault();
+      setPaletteOpen((open) => !open);
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [accessDenied]);
   const openPanel = (next: ProjectPanel) => navigate(() => {
     drawer.close();
     setPanel(next);
@@ -112,7 +136,10 @@ function WorkspaceContent({
   const closePanel = () => setPanel(null);
   const browsingServices = !accessDenied && (view === "canvas" || view === "grid");
 
-  const scope = useMemo(() => getWorkspaceScope(projects, services, graph.edges, currentProject), [projects, services, graph.edges, currentProject]);
+  const scope = useMemo(() => getWorkspaceScope(projects, services, graph.edges, currentProject, environmentId),
+    [projects, services, graph.edges, currentProject, environmentId]);
+  // A live deletion must not remount a deployment form targeting the missing ID.
+  const scopeKey = JSON.stringify([projectId, environmentId]);
   const visibleServices = scope.services;
   const [aiDialog, setAiDialog] = useState<{ id?: string; position?: Point; environmentId?: string } | null>(null);
   const [blueprint, setBlueprint] = useState<{ environmentId?: string } | null>(null);
@@ -211,6 +238,41 @@ function WorkspaceContent({
     drawer.open(id, flowTab ?? "overview");
   }, drawer.service?.id === id && drawer.tab === (flowTab ?? "overview"));
 
+  function selectCommand(target: CommandTarget) {
+    if (target.kind === "shortcuts") return setShortcutsOpen(true);
+    navigate(() => {
+      setShortcutsOpen(false);
+      setDeployOpen(false);
+      setPreviewId(undefined);
+      closePanel();
+      if (target.kind === "platform" && target.path !== "/") {
+        // Match PlatformNav, including beforeunload checks for draft editors.
+        window.location.assign(target.path);
+        return;
+      }
+      setDeployment(null);
+      if (target.kind === "service") {
+        if (currentProject && currentProject !== target.service.projectId) {
+          setProjectId(target.service.projectId);
+          setEnvironmentId(undefined);
+        } else if (scope.environment) setEnvironmentId(target.service.environmentId);
+        drawer.open(target.service.id, target.tab);
+        return;
+      }
+      drawer.close();
+      if (target.kind === "panel") setPanel(target.panel);
+      else if (target.kind === "view") setView(target.view);
+      else if (target.kind === "lifecycle") setBulkRequest({ action: target.action, services: [target.service] });
+      else {
+        if (target.kind === "project") {
+          setProjectId(target.projectId);
+          setEnvironmentId(target.environmentId);
+        }
+        if (view !== "grid") setView("canvas");
+      }
+    }, target.kind === "service" && drawer.service?.id === target.service.id && drawer.tab === target.tab);
+  }
+
   return (
     <MotionConfig reducedMotion="user">
     <SessionExpiredBanner />
@@ -226,11 +288,17 @@ function WorkspaceContent({
           <select
             aria-label="Current project"
             disabled={accessDenied}
-            value={currentProject ?? ""}
+            value={scope.environment ? `environment:${scope.environment.environmentId}` : currentProject ?? ""}
             onChange={(e) => {
-              const nextProject = e.target.value || null;
+              const value = e.target.value;
+              if (scope.environment?.preview && value === "preview:manage") {
+                navigate(() => setPreviewId(scope.environment?.environmentId));
+                return;
+              }
+              const environment = scope.project?.environments.find((env) => `environment:${env.environmentId}` === value);
               navigate(() => {
-                setProjectId(nextProject);
+                setProjectId(environment ? currentProject : value || null);
+                setEnvironmentId(environment?.environmentId);
                 setDeployment(null);
                 drawer.close();
               });
@@ -238,7 +306,17 @@ function WorkspaceContent({
             className="min-w-28 max-w-40 rounded-lg border border-border-control bg-bg-elevated px-2 py-2 text-xs max-lg:min-h-10 max-sm:flex-1"
           >
             <option value="">All projects</option>
-            {!accessDenied && projects.map((p) => <option key={p.projectId} value={p.projectId}>{p.name}</option>)}
+            {!accessDenied && favoritesFirst(projects, favorites).map((p) => <option key={p.projectId} value={p.projectId}>{p.name}</option>)}
+            {!accessDenied && scope.project && scope.project.environments.length > 0 && (
+              <optgroup label={`${scope.project.name} environments`}>
+                {scope.project.environments.map((env) => (
+                  <option key={env.environmentId} value={`environment:${env.environmentId}`}>
+                    {scope.project?.name} / {env.name}{env.preview && ` · ${previewLabel(env.preview)}`}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {!accessDenied && scope.environment?.preview && <option value="preview:manage">Preview details &amp; teardown…</option>}
           </select>
           <button
             type="button"
@@ -261,7 +339,7 @@ function WorkspaceContent({
             >
               <RefreshCw className="size-3.5" /> <span className="sr-only sm:not-sr-only">Refresh</span>
             </button>
-            <KeyboardShortcuts />
+            <KeyboardShortcuts open={shortcutsOpen} setOpen={setShortcutsOpen} />
             {!accessDenied && <DeployNotifications
               key={notificationScope}
               services={services}
@@ -295,7 +373,7 @@ function WorkspaceContent({
           >
             <Workflow className="size-4" /> Blueprint
           </button>
-          <QuickDeployMenu key={scope.project?.projectId ?? "all"} projects={scope.projects} onDeployed={onDeployed} onBlueprint={openBlueprint} menuOpen={deployOpen} onMenuOpenChange={setDeployOpen} />
+          <QuickDeployMenu key={scopeKey} projects={scope.projects} onDeployed={onDeployed} onBlueprint={openBlueprint} menuOpen={deployOpen} onMenuOpenChange={setDeployOpen} />
         </div>}
         <div className="flex w-full flex-wrap items-center justify-between gap-3">
           <div role="group" aria-label="Service views" className="flex flex-wrap rounded-lg border border-border-strong p-0.5 max-sm:w-full max-[400px]:[&_svg]:hidden">
@@ -433,7 +511,7 @@ function WorkspaceContent({
         )}
 
         {view === "replay" ? (
-          <PanelErrorBoundary key={JSON.stringify([userId, currentProject])}>
+          <PanelErrorBoundary key={scopeKey}>
             <ReplayView projects={accessDenied ? [] : scope.projects} services={accessDenied ? [] : visibleServices}
               graph={visibleGraph} accessDenied={accessDenied}
               onOpen={(id, tab) => navigate(() => {
@@ -444,13 +522,13 @@ function WorkspaceContent({
         ) : accessDenied ? (
           <p role="alert" className="sy-card text-sm">Workspace access could not be verified. Refresh or sign in again.</p>
         ) : view === "logs" ? (
-          <ProjectLogs key={currentProject ?? "all"} projects={projects} selectedProjectId={currentProject} />
+          <ProjectLogs key={scopeKey} projects={projects} selectedProjectId={currentProject} selectedEnvironmentId={scope.environment?.environmentId} />
         ) : scope.services.length === 0 && (view !== "canvas" || !aiGraph.cards.length) ? (
-          <EmptyState key={scope.project?.projectId ?? "all"} projects={scope.projects} projectName={scope.project?.name} onDeployed={onDeployed} />
+          <EmptyState key={scopeKey} projects={scope.projects} projectName={scope.project?.name} onDeployed={onDeployed} />
         ) : view === "canvas" ? (
           <PanelErrorBoundary>
             <FlowCanvas
-              key={scope.project?.projectId ?? "all"}
+              key={scopeKey}
               services={visibleServices} allServices={services} graph={visibleGraph} matchingIds={matchingIds}
               projects={scope.projects} onDeployed={onDeployed} onSelect={(s, tab) => openService(s.id, tab)}
               selectedIds={selection.ids} onSelectionChange={onCanvasSelection}
@@ -526,7 +604,23 @@ function WorkspaceContent({
           Service not found
         </div>
       )}
-      {!accessDenied && <ProjectsPanel open={panel === "projects"} onClose={closePanel} projects={projects} services={services} selectedProjectId={activeProjectId ?? currentProject ?? selectedProjectId} />}
+      {!accessDenied && <ProjectsPanel
+        open={panel === "projects"} onClose={closePanel} projects={projects} services={services}
+        favorites={favorites} onToggleFavorite={pins.toggle}
+        selectedProjectId={activeProjectId ?? currentProject ?? selectedProjectId}
+      />}
+      {!accessDenied && scope.project && scope.environment?.preview && previewId === scope.environment.environmentId && (
+        <EnvironmentPreviewDialog
+          projectId={scope.project.projectId} environmentId={scope.environment.environmentId}
+          name={scope.environment.name} preview={scope.environment.preview} services={scope.services}
+          onClose={() => setPreviewId(undefined)}
+        />
+      )}
+      {!accessDenied && paletteOpen && <CommandPalette
+        projects={projects} services={services} favorites={favorites}
+        selected={drawer.service ?? (selectedServices.length === 1 ? selectedServices[0] : null)}
+        onSelect={selectCommand} onClose={() => setPaletteOpen(false)}
+      />}
       {panel === "agent" && (
         <AgentWorkbench projects={projects} services={services} selectedProjectId={currentProject} onClose={closePanel} />
       )}

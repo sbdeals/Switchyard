@@ -7,10 +7,12 @@ import { fileURLToPath } from "node:url";
 const lib = fileURLToPath(new URL("../dashboard/src/lib/", import.meta.url));
 const target = resolve("src/blueprint");
 mkdirSync(target, { recursive: true });
+// Both MCP builds use the CLI's pinned HTTPS transport for dashboard reads.
+copyFileSync(new URL("../cli/src/core/recovery-transport.ts", import.meta.url), resolve(target, "recovery-transport.ts"));
 for (const name of [
   "ai-endpoint.ts", "ai-http.ts", "domain-status-address.ts",
   "app-port-env.ts", "database-reference-variables.ts", "db-connect.ts", "engines.ts",
-  "error-redaction.ts", "image-ref.ts", "js-yaml.d.ts", "log-secret-policy.ts",
+  "error-redaction.ts", "feature-flags.ts", "image-ref.ts", "js-yaml.d.ts", "log-secret-policy.ts",
   "reference-environment.ts", "service-notes.ts", "shared-variables.ts",
 ]) {
   copyFileSync(resolve(lib, name), resolve(target, name));

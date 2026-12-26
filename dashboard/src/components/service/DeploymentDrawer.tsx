@@ -1,14 +1,19 @@
 "use client";
 
 import { useEffect, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { X } from "lucide-react";
+import { RotateCcw, X } from "lucide-react";
 import type { AppDeployment, Service } from "@/lib/dokploy";
 import { useDialogFocus } from "@/components/use-focus-trap";
 import { deploymentForService } from "@/lib/deployment-selection";
 import { deploymentBuilder, deploymentImage, deploymentTrigger, parseBuildMetadata, type BuildMetadata } from "@/lib/deployment-metadata";
 import { formatLocalDeploymentTime, formatDuration, getDeploymentDuration } from "@/lib/deploy-stats";
 import type { CurrentSwarmConfiguration } from "@/lib/deployment-runtime-config";
-import { apiFetch } from "@/lib/api-client";
+import { ApiError, apiFetch } from "@/lib/api-client";
+import { planRollback } from "@/lib/rollback";
+import { isServiceTransitioning } from "@/lib/service-meta";
+import { runServiceLifecycle } from "@/lib/service-lifecycle";
+import { setSessionExpired } from "@/lib/session-expiry";
+import { refreshWorkspace } from "@/lib/workspace-refresh";
 import { isBuildInProgress, pollBuildLogs } from "@/lib/deployment-build-logs";
 import { nextTabIndex } from "@/lib/tab-navigation";
 import { DeploymentCommitInfo } from "./DeploymentCommitInfo";
@@ -123,6 +128,7 @@ export function DeploymentDetailsContent({ service, deployment, build, currentSw
   logState: string | null;
 }) {
   const metadata = deployment.metadata;
+  const rollback = service.kind === "application" ? planRollback(service.deployments, deployment.deploymentId) : null;
   const currentBuilder = service.kind === "application" ? deploymentBuilder(service.sourceType === "docker" ? "image" : service.buildType) : null;
   const duration = getDeploymentDuration(deployment, now ?? NaN);
   const localTime = (value: string | null | undefined) => value && Number.isFinite(Date.parse(value))
@@ -145,6 +151,15 @@ export function DeploymentDetailsContent({ service, deployment, build, currentSw
   return <div className="space-y-5">
     <DeploymentCommitInfo commit={deployment.commit} />
     {deployment.commit?.sha && <p className="break-all font-mono text-xs">{deployment.commit.sha}</p>}
+    {rollback?.ok ? (
+      <RollbackConfirmation
+        key={JSON.stringify([service.id, rollback.current.deploymentId, deployment.deploymentId, rollback.rollbackId])}
+        serviceId={service.id} current={rollback.current} target={deployment}
+        busy={isServiceTransitioning(service.status, service.runtime, service)}
+      />
+    ) : rollback?.code === "no_snapshot" && (
+      <p className="text-xs text-[var(--color-fg-muted)]">{rollback.error}</p>
+    )}
     <DetailFields fields={fields} />
     {logState && <p role="status" className="text-xs text-[var(--color-fg-muted)]">{logState}</p>}
     <section className="space-y-3 rounded-lg border border-[var(--color-border)] p-4">
@@ -160,6 +175,66 @@ export function DeploymentDetailsContent({ service, deployment, build, currentSw
       <div><h4 className="text-xs text-[var(--color-fg-muted)]">Domains</h4>{service.kind !== "database" && service.domains.length ? <ul className="mt-1 space-y-1 text-sm">{service.domains.map((domain) => <li key={domain.domainId} className="break-all">{domain.https ? "https" : "http"}://{domain.host}{domain.path ?? ""}</li>)}</ul> : <p className="mt-1 text-sm">No domains configured.</p>}</div>
     </section>
   </div>;
+}
+
+function RollbackConfirmation({ serviceId, current, target, busy }: {
+  serviceId: string;
+  current: AppDeployment;
+  target: AppDeployment;
+  busy: boolean;
+}) {
+  const [step, setStep] = useState<"idle" | "review" | "sending" | "accepted">("idle");
+  const [error, setError] = useState("");
+  const pending = step === "sending";
+  const button = "inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-strong)] px-3 py-1.5 text-xs font-medium hover:bg-[var(--color-surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--color-brand)] disabled:opacity-50";
+  async function confirmRollback() {
+    if (busy || step !== "review") return;
+    setStep("sending");
+    setError("");
+    try {
+      await runServiceLifecycle(serviceId, "rollback", async () => {
+        const response = await apiFetch("/api/services/rollback", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ serviceId, deploymentId: target.deploymentId, currentDeploymentId: current.deploymentId }),
+        });
+        const result: unknown = await response.json();
+        if (!result || typeof result !== "object" || !("ok" in result) || result.ok !== true) {
+          throw new Error("Unconfirmed rollback.");
+        }
+        return { ok: true };
+      });
+      setSessionExpired(false);
+      setStep("accepted");
+    } catch (reason) {
+      setError(reason instanceof ApiError ? reason.message : "Could not confirm the rollback. Check deployment history before retrying.");
+      setStep("review");
+    } finally {
+      void refreshWorkspace();
+    }
+  }
+  if (step === "accepted") return <p role="status" className="text-xs text-[var(--color-ok)]">Rollback requested. Follow progress in deployment history.</p>;
+  if (step === "idle") return (
+    <button type="button" className={button} disabled={busy} onClick={() => setStep("review")}>
+      <RotateCcw className="size-3.5" /> Rollback
+    </button>
+  );
+  const release = (row: AppDeployment) => (
+    <span className="break-all font-mono text-xs">
+      {[row.commit?.sha, row.metadata?.image].filter(Boolean).join(" · ") || row.deploymentId}
+    </span>
+  );
+  return (
+    <section aria-label="Confirm rollback" className="space-y-3 rounded-lg border border-[var(--color-border-strong)] p-4">
+      <h3 className="text-sm font-semibold">Restore this image?</h3>
+      <DetailFields fields={[["Current deployment", release(current)], ["Rollback target", release(target)]]} />
+      <p className="text-xs text-[var(--color-fg-muted)]">Dokploy will redeploy the saved image with the current settings. Data and variables stay in place.</p>
+      <div className="flex gap-2">
+        <button type="button" className={button} disabled={pending} onClick={() => { setError(""); setStep("idle"); }}>Cancel</button>
+        <button type="button" className={button} disabled={busy || pending} onClick={confirmRollback}>{pending ? "Requesting…" : "Confirm rollback"}</button>
+      </div>
+      {error && <p role="alert" className="text-xs text-[var(--color-danger)]">{error}</p>}
+    </section>
+  );
 }
 
 function DetailFields({ fields }: { fields: [string, ReactNode][] }) {

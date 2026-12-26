@@ -164,17 +164,175 @@ export function mergeLogs(batches: LogBatch[], options: { since: number; limit?:
   });
 }
 
+export const MAX_LOG_QUERY_LENGTH = 512;
+
+export type SearchableLog = Pick<LogEntry, "sourceId" | "serviceName" | "text" | "level" | "json">;
+type LogPredicate = (entry: SearchableLog) => boolean;
+export interface LogQuery {
+  error: string | null;
+  matches: LogPredicate;
+}
+
+function httpStatus(entry: SearchableLog): number | undefined {
+  const record = (value: unknown) => value && typeof value === "object"
+    ? value as Record<string, unknown> : undefined;
+  const data = record(entry.json);
+  // Trust explicit fields over arbitrary message text, durations or request IDs.
+  if (data) {
+    const response = record(data.res ?? data.response);
+    const status = data.status ?? data.statusCode ?? data.status_code ?? data.DownstreamStatus
+      ?? response?.statusCode ?? response?.status ?? record(data.http)?.status_code;
+    if ((typeof status === "number" || typeof status === "string") && /^[1-5]\d\d$/.test(String(status))) return Number(status);
+    return;
+  }
+  const match = /\b(?:status(?:_?code)?\s*[:=]\s*"?|HTTP\/\d(?:\.\d)?"?\s+)([1-5]\d\d)\b/i.exec(entry.text);
+  return match ? Number(match[1]) : undefined;
+}
+
+function statusPredicate(value: string): LogPredicate {
+  const family = /^([1-5])xx$/i.exec(value);
+  if (family) return (entry) => Math.floor((httpStatus(entry) ?? 0) / 100) === Number(family[1]);
+  const match = /^(>=|<=|>|<|=)?([1-5]\d\d)$/.exec(value);
+  if (!match) throw new Error("Use a status like 404, 5xx or >=500.");
+  const code = Number(match[2]);
+  return (entry) => {
+    const status = httpStatus(entry);
+    if (status === undefined) return false;
+    switch (match[1]) {
+      case ">=": return status >= code;
+      case "<=": return status <= code;
+      case ">": return status > code;
+      case "<": return status < code;
+      default: return status === code;
+    }
+  };
+}
+
+/**
+ * Even a single /.*missing/ can backtrack quadratically on long lines.
+ * Find maximal runs after a matching prefix and advance a suffix cursor only
+ * forwards. No later start inside the same run can reach a further suffix.
+ */
+function matchRuns(prefix: string, atom: string, suffix: string, flags: string): LogPredicate {
+  const runs = new RegExp(`(?<=${prefix})(?:${atom})*`, flags + "gu");
+  const ends = new RegExp(suffix, flags + "gu");
+  return ({ text }) => {
+    let nextEnd = -1;
+    for (const run of text.matchAll(runs)) {
+      if (nextEnd < run.index) {
+        ends.lastIndex = run.index;
+        const end = ends.exec(text);
+        if (!end) return false;
+        nextEnd = end.index;
+      }
+      if (nextEnd <= run.index + run[0].length) return true;
+    }
+    return false;
+  };
+}
+
+/** Accept a bounded subset of JS regexes for main-thread filtering. */
+function logRegex(source: string, flags: string): LogPredicate {
+  const complex = new Error("Simplify the regex. Avoid repeated groups, multiple wildcards and backreferences.");
+  if (source.length > 128) throw complex;
+  let choices = 1;
+  let depth = 0;
+  let alternative = false;
+  let atom = "";
+  let split: { prefix: string; atom: string; suffix: string } | undefined;
+  // Keep escapes, character classes, noncapturing groups and counts intact.
+  const tokens = /\\.|\[(?:\\.|[^\]\\])*\]|\(\?:|\{\d+(?:,\d*)?\}|[\s\S]/gu;
+  for (const token of source.matchAll(tokens)) {
+    const [part] = token;
+    if (/^\\[\dkcxupP]/.test(part)) throw complex;
+    if (part === "(" || part === "(?:") depth++;
+    if (part === ")") depth--;
+    if (part === "|") {
+      if (depth === 0) alternative = true;
+      choices *= 2;
+    }
+    const count = /^\{(\d+)(?:,(\d*))?\}$/.exec(part);
+    if (count || part === "?" || part === "*" || part === "+") {
+      if (!atom || atom === ")" || atom === "(") throw complex;
+      const min = count ? Number(count[1]) : Number(part === "+");
+      const max = count ? count[2] ?? count[1] : part === "?" ? "1" : "";
+      if (min > 128 || Number(max) > 128) throw complex;
+      if (!max) {
+        if (split || depth !== 0) throw complex;
+        const prefix = source.slice(0, token.index - atom.length) + (min ? `${atom}{${min}}` : "");
+        const suffix = source.slice(token.index + part.length).replace(/^\?/, "");
+        split = { prefix, atom, suffix };
+      } else choices *= Math.max(1, Number(max) - min + 1);
+    }
+    if (choices > 64 || (split && alternative)) throw complex;
+    atom = part;
+  }
+  try {
+    const regex = new RegExp(source, flags + "u");
+    if (split) return matchRuns(split.prefix, split.atom, split.suffix, flags);
+    return (entry) => regex.test(entry.text);
+  } catch {
+    throw new Error("Invalid regex. Check brackets and escapes.");
+  }
+}
+
+function logTerm(field: string, token: string): LogPredicate {
+  const regex = /^\/((?:\\.|[^/\\])+)\/(i?)$/i.exec(token);
+  if (!field && regex) return logRegex(regex[1], regex[2].toLowerCase());
+  let value = token;
+  if (value.startsWith('"')) {
+    if (value.length < 2 || !value.endsWith('"')) throw new Error("Close the quoted phrase.");
+    value = value.slice(1, -1).replace(/\\(["\\])/g, "$1");
+  }
+  const lower = value.toLowerCase();
+  if (field === "@service:") {
+    if (!lower) throw new Error("Enter a service name.");
+    return (entry) => entry.serviceName.toLowerCase() === lower || entry.sourceId.toLowerCase() === lower;
+  }
+  if (field === "@level:") {
+    const levels = lower.split("|").map((part) => {
+      const level = levelFrom(part);
+      if (level === "unknown" && part !== "unknown") throw new Error("Use error, warn, info, debug or unknown.");
+      return level;
+    });
+    return (entry) => levels.includes(entry.level);
+  }
+  if (field === "status:" || field === "@status:") return statusPredicate(value);
+  return (entry) => entry.text.toLowerCase().includes(lower);
+}
+
+/** Compile once per edit. A malformed filter never silently matches every line. */
+export function parseLogQuery(input: string): LogQuery {
+  if (input.length > MAX_LOG_QUERY_LENGTH) return { error: `Use up to ${MAX_LOG_QUERY_LENGTH} characters.`, matches: () => false };
+  const terms: LogPredicate[] = [];
+  const scanner = /\s*(-?)(@level:|@service:|@?status:)?("(?:\\.|[^"\\])*"|\/(?:\\.|[^/\\])+\/i?|\S*)(?=\s|$)/iy;
+  const text = input.trim();
+  try {
+    while (scanner.lastIndex < text.length) {
+      const match = scanner.exec(text);
+      if (!match?.[0]) throw new Error("Check the query syntax.");
+      const [, exclude, field, token] = match;
+      if (!field && !token) throw new Error("Add a term after the minus sign.");
+      const predicate = logTerm(field?.toLowerCase() ?? "", token);
+      terms.push(exclude ? (entry) => !predicate(entry) : predicate);
+    }
+    return { error: null, matches: (entry) => terms.every((term) => term(entry)) };
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : "Invalid query.", matches: () => false };
+  }
+}
+
 export function filterLogs(
   entries: LogEntry[],
-  filters: { serviceIds?: string[]; levels?: LogLevel[]; search?: string; since?: number },
+  filters: { serviceIds?: string[]; levels?: LogLevel[]; search?: string; query?: LogQuery; since?: number },
 ): LogEntry[] {
   const services = filters.serviceIds === undefined ? null : new Set(filters.serviceIds);
   const levels = filters.levels === undefined ? null : new Set(filters.levels);
-  const search = filters.search?.trim().toLowerCase();
+  const query = filters.query ?? parseLogQuery(filters.search ?? "");
   return entries.filter((entry) =>
     (!services || services.has(entry.sourceId)) &&
     (!levels || levels.has(entry.level)) &&
-    (!search || entry.text.toLowerCase().includes(search)) &&
+    query.matches(entry) &&
     (filters.since === undefined || entry.ts === null || entry.ts >= filters.since)
   );
 }

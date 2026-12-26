@@ -69,8 +69,11 @@ import {
 import { cn } from "@/lib/utils";
 import { isGitSource } from "@/lib/deploy-triggers";
 import { DeployTriggerSettings } from "./DeployTriggerSettings";
+import { HealthCheckSettings } from "./HealthChecks";
+import { ServiceCronSettings } from "./ServiceCronSettings";
 import { DomainHttpsToggle, useDomainHttps } from "@/components/service/DomainHttpsToggle";
 import { DeploymentCommitInfo } from "@/components/service/DeploymentCommitInfo";
+import { rollbackPlanner, type RollbackPlan } from "@/lib/rollback";
 import {
   durationBarHeight,
   formatAbsoluteTime,
@@ -578,6 +581,7 @@ export function DeploymentHistory({ deployments: history, serviceId, busy = fals
   const [now, setNow] = useState<number | null>(null);
   const deployments = sortDeployments(history);
   const stats = getDeployStats(history);
+  const rollbackFor = rollbackPlanner(deployments);
   const lastSuccessfulAt = stats.lastSuccessful?.finishedAt && Number.isFinite(Date.parse(stats.lastSuccessful.finishedAt))
     ? stats.lastSuccessful.finishedAt
     : stats.lastSuccessful?.createdAt;
@@ -704,8 +708,8 @@ export function DeploymentHistory({ deployments: history, serviceId, busy = fals
                   </span>
                 </div>
               </div>
-              {d.rollbackId && serviceId ? (
-                <RollbackButton rollbackId={d.rollbackId} serviceId={serviceId} disabled={busy} title={d.title} />
+              {d.rollbackId && serviceId && serviceKind === "application" ? (
+                <RollbackButton plan={rollbackFor(d.deploymentId)} serviceId={serviceId} disabled={busy} />
               ) : (
                 <span className="text-xs capitalize text-[var(--color-fg-muted)]">{d.status}</span>
               )}
@@ -722,15 +726,17 @@ export function DeploymentHistory({ deployments: history, serviceId, busy = fals
 }
 
 /** Restore a past deployment's image snapshot (Dokploy image-based rollback). */
-function RollbackButton({ rollbackId, serviceId, disabled, title }: { rollbackId: string; serviceId: string; disabled: boolean; title: string }) {
+function RollbackButton({ plan, serviceId, disabled }: { plan: RollbackPlan<AppDeployment>; serviceId: string; disabled: boolean }) {
   const [pending, start] = useTransition();
   const [error, setError] = useState<string | null>(null);
   function rollback() {
-    if (pending || disabled) return;
-    if (!confirm(`Roll back to "${title}"? This redeploys the recorded image.`)) return;
+    if (pending || disabled || !plan.ok) return;
+    const { current, target } = plan;
+    const label = (row: AppDeployment) => row.commit?.sha ?? row.metadata?.image ?? row.deploymentId;
+    if (!confirm(`Restore the recorded image for "${target.title}"?\n${label(current)} → ${label(target)}`)) return;
     setError(null);
     start(async () => {
-      const res = await rollbackDeploymentAction(rollbackId, serviceId);
+      const res = await rollbackDeploymentAction(target.deploymentId, serviceId, current.deploymentId);
       if (!res.ok) setError(res.error);
     });
   }
@@ -738,7 +744,8 @@ function RollbackButton({ rollbackId, serviceId, disabled, title }: { rollbackId
     <div className="flex flex-col items-end gap-1">
       <button
         onClick={rollback}
-        disabled={pending || disabled}
+        disabled={pending || disabled || !plan.ok}
+        aria-description={plan.ok ? undefined : plan.error}
         title="Roll back to this deployment"
         className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--color-border-strong)] px-2.5 py-1.5 text-xs font-medium text-[var(--color-fg-muted)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-fg)] disabled:opacity-40"
       >
@@ -780,11 +787,12 @@ function RedeployToggle({
  */
 export function AppBuildTab({ app }: { app: Application }) {
   const isDocker = app.sourceType === "docker";
+  const [commandRevision, setCommandRevision] = useState(0);
   return (
     <div className="space-y-6">
       {isDocker ? <DockerSourceForm app={app} /> : <BuildStrategyForm app={app} />}
-      <AppCommandEditor key={app.id} app={app} />
-      {!isDocker && <ConfigAsCodePanel key={app.id} app={app} />}
+      <AppCommandEditor key={app.id} app={app} commandRevision={commandRevision} />
+      <ConfigAsCodePanel key={`ConfigAsCodePanel:${app.id}`} app={app} onCommandChange={() => setCommandRevision(v => v + 1)} />
     </div>
   );
 }
@@ -1037,18 +1045,22 @@ function DockerSourceForm({ app }: { app: Application }) {
   );
 }
 
-function AppCommandEditor({ app, healthcheck = false }: { app: Application; healthcheck?: boolean }) {
+function AppCommandEditor({ app, healthcheck = false, commandRevision }: {
+  app: Application; healthcheck?: boolean; commandRevision?: number;
+}) {
   const [commands, setCommands] = useState<Pick<Application, "command" | "healthCheckSwarm"> | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => loadClientSecret(
     () => loadServiceCommandsAction("application", app.id),
     (res) => {
-      if (res.ok) setCommands({ command: res.command, healthCheckSwarm: res.healthCheckSwarm });
-      else setError("Could not load service commands.");
+      if (res.ok) {
+        setError(null);
+        setCommands({ command: res.command, healthCheckSwarm: res.healthCheckSwarm });
+      } else setError("Could not load service commands.");
     },
     () => setError("Could not load service commands."),
-  ), [app.id]);
+  ), [app.id, commandRevision]);
 
   if (error) return <p role="alert" className="text-xs text-[var(--color-danger)]">{error}</p>;
   if (!commands) {
@@ -1411,6 +1423,8 @@ export function AppSettingsTab({ app, onClose }: { app: Application; onClose: ()
   return (
     <div className="space-y-5">
       {isGitSource(app.sourceType) && <DeployTriggerSettings key={app.id} service={app} />}
+      <ServiceCronSettings key={`ServiceCronSettings:${app.id}`} app={app} />
+      {app.serverId === null && <HealthCheckSettings key={`HealthCheckSettings:${app.id}`} service={app} />}
       <div className="space-y-3">
         <Field label="Name">
           <input value={name} onChange={(e) => edit({ name: e.target.value })} className={inputCls} />
@@ -1418,7 +1432,7 @@ export function AppSettingsTab({ app, onClose }: { app: Application; onClose: ()
         <SaveRow saving={saving} saved={saved} error={saveError} disabled={!dirty} onSave={save} />
       </div>
 
-      <ResourceSettings key={app.id} service={app} />
+      <ResourceSettings key={`ResourceSettings:${app.id}`} service={app} />
 
       <Info label="App name" value={app.appName} mono />
 

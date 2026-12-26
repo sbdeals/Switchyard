@@ -25,6 +25,7 @@ function fixture(t) {
     HOME: home, USERPROFILE: home, SWITCHYARD_CONFIG: config,
     PATH: home, DOKPLOY_PASSWORD: "private-fixture-env", OPENAI_API_KEY: "private-fixture-key",
     SWITCHYARD_SESSION_COOKIE: "private-fixture-dashboard-session".repeat(2),
+    SWITCHYARD_MCP_SESSION_COOKIE: "private-fixture-mcp-session".repeat(2),
     NO_COLOR: "1",
   };
   // Prevent the developer's actual Codex or npm from running, even on Windows.
@@ -39,7 +40,7 @@ function fixture(t) {
   function installFake(name = "codex") {
     const shim = join(home, name + ".cjs");
     writeFileSync(shim, `
-      if (process.env.SWITCHYARD_SESSION_COOKIE) process.exit(91);
+      if (process.env.SWITCHYARD_SESSION_COOKIE || process.env.SWITCHYARD_MCP_SESSION_COOKIE) process.exit(91);
       const args = process.argv.slice(2);
       require("node:fs").appendFileSync("calls", JSON.stringify(args) + "\\n");
       if (args.length === 1 && args[0] === "--version") {
@@ -99,10 +100,12 @@ test("the packaged CLI exposes each command once and scopes dry-run flags to the
   const commands = run("--help").stdout.split("Commands:")[1];
   const names = [...commands.matchAll(/^  ([\w|-]+)\s/gm)].flatMap(([, name]) => name.split("|"));
   assert.deepEqual(names.sort(), [
-    "up", "status", "blueprint", "deploy", "link", "variables", "backup", "dr", "down",
+    "up", "status", "blueprint", "deploy", "rollback", "link", "variables", "backup", "dr", "down",
     "config", "local-ingress", "doctor", "logs", "open", "codex", "claude", "mcp", "help",
   ].sort());
   assert.match(run("blueprint", "--help").stdout, /validate[\s\S]*plan[\s\S]*apply/);
+  assert.match(run("config", "--help").stdout, /export[\s\S]*diff[\s\S]*--format/);
+  assert.match(run("rollback", "--help").stdout, /--service[\s\S]*--yes/);
   const backup = run("backup", "--help").stdout;
   assert.match(backup, /schedules[\s\S]*rotations[\s\S]*pitr/);
   assert.equal(run("dr", "--help").stdout, backup);
@@ -208,8 +211,11 @@ test("mcp serve discovers tools and authenticates only against the saved endpoin
   t.after(async () => { await client.close(); server.close(); });
   await client.connect(transport);
   const listing = await client.listTools();
-  assert.equal(listing.tools.length, 14);
-  assert.equal(new Set(listing.tools.map(({ name }) => name)).size, 14);
+  assert.equal(listing.tools.length, 16);
+  assert.equal(new Set(listing.tools.map(({ name }) => name)).size, 16);
+  for (const tool of ["list_feature_flags", "evaluate_feature_flag"]) {
+    assert.equal(listing.tools.find(({ name }) => name === tool).annotations.readOnlyHint, true);
+  }
   assert.ok(listing.tools.every(({ inputSchema }) => inputSchema.additionalProperties === false));
   assert.ok(listing.tools.some(({ name }) => name === "apply_blueprint"));
   const graphTool = listing.tools.find(({ name }) => name === "get_project_context_graph");

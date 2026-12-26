@@ -1,5 +1,6 @@
 "use client";
 
+import { ServiceConfigExport } from "./ConfigAsCodePanel";
 import { useCallback, useEffect, useId, useRef, useState, useTransition, type CSSProperties } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useDialogFocus } from "@/components/use-focus-trap";
@@ -33,6 +34,7 @@ import { resolveServiceLogo, useTemplateLogos } from "@/lib/service-logo";
 import { ServiceLogo } from "@/components/canvas/ServiceNode";
 import { lifecycleAction, updateDatabaseAction } from "@/lib/client-actions";
 import { StatusBadge } from "@/components/StatusBadge";
+import { HealthCheckPill } from "@/components/service/HealthChecks";
 import { PanelErrorBoundary } from "@/components/PanelErrorBoundary";
 import { VariablesTab } from "@/components/service/VariablesTab";
 import { PendingChangesBanner } from "@/components/service/PendingChangesBanner";
@@ -448,7 +450,8 @@ export function ServiceDrawer({ service, services, onSelectService, tab, session
               )}
               {tab === "volumes" && <VolumesTab key={service.id} service={service} />}
               {tab === "metrics" && <MetricsTab key={service.appName} appName={service.appName} active />}
-              {tab === "logs" && <LogsTab key={service.appName} appName={service.appName} active={!selectedDeploymentId} />}
+              {tab === "logs" && <LogsTab key={service.appName} appName={service.appName} active={!selectedDeploymentId}
+                serviceName={service.name} projectId={service.projectId} />}
               {tab === "console" && <ConsoleTab key={service.appName} appName={service.appName} />}
               {tab === "backups" && service.kind === "database" && <BackupsTab db={service} />}
               {tab === "settings" &&
@@ -517,6 +520,8 @@ function Header({
               {service.name}
             </h2>
             <StatusBadge status={service.status} runtime={service.runtime} service={service} />
+            {service.kind === "application" && service.serverId === null &&
+              <HealthCheckPill key={service.id} service={service} />}
           </div>
           <div className="break-words text-xs text-[var(--color-fg-muted)]">
             {serviceLabel(service)} · {service.projectName} / {service.environmentName}
@@ -653,6 +658,7 @@ function SettingsTab({ db, services, onSelectService, onClose }: PortConflictPro
       </div>
 
       <ResourceSettings key={db.id} service={db} />
+      <ServiceConfigExport service={db} />
 
       <Info label="App name" value={db.appName} mono />
       <Info label="Created" value={db.createdAt ? new Date(db.createdAt).toLocaleString() : "—"} />

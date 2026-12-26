@@ -6,7 +6,10 @@ import path from "node:path";
 // The CLI mounts the directory containing the agent key on the data volume.
 export function metadataDirectory(name: string): string {
   const file = process.env.SWITCHYARD_AGENT_KEY_FILE?.trim();
-  return path.join(file ? path.dirname(file) : path.join(process.cwd(), "data"), name);
+  // Next traces the scheduler separately from route exclusions. Never include
+  // a builder's runtime volume in the standalone instrumentation bundle.
+  const root = file ? path.dirname(file) : path.join(/* turbopackIgnore: true */ process.cwd(), "data");
+  return path.join(/* turbopackIgnore: true */ root, name);
 }
 
 // Share locks across route bundles and hot reloads in the dashboard process.

@@ -24,6 +24,8 @@ const MINIMAL_ARGS = {
   plan_blueprint: {}, // Exactly one of prompt or blueprint is checked by the handler.
   apply_blueprint: { projectId: "project-1", blueprint: BLUEPRINT },
   list_projects: {},
+  list_feature_flags: { projectId: "project-1" },
+  evaluate_feature_flag: { projectId: "project-1", key: "new-checkout" },
   get_project_context_graph: { projectId: "project-1" },
   list_services: {},
   deploy_image: { image: "nginx:alpine" },
@@ -56,7 +58,7 @@ test("service_action is annotated destructive", () => {
   assert.ok(sa?.annotations?.destructiveHint, "service_action should be destructiveHint");
 });
 
-test("all 14 registrations use strict Zod objects, including tools without arguments", () => {
+test("all registrations use strict Zod objects, including tools without arguments", () => {
   const registered = [];
   registerTools({
     registerTool(name, { inputSchema }) {
@@ -175,6 +177,9 @@ test("stdio server rejects invalid arguments before sign-in and handles missing 
   for (const [name, args] of [
     ...Object.entries(MINIMAL_ARGS).map(([name, args]) => [name, { ...args, unexpected: "diagnostic-canary" }]),
     ["list_projects", { unexpected: true }],
+    ["list_feature_flags", { projectId: "../diagnostic-canary" }],
+    ["evaluate_feature_flag", { projectId: "project", key: "new-checkout", subject: "a\ndiagnostic-canary" }],
+    ["evaluate_feature_flag", { projectId: "project", key: "__proto__" }],
     ["get_project_context_graph", { projectId: "../diagnostic-canary" }],
     ["get_project_context_graph", { projectId: "test", environmentId: " " }],
     ["get_project_context_graph", { projectId: "test", includeLogs: "true" }],

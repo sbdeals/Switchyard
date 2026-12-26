@@ -2,7 +2,8 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import { unstable_rethrow } from "next/navigation";
 import { accessLogRoutes } from "@/lib/access-logs";
-import { loadWorkspace, type Service } from "@/lib/dokploy";
+import { loadWorkspace, type Application, type Service } from "@/lib/dokploy";
+import { healthCheckHistory } from "@/lib/health-checks-server";
 import { serviceRedactor } from "@/lib/platform/service-redaction";
 import { readState, updateState } from "@/lib/platform/state";
 import { targetUrl } from "@/lib/site-publisher/domains";
@@ -71,15 +72,17 @@ export async function getOpsCenter(scope: string): Promise<OpsOverview> {
   const bindings = new Map(services.filter(service => service.kind === "application").map(service => [
     service.id, new Map((service.domains ?? []).map(domain => [domain.domainId, targetUrl(domain)])),
   ]));
-  const [state, checks] = await Promise.all([
+  const [state, checks, liveness] = await Promise.all([
     readState(NAMESPACE, scope, initial),
     services.length ? getProbeHistory(scope, ({ serviceId, domainId, url }) =>
       bindings.get(serviceId)?.get(domainId) === url) : [],
+    healthCheckHistory(services.filter((service): service is Application => service.kind === "application" &&
+      service.serverId === null && localNames.get(service.appName) === 1)),
   ]);
   const now = Date.now();
   const date = new Date(now).toISOString().slice(0, 10);
   const history = new Map<string, Probe[]>();
-  for (const check of checks) {
+  for (const check of [...checks, ...liveness]) {
     if (!ids.has(check.serviceId) || check.at < now - DAY || check.at > now) continue;
     const samples = history.get(check.serviceId) ?? [];
     samples.push(check);

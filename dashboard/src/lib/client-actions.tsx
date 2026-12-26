@@ -149,8 +149,8 @@ export const createSecurityAction = guardShownAction(serverActions.createSecurit
 export const deleteSecurityAction = guardShownAction(serverActions.deleteSecurityAction);
 export const updateGitDeployAction = guardAction(serverActions.updateGitDeployAction);
 const guardedRollback = guardAction(serverActions.rollbackDeploymentAction);
-export function rollbackDeploymentAction(rollbackId: string, serviceId: string) {
-  return runServiceLifecycle(serviceId, "rollback", () => guardedRollback(rollbackId));
+export function rollbackDeploymentAction(deploymentId: string, serviceId: string, currentDeploymentId?: string) {
+  return runServiceLifecycle(serviceId, "rollback", () => guardedRollback(deploymentId, serviceId, currentDeploymentId));
 }
 export const listSchedulesAction = guardRead(serverActions.listSchedulesAction);
 export const createScheduleAction = guardAction(serverActions.createScheduleAction);

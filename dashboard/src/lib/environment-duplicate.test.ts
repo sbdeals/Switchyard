@@ -22,6 +22,17 @@ const compose = (name = "api", detail: Record<string, unknown> = {}): RawDuplica
 });
 
 describe("planEnvironmentDuplicate", () => {
+  it("validates just the selected services and keeps a normalized preview in the reviewed summary", () => {
+    const preview = { serviceIds: ["api-id"], label: " feature/pr-17 ", ttlHours: 72 as const };
+    const plan = planEnvironmentDuplicate(project, { ...options, preview }, [
+      compose(), compose("worker", { sourceType: "drop" }),
+    ]);
+    expect(plan.services.map((s) => s.name)).toEqual(["api"]);
+    expect(summarizeEnvironmentDuplicate(plan).options.preview).toEqual({ ...preview, label: "feature/pr-17" });
+    expect(() => planEnvironmentDuplicate(project, { ...options, preview }, [])).toThrow("selected services changed");
+    expect(() => planEnvironmentDuplicate(project, { ...options, preview }, [compose(), compose()])).toThrow("selected services changed");
+  });
+
   it("defaults to copying variables without deployment and preserves two service names and references", () => {
     const plan = planEnvironmentDuplicate(project, { ...options, name: " staging " }, [compose(), compose("worker")]);
     expect(plan.options).toEqual({ ...options, copyVariables: true, deploy: false });

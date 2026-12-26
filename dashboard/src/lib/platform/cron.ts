@@ -14,7 +14,7 @@ function field(input: string, min: number, max: number, aliases: string[] = []) 
   for (const part of input.split(",")) {
     const match = /^(\*|\d+|[a-z]{3})(?:-(\d+|[a-z]{3}))?(?:\/(\d+))?$/i.exec(part);
     if (!match) return null;
-    const [, start, end, interval] = match;
+    const [, start = "", end, interval] = match;
     if (start === "*" && end) return null;
     const step = interval === undefined ? 1 : Number(interval);
     if (step < 1 || step > max - min + 1) return null;
@@ -28,30 +28,32 @@ function field(input: string, min: number, max: number, aliases: string[] = []) 
   return [...values].sort((a, b) => a - b);
 }
 
-function parse(expression: string) {
+export function parseCron(expression: string) {
   if (typeof expression !== "string" || expression.length > 256 || /[^\t -~]/.test(expression)) return null;
   const fields = expression.trim().split(/\s+/);
   if (fields.length !== 5) return null;
-  const minutes = field(fields[0], 0, 59);
-  const hours = field(fields[1], 0, 23);
-  const days = field(fields[2], 1, 31);
-  const months = field(fields[3], 1, 12, MONTHS);
-  const weekdays = field(fields[4], 0, 7, WEEKDAYS);
+  const [minute = "", hour = "", day = "", month = "", weekday = ""] = fields;
+  const minutes = field(minute, 0, 59);
+  const hours = field(hour, 0, 23);
+  const days = field(day, 1, 31);
+  const months = field(month, 1, 12, MONTHS);
+  const weekdays = field(weekday, 0, 7, WEEKDAYS);
   if (!minutes || !hours || !days || !months || !weekdays) return null;
   // Traditional cron accepts either day when both are restricted. Wildcard
   // fields, including wildcard steps, narrow the match to their intersection.
-  const eitherDay = !fields[2].startsWith("*") && !fields[4].startsWith("*");
-  if (!eitherDay && !months.some((month) => days[0] <= MAX_DAYS[month - 1])) return null;
+  const eitherDay = !day.startsWith("*") && !weekday.startsWith("*");
+  const firstDay = days[0] ?? 32;
+  if (!eitherDay && !months.some((month) => firstDay <= (MAX_DAYS[month - 1] ?? 0))) return null;
   return { minutes, hours, days, months, weekdays, eitherDay };
 }
 
 export function validateCron(expression: string): boolean {
-  return parse(expression) !== null;
+  return parseCron(expression) !== null;
 }
 
 /** First whole UTC minute strictly after the supplied instant. */
 export function nextRun(expression: string, after: Date): Date {
-  const schedule = parse(expression);
+  const schedule = parseCron(expression);
   if (!schedule || !(after instanceof Date) || !Number.isFinite(after.getTime())) {
     throw new RangeError("Invalid UTC schedule or start time.");
   }

@@ -21,10 +21,13 @@ import {
   waitSwitchyardHealthy,
 } from "../core/switchyard-container.js";
 import { CLI_VERSION } from "../version.js";
+import { serviceConfig } from "./service-config.js";
 
 export interface ConfigFlags {
   restart?: boolean; // commander --no-restart -> restart:false
   showSecrets?: boolean;
+  service?: string;
+  format?: string;
 }
 
 function assertKey(key: string): ConfigKey {
@@ -42,6 +45,15 @@ export async function configCommand(
   value: string | undefined,
   flags: ConfigFlags,
 ): Promise<void> {
+  if (action === "export" || action === "diff") {
+    if (value !== undefined || flags.restart === false || (action === "export" ? key !== undefined : flags.format !== undefined)) {
+      throw new UserError("Use `switchyard config export [--format toml|json]` or `switchyard config diff [file]` with an optional --service.");
+    }
+    return serviceConfig(action, key, flags);
+  }
+  if (flags.service !== undefined || flags.format !== undefined) {
+    throw new UserError("Use --service with config export or diff, and --format only with config export.");
+  }
   const { config: cfg, path } = loadConfig();
 
   switch (action) {
@@ -147,6 +159,6 @@ export async function configCommand(
       return;
     }
     default:
-      throw new UserError("Unknown config action. Use list, get or set.");
+      throw new UserError("Unknown config action. Use list, get, set, export or diff.");
   }
 }

@@ -413,7 +413,8 @@ async function servicesIn(tree: RawProject[], forContext = false) {
 
 function sessionSecrets() {
   const cookie = cookieCache ?? "";
-  return [PASSWORD, cookie, ...cookie.split(";").map((pair) => pair.slice(pair.indexOf("=") + 1).trim())];
+  return [PASSWORD, process.env.SWITCHYARD_MCP_SESSION_COOKIE ?? "", cookie,
+    ...cookie.split(";").map((pair) => pair.slice(pair.indexOf("=") + 1).trim())];
 }
 
 /** Scope before fetching detail. Dashboard-only pending metadata and runtime

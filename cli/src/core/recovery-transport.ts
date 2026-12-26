@@ -20,6 +20,34 @@ function publicAddress(address: string) {
     !address.includes("%") && !reserved.check(address, "ipv6");
 }
 
+export type Bytes = AsyncIterable<Uint8Array | string>;
+
+export async function readJson(stream: Bytes, maxBytes: number): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of stream) {
+    size += Buffer.byteLength(chunk);
+    if (size > maxBytes) throw new Error("Input too large.");
+    chunks.push(Buffer.from(chunk));
+  }
+  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+}
+
+export function dashboardOrigin(env: NodeJS.ProcessEnv): string | undefined {
+  const raw = env.SWITCHYARD_DASHBOARD_URL;
+  if (raw && /^https:\/\/[a-z0-9.-]+(:\d+)?\/?$/i.test(raw) && URL.canParse(raw)) {
+    const { hostname, origin, port } = new URL(raw);
+    if (port !== "0" && hostname.length <= 253 && hostname.includes(".") && !isIP(hostname) &&
+        hostname.split(".").every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) &&
+        !/\.(?:localhost|local|internal|home|lan|home\.arpa)$/.test(hostname) &&
+        env.NODE_TLS_REJECT_UNAUTHORIZED !== "0") return origin;
+  }
+}
+
+export function validSessionToken(token: string | undefined): token is string {
+  return !!token && /^[A-Za-z0-9_-]{40,8192}$/.test(token);
+}
+
 export type RecoveryRequest = (url: string, options: {
   method: "POST" | "GET";
   headers: Record<string, string>;
@@ -43,7 +71,7 @@ export const requestDashboard: RecoveryRequest = async (url, { method, headers, 
   const { address } = answers[0];
   return new Promise((resolve, reject) => {
     const request = https.request({
-      hostname: address, port: target.port || 443, path: target.pathname,
+      hostname: address, port: target.port || 443, path: target.pathname + target.search,
       servername: target.hostname, rejectUnauthorized: true, agent: false, method, signal,
       headers: { ...headers, Host: target.host },
     }, response => {
