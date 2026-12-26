@@ -24,6 +24,7 @@ const MINIMAL_ARGS = {
   plan_blueprint: {}, // Exactly one of prompt or blueprint is checked by the handler.
   apply_blueprint: { projectId: "project-1", blueprint: BLUEPRINT },
   list_projects: {},
+  get_project_context_graph: { projectId: "project-1" },
   list_services: {},
   deploy_image: { image: "nginx:alpine" },
   deploy_repo: { repoUrl: "https://example.org/repo.git" },
@@ -55,7 +56,7 @@ test("service_action is annotated destructive", () => {
   assert.ok(sa?.annotations?.destructiveHint, "service_action should be destructiveHint");
 });
 
-test("all 13 registrations use strict Zod objects, including tools without arguments", () => {
+test("all 14 registrations use strict Zod objects, including tools without arguments", () => {
   const registered = [];
   registerTools({
     registerTool(name, { inputSchema }) {

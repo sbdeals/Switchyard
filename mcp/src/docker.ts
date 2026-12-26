@@ -16,6 +16,9 @@ import { createTextRedactor } from "./blueprint/error-redaction.js";
 import { environmentLogSecrets, entryLogSecrets } from "./blueprint/log-secret-policy.js";
 import { variableValues } from "./blueprint/shared-variables.js";
 import { ToolError } from "./errors.js";
+import { addAbortSignal, Readable } from "node:stream";
+import { MAX_LOG_LINES } from "../dist/context/context-graph/redact.js";
+import { ownsContextContainer } from "../dist/context/context-graph/ownership.js";
 
 const socketPath = process.env.DOCKER_SOCKET ?? "/var/run/docker.sock";
 function localEndpoint(): boolean {
@@ -87,6 +90,62 @@ export async function scaleService(appName: string, replicas: number): Promise<v
 export interface LogsResult {
   running: boolean;
   lines: string[];
+}
+
+/** A partial frame or a stream switch mid-line can defeat literal masking.
+ * Keep complete records only and never reinterpret broken frames as TTY. */
+function contextLines(bytes: Buffer, tty: boolean): string[] {
+  if (!bytes.length) return [];
+  const parts: Buffer[] = [];
+  if (tty) parts.push(bytes);
+  else {
+    let previous: number | undefined;
+    for (let i = 0; i < bytes.length;) {
+      const type = bytes[i];
+      if (i + 8 > bytes.length || (type !== 1 && type !== 2) || bytes.readUIntBE(i + 1, 3) !== 0) return [];
+      if (previous !== undefined && type !== previous && bytes[i - 1] !== 10) return [];
+      const size = bytes.readUInt32BE(i + 4);
+      i += 8;
+      if (size === 0 || size > bytes.length - i) return [];
+      parts.push(bytes.subarray(i, i + size));
+      i += size;
+      previous = type;
+    }
+  }
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(parts));
+  return text.endsWith("\n") ? text.split(/\r?\n/).filter(Boolean) : [];
+}
+
+/** Graph evidence requires an exact owner label. Never use a prefix match or
+ * buffer an arbitrary Docker response, even for a small requested line count. */
+export async function readContextLogs(appName: string) {
+  const docker = localDocker();
+  const abortSignal = AbortSignal.timeout(5_000);
+  const containers = await docker.listContainers({ all: false, abortSignal });
+  const id = containers.find((c) => ownsContextContainer(c.Labels, appName))?.Id;
+  if (!id) return { lines: [] };
+  const info = await docker.getContainer(id).inspect({ abortSignal });
+  if (!ownsContextContainer(info.Config?.Labels, appName)) return { lines: [] };
+  const stream = await new Promise<Readable>((resolve, reject) => {
+    docker.modem.dial({
+      path: `/containers/${encodeURIComponent(id)}/logs?`,
+      method: "GET", isStream: true, abortSignal,
+      options: { follow: false, stdout: true, stderr: true, tail: MAX_LOG_LINES + 1 },
+      statusCodes: { 200: true, 404: "container unavailable", 500: "log read failed" },
+    }, (error, data) => {
+      if (error || !(data instanceof Readable)) reject(new Error("Container logs unavailable."));
+      else resolve(data);
+    });
+  });
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of addAbortSignal(abortSignal, stream)) {
+    if (!Buffer.isBuffer(chunk) || (size += chunk.length) > 128 * 1024) return { lines: [] };
+    chunks.push(chunk);
+  }
+  const lines = contextLines(Buffer.concat(chunks), info.Config?.Tty === true);
+  const secrets = (info.Config?.Env ?? []).map((entry) => entry.slice(entry.indexOf("=") + 1));
+  return { lines, secrets };
 }
 
 // Dockerode buffers the full response for follow=false. Count bytes on the

@@ -43,6 +43,7 @@ import { readReferenceEnvironment, ReferenceVariableError } from "./reference-en
 import { mergeEditorSource } from "./ai-service-key";
 import { exclusive } from "./metadata-file";
 import { rememberFilledInVariables } from "./deployment-log-secrets";
+import { CONTEXT_ID, MAX_CONTEXT_SERVICES } from "./context-graph/project";
 import { prepareReferenceDeployment, prepareReferenceEnvironment } from "./reference-variables-server";
 import { readPendingChanges, withPendingChangeTracking } from "./pending-changes-server";
 import { hasDeploySetting, PendingChangesError, type PendingChanges } from "./pending-changes";
@@ -477,8 +478,25 @@ export async function signUpToDokploy(
  */
 // Opt-in only from the background collector; never inferred from missing cookies.
 const systemSession = new AsyncLocalStorage<string>();
+type VerifiedSession = Awaited<ReturnType<typeof verifySessionForRequest>>;
+const requestSession = new AsyncLocalStorage<VerifiedSession>();
+
+/** Keep nested RPCs on the exact credentials that authorized the API request.
+ * The framework cookie store can choose a different duplicate cookie. */
+export function withVerifiedSession<T>(principal: VerifiedSession, run: () => Promise<T>): Promise<T> {
+  return requestSession.run(principal, run);
+}
+
+function preserveRequestDenial(error: unknown) {
+  if (requestSession.getStore() && error && typeof error === "object" && "status" in error &&
+      (error.status === 401 || error.status === 403)) {
+    throw Object.assign(new Error("Access denied."), { status: error.status });
+  }
+}
 
 async function userCookie(): Promise<string> {
+  const verified = requestSession.getStore();
+  if (verified) return verified.session.dokployCookie;
   const system = systemSession.getStore();
   if (system) return system;
   const store = await cookies();
@@ -521,6 +539,7 @@ export async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
       return await requestDokploy<T>(path, init);
     } catch (error) {
       unstable_rethrow(error);
+      preserveRequestDenial(error);
       if (error instanceof ReferenceVariableError || error instanceof PendingChangesError) throw error;
       if (secrets) throw new Error(deployErrorMessage(error, secrets), timedOut(error) ? { cause: error.cause } : undefined);
       // Saved and generated env values can appear in upstream error bodies.
@@ -648,7 +667,8 @@ async function fetchDokploy<T>(cookie: string, path: string, init: ReqInit = {})
           ? AbortSignal.any([init.signal, AbortSignal.timeout(timeoutMs)])
           : AbortSignal.timeout(timeoutMs),
       });
-      if (await isInvalidOrigin(attempt)) continue;
+      // Origin discovery is safe on reads. Never retry an agent mutation.
+      if ((!requestSession.getStore() || init.method !== "POST") && await isInvalidOrigin(attempt)) continue;
       workingOrigin = origin;
       break;
     }
@@ -731,6 +751,7 @@ export async function ping(): Promise<void> {
 // The raw project.all tree (only the parts we use).
 interface RawEnvironment {
   environmentId: string;
+  projectId?: string;
   name: string;
   isDefault?: boolean;
   postgres: { postgresId: string }[];
@@ -743,6 +764,7 @@ interface RawEnvironment {
 }
 interface RawProject {
   projectId: string;
+  organizationId?: string;
   name: string;
   env?: string | null;
   environments: RawEnvironment[];
@@ -750,6 +772,40 @@ interface RawProject {
 
 async function rawTree(): Promise<RawProject[]> {
   return request<RawProject[]>("project.all");
+}
+
+/** Validate the scoped tree before fan-out to detail, pending storage or Docker.
+ * A later project.all response must not expand the request's initial grant. */
+function checkContextTree(tree: RawProject[]) {
+  const denied = () => { throw Object.assign(new Error("Cannot verify project scope."), { status: 403 }); };
+  const verified = requestSession.getStore();
+  if (tree.length !== 1) denied();
+  const [project] = tree;
+  const original = verified?.tree.find((p) => p.projectId === project.projectId);
+  if (verified && (!original || original.organizationId !== project.organizationId)) denied();
+  const ids = new Set<string>();
+  const environments = new Set<string>();
+  if (project.environments.length > MAX_CONTEXT_SERVICES) denied();
+  for (const env of project.environments) {
+    if (typeof env.environmentId !== "string" || !CONTEXT_ID.test(env.environmentId) || environments.has(env.environmentId)
+      || (env.projectId !== undefined && env.projectId !== project.projectId)) denied();
+    environments.add(env.environmentId);
+    const grant = original?.environments.find((e) => e.environmentId === env.environmentId);
+    if (verified && !grant) denied();
+    for (const type of ["application", "compose", ...ENGINES] as const) {
+      const collection = type === "application" ? "applications" : type;
+      const key = type + "Id";
+      const entries: Record<string, string>[] = env[collection] ?? [];
+      if (ids.size + entries.length > MAX_CONTEXT_SERVICES) denied();
+      const allowed: Record<string, string>[] = grant?.[collection] ?? [];
+      for (const entry of entries) {
+        const id = entry?.[key];
+        if (typeof id !== "string" || !CONTEXT_ID.test(id) || ids.has(id)
+          || (grant && !allowed.some((s) => s[key] === id))) denied();
+        ids.add(id);
+      }
+    }
+  }
 }
 
 /** The project/environment scope every service carries. */
@@ -798,10 +854,14 @@ export async function listProjects(): Promise<ProjectNode[]> {
 
 async function sharedVariableTarget(projectId: string, environmentId?: string) {
   const project = (await rawTree()).find((p) => p.projectId === projectId);
-  if (!project) throw new Error("Project not found or access denied.");
+  if (!project) throw Object.assign(new Error("Project not found or access denied."), { status: 403 });
+  const verified = requestSession.getStore();
+  if (verified && !verified.tree.some((p) => p.projectId === projectId && p.organizationId === project.organizationId)) {
+    throw Object.assign(new Error("Project access changed."), { status: 403 });
+  }
   const environment = project.environments.find((e) => e.environmentId === environmentId);
   if (environmentId !== undefined && !environment) {
-    throw new Error("Environment does not belong to this project.");
+    throw Object.assign(new Error("Environment does not belong to this project."), { status: 403 });
   }
   return { project, environment };
 }
@@ -814,10 +874,14 @@ export async function getSharedVariables(
   const { project, environment } = await sharedVariableTarget(projectId, environmentId);
   // v0.30.10 project.all includes project.env, but trims environment columns.
   const detail = environment
-    ? await request<{ env: string | null }>(
+    ? await request<{ env: string | null; environmentId?: string; projectId?: string }>(
       `environment.one?environmentId=${encodeURIComponent(environment.environmentId)}`
     )
     : null;
+  if ((detail?.environmentId !== undefined && detail.environmentId !== environmentId)
+    || (detail?.projectId !== undefined && detail.projectId !== projectId)) {
+    throw Object.assign(new Error("Environment does not belong to this project."), { status: 403 });
+  }
   return { project: project.env ?? "", environment: detail?.env ?? "" };
 }
 
@@ -1891,6 +1955,7 @@ async function writeApplicationEnvironment(
     }
   } catch (error) {
     unstable_rethrow(error);
+    preserveRequestDenial(error);
     if (automatic && error && typeof error === "object" && "status" in error &&
         (error.status === 401 || error.status === 403)) return;
     if (error instanceof ReferenceVariableError || error instanceof PendingChangesError) throw error;
@@ -3278,13 +3343,33 @@ function resolveTemplateLogo(id: string, logo: string | null | undefined): strin
  */
 export async function deployTemplate(
   templateId: string,
-  environmentId: string
+  environmentId: string,
+  reviewedProjectId?: string,
 ): Promise<string> {
   const created = await request<{ composeId: string }>("compose.deployTemplate", {
     method: "POST",
     body: { id: templateId, environmentId },
   });
   checkCreatedCompose(created, environmentId);
+  let reviewedDetail: { composeFile?: string | null } | undefined;
+  if (reviewedProjectId !== undefined) {
+    // A template approval cannot be used to update a pre-existing stack or
+    // a resource outside the reviewed environment, even on a bad RPC reply.
+    const id = created?.composeId;
+    const existing = requestSession.getStore()?.tree.some((p) =>
+      p.environments.some((env) => env.compose?.some((s) => s.composeId === id)));
+    if (typeof id !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(id) || existing !== false) {
+      throw new Error("Cannot verify created service.");
+    }
+    const detail = await request<{ composeId: string; environmentId: string; projectId?: string; composeFile?: string | null }>(
+      `compose.one?composeId=${encodeURIComponent(id)}`
+    );
+    if (detail?.composeId !== id || detail.environmentId !== environmentId
+      || (detail.projectId !== undefined && detail.projectId !== reviewedProjectId)) {
+      throw Object.assign(new Error("Cannot verify created service."), { status: 403 });
+    }
+    reviewedDetail = detail;
+  }
   // Templates default to isolatedDeployment:true, which puts every service on a
   // per-stack network only — never dokploy-network, where Traefik lives. Any
   // domain attached to the stack then 404s (correct labels, unreachable
@@ -3299,7 +3384,7 @@ export async function deployTemplate(
   // known data-dir binds to named volumes before the first deploy. Best-effort
   // — a template the rewriter doesn't recognize deploys unchanged.
   try {
-    const detail = await request<{ composeFile?: string | null }>(
+    const detail = reviewedDetail ?? await request<{ composeFile?: string | null }>(
       `compose.one?composeId=${encodeURIComponent(created.composeId)}`
     );
     const rewrite = rewriteDataBindsToVolumes(detail.composeFile ?? "");
@@ -3310,7 +3395,8 @@ export async function deployTemplate(
         body: { composeId: created.composeId, composeFile: rewrite.compose },
       });
     }
-  } catch {
+  } catch (error) {
+    if (reviewedDetail) throw error;
     // Non-fatal: the stack still deploys with the template's stock binds.
   }
   return created.composeId;
@@ -3352,14 +3438,21 @@ async function suggestImagePorts(services: Service[]): Promise<void> {
   }));
 }
 
-export async function loadWorkspace({ includeRuntime = true, serviceIds }: {
+export async function loadWorkspace({ includeRuntime = true, serviceIds, scope }: {
   includeRuntime?: boolean;
   serviceIds?: readonly string[];
+  scope?: { projectId: string; environmentId?: string };
 } = {}): Promise<{
   services: Service[];
   projects: ProjectNode[];
 }> {
-  const tree = await rawTree();
+  // Narrow the caller's authorized tree before any per-service RPC or runtime lookup.
+  const visible = await rawTree();
+  const tree = scope ? visible.filter((p) => p.projectId === scope.projectId).map((p) => ({
+    ...p, environments: p.environments.filter((e) =>
+      scope.environmentId === undefined || e.environmentId === scope.environmentId),
+  })) : visible;
+  if (scope) checkContextTree(tree);
   const selected = serviceIds ? new Set(serviceIds) : undefined;
   const [databases, applications, compose] = await Promise.all([
     listDatabases(tree, selected),
@@ -3373,7 +3466,7 @@ export async function loadWorkspace({ includeRuntime = true, serviceIds }: {
   // Runtime lookup is best-effort and never substitutes for user authorization.
   if (!includeRuntime || services.length === 0) return { services, projects: projectsFromTree(tree) };
   try {
-    const [runtime] = await Promise.all([listRuntimeStates(), suggestImagePorts(services)]);
+    const [runtime] = await Promise.all([listRuntimeStates(), scope ? undefined : suggestImagePorts(services)]);
     for (const s of services) {
       if (s.serverId || !s.appName) continue;
       const stack = s.kind === "compose" && s.composeType === "stack";

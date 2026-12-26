@@ -21,6 +21,10 @@ export default defineConfig({
       plugins: [{
         name: "cli-blueprint",
         setup(context) {
+          // Resolve graph sources directly even on a clean CLI-only build.
+          context.onResolve({ filter: /^\.\.\/dist\/context\/context-graph\/[\w-]+\.js$/ }, ({ resolveDir, path }) => {
+            if (resolveDir === resolve("../mcp/src")) return { path: resolve("../dashboard/src/lib", path.slice("../dist/context/".length, -3) + ".ts") };
+          });
           context.onResolve({ filter: /^\.\/blueprint\/[\w/-]+\.js$/ }, ({ resolveDir, path }) => {
             if (resolveDir === resolve("../mcp/src")) return { path: resolve("src", path.slice(0, -3) + ".ts") };
           });

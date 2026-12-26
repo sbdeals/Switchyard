@@ -41,7 +41,9 @@ export function parseVariables(source: string): VariableEntry[] {
   }
   offsets.push(source.length);
   const normalized = characters.join("");
-  const line = /(^\s*(?:export\s+)?([\w.-]+)(?:\s*=\s*?|:\s+?))(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?$/gm;
+  // A leading \s* rescans the entire suffix at every blank line. Keep the
+  // declaration prefix on one line while allowing actual multiline values.
+  const line = /(^[^\S\r\n\u2028\u2029]*(?:export[ \t]+)?([\w.-]+)(?:[ \t]*=|:[ \t]))(\s*'(?:\\'|[^'])*'|\s*"(?:\\"|[^"])*"|\s*`(?:\\`|[^`])*`|[^#\r\n]+)?\s*(?:#.*)?$/gm;
   const entries: VariableEntry[] = [];
   for (const match of normalized.matchAll(line)) {
     const raw = match[3] ?? "";

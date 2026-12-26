@@ -87,6 +87,18 @@ describe("deployment log redaction", () => {
     expect(serviceLogSecrets(service)).toEqual(expect.arrayContaining(["compose-token", "build-secret", "top-level-secret"]));
   });
 
+  it.each([false, true])("includes ordinary and short inline values for graph redaction (malformed: %s)", (malformed) => {
+    const service = {
+      kind: "compose", env: null,
+      composeFile: "services:\n  app:\n    environment:\n      PIN: 42\n      MODE: ordinary-value\n"
+        + "    build:\n      args: [LABEL=tag-value]\nsecrets:\n  file:\n    content: |\n      private-line\n"
+        + (malformed ? "invalid: [\n" : ""),
+    } as Service;
+    expect(serviceLogSecrets(service, "context-graph")).toEqual(expect.arrayContaining([
+      "42", "ordinary-value", "tag-value", expect.stringContaining("private-line"),
+    ]));
+  });
+
   it.each([
     ["services:\n  app:\n    environment:\n      - PASSWORD=first-private\n      - PRIVATE_NOTE=\"private phrase\"\n    broken: [\n", ["first-private", "private phrase"]],
     ["services:\n  app:\n    environment: { PASSWORD: flow-private, PRIVATE_NOTE: 'second private'\n", ["flow-private", "second private"]],

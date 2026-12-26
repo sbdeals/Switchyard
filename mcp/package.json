@@ -15,8 +15,9 @@
     "node": ">=20"
   },
   "scripts": {
-    "build": "tsc",
-    "typecheck": "tsc --noEmit",
+    "build:context": "tsc -p tsconfig.context.json && node -e \"require('node:fs').writeFileSync('dist/context/package.json',JSON.stringify({type:'commonjs'}))\"",
+    "build": "npm run build:context && tsc",
+    "typecheck": "npm run build:context && tsc --noEmit",
     "start": "node dist/index.js",
     "test": "npm run build && node --test",
     "pretypecheck": "node ../scripts/prepare-blueprints.mjs",

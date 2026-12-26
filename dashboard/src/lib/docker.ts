@@ -13,6 +13,7 @@ import { addAbortSignal, type Duplex } from "node:stream";
 import type { DockerVolumeUsage } from "./volume-usage";
 import { parseDockerLogLines, type LogStream } from "./log-export";
 import { environmentLogSecrets } from "./log-secret-policy";
+import { ownsContextContainer } from "./context-graph/ownership";
 import type { ImageServiceKind, RunningServiceImage } from "./image-update";
 import { sumContainerSamples, toContainerSample, type ContainerSample } from "./container-stats";
 import { readRegistryImageExposedPorts } from "./image-exposed-ports";
@@ -448,8 +449,10 @@ export function demuxDockerFrames(buf: Buffer): string {
 export function matchServiceContainers(
   containers: Docker.ContainerInfo[],
   appName: string,
+  requireLabel = false,
 ): Docker.ContainerInfo[] {
   if (!appName) return [];
+  if (requireLabel) return containers.filter((c) => ownsContextContainer(c.Labels, appName));
   const ownershipLabels = [
     "com.docker.swarm.service.name",
     "com.docker.stack.namespace",
@@ -988,6 +991,7 @@ export async function readDeploymentRuntimeLogs(
   window: DeploymentRuntimeWindow,
   allowed: Set<string>,
   signal?: AbortSignal,
+  audience: "deployment" | "context-graph" = "deployment",
 ): Promise<{ lines: LogLine[]; containers: number; truncated: boolean; secrets?: string[] }> {
   const empty = { lines: [], containers: 0, truncated: false };
   if (!appName || !allowed.has(appName) || !Number.isFinite(window.since)) return empty;
@@ -997,8 +1001,9 @@ export async function readDeploymentRuntimeLogs(
   signal?.addEventListener("abort", cancel, { once: true });
   try {
     return await withTimeout((async () => {
-      const listed = await docker.listContainers({ all: true, abortSignal: controller.signal });
-      const candidates = matchServiceContainers(listed, appName)
+      const listed = await docker.listContainers({ all: audience === "deployment", abortSignal: controller.signal });
+      const requireLabel = audience === "context-graph";
+      const candidates = matchServiceContainers(listed, appName, requireLabel)
         // Docker's list rounds creation times to seconds; inspect below checks
         // exact timestamps so an older task in the same second cannot slip in.
         .filter((container) => container.Created * 1000 >= Math.floor(window.since / 1000) * 1000 &&
@@ -1006,7 +1011,7 @@ export async function readDeploymentRuntimeLogs(
         .sort((a, b) => b.Created - a.Created);
       // Oldest first, so that newer containers can use what older ones leave.
       const selected = candidates.slice(0, DEPLOYMENT_RUNTIME_CONTAINER_LIMIT).reverse();
-      let bytesLeft = DEPLOYMENT_RUNTIME_BYTE_LIMIT;
+      let bytesLeft = audience === "context-graph" ? 128 * 1024 : DEPLOYMENT_RUNTIME_BYTE_LIMIT;
       const allLines: LogLine[] = [];
       const secrets = new Set<string>();
       let containers = 0;
@@ -1018,11 +1023,22 @@ export async function readDeploymentRuntimeLogs(
         if (controller.signal.aborted) throw new Error("Log read cancelled.");
         const info = await docker.getContainer(candidate.Id).inspect({ abortSignal: controller.signal }).catch(skipRemoved);
         if (!info || !containerInDeploymentWindow(info.Created, window)) continue;
-        if (!matchServiceContainers([{ ...candidate, Labels: info.Config?.Labels ?? {}, Names: [info.Name] }], appName).length) continue;
+        const inspected = { ...candidate, Labels: info.Config?.Labels ?? {}, Names: [info.Name] };
+        if (!matchServiceContainers([inspected], appName, requireLabel).length) continue;
         // A historical deployment can have different variables from today's
         // service, and shared references are resolved only in the task env.
         // These values stay server-side and are used solely for redaction.
         for (const value of environmentLogSecrets(info.Config?.Env ?? [])) secrets.add(value);
+        // An agent context never receives even ordinary resolved values (e.g.
+        // short PINs or variables supplied by Compose outside the service env).
+        if (audience === "context-graph") {
+          for (const entry of info.Config?.Env ?? []) {
+            const separator = entry.indexOf("=");
+            if (separator < 1) continue;
+            const value = entry.slice(separator + 1);
+            if (value) secrets.add(value);
+          }
+        }
         const byteLimit = Math.floor(bytesLeft / (selected.length - index));
         const read = async (tail: number) => {
           const raw = await new Promise<Duplex>((resolve, reject) => {
@@ -1048,11 +1064,11 @@ export async function readDeploymentRuntimeLogs(
               else resolve(data as Duplex);
             });
           });
-          return readBoundedLogStream(raw, byteLimit, controller.signal);
+          return readBoundedLogStream(raw, byteLimit, controller.signal, requireLabel);
         };
         // Docker needs seconds to send thousands of long lines, and the newest ones can be enough.
         let slice = await read(DEPLOYMENT_RUNTIME_LINE_LIMIT / 10).catch(skipRemoved);
-        if (slice && !slice.full) slice = await read(DEPLOYMENT_RUNTIME_LINE_LIMIT).catch(skipRemoved);
+        if (audience === "deployment" && slice && !slice.full) slice = await read(DEPLOYMENT_RUNTIME_LINE_LIMIT).catch(skipRemoved);
         if (!slice) continue;
         containers++;
         bytesLeft -= slice.bytes.length;
@@ -1079,12 +1095,14 @@ function readBoundedLogStream(
   stream: Duplex,
   maxBytes: number,
   signal: AbortSignal,
+  context = false,
 ): Promise<{ bytes: Buffer; truncated: boolean; full: boolean }> {
   return new Promise((resolve, reject) => {
     const lines: Buffer[] = [];
     // A long line comes in pieces, and those of stdout and stderr can be mixed.
     const unfinished = [0, 1, 2].map(() => ({ pieces: [] as Buffer[], length: 0 }));
     let unread: Buffer = Buffer.alloc(0);
+    let received = 0;
     let tty: boolean | undefined;
     let length = 0;
     let truncated = false;
@@ -1108,7 +1126,11 @@ function readBoundedLogStream(
       signal.removeEventListener("abort", abort);
       if (error) reject(error);
       else {
-        unfinished.forEach(endLine);
+        if (context) {
+          // Do not send a partial credential to the graph when a frame or a
+          // final write is missing its terminator.
+          truncated ||= unread.length > 0 || unfinished.some((line) => line.length > 0);
+        } else unfinished.forEach(endLine);
         resolve({ bytes: Buffer.concat(lines), truncated: truncated || dropped > 0, full: dropped > 1 });
       }
       stream.destroy();
@@ -1116,10 +1138,15 @@ function readBoundedLogStream(
     const abort = () => finish(new Error("Log read cancelled."));
     signal.addEventListener("abort", abort, { once: true });
     stream.on("data", (chunk: Buffer) => {
+      if (done) return;
+      received += chunk.length;
+      // Bound input work as well as retained bytes for the context collector.
+      if (context && received > 4 * 1024 * 1024) return finish(new Error("Log input too large."));
       unread = Buffer.concat([unread, chunk]);
       tty ??= unread[0] > 3; // Without frames, a log starts with the first digit of a time.
       while (unread.length >= (tty ? 1 : 8)) {
         const end = tty ? unread.indexOf(10) + 1 || unread.length : 8 + unread.readUInt32BE(4);
+        if (context && !tty && end > 128 * 1024) return finish(new Error("Log frame too large."));
         if (end > unread.length) break;
         const piece = unread.subarray(0, end);
         unread = unread.subarray(end);
