@@ -18,7 +18,7 @@
   "scripts": {
     "icons": "node scripts/gen-icon.mjs",
     "build": "npm run icons && tsup",
-    "test": "node --test scripts/tray.test.mjs",
+    "test": "node --test scripts/tray.test.mjs scripts/rebuild-win-update-metadata.test.mjs",
     "typecheck": "tsc --noEmit",
     "start": "npm run build && electron .",
     "smoke": "npm run build && node scripts/smoke.mjs",
