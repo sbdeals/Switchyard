@@ -21,6 +21,10 @@ export function ToolSection({ id, title, advanced = false, className, alternateI
     if (!node) return;
     function jump() {
       if (!node || (location.hash !== "#" + id && !alternateIds?.includes(location.hash.slice(1)))) return;
+      // A section such as Website releases can itself be inside Advanced.
+      for (let parent = node.closest("details"); parent; parent = parent.parentElement?.closest("details") ?? null) {
+        parent.open = true;
+      }
       const details = node.querySelector<HTMLDetailsElement>(":scope > details");
       if (details) details.open = true;
       node.focus({ preventScroll: true });

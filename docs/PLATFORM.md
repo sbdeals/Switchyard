@@ -1,10 +1,11 @@
 # Switchyard 1.0 platform guide
 
-Sign in to the dashboard and choose a tool next to Services. An owner or administrator can use all five tools. Members can browse Stacks and read setup guides. Generating a blueprint, running a simulation and reading operational data require an owner or administrator. Saved settings, history and audit records belong to the current user in the current organization.
+Sign in to the dashboard and choose a tool next to Workspace. An owner or administrator can use all five tools. Members can browse Stacks and read setup guides. Members, editors and viewers can read the site directory for projects they can access. Generating a blueprint, running a simulation and reading operational data require an owner or administrator. Site access plans are shared within the organization. Workflow, publisher history and backup records belong to the current user in the current organization.
 
 ## Before using real data
 
-- Set `SWITCHYARD_STORE_URL` to a persistent PostgreSQL database. The dashboard creates `platform_state` on first use. Without a store, records live only in the current server process and disappear on restart. Use persistent storage for multiple replicas.
+- Set `SWITCHYARD_STORE_URL` to a persistent PostgreSQL database. The dashboard creates `platform_state` on first use. Without a store, records in `platform_state` live only in the current server process and disappear on restart. Use persistent storage for multiple replicas.
+- Keep the dashboard data directory private and persistent. The `site-access` folder beside `SWITCHYARD_AGENT_KEY_FILE` stores access plans. Without a configured key file, the dashboard uses `data/site-access` in its working directory.
 - Keep `SWITCHYARD_SESSION_SECRET` stable and back it up separately. The dashboard derives encryption, signing and audit keys from it. Changing it without migrating encrypted records will make them unreadable. Backup files have a separate key.
 - Run the dashboard as a long-lived Node server. It scans for due workflows and backups every 15 seconds. Use five-field UTC schedules, for example `0 9 * * 1-5` for weekdays at 09:00 UTC. A missed series runs once when the server resumes.
 - Saved schedules and signed deliveries can run after sign-out. During offboarding, pause or delete workflows, revoke sender keys and remove backup source grants before removing account access. The background worker runs without a browser session.
@@ -17,6 +18,14 @@ Sign in to the dashboard and choose a tool next to Services. An owner or adminis
 3. Save the workflow. Confirm a live run when ready. The inspector shows timings and outcomes for up to 20 runs. Pause to stop future triggers. An in-flight request can still complete. Re-enter URLs, message text and prompts when editing because the server withholds them on reads.
 
 HTTP steps call public HTTP or HTTPS endpoints using GET or POST. Notifications post a fixed JSON message. Requests never follow redirects or forward the incoming payload. For AI steps, set `SWITCHYARD_WORKFLOW_AI_SOCKET` to an absolute Unix socket serving an Ollama-compatible `POST /api/generate` endpoint and set `SWITCHYARD_WORKFLOW_AI_MODEL`. Use a trusted, offline local adapter. An optional `SWITCHYARD_WORKFLOW_AI_SHARED_SOCKET` can handle steps that permit sharing. Once a local-only AI step runs, later inference stays local. Prompt substitutions like `{{subject}}` read top-level scalar fields. The response must match the declared field names and types.
+
+### Workflow agents
+
+Open **Agents** at `/workflows?tab=agents`. Choose a [configured driver](../dashboard/AGENT_RUNTIME.md) or a saved AI provider. For an API key, use the Local AI setup link, save the connection in Workspace and refresh the list in Agents. A model key authenticates to the provider only.
+
+Describe the automation without secrets or URLs. **Create draft** sends the description to the selected provider. You can also copy the prompt, use your own agent and paste its JSON reply. Review the draft in the builder, fill in any destinations and try a dry run. Saving a new workflow activates it. Replacing an existing workflow overwrites its steps.
+
+For an agent working in an authorized browser session, expand **Create, edit and run via the API** and copy the instructions. Review each save and approve live runs separately. Never paste session cookies into a prompt.
 
 ### Signed deliveries
 
@@ -40,9 +49,13 @@ const headers = {
 
 The dashboard rejects clock differences greater than five minutes and duplicate signatures in the acceptance window. For email, use a trusted forwarder that authenticates the sender before signing. Include `from` and `to` as single email addresses. Switchyard checks the sender list and exact recipient.
 
-## Publisher
+## Project sites and publishing
 
-Start with an application that has a connected source in Services. In `/publisher`, select the application. You can inspect filenames or a package manifest locally to detect the framework. Publishing builds the connected source. The selected local files stay in the browser.
+Manage deployments in Workspace. In `/publisher`, select a project to open its configured websites and dashboards. Expand **Role & team delegation** to review or edit the shared access plan. Public includes everyone. Role-restricted includes the selected teams. Private reserves access for Admin / C-Suite, who have full access in every plan.
+
+These plans record who should have access. Configure and verify sign-in and permissions on the website itself. Saving a plan leaves visitor access unchanged. For applications, **Review sign-in settings in Workspace** opens Basic auth settings for the entire app.
+
+Owners and administrators can expand **Advanced** and select an application for domain checks, previews, releases and publishing. To publish an existing app, connect a source in Workspace first. You can inspect filenames or a package manifest locally to detect the framework. Publishing builds the connected source. The selected local files stay in the browser.
 
 | Preset | Expected output |
 | --- | --- |
@@ -62,7 +75,7 @@ Preview an action and review its effects before confirming. Restart stops and st
 
 ## Backups and recovery
 
-Follow [Backup storage](BACKUP_STORAGE.md) to grant access to individual PostgreSQL, Redis and volume exporters. In `/backups` choose an approved source, a schedule and a retention of 1 to 100 verified copies. Check the first run and keep an independent off-site copy.
+Follow [Backup storage](BACKUP_STORAGE.md) to grant access to individual PostgreSQL, Redis and volume exporters. In `/backups`, choose a starting mode and create one schedule per approved source. **Everything** requires separate copies of settings, environment variables, workflows and logs outside those sources. Keep 1 to 100 verified copies per schedule. Check the first run and keep an independent off-site copy.
 
 For a restore dry run, provide a base snapshot and consecutive PostgreSQL WAL segments or Redis or volume increments. Each part links to the previous ID. Use UTC timestamps, uncompressed byte counts and independently measured SHA-256 checksums. The dry run compares the submitted data, tests reachability and adds 20% working space. Redis and volume targets must be exact part end times. The exporter captures full snapshots. Arrange WAL archiving separately. Test a real restore on an isolated host.
 

@@ -55,6 +55,29 @@ Switchyard starts launchers in a disposable directory with a clean environment.
 The launcher is responsible for OS isolation and connecting to the user's
 profile. Leave CLI settings unset on installations without that isolation.
 
+## Drafting automations
+
+Owners and admins can open **Automations → Agents** at `/workflows?tab=agents`.
+Choose a server connection or a saved Local AI or hosted provider. To add an
+API key, follow the Workspace setup link, save the provider and refresh the
+list. A CLI check detects its launcher. Login is checked when drafting.
+
+**Create draft** sends your description and the workflow format to the chosen
+agent. Keep credentials, URLs and private data out of the description.
+No other provider is tried on failure. You can also copy a prompt, run it
+in your own agent and paste its JSON reply. Both paths validate the draft,
+clear destinations and start AI steps in local-only mode. The agent used to
+write the draft does not change the server adapters used by live AI steps.
+
+Choose **Review in builder** to create a new automation. To replace an existing
+one, select it in **Builder & runs** first and choose the replacement option
+when the draft is ready. Fill in destinations and try **Dry run**. Saving a
+new automation activates it. **Run live** requires separate confirmation.
+
+The API instructions are for agents acting in an authorized same-origin
+browser session. Never hand an agent a session cookie. Provider keys do not
+grant workflow permissions.
+
 ## Reviewing a plan
 
 Choose **Plan Changes** and select a target. A deploy uses the service's current

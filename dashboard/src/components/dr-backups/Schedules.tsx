@@ -36,10 +36,12 @@ export function scheduleInput({ id, kind, target, cron, keep, enabled }: BackupS
 
 type Save = (input: ScheduleInput) => Promise<boolean>;
 
-function ScheduleForm({ schedule, submit, cancel }: {
-  schedule?: BackupSchedule; submit: Save; cancel?: () => void;
+function ScheduleForm({ schedule, defaultKind, submit, cancel }: {
+  schedule?: BackupSchedule; defaultKind: BackupKind; submit: Save; cancel?: () => void;
 }) {
-  const [kind, setKind] = useState<BackupKind>(schedule?.kind ?? "postgres");
+  // Changing the preset must never retarget an existing schedule or a named draft.
+  const [draftKind, setDraftKind] = useState<BackupKind>();
+  const kind = schedule?.kind ?? draftKind ?? defaultKind;
   const [cron, setCron] = useState(schedule?.cron ?? intervals[0][0]);
   const [custom, setCustom] = useState(!intervals.some(([value]) => value === cron));
   const valid = validateCron(cron);
@@ -59,12 +61,14 @@ function ScheduleForm({ schedule, submit, cancel }: {
       else {
         const field = form.elements.namedItem("target");
         if (field instanceof HTMLInputElement) field.value = "";
+        setDraftKind(undefined);
       }
     }}>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[1fr_1.5fr_1fr_1fr]">
-        <BackupKindField kind={kind} change={setKind} fixed={!!schedule} />
+        <BackupKindField kind={kind} change={setDraftKind} fixed={!!schedule} />
         <label><span className="sy-label">Service or volume name</span>
-          <input className="sy-field" name="target" autoComplete="off" placeholder="orders-db" required maxLength={96}
+          <input className="sy-field" name="target" autoComplete="off" placeholder={kind === "volume" ? "uploads" : "orders-db"} required maxLength={96}
+            onChange={() => setDraftKind(kind)}
             defaultValue={schedule?.target} readOnly={!!schedule} pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,95}" />
         </label>
         <label><span className="sy-label">Frequency (UTC)</span>
@@ -98,8 +102,8 @@ function ScheduleForm({ schedule, submit, cancel }: {
   );
 }
 
-export function Schedules({ schedules, scope, save, remove }: {
-  schedules: BackupSchedule[]; scope: string; save: Save; remove: (id: string) => Promise<boolean>;
+export function Schedules({ schedules, scope, save, remove, defaultKind = "postgres" }: {
+  schedules: BackupSchedule[]; scope: string; save: Save; remove: (id: string) => Promise<boolean>; defaultKind?: BackupKind;
 }) {
   const [edit, setEdit] = useState<string>();
   const selected = schedules.find((s) => s.id === edit);
@@ -132,7 +136,7 @@ export function Schedules({ schedules, scope, save, remove }: {
         <p>AES-256-GCM encryption · SHA-256 verification</p>
       </details>
       {selected && <h3 ref={editor} tabIndex={-1} className="break-all font-medium">Editing {selected.target}</h3>}
-      <ScheduleForm key={selected?.id ?? "new"} schedule={selected} submit={save} cancel={selected ? () => setEdit(undefined) : undefined} />
+      <ScheduleForm key={selected?.id ?? "new"} schedule={selected} defaultKind={defaultKind} submit={save} cancel={selected ? () => setEdit(undefined) : undefined} />
       {schedules.map((s) => (
         <article key={s.id} className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--color-border-strong)] pt-4">
           <div className="min-w-0 space-y-1">

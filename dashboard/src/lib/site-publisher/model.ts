@@ -55,6 +55,7 @@ export type Release = Readonly<{
 }>;
 export type PublisherApp = {
   id: string;
+  projectId?: string;
   name: string;
   canPublish: boolean;
   busy: boolean;

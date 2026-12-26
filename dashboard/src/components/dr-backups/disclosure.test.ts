@@ -2,6 +2,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { BackupSchedule } from "@/lib/dr-backups/types";
+import { BackupCenter } from "./BackupCenter";
 import { Schedules } from "./Schedules";
 import { AuditLog } from "./AuditLog";
 
@@ -18,6 +19,17 @@ function render(schedules: BackupSchedule[]) {
 }
 
 describe("backup guidance", () => {
+  it("offers a keyboard-selectable mode and a collapsed explanation before recovery records load", () => {
+    const html = renderToStaticMarkup(createElement(BackupCenter));
+    expect(html).toContain('id="backup-mode"');
+    expect(html.match(/type="radio"/g)).toHaveLength(2);
+    expect(html).toContain("Back up Everything");
+    expect(html).toContain("Back up Data only");
+    expect(html).toMatch(/<details><summary[^>]*>What does this store\?<\/summary>/);
+    for (const text of ["databases", "file storage (volumes)", "app configuration", "environment variables",
+      "workflows", "full logs", "Skipping logs", "smaller and faster"]) expect(html).toContain(text);
+  });
+
   it("explains setup prerequisites and distinguishes an empty log from a failed integrity check", () => {
     const html = render([]);
     expect(html).toContain("Choose what to back up");

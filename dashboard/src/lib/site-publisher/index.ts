@@ -53,6 +53,7 @@ async function project(scope: string, applications: Application[]): Promise<Publ
     const redact = serviceRedactor(app);
     return {
       id: app.id,
+      projectId: app.projectId,
       name: redact(app.name).trim().slice(0, 128) || "Application",
       canPublish: isGitSource(app.sourceType) || app.sourceType === "azure-devops" || app.sourceType === "drop",
       busy: deploying(app),

@@ -42,6 +42,15 @@ describe("platform navigation", () => {
     expect(css).not.toContain(".sy-platform :disabled");
   });
 
+  it("permits directory reads only on the dedicated project sites page", async () => {
+    auth.mockResolvedValueOnce({ role: "viewer", scope: "account" });
+    const site = await PlatformPage({ path: "/publisher", siteDirectory: true, children: "Directory contents" });
+    expect(auth).toHaveBeenLastCalledWith(expect.any(Request), "site-directory");
+    expect(renderToStaticMarkup(site)).toContain("Directory contents");
+    await PlatformPage({ path: "/workflows", siteDirectory: true, children: null });
+    expect(auth).toHaveBeenLastCalledWith(expect.any(Request), "manage");
+  });
+
   it("waits for the workspace guard and uses a full navigation so draft unload guards run", () => {
     const assign = vi.fn();
     const navigate = vi.fn();

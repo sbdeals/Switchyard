@@ -5,6 +5,7 @@ import { RefreshCw } from "lucide-react";
 import { ToolSection } from "@/components/platform/ToolSection";
 import { ApiError, apiFetch } from "@/lib/api-client";
 import type { RecoverySnapshot, RestoreInput, RestoreReport, RotationInput, ScheduleInput } from "@/lib/dr-backups/types";
+import { BackupModePicker, type BackupMode } from "./BackupModePicker";
 import { Schedules } from "./Schedules";
 import { RestoreVerifier } from "./RestoreVerifier";
 import { Rotations } from "./Rotations";
@@ -46,6 +47,7 @@ export function BackupCenter() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [report, setReport] = useState<RestoreReport>();
+  const [mode, setMode] = useState<BackupMode>("data");
   const active = useRef(false);
 
   useEffect(() => {
@@ -96,6 +98,9 @@ export function BackupCenter() {
 
   return (
     <div className="space-y-5 text-sm">
+      <ToolSection id="backup-mode" title="Backup mode">
+        <BackupModePicker mode={mode} change={setMode} />
+      </ToolSection>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p role="status" className="sy-muted">{pending ? "Checking recovery records…" : notice || "All times are in UTC."}</p>
         <button className="sy-button" type="button" disabled={pending} onClick={() => void perform()}>
@@ -112,6 +117,7 @@ export function BackupCenter() {
             <legend className="sr-only">Recovery controls</legend>
             <ToolSection id="schedules" title="Backup schedules" className="sy-enter">
               <Schedules schedules={snapshot.schedules} scope={snapshot.scope}
+                defaultKind={mode === "everything" ? "volume" : "postgres"}
                 save={(input) => perform(() => save("schedules", input), "Backup schedule saved.")}
                 remove={(id) => perform(() => apiFetch(`${endpoint}/schedules?id=${encodeURIComponent(id)}`, {
                   method: "DELETE", redirect: "error",

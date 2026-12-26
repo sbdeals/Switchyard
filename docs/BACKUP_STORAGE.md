@@ -2,6 +2,13 @@
 
 The backup scheduler runs inside the dashboard. A server operator grants each account access to specific snapshot exporters. A schedule alone cannot read a database, volume, file or executable. A missing grant or storage error marks the job failed.
 
+## Choose a backup mode
+
+On the Backups page (`/backups#backup-mode`), the mode sets the starting type for new schedules. Create one schedule per registered source. Changing the mode leaves existing schedules unchanged.
+
+- **Back up Data only** starts with Postgres. Choose your core databases and file volumes. Each exporter copies a full snapshot, so check that the sources exclude any logs or app settings you want to skip.
+- **Back up Everything** starts with a Docker volume. Schedule each volume and database, then arrange separate secure backups for app configuration, environment variables, workflows and full logs. Switchyard cannot collect those automatically.
+
 ## Set up the dashboard host
 
 1. Sign in with the account that owns the schedules. Copy the 64-character scope shown in Backups or returned by `GET /api/dr-backups`. Use the same account when configuring schedules.

@@ -35,6 +35,21 @@ describe("navigation and command destinations", () => {
     expect(JSON.stringify(sections)).not.toContain("DB_PASSWORD");
   });
 
+  it.each([
+    ["team access", "/publisher#project-sites"],
+    ["publish a website", "/publisher#publish"],
+    ["DNS", "/publisher#domain-check"],
+    ["Claude Code", "/workflows#workflow-agents"],
+    ["run history", "/workflows#run-history"],
+    ["data only", "/backups#backup-mode"],
+    ["backup schedules", "/backups#schedules"],
+  ])("keeps %s reachable from More tools", (query, target) => {
+    const commands = sections.map(([path, id, label, hint]) => ({
+      id: path + "#" + id, label, hint, group: destinations[path].label, run: vi.fn(),
+    }));
+    expect(matchCommands(commands, query)[0]?.id).toBe(target);
+  });
+
   it("keeps every cross-page tool discoverable and ignores unrelated filters", () => {
     expect(new Set(workspaceTools.map(([id]) => id)).size).toBe(workspaceTools.length);
     for (const [id] of workspaceTools) {

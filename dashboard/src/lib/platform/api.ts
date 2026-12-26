@@ -4,11 +4,12 @@ import { authorizationFailure, unauthorized } from "../api-auth";
 import { membershipForRequest, withVerifiedSession } from "../dokploy";
 import { isDashboardMutation } from "../request-origin";
 import { SESSION_COOKIE } from "../session";
+import { canAdministerWorkspace } from "../workspace-access";
 
-type Access = "catalog" | "manage";
+type Access = "catalog" | "manage" | "site-directory";
 interface Actor {
   scope: string;
-  role: "owner" | "admin" | "member";
+  role: "owner" | "admin" | "member" | "editor" | "viewer";
 }
 
 const maxBody = 128 * 1024;
@@ -56,7 +57,7 @@ export async function readJson(request: Request): Promise<unknown> {
 
 const forbidden = () => json({ error: "Access denied.", code: "forbidden" }, 403);
 
-/** Only the public stack definitions can be viewed by ordinary members.
+/** Ordinary members can read the stack catalog and their visible site directory.
  * Neither session.email nor client-supplied IDs, roles or headers grant access. */
 async function authorize(request: Request, access: Access) {
   const read = request.method === "GET" || request.method === "HEAD";
@@ -67,14 +68,16 @@ async function authorize(request: Request, access: Access) {
   if (cookies.filter(part => part.split("=", 1)[0].trim() === SESSION_COOKIE).length !== 1) return unauthorized();
   try {
     const { principal, role, userId, organizationId } = await membershipForRequest(request);
-    if (role !== "owner" && role !== "admin" && !(role === "member" && access === "catalog" && read)) {
+    const catalog = access === "catalog" && role === "member";
+    const directory = access === "site-directory" && (role === "member" || role === "editor" || role === "viewer");
+    if (!canAdministerWorkspace(role) && !(read && (catalog || directory))) {
       return forbidden();
     }
     if (typeof userId !== "string" || !/^[\w-]{1,128}$/.test(userId) ||
         typeof organizationId !== "string" || !organizationId) return forbidden();
     const scope = createHash("sha256").update(JSON.stringify([organizationId, userId])).digest("hex");
     const actor: Actor = { role, scope };
-    return { principal, actor };
+    return { principal, actor, organizationId };
   } catch (error) {
     return authorizationFailure(error);
   }
@@ -87,13 +90,13 @@ export async function platformActor(request: Request, access: Access): Promise<A
 }
 
 export async function platformRoute(
-  request: Request, access: Access, handle: (actor: Actor) => Promise<Response>,
+  request: Request, access: Access, handle: (actor: Actor, organizationId: string) => Promise<Response>,
 ): Promise<Response> {
   const result = await authorize(request, access);
   if (result instanceof Response) return result;
   try {
     // Pin nested RPCs to the exact session that passed the membership check.
-    return await withVerifiedSession(result.principal, () => handle(result.actor));
+    return await withVerifiedSession(result.principal, () => handle(result.actor, result.organizationId));
   } catch (error) {
     if (error instanceof InvalidBody) return json({ error: "Send a valid JSON request up to 128 KiB." }, 400);
     return authorizationFailure(error);

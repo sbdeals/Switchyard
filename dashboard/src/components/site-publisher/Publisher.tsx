@@ -2,15 +2,17 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { RefreshCw } from "lucide-react";
 import { ToolSection } from "@/components/platform/ToolSection";
 import { signInHref } from "@/lib/action-call";
 import { ApiError, apiFetch } from "@/lib/api-client";
+import type { SiteDirectory, SiteUpdate } from "@/lib/site-publisher/directory";
 import type { PublisherCommand, PublisherView } from "@/lib/site-publisher/model";
+import { ProjectSites } from "./ProjectSites";
 import { PublishWizard, Releases } from "./PublishWizard";
 import { domainActions, DomainTools } from "./DomainTools";
 
 const needsApp = ["releases", "domains", ...domainActions];
+const advancedIds = ["publish", ...needsApp];
 
 export function feedback(command: PublisherCommand, view: PublisherView) {
   if (command.action === "publish") return "Publish requested. Follow the build in deployment history, then refresh here.";
@@ -41,25 +43,67 @@ export async function fetchPublisher(command?: PublisherCommand, signal?: AbortS
   return view;
 }
 
+type Action = PublisherCommand | SiteUpdate | "advanced" | "refresh";
+
+async function load(action: Action, signal?: AbortSignal, reloadAdvanced = false) {
+  if (action === "refresh") {
+    const response = await apiFetch("/api/site-publisher/directory", { cache: "no-store", redirect: "error", signal });
+    const directory = await response.json() as SiteDirectory;
+    if (!Array.isArray(directory?.projects) || typeof directory.canManage !== "boolean") throw new Error();
+    const view = directory.canManage && reloadAdvanced ? await fetchPublisher(undefined, signal) : undefined;
+    return { directory, view, notice: signal ? "" : "Project sites refreshed." };
+  }
+  if (action !== "advanced" && "teams" in action) {
+    const response = await apiFetch("/api/site-publisher/directory", {
+      method: "POST", cache: "no-store", redirect: "error",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify(action),
+    });
+    return { saved: await response.json() as SiteUpdate, notice: "Access plan saved." };
+  }
+  const command = action === "advanced" ? undefined : action;
+  const view = await fetchPublisher(command);
+  return { view, notice: command ? feedback(command, view) : "" };
+}
+
 export function Publisher() {
+  const [directory, setDirectory] = useState<SiteDirectory>();
+  const [projectId, setProjectId] = useState("");
   const [view, setView] = useState<PublisherView>();
   const [selected, setSelected] = useState("");
   const [pending, setPending] = useState(true);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState<ApiError>();
-  const app = view?.apps.find(item => item.id === selected) ?? view?.apps[0];
+  const project = directory?.projects.find(item => item.id === projectId) ?? directory?.projects[0];
+  const apps = view?.apps.filter(item => item.projectId === project?.id) ?? [];
+  const app = apps.find(item => item.id === selected) ?? apps[0];
 
-  function request(command?: PublisherCommand, signal?: AbortSignal) {
-    return fetchPublisher(command, signal).then(result => {
+  function request(action: Action, signal?: AbortSignal, reloadAdvanced = false) {
+    return load(action, signal, reloadAdvanced).then(({ saved, directory, view, notice }) => {
       if (signal?.aborted) return;
-      setView(result);
-      setSelected(id => result.apps.some(item => item.id === id) ? id : result.apps[0]?.id ?? "");
-      setNotice(command ? feedback(command, result) : signal ? "" : "Applications refreshed.");
+      if (saved) {
+        const { id, visibility, teams } = saved;
+        setDirectory(current => current && ({
+          ...current,
+          projects: current.projects.map(project => ({
+            ...project, sites: project.sites.map(site => site.id === id ? { ...site, access: { visibility, teams } } : site),
+          })),
+        }));
+      } else {
+        setView(view);
+        if (directory) {
+          setDirectory(directory);
+          setProjectId(id => directory.projects.some(item => item.id === id) ? id : directory.projects[0]?.id ?? "");
+        }
+      }
+      setNotice(notice);
       setError(undefined);
     }, cause => {
       if (signal?.aborted) return;
       const failure = cause instanceof ApiError ? cause : new ApiError("Could not reach the publisher. Refresh to check the latest status.", 0);
-      if ([401, 403, 404].includes(failure.status)) setView(undefined);
+      if ([401, 403, 404].includes(failure.status)) {
+        setDirectory(undefined);
+        setView(undefined);
+      }
       setNotice("");
       setError(failure);
     }).finally(() => {
@@ -69,15 +113,15 @@ export function Publisher() {
 
   useEffect(() => {
     const controller = new AbortController();
-    void request(undefined, controller.signal);
+    void request("refresh", controller.signal);
     return () => controller.abort();
   }, []);
 
-  function send(command?: PublisherCommand) {
+  function send(action: Action) {
     if (pending) return;
     setPending(true);
     setError(undefined);
-    void request(command);
+    void request(action, undefined, !!view);
   }
 
   function clearFeedback() {
@@ -87,42 +131,58 @@ export function Publisher() {
 
   return (
     <div className="space-y-4 text-sm">
-      <div className="flex flex-wrap items-end gap-3">
-        {app && <label className="min-w-0 flex-1 basis-64">
-          <span className="sy-label">Application</span>
-          <select className="sy-field" disabled={pending} value={app.id} onChange={event => {
-            setSelected(event.target.value);
+      <ToolSection id="project-sites" title="Project sites">
+        <ProjectSites directory={directory} project={project} pending={pending}
+          refresh={() => send("refresh")} save={send} select={id => {
+            setProjectId(id);
             clearFeedback();
-          }}>
-            {view?.apps.map(item => <option key={item.id} value={item.id}>{item.name} · {item.domains[0]?.url ?? item.id}</option>)}
-          </select>
-        </label>}
-        <button className="sy-button" type="button" onClick={() => send()} disabled={pending}>
-          <RefreshCw className="size-4" aria-hidden="true" /> Refresh
-        </button>
-      </div>
-      <p role="status" className="sy-muted">{pending ? "Contacting the publisher…" : notice}</p>
+          }} />
+      </ToolSection>
+      <p role="status" className="sy-muted empty:hidden">{pending ? "Contacting the publisher…" : notice}</p>
       {error && <p role="alert" className="text-[var(--color-danger)]">
         {error.message} {error.status === 401 && <a href={signInHref("/publisher")} className="underline">Sign in</a>}
       </p>}
-      {!app && view && <ToolSection id="publish" title="Website setup" alternateIds={needsApp} className="sy-card sy-enter space-y-3">
-        <h2 className="text-lg font-semibold">Connect your first site</h2>
-        <p className="sy-muted max-w-prose">Start with your website’s code in a Git repository. Add it as a service, then return here to publish and connect your web address.</p>
-        <Link className="sy-primary" href="/?tool=deploy" prefetch={false}>Add a website</Link>
+      {directory?.canManage && <ToolSection id="domain-settings" title="Domain settings and publishing"
+        alternateIds={view ? undefined : advancedIds}>
+        <details className="space-y-4" onToggle={event => {
+          if (event.currentTarget.open && !view) send("advanced");
+        }}>
+          <summary className="rounded-lg border border-border-strong bg-surface px-4 py-3 font-medium text-fg-muted hover:text-fg">
+            Advanced · Domain settings and publishing
+          </summary>
+          {!view && !pending && <button type="button" className="sy-button" onClick={() => send("advanced")}>
+            Load domain settings
+          </button>}
+          {!app && view && <ToolSection id="publish" title="Website setup" alternateIds={needsApp} className="sy-card sy-enter space-y-3">
+            <p className="sy-muted">Add a website as a service in Workspace to use publishing, DNS and HTTPS checks.</p>
+            <Link className="sy-button" href="/?tool=deploy" prefetch={false}>Add a website in Workspace</Link>
+          </ToolSection>}
+          {app && <>
+            <label className="block sm:max-w-lg">
+              <span className="sy-label">Application</span>
+              <select className="sy-field" disabled={pending} value={app.id} onChange={event => {
+                setSelected(event.target.value);
+                clearFeedback();
+              }}>
+                {apps.map(item => <option key={item.id} value={item.id}>{item.name} · {item.domains[0]?.url ?? item.id}</option>)}
+              </select>
+            </label>
+            <fieldset key={app.id} disabled={pending} aria-busy={pending}
+              className="grid min-w-0 gap-5 lg:grid-cols-2">
+              <legend className="sr-only">Publish and manage {app.name}</legend>
+              <DomainTools app={app} send={send} preview={view?.preview} onDomainChange={clearFeedback} />
+              <div className="min-w-0 space-y-5">
+                <ToolSection id="publish" title="Publish a release" advanced>
+                  <PublishWizard app={app} send={send} />
+                </ToolSection>
+                <ToolSection id="releases" title="View or restore an earlier release" advanced>
+                  <Releases app={app} send={send} />
+                </ToolSection>
+              </div>
+            </fieldset>
+          </>}
+        </details>
       </ToolSection>}
-      {app && <fieldset key={app.id} disabled={pending} aria-busy={pending}
-        className="grid min-w-0 gap-5 lg:grid-cols-2">
-        <legend className="sr-only">Publish and manage {app.name}</legend>
-        <div className="min-w-0 space-y-5">
-          <ToolSection id="publish" title="Publish a release" className="sy-enter">
-            <PublishWizard app={app} send={send} />
-          </ToolSection>
-          <ToolSection id="releases" title="View or restore an earlier release" advanced>
-            <Releases app={app} send={send} />
-          </ToolSection>
-        </div>
-        <DomainTools app={app} send={send} preview={view?.preview} onDomainChange={clearFeedback} />
-      </fieldset>}
     </div>
   );
 }

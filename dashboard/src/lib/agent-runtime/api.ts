@@ -6,7 +6,7 @@ import type { UnifiedContextSnapshot } from "../context-graph/types";
 import { matchesActiveOrganization, request as dokploy, verifySessionForRequest, withVerifiedSession } from "../dokploy";
 import { SESSION_COOKIE } from "../session";
 import { isDashboardMutation } from "../request-origin";
-import { canEditWorkspace } from "../workspace-access";
+import { canAdministerWorkspace, canEditWorkspace } from "../workspace-access";
 import { AgentError, forbidden } from "./errors";
 import { AgentSessionStore } from "./store";
 import { AgentSupervisor, type DecisionRequest } from "./supervisor";
@@ -110,7 +110,11 @@ export async function identity(principal: Principal) {
   const org = user.activeOrganizationId ?? user.organizationId;
   if (org != null && (typeof org !== "string" || !CONTEXT_ID.test(org))) forbidden();
   const active = matchesActiveOrganization(user, principal.tree);
-  return { actor: typeof id === "string" && CONTEXT_ID.test(id) ? id : undefined, org, active, canEdit: active && canEditWorkspace(user.role) };
+  const actor = typeof id === "string" && CONTEXT_ID.test(id) ? id : undefined;
+  // Match the workflow API's explicit user and organization requirements.
+  const canManage = active && !!actor && actor === user.userId && !!org && org === user.organizationId
+    && canAdministerWorkspace(user.role);
+  return { actor, org, active, canEdit: active && canEditWorkspace(user.role), canManage };
 }
 
 export async function checkGraphOrganization(principal: Principal, projectId: string) {

@@ -7,13 +7,17 @@ import { assertPublicUrl, publicAddresses, publicRequest } from "@/lib/platform/
 import type { DomainChecklist, ProbeSample, RedirectRule } from "./model";
 import { validId } from "./validation";
 
+export function safeSitePath(domain: AppDomain): boolean {
+  const path = domain.path || "/";
+  if (typeof path !== "string" || path.length > 256 || !/^\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]*$/.test(path)) return false;
+  // Webhook paths may both carry a credential and trigger an action on GET.
+  return !/\/(?:api\/deploy|(?:web)?hooks?)\/.+/i.test(path);
+}
+
 /** Derive the entire target from the selected application's configured binding. */
 export function targetUrl(domain: AppDomain): string | null {
-  if (!validId(domain.domainId) || !isValidDomainHost(domain.host) || isIP(domain.host)) return null;
+  if (!validId(domain.domainId) || !isValidDomainHost(domain.host) || isIP(domain.host) || !safeSitePath(domain)) return null;
   const path = domain.path || "/";
-  if (path.length > 256 || !/^\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]*$/.test(path)) return null;
-  // Webhook paths may both carry a credential and trigger an action on GET.
-  if (/\/(?:api\/deploy|(?:web)?hooks?)\/.+/i.test(path)) return null;
   try {
     const url = assertPublicUrl(`${domain.https ? "https" : "http"}://${domain.host}${path}`);
     if (url.hostname !== domain.host.toLowerCase() || isIP(url.hostname)) return null;

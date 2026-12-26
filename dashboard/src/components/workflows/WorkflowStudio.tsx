@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { Activity, useEffect, useRef, useState } from "react";
 import { FlaskConical, Pause, Pencil, Play, Plus, Save, Trash2, Workflow as WorkflowIcon } from "lucide-react";
 import { useDensity } from "@/components/platform/Density";
 import { ToolSection } from "@/components/platform/ToolSection";
@@ -10,6 +10,8 @@ import type { Workflow, WorkflowInput, WorkflowRun } from "@/lib/workflows/types
 import { FlowCanvas, countSteps, newStep } from "./FlowCanvas";
 import { scheduleLabel, TriggerEditor, WebhookSetup } from "./TriggerEditor";
 import { RunHistory, RunTrace } from "./RunHistory";
+import { WorkflowAgents } from "./WorkflowAgents";
+import { openWorkflowTab, useWorkflowTab, WorkflowTabs } from "./WorkflowTabs";
 
 interface Library { scope: string; workflows: Workflow[] }
 const base = "/api/workflows";
@@ -47,6 +49,7 @@ export function WorkflowStudio() {
 
 function Editor({ onAccessLost }: { onAccessLost: (status: number) => void }) {
   const simple = useDensity().mode === "simple";
+  const tab = useWorkflowTab();
   const [library, setLibrary] = useState<Library>();
   const [id, setId] = useState("");
   const [draft, setDraft] = useState<WorkflowInput | null>(null);
@@ -98,6 +101,18 @@ function Editor({ onAccessLost }: { onAccessLost: (status: number) => void }) {
     setResult(undefined);
     setNotice("");
     setError("");
+  }
+
+  function review(proposal: WorkflowInput, targetId: string) {
+    if (draft && !window.confirm("Replace your unsaved edits with the agent’s draft?")) return;
+    setId(targetId);
+    setDraft(proposal);
+    setPayload(example);
+    setResult(undefined);
+    setError("");
+    setNotice("Review the agent’s draft. Fill in any destinations and check each step before saving.");
+    openWorkflowTab("builder");
+    document.getElementById("tab-builder")?.focus();
   }
 
   async function perform(action: () => Promise<void>) {
@@ -159,13 +174,8 @@ function Editor({ onAccessLost }: { onAccessLost: (status: number) => void }) {
     });
   }
 
-  return (
-    <div className="space-y-4 text-sm">
-      <div role="status" className="sy-muted">{busy ? "Working…" : !library && !error ? "Loading workflows…" : notice}</div>
-      {error && <p role="alert" className="text-danger">{error}</p>}
-      {!library && error && <button type="button" className="sy-button" onClick={() => {
-        setError(""); setReload(n => n + 1);
-      }}>Retry</button>}
+  const builder = (
+    <Activity mode={tab === "builder" ? "visible" : "hidden"}>
       <fieldset className="min-w-0 space-y-4" disabled={busy || !library} aria-busy={busy}>
         <legend className="sr-only">Workflow controls</legend>
         <div className="flex flex-wrap items-end gap-3">
@@ -213,6 +223,7 @@ function Editor({ onAccessLost }: { onAccessLost: (status: number) => void }) {
                 <label className="sy-label">{simple ? "Automation name" : "Workflow name"}
                   <input className="sy-field" maxLength={80} value={editor.name} onChange={e => edit({ name: e.target.value })} />
                 </label>
+                {active && <p className="sy-muted">Saving replaces the steps in {active.name}.</p>}
                 {active && <p className="sy-muted">For privacy, enter destinations, messages and prompts again when editing.</p>}
                 <TriggerEditor trigger={editor.trigger} change={trigger => edit({ trigger })} />
               </div>
@@ -280,6 +291,29 @@ function Editor({ onAccessLost }: { onAccessLost: (status: number) => void }) {
           </div>
         </div>
       </fieldset>
+    </Activity>
+  );
+
+  return (
+    <div className="space-y-4 text-sm">
+      <WorkflowTabs current={tab} />
+      <div role="status" className="sy-muted empty:hidden">
+        {busy ? "Working…" : !library && !error ? "Loading workflows…" : tab === "builder" && notice}
+      </div>
+      {error && <p role="alert" className="text-danger">{error}</p>}
+      {!library && error && <button type="button" className="sy-button" onClick={() => {
+        setError(""); setReload(n => n + 1);
+      }}>Retry</button>}
+      <div role="tabpanel" aria-labelledby="tab-agents" id="panel-agents" hidden={tab !== "agents"}>
+        <Activity mode={tab === "agents" ? "visible" : "hidden"}>
+          <ToolSection id="workflow-agents" title="Workflow agents">
+            {library && <WorkflowAgents active={active} onReview={review} busy={busy} onAccessLost={onAccessLost} />}
+          </ToolSection>
+        </Activity>
+      </div>
+      <div role="tabpanel" aria-labelledby="tab-builder" id="panel-builder" hidden={tab !== "builder"}>
+        {builder}
+      </div>
     </div>
   );
 }

@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AuditLog } from "@/components/dr-backups/AuditLog";
 import { BackupCenter } from "@/components/dr-backups/BackupCenter";
+import { BackupModePicker, type BackupMode } from "@/components/dr-backups/BackupModePicker";
 import { RestoreVerifier } from "@/components/dr-backups/RestoreVerifier";
 import { Schedules } from "@/components/dr-backups/Schedules";
 import type { BackupSchedule, RecoverySnapshot } from "./types";
@@ -21,6 +22,7 @@ vi.mock("react", async (original) => ({
     return [ui.states[index], (value: unknown) => { ui.states[index] = value; }];
   },
   useEffect: (run: () => (() => void) | undefined) => ui.effects.push(run),
+  useId: () => "test-id",
   useRef: (current: unknown) => ui.refs[ui.refIndex++] ??= { current },
 }));
 
@@ -53,6 +55,47 @@ const empty: RecoverySnapshot = { scope: "orders", schedules: [], rotations: [],
 const input = { kind: "postgres", target: "db", enabled: true, keep: 2, cron: "0 2 * * *" } as const;
 
 describe("Recovery page access and keyboard handling", () => {
+  it("switches the default source for new schedules without saving or claiming automatic coverage", () => {
+    ui.states = [empty, false, "", ""];
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    function view() {
+      rerender();
+      const page = BackupCenter();
+      const picker = BackupModePicker(find(page, el => el.type === BackupModePicker).props);
+      const form = find(page, el => el.type === Schedules);
+      const change = (mode: BackupMode) => find(picker, el => el.props.value === mode).props.onChange();
+      return { change, mode: renderToStaticMarkup(picker), form: renderToStaticMarkup(form) };
+    }
+    const data = view();
+    expect(data.mode).toMatch(/checked="" value="data"/);
+    expect(data.mode).toContain("copies the entire source");
+    expect(data.form).toContain('value="postgres" selected=""');
+    data.change("everything");
+    const everything = view();
+    expect(everything.mode).toMatch(/checked="" value="everything"/);
+    expect(everything.mode).toContain("Back up app settings, environment variables, workflows and logs separately");
+    expect(everything.form).toContain('value="volume" selected=""');
+    everything.change("data");
+    expect(view().form).toContain('value="postgres" selected=""');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps named drafts and explicit backup types intact when changing mode", () => {
+    function draft(defaultKind: "postgres" | "volume") {
+      rerender();
+      const section = Schedules({ ...empty, defaultKind, save: vi.fn(), remove: vi.fn() });
+      const form = find(section, el => !!el.props.submit);
+      return form.type(form.props);
+    }
+    find(draft("postgres"), el => el.props.name === "target").props.onChange();
+    const changed = draft("volume");
+    const field = find(changed, el => !!el.props.kind);
+    expect(field.props.kind).toBe("postgres");
+    field.props.change("redis");
+    expect(find(draft("postgres"), el => !!el.props.kind).props.kind).toBe("redis");
+  });
+
   it("focuses the edit heading, then restores the original schedule control", () => {
     const schedule: BackupSchedule = {
       ...input, id: "id", lastRun: null, nextRun: null, encryption: "AES-256-GCM", checksum: "SHA-256",

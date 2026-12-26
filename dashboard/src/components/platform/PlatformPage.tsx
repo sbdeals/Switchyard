@@ -6,16 +6,17 @@ import { LogoutButton } from "../LogoutButton";
 import { destinations, type PlatformPath } from "./destinations";
 import { PlatformNav } from "./PlatformNav";
 
-export async function PlatformPage({ path, children }: {
+export async function PlatformPage({ path, children, siteDirectory = false }: {
   path: Exclude<PlatformPath, "/">;
   children: React.ReactNode;
+  siteDirectory?: boolean;
 }) {
   // Forward only the cookie to the same request-bound guard as the APIs.
   // No outbound request is made to this synthetic URL.
   const cookie = (await headers()).get("cookie") ?? "";
   const actor = await platformActor(
     new Request("https://dashboard.invalid" + path, { headers: { cookie } }),
-    path === "/stacks" ? "catalog" : "manage",
+    path === "/stacks" ? "catalog" : path === "/publisher" && siteDirectory ? "site-directory" : "manage",
   );
   if (actor instanceof Response && actor.status === 401) {
     redirect("/api/session/expired?next=" + encodeURIComponent(path));
@@ -39,7 +40,9 @@ export async function PlatformPage({ path, children }: {
           : <>
             {path !== "/stacks" && !process.env.SWITCHYARD_STORE_URL && (
               <p className="mb-4 rounded-lg border border-border-strong p-3 text-sm text-warn">
-                Temporary storage is active. Settings, keys and history will be lost when this server restarts.
+                {path === "/publisher"
+                  ? "Publisher checks and history are temporary. Site access plans use the dashboard data folder."
+                  : "Temporary storage is active. Settings, keys and history will be lost when this server restarts."}
               </p>
             )}
             {children}
