@@ -22,6 +22,8 @@ https://github.com/user-attachments/assets/60ac31d6-b5f5-452b-a597-b0219133c061
 
 ## What to expect
 
+- Open [the platform guide](docs/PLATFORM.md) to set up workflows, publish a
+  site, review service health, schedule backups or choose a business or home stack.
 - The catalog has more than 850 ready-made apps, including Immich,
   Paperless-ngx, n8n and Plex.
 - On **Linux**, Traefik routes traffic to your apps. You can also manage your

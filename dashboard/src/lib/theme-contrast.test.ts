@@ -32,3 +32,21 @@ describe("theme contrast", () => {
     expect(contrast(tokens[token], rgb(tokens["surface-hover"]))).toBeGreaterThanOrEqual(4.5);
   });
 });
+
+describe("platform controls and status text", () => {
+  const themes = css.split('[data-theme="light"]');
+  it.each(["dark", "light"])("keeps %s labels, focus outlines and buttons readable", (theme) => {
+    const colors = Object.fromEntries([...themes[theme === "dark" ? 0 : 1]
+      .matchAll(/--color-([\w-]+):\s*(#[\da-f]+);/g)].map(match => [match[1], match[2]]));
+    for (const surface of ["bg", "bg-elevated", "surface", "surface-hover", "code-bg"]) {
+      const background = rgb(colors[surface]);
+      for (const label of ["fg", "fg-muted", "fg-subtle", "violet", "teal", "ok", "warn", "danger"]) {
+        expect(contrast(colors[label], background), label + " on " + surface).toBeGreaterThanOrEqual(4.5);
+      }
+      expect(contrast(colors["border-control"], background)).toBeGreaterThanOrEqual(3);
+    }
+    for (const button of ["brand-strong", "brand-deep"]) {
+      expect(contrast("#ffffff", rgb(colors[button]))).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+});

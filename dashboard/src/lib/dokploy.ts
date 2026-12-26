@@ -3508,6 +3508,14 @@ export async function roleForSession(session: { dokployCookie: string }): Promis
   return member?.role;
 }
 
+/** Resolve the active membership with exactly the cookie checked by project.all. */
+export async function membershipForRequest(request: Request) {
+  const { session } = await verifySessionForRequest(request);
+  return fetchDokploy<{
+    role?: string; userId?: string; organizationId?: string;
+  } | null>(session.dokployCookie, "user.get");
+}
+
 // Cache name resolution, never authorization. At most 500 session/service pairs
 // across the process; keys contain a SHA-256 digest, never a session token.
 const appNameResolutions = new Map<string, { name: string; expires: number }>();

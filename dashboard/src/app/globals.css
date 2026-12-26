@@ -167,3 +167,42 @@ textarea::placeholder {
 @keyframes flow-highlight {
   to { stroke-dashoffset: -36; }
 }
+
+@layer components {
+  .sy-card {
+    @apply min-w-0 rounded-card border border-border-strong bg-bg-elevated p-4 sm:p-5;
+    overflow-wrap: anywhere;
+  }
+  .sy-label {
+    @apply mb-1.5 block text-sm font-medium text-fg;
+  }
+  .sy-muted {
+    @apply text-sm text-fg-muted;
+  }
+  .sy-field {
+    @apply min-h-10 w-full min-w-0 rounded-lg border border-border-control bg-surface px-3 py-2 text-sm text-fg;
+  }
+  .sy-button,
+  .sy-primary {
+    @apply inline-flex min-h-10 items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium;
+  }
+  .sy-button {
+    @apply border border-border-control bg-surface text-fg enabled:hover:bg-surface-hover;
+  }
+  .sy-primary {
+    @apply bg-brand-strong text-white enabled:hover:bg-brand-deep;
+  }
+  .sy-platform a.sy-button {
+    @apply underline underline-offset-4;
+  }
+  .sy-platform :is(button, select):enabled,
+  .sy-platform summary {
+    cursor: pointer;
+  }
+  .sy-platform :is(button, input, select, textarea):disabled {
+    @apply cursor-not-allowed opacity-60;
+  }
+  .sy-platform :is(a, button, input, textarea, select, summary, [tabindex="0"]):focus-visible {
+    @apply outline-2 outline-offset-2 outline-violet;
+  }
+}
