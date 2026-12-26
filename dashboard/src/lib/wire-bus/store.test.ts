@@ -1,12 +1,19 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHmac } from "node:crypto";
+import {
+  fsyncSync, linkSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ComputeRouter } from "../compute-router";
 import { WireBusStore, type WireStoreOptions } from "./index";
 import { projectPath } from "./journal";
 
 vi.mock("server-only", () => ({}));
+vi.mock("node:fs", async original => {
+  const fs = await original<typeof import("node:fs")>();
+  return { ...fs, fsyncSync: vi.fn(fs.fsyncSync) };
+});
 
 const project = "p1";
 const start = Date.parse("2026-12-25T14:00:00Z");
@@ -51,7 +58,7 @@ afterEach(() => rmSync(baseDir, { force: true, recursive: true }));
 
 describe("wire input boundary", () => {
   it.each([
-    { version: 2 }, { schema: "@1" }, { schema: "document@-3" }, { schema: "document" }, { schema: "a@1@2" },
+    { version: 2 }, { schema: "@1" }, { schema: "document@-3" }, { schema: "document" }, { schema: "a@1@2" }, { schema: "x@123456789" },
     { traceId: "0".repeat(32) }, { traceId: "A".repeat(32) }, { spanId: "0".repeat(16) }, { spanId: "abc" },
     { spanId: "4111111111111111" }, { parentSpanId: "x".repeat(16) }, { dataClass: "unknown" },
     { occurredAt: "2026-02-30T12:00:00Z" }, { occurredAt: "2026-06-09" }, { occurredAt: "2026-01-01T01:00:00+01:00" },
@@ -74,7 +81,8 @@ describe("wire input boundary", () => {
   });
 
   it("does not route or charge an oversized projection even if the raw input is small", () => {
-    const payload = { ["a".repeat(60)]: Array(2000).fill("x") };
+    let payload: unknown = Array(2000).fill("x");
+    for (let i = 0; i < 7; i++) payload = { documents: payload };
     expect(() => store.ingestEnvelope(input({ payload }))).toThrow("TRACE_TOO_LARGE");
     expect(compute).not.toHaveBeenCalled();
     expect(router.getStatus().budget.spentMicroUsd).toBe(0);
@@ -249,5 +257,221 @@ describe("failure, replay and queries", () => {
     expect(store.summary(project, { limit: 1 })).toEqual({ pending: 1, succeeded: 1, total: 2 });
     expect(store.listDeadLetters(project, { tenantId: "other" })).toEqual([]);
     expect(() => store.replayDeadLetter(project, "doc-1", { environmentIds: [] })).toThrow("FORBIDDEN");
+  });
+});
+
+describe("producer and adapter boundaries", () => {
+  it("reads only own data properties and refuses ambiguous or sensitive identities", () => {
+    const getter = vi.fn(() => "public");
+    const inherited = Object.assign(Object.create({ dataClass: "public" }), original);
+    delete inherited.dataClass;
+    for (const envelope of [
+      inherited, Object.defineProperty({ ...original }, "dataClass", { get: getter }),
+      { ...original, provenance: { ...original.provenance, parentEnvelopeIds: Array(1) } },
+      { ...original, idempotencyKey: String.fromCharCode(0xd800) },
+      ...["__proto__", "prototype", "constructor", "Bearer.raw", "12-----3456789", "192.0.2.1",
+        "id:glpat-raw", "123:45:6789", "4111:::::1111:::::1111:::::1111"].map(id => ({ ...original, id })),
+    ]) expect(() => store.ingestEnvelope({ ...input(), envelope })).toThrow("INVALID_ENVELOPE");
+    expect(getter).not.toHaveBeenCalled();
+    expect(() => new WireBusStore({ ...options, secret: "  " })).toThrow("INVALID_ENVELOPE");
+    expect(() => store.ingestEnvelope({ ...input(), environmentIds: "env-dev" as never })).toThrow("FORBIDDEN");
+    expect(readdirSync(baseDir)).toEqual([]);
+  });
+
+  it("keeps sensitive trace digits, dynamic keys and errors out of packets, disk, and replay", () => {
+    const traceId = "aaaaaaaa4111111111111111bbbbbbbb", spanId = "aaaa123456789aaa";
+    const packets: string[] = [];
+    const protectedStore = new WireBusStore({ ...options, compute(worker, envelope) {
+      packets.push(JSON.stringify({ worker, envelope }));
+      if (packets.length === 1) throw new Error("Bearer raw");
+      return 1;
+    } });
+    const first = protectedStore.ingestEnvelope(input({
+      dataClass: "private", spanId, traceId, payload: { rows: [{ JaneDoe: 1 }, { "Bearer.raw": true }] },
+    }));
+    const replay = protectedStore.replayDeadLetter(project, original.id);
+    expect(replay.committed).toBe(true);
+    expect(replay.trace.envelope.traceId).toBe(first.trace.envelope.traceId);
+    expect(replay.trace.envelope.provenance.replayOfSpanId).toBe(first.trace.envelope.spanId);
+    const cold = new WireBusStore(options).tracePage(project);
+    expect(JSON.stringify([first, replay, cold, packets, readFileSync(files()[0], "utf8")]))
+      .not.toMatch(/4111111111111111|123456789|JaneDoe|Bearer/);
+  });
+
+  it.each([-0, -1, 0.25, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])("rejects bad estimates and settlements (%s)", cost => {
+    expect(() => store.ingestEnvelope({ ...input(), estimatedCostMicroUsd: cost })).toThrow("INVALID_ENVELOPE");
+    expect(readdirSync(baseDir)).toEqual([]);
+    compute.mockReturnValueOnce(cost);
+    expect(store.ingestEnvelope(input())).toMatchObject({ committed: false, deadLetter: { code: "WORKER_LOST" } });
+    expect(router.getStatus().budget).toMatchObject({ reservedMicroUsd: 0, spentMicroUsd: 0 });
+  });
+
+  it("contains a rejected async adapter without publishing an effect or logging the rejection", async () => {
+    compute.mockImplementationOnce((async () => { throw new Error("Bearer raw"); }) as never);
+    const failed = store.ingestEnvelope(input());
+    await Promise.resolve();
+    expect(failed.deadLetter?.code).toBe("WORKER_LOST");
+    expect(readFileSync(files()[0], "utf8")).not.toContain("Bearer raw");
+    expect(router.getStatus().budget).toMatchObject({ reservedMicroUsd: 0, spentMicroUsd: 0 });
+  });
+});
+
+describe("exclusive publication", () => {
+  it("pins classification, schema, content and scope across wires, cold starts and compaction", () => {
+    const small = new WireBusStore({ ...options, maxTraces: 1 });
+    router.heartbeat("mini", "offline");
+    small.ingestEnvelope(input());
+    function checkFanOut() {
+      for (const fields of [
+        { dataClass: "public" }, { schema: "document@2" }, { payload: { status: "paid" } },
+        { scope: { ...original.scope, environmentId: "other" } },
+      ]) {
+        const fork = { ...input({ ...fields, id: "alias" }), wireId: "mirror", targetNodeId: "cloud" };
+        expect(() => new WireBusStore(options).ingestEnvelope(fork)).toThrow("DELIVERY_CONFLICT");
+      }
+    }
+    checkFanOut();
+    router.heartbeat("mini");
+    small.replayDeadLetter(project, original.id);
+    small.ingestEnvelope(second());
+    checkFanOut();
+    expect(compute).toHaveBeenCalledTimes(2);
+  });
+
+  it("serializes reentrant ingress, replay and manual transitions even through another store", () => {
+    const other = new WireBusStore(options);
+    const blocked: string[] = [];
+    const compete = () => {
+      for (const attempt of [
+        () => other.ingestEnvelope(input()), () => store.replayDeadLetter(project, "doc-2"),
+        () => other.recordHop(project, original.id, { status: "succeeded" }),
+        () => store.deadLetterEnvelope(project, original.id),
+      ]) {
+        try { attempt(); } catch (error) { blocked.push((error as Error).message); }
+      }
+      return 8;
+    };
+    compute.mockImplementationOnce(compete);
+    expect(store.ingestEnvelope(input()).committed).toBe(true);
+    router.heartbeat("mini", "offline");
+    other.ingestEnvelope(second());
+    router.heartbeat("mini");
+    compute.mockImplementationOnce(compete);
+    expect(store.replayDeadLetter(project, "doc-2").committed).toBe(true);
+    expect(other.replayDeadLetter(project, "doc-2").duplicate).toBe(true);
+    expect(blocked).toEqual(Array(8).fill("WIRE_STORAGE_BUSY"));
+    expect(router.getStatus().budget.spentMicroUsd).toBe(16);
+    expect(compute).toHaveBeenCalledTimes(2);
+  });
+
+  it("fails closed on a busy lock, ignores a partial temp and rejects damaged published receipts", () => {
+    const dir = projectPath(baseDir, project);
+    const lock = dir + ".lock";
+    writeFileSync(lock, "other writer");
+    expect(() => store.ingestEnvelope(input())).toThrow("WIRE_STORAGE_BUSY");
+    expect(readFileSync(lock, "utf8")).toBe("other writer");
+    expect(compute).not.toHaveBeenCalled();
+    rmSync(lock);
+    store.ingestEnvelope(input());
+    const [file] = files();
+    const bytes = readFileSync(file, "utf8");
+    writeFileSync(file + ".interrupted.tmp", bytes.slice(0, 80));
+    expect(new WireBusStore(options).ingestEnvelope(input()).duplicate).toBe(true);
+    for (const damaged of [bytes.slice(0, 80), bytes.replace(/"mac":"(\w+)"/, '"mac":"$1zz"'), bytes + " ".repeat(131072)]) {
+      writeFileSync(file, damaged);
+      expect(() => new WireBusStore(options).ingestEnvelope(input())).toThrow("WIRE_STORAGE_UNAVAILABLE");
+    }
+    writeFileSync(file, bytes);
+    expect(new WireBusStore(options).ingestEnvelope(input()).duplicate).toBe(true);
+    expect(compute).toHaveBeenCalledOnce();
+  });
+
+  it("never acknowledges or replays a cached receipt truncated in place", () => {
+    store.ingestEnvelope(input());
+    const [file] = files();
+    const bytes = readFileSync(file, "utf8");
+    writeFileSync(file, bytes.slice(0, 32));
+    expect(() => store.ingestEnvelope(input())).toThrow("WIRE_STORAGE_UNAVAILABLE");
+    writeFileSync(file, bytes);
+    store.deadLetterEnvelope(project, original.id);
+    writeFileSync(file, "");
+    expect(() => store.replayDeadLetter(project, original.id)).toThrow("WIRE_STORAGE_UNAVAILABLE");
+    expect(compute).toHaveBeenCalledOnce();
+    expect(readFileSync(file, "utf8")).toBe("");
+  });
+
+  it("recovers bindings from signed older traces and refuses unsafe legacy projections", () => {
+    store.ingestEnvelope(input());
+    const [file] = files();
+    const { receipt } = JSON.parse(readFileSync(file, "utf8"));
+    delete receipt.operation;
+    delete receipt.binding;
+    receipt.delivery.trace.envelope.redaction.policyRevision = "wire-v1";
+    function writeLegacy() {
+      const mac = createHmac("sha256", options.secret!)
+        .update("switchyard/wire-receipt/v1\0").update(basename(projectPath(baseDir, project)))
+        .update(JSON.stringify(receipt)).digest("hex");
+      writeFileSync(file, JSON.stringify({ receipt, mac }));
+    }
+    writeLegacy();
+    const cold = new WireBusStore(options);
+    expect(cold.ingestEnvelope(input()).duplicate).toBe(true);
+    expect(() => cold.ingestEnvelope({ ...input({ id: "alias", dataClass: "public" }), wireId: "alias" }))
+      .toThrow("DELIVERY_CONFLICT");
+    receipt.delivery.trace.envelope.redaction.masked.push("/JaneDoe");
+    writeLegacy();
+    expect(() => new WireBusStore(options).tracePage(project)).toThrow("WIRE_STORAGE_UNAVAILABLE");
+  });
+
+  it("refuses symlink ancestors and symlinked or hard-linked receipts", () => {
+    const outside = mkdtempSync(join(baseDir, "outside-"));
+    symlinkSync(outside, join(baseDir, "alias"));
+    const redirected = new WireBusStore({ ...options, baseDir: join(baseDir, "alias", "nested") });
+    expect(() => redirected.ingestEnvelope(input())).toThrow("WIRE_STORAGE_UNAVAILABLE");
+    expect(readdirSync(outside)).toEqual([]);
+    store.ingestEnvelope(input());
+    const [file] = files();
+    const moved = join(outside, "receipt");
+    renameSync(file, moved);
+    for (const link of [symlinkSync, linkSync]) {
+      link(moved, file);
+      expect(() => new WireBusStore(options).listTraces(project)).toThrow("WIRE_STORAGE_UNAVAILABLE");
+      rmSync(file);
+    }
+  });
+
+  it("does not publish or charge on a failed temporary file flush", () => {
+    vi.mocked(fsyncSync).mockImplementationOnce(() => { throw new Error("disk error: sensitive path"); });
+    expect(() => store.ingestEnvelope(input())).toThrow("WIRE_STORAGE_UNAVAILABLE");
+    expect(files()).toEqual([]);
+    expect(router.getStatus().budget).toMatchObject({ spentMicroUsd: 0, reservedMicroUsd: 0 });
+    expect(store.ingestEnvelope(input()).committed).toBe(true);
+  });
+
+  it.runIf(process.platform === "linux")("preserves one charge when the directory flush fails after rename", async () => {
+    const fs = await vi.importActual<typeof import("node:fs")>("node:fs");
+    vi.mocked(fsyncSync).mockImplementationOnce(fs.fsyncSync)
+      .mockImplementationOnce(() => { throw new Error("directory flush failed"); });
+    expect(() => store.ingestEnvelope(input())).toThrow("WIRE_STORAGE_UNAVAILABLE");
+    expect(new WireBusStore(options).ingestEnvelope(input())).toMatchObject({ duplicate: true, committed: false });
+    expect(router.getStatus().budget).toMatchObject({ spentMicroUsd: 8, reservedMicroUsd: 0 });
+    expect(compute).toHaveBeenCalledOnce();
+  });
+
+  it("refuses a project swap during computation and releases the hold without charging", () => {
+    const dir = projectPath(baseDir, project);
+    const outside = mkdtempSync(join(baseDir, "outside-"));
+    compute.mockImplementationOnce(() => {
+      renameSync(dir, dir + ".saved");
+      symlinkSync(outside, dir);
+      return 8;
+    });
+    expect(() => store.ingestEnvelope(input())).toThrow("WIRE_STORAGE_UNAVAILABLE");
+    expect(readdirSync(outside)).toEqual([]);
+    expect(router.getStatus().budget).toMatchObject({ reservedMicroUsd: 0, spentMicroUsd: 0 });
+    rmSync(dir);
+    renameSync(dir + ".saved", dir);
+    expect(store.ingestEnvelope(input()).committed).toBe(true);
+    expect(router.getStatus().budget.spentMicroUsd).toBe(8);
   });
 });

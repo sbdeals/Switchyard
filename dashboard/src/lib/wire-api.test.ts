@@ -11,7 +11,8 @@ import { GET as traces } from "../app/api/wires/traces/route";
 import { proxy } from "../proxy";
 import { getComputeRouter, resetComputeRouter } from "./compute-router";
 import { sealSession, SESSION_COOKIE } from "./session";
-import { resetWireBusStore } from "./wire-bus";
+import { wireRequest } from "./wire-api";
+import { resetWireBusStore, WireBusError } from "./wire-bus";
 
 vi.mock("server-only", () => ({}));
 
@@ -97,6 +98,7 @@ describe.each([...writes, ...reads])("$path authorization", ({ path, handler, bo
   it("rejects missing, forged and upstream-revoked sessions", async () => {
     await check(await handler(req(path, body, "")), 401);
     await check(await handler(req(path, body, "switchyard_session=forged")), 401);
+    await check(await handler(req(path, body, "switchyard_session=%E0%A4%A")), 401);
     expect(dokploy).not.toHaveBeenCalled();
     await check(await handler(req(path, body, cookie("revoked"))), 401);
     expect(dokploy).toHaveBeenCalledOnce();
@@ -112,20 +114,135 @@ describe.each([...writes, ...reads])("$path authorization", ({ path, handler, bo
 
   it("is also covered by the proxy session gate", async () => {
     await check(proxy(new NextRequest(req(path, body, ""))), 401);
+    const pass = proxy(new NextRequest(req(path, body)));
+    expect(pass.headers.get("x-middleware-next")).toBe("1");
+    expect(pass.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("denies explicit unauthorized and ambiguous URL scopes", async () => {
+    const suffix = path.includes("?") ? "&" : "?";
+    const scoped = (query: string) => handler(req(path + suffix + query, body));
+    await check(await scoped("environmentId=dev"), 403);
+    await check(await scoped("projectId=office&projectId=another"), 400);
+    await check(await scoped("environmentId=dev&environmentId=prod"), 400);
+    expect(readdirSync(directory)).toEqual([]);
   });
 });
 
 describe.each(writes)("$path browser mutation gate", ({ path, handler, body }) => {
   it.each<Record<string, string>>([
     {}, { origin: "null" }, { origin: "https://other.test" }, { "sec-fetch-site": "none" },
-    { origin, "sec-fetch-site": "cross-site" }, { origin, "sec-fetch-site": "same-site" },
+    { origin, "sec-fetch-site": "none" }, { origin, "sec-fetch-site": "cross-site" }, { origin, "sec-fetch-site": "same-site" },
     { origin: "invalid", "sec-fetch-site": "same-origin" },
+    { origin: "https://other.test", "sec-fetch-site": "same-origin" },
+    { origin: "http://dashboard.test", "sec-fetch-site": "same-origin" },
   ])("refuses %j in proxy and handler before reading the body", async (headers) => {
     const request = req(path, body, cookie(), headers);
     await check(await handler(request), 403);
     expect(request.bodyUsed).toBe(false);
     expect(dokploy).not.toHaveBeenCalled();
     await check(proxy(new NextRequest(request)), 403);
+  });
+
+  it("rejects unsigned requests before parsing or origin checks", async () => {
+    const request = req(path, "{", "", {});
+    await check(await handler(request), 401);
+    expect(request.bodyUsed).toBe(false);
+    await check(proxy(new NextRequest(request)), 401);
+    const forged = req(path, "{", "switchyard_session=forged");
+    await check(await handler(forged), 401);
+    expect(forged.bodyUsed).toBe(false);
+    expect(dokploy).not.toHaveBeenCalled();
+  });
+
+  it("rejects invalid JSON, UTF-8, deep input and oversize bodies with uncached, fixed 400 errors", async () => {
+    const bytes = new Uint8Array([123, 34, 255, 34, 125]);
+    const badUtf8 = new Request(origin + "/api/" + path, { method: "POST", body: bytes, headers: { origin, cookie: cookie() } });
+    const excessive = req(path, body, cookie(), { origin, "content-length": "131073" });
+    for (const request of [
+      req(path, '{"sensitive-canary":'), badUtf8, excessive,
+      req(path, body, cookie(), { origin, "content-length": "-1" }),
+      req(path, body, cookie(), { origin, "content-length": "1" }),
+      req(path, { text: "λ".repeat(65536) }, cookie(), { origin, "content-length": "1" }),
+      req(path, '{"discarded":' + "[".repeat(8000) + "]".repeat(8000) + "}"),
+      req(path, '{"projectId":"another","projec\\u0074Id":"office"}'),
+    ]) await check(await handler(request), 400);
+    expect(excessive.bodyUsed).toBe(false);
+    expect(dokploy).not.toHaveBeenCalled();
+    expect(readdirSync(directory)).toEqual([]);
+  });
+});
+
+describe("wire request boundary", () => {
+  it("preserves same-origin writes behind a proxy that forwards the public origin", async () => {
+    const request = new Request("http://dashboard-internal/api/compute-router/route-preview", {
+      method: "POST",
+      headers: {
+        origin, cookie: cookie(), "sec-fetch-site": "same-origin",
+        "x-forwarded-host": "dashboard.test:443, internal", "x-forwarded-proto": "https",
+      },
+      body: JSON.stringify({ ...policy, note: 'escape "dataClass": } ] \\', children: [{ a: 1 }, { a: 2 }] }),
+    });
+    expect(proxy(new NextRequest(request.clone())).headers.get("x-middleware-next")).toBe("1");
+    expect(await check(await preview(request))).toMatchObject({ allowed: false });
+  });
+
+  it("does not wait on the other reader of an oversized cloned request", async () => {
+    const input = new ReadableStream<Uint8Array>({
+      start(controller) { controller.enqueue(new Uint8Array(131073)); },
+    });
+    const request = new Request(origin + "/api/wires/ingest", {
+      method: "POST", headers: { cookie: cookie(), origin }, body: input, duplex: "half",
+    } as RequestInit);
+    const other = request.clone();
+    try {
+      await check(await ingest(request), 400);
+    } finally {
+      await other.body?.cancel();
+    }
+    expect(dokploy).not.toHaveBeenCalled();
+  });
+
+  it("rejects duplicate classifications, even escaped, and costs rounded by JSON.parse", async () => {
+    for (const { handler, body, path } of [writes[0], writes[2]]) {
+      const text = JSON.stringify(body);
+      const ambiguous = text.replace('"restricted-pii"', '"private","data\\u0043lass":"public"');
+      await check(await handler(req(path, ambiguous)), 400);
+      for (const cost of ["-0", "1e-600", "1e600", "1.00000000000000001", "9007199254740990.5", "9007199254740992"]) {
+        const input = text.replace('"estimatedCostMicroUsd":7', '"estimatedCostMicroUs\\u0064":' + cost);
+        await check(await handler(req(path, input)), 400);
+      }
+    }
+    expect(getComputeRouter().getStatus().budget.spentMicroUsd).toBe(0);
+    expect(readdirSync(directory)).toEqual([]);
+  });
+
+  it("requires an explicit, canonical classification and ignores prototype tricks", async () => {
+    await check(await ingest(req(writes[0].path, {
+      ...ingestion, dataClass: "private", envelope: { ...envelope, dataClass: "public" },
+    })), 400);
+    for (const dataClass of [null, "Private", " private ", "restricted-pii\n", "__proto__", ["public"]]) {
+      await check(await preview(req(writes[2].path, { ...policy, dataClass })), 400);
+      await check(await ingest(req(writes[0].path, { ...ingestion, envelope: { ...envelope, dataClass } })), 400);
+    }
+    const absent = '{"__proto__":{"dataClass":"public"},"estimatedCostMicroUsd":1}';
+    Object.defineProperty(Object.prototype, "dataClass", { value: "public", configurable: true, writable: true });
+    try {
+      await check(await preview(req(writes[2].path, absent)), 400);
+    } finally {
+      Reflect.deleteProperty(Object.prototype, "dataClass");
+    }
+  });
+
+  it("does not expose unrecognized errors, including asynchronous replay failures", async () => {
+    const failure = new WireBusError(503, "sensitive-canary");
+    await check(await wireRequest(req(reads[0].path), () => { throw failure; }), 503);
+    await check(await replay(req(replayPath, { projectId }), {
+      params: Promise.resolve().then(() => { throw new Error("sensitive-canary"); }),
+    }), 503);
+    for (const code of ["TRACE_TOO_LARGE", "PAYLOAD_TOO_LARGE"]) {
+      await check(await wireRequest(req(reads[0].path), () => { throw new WireBusError(413, code); }), 400);
+    }
   });
 });
 
@@ -176,6 +293,19 @@ describe("wire delivery, DLQ and authorization changes", () => {
     expect(getComputeRouter().getStatus().budget.spentMicroUsd).toBe(7);
   });
 
+  it("commits and charges only once across concurrent replay requests", async () => {
+    await check(await ingest(req(writes[0].path, ingestion)));
+    getComputeRouter().heartbeat("local-ollama");
+    const results = await Promise.all(Array.from({ length: 12 }, async () =>
+      check(await replayOne(req(replayPath, { projectId, dataClass: "public", ...routing })))));
+    expect(results.filter((r) => r.committed)).toHaveLength(1);
+    expect(results.filter((r) => r.duplicate && r.skipped)).toHaveLength(11);
+    for (const { trace } of results) {
+      expect(trace.hops.at(-1)).toMatchObject({ locality: "local", status: "succeeded", attempt: 2 });
+    }
+    expect(getComputeRouter().getStatus().budget).toMatchObject({ spentMicroUsd: 7, reservedMicroUsd: 0 });
+  });
+
   it("immediately excludes a revoked environment from reads, ingestion and replay", async () => {
     await check(await ingest(req("wires/ingest", ingestion)));
     dokploy.mockImplementation(() => Response.json(workspace(projectId, "dev")));
@@ -188,6 +318,16 @@ describe("wire delivery, DLQ and authorization changes", () => {
     await check(await ingest(req("wires/ingest", { ...ingestion, envelope: collision })), 403);
   });
 
+  it("restricts reads and delivery to the selected environment even when both are granted", async () => {
+    dokploy.mockImplementation(() => Response.json([{ projectId, environments: [{ environmentId }, { environmentId: "dev" }] }]));
+    await check(await ingest(req(writes[0].path, ingestion)));
+    const dev = await check(await traces(req(reads[0].path + "&environmentId=dev")));
+    expect(dev).toEqual({ traces: [], deadLetters: [], summary: { total: 0, pending: 0, succeeded: 0 } });
+    await check(await ingest(req(writes[0].path, { ...ingestion, environmentId: "dev" })), 403);
+    await check(await replayOne(req(replayPath, { projectId, environmentId: "dev" })), 403);
+    await check(await replayOne(req(replayPath + "?environmentId=prod", { projectId, environmentId: "dev" })), 403);
+  });
+
   it("rejects malformed, over-limit or mismatched input without storage", async () => {
     await check(await ingest(req("wires/ingest", { ...ingestion, projectId: "different" })), 403);
     for (const body of [
@@ -195,8 +335,9 @@ describe("wire delivery, DLQ and authorization changes", () => {
       { ...ingestion, envelope: { ...envelope, schema: "sensitive-canary" } },
       { ...ingestion, estimatedCostMicroUsd: 0.1 },
     ]) await check(await ingest(req("wires/ingest", body)), 400);
-    await check(await ingest(req("wires/ingest", { text: "x".repeat(128 * 1024) })), 413);
-    for (const filter of ["status=invalid", "dataClass=unknown", "wireId=../a", "limit=-1", "limit=101"]) {
+    await check(await ingest(req("wires/ingest", { text: "x".repeat(128 * 1024) })), 400);
+    for (const filter of ["status=invalid", "dataClass=unknown", "wireId=../a", "limit=-1", "limit=101",
+      "limit=1&limit=2", "dataClass=public&dataClass=private"]) {
       await check(await traces(req(reads[0].path + "&" + filter)), 400);
     }
     expect(readdirSync(directory)).toEqual([]);
@@ -228,5 +369,7 @@ describe("compute telemetry and policy preview", () => {
     await check(await preview(req(writes[2].path + "?projectId=another", policy)), 403);
     dokploy.mockResolvedValueOnce(Response.json([]));
     await check(await preview(req(writes[2].path, { dataClass: "public", ...routing })), 403);
+    dokploy.mockResolvedValueOnce(Response.json([]));
+    await check(await status(req("compute-router/status")), 403);
   });
 });

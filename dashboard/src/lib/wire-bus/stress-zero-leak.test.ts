@@ -11,7 +11,7 @@ vi.mock("server-only", () => ({}));
 const now = Date.parse("2026-12-25T14:00:00Z");
 const projectId = "intake";
 const secret = "deterministic-wire-drill";
-const classes = ["public", "internal", "restricted-pii"] as const;
+const classes = ["public", "internal", "restricted-pii", "private"] as const;
 const privateValues = {
   ssn: "123-45-6789", ein: "12-3456789", email: "client@example.invalid", fullName: "Synthetic Taxpayer",
   dob: "1974-02-01", phone: "+1-415-555-0199", routing: "021000021", accountNumber: "008001334492",
@@ -38,7 +38,7 @@ function generate(n: number) {
       version: 1, id: "invoice-" + n, graphRevision: "g7", schema: "tax-document@1",
       scope: { tenantId: "firm", projectId, environmentId: "office" },
       traceId: sha("invoice-" + n).slice(0, 32), spanId: sha("span-" + n).slice(0, 16),
-      occurredAt: new Date(now).toISOString(), dataClass: classes[n % 3], idempotencyKey: "intake:" + n,
+      occurredAt: new Date(now).toISOString(), dataClass: n % 6 === 5 ? "private" : classes[n % 3], idempotencyKey: "intake:" + n,
       payload: {
         filingYear: 2025, amount: 101 + n, status: "submitted",
         "1099/~recipient": privateValues, notes: [privateValues.email, privateValues.ssn, privateValues.authorization],
@@ -75,7 +75,9 @@ it("recovers 1,000 inputs after in-flight worker kills, lost acknowledgment and 
       },
     };
     const commits: string[] = [];
+    const responses: string[] = [];
     const collect = (delivery: DeliveryResult) => {
+      responses.push(JSON.stringify(delivery));
       if (delivery.committed) commits.push(delivery.trace.envelope.idempotencyKey);
       return delivery;
     };
@@ -129,6 +131,9 @@ it("recovers 1,000 inputs after in-flight worker kills, lost acknowledgment and 
     expect(digestList(effects)).toBe(fingerprint);
     const expectedCloud = Array.from({ length: 900 }, (_, n) => n).filter(n => n % 3 !== 2).map(n => "invoice-" + n);
     expect(digestList(cloud.map(packet => JSON.parse(packet).envelope.id))).toBe(digestList(expectedCloud));
+    for (const dataClass of ["restricted-pii", "private"]) {
+      expect(traces.filter(t => t.envelope.dataClass === dataClass)).toHaveLength(150);
+    }
     const disk = readDisk();
     const budget = router.getStatus().budget;
     expect(budget.spentMicroUsd + budget.remainingMicroUsd).toBe(budgetMicroUsd);
@@ -137,13 +142,16 @@ it("recovers 1,000 inputs after in-flight worker kills, lost acknowledgment and 
     const metrics = {
       inputs: 1000, duplicates, unique: traces.length, killedReservations: 2 - kills.size,
       localAttempts: local.length, cloudAttempts: cloud.length, cloudRestricted: cloud.filter(x => x.includes("restricted-pii")).length,
+      cloudPrivate: cloud.filter(x => x.includes('"dataClass":"private"')).length,
+      localLeaks: countLeaks(local), responseLeaks: countLeaks(responses),
       cloudLeaks: countLeaks(cloud), diskFiles: disk.length, diskLeaks: countLeaks(disk),
       commits: commits.length, duplicateCommits: commits.length - new Set(commits).size,
       initialLocalDenials: denials, deadLetters: letters.length, recovered: letters.length - pending, skipped, pending, budget,
     };
     expect(metrics).toEqual({
       inputs: 1000, duplicates: 100, unique: 900, killedReservations: 2, localAttempts: 302, cloudAttempts: 600,
-      cloudRestricted: 0, cloudLeaks: 0, diskFiles: 900, diskLeaks: 0, commits: 900, duplicateCommits: 0,
+      cloudRestricted: 0, cloudPrivate: 0, cloudLeaks: 0, localLeaks: 0, responseLeaks: 0,
+      diskFiles: 900, diskLeaks: 0, commits: 900, duplicateCommits: 0,
       initialLocalDenials: 98, deadLetters: 101, recovered: 101, skipped: 1, pending: 0,
       budget: { budgetMicroUsd, spentMicroUsd: 8092, reservedMicroUsd: 0, remainingMicroUsd: 991908 },
     });

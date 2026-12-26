@@ -40,9 +40,9 @@ both themes. Fixed database identity colors in `src/lib/engines.ts` remain
 decorative icon/edge accents; application and compose accents use theme tokens.
 Alpha variants of service accents use `color-mix` so CSS variables work too.
 
-Tests run with the workspace's preinstalled Vitest (`npx vitest run`). This
-checkout's package manifest does not declare Vitest; test files are excluded
-from the runtime Docker build context, which installs only declared dependencies.
+Run `npm test` with the dashboard's Vitest dev dependency. The Docker build
+context excludes test files. The Compose round-trip test runs when the
+Docker Compose CLI is available.
 
 ## How it works
 
@@ -79,8 +79,16 @@ and the receipt for the original destination. A second click on a recovered deli
 returns the existing receipt.
 
 The dashboard uses the current user's Dokploy `project.all` grant. It assigns
-the verified project ID as tenant ID. Browser writes need the same-origin evidence
-checked by the dashboard proxy. All routes return uncached JSON.
+the verified project ID as tenant ID and rechecks environment grants on every
+request. An optional `environmentId` narrows the selected project. Status and
+preview require a project grant even without a selector. All five endpoints
+return uncached JSON. Writes require same-origin evidence at both the proxy
+and handler. Reverse proxies should preserve the public host and scheme and
+replace client-supplied forwarded headers.
+
+POST bodies are limited to 128 KiB of UTF-8 JSON. Malformed or oversized bodies,
+duplicate fields, and fractional or exponent-form estimates return HTTP 400.
+Provide micro-USD as nonnegative decimal integers up to 9,007,199,254,740,991.
 
 | Method and route | Input |
 | --- | --- |
@@ -95,15 +103,30 @@ identifiers and schema field names. Keep customer data out of keys and metadata.
 The server issues the content ID, key version, redaction manifest and any replay
 or failure fields. It fingerprints the original canonical JSON using a tenant key
 and replaces the idempotency key with a stable digest. Traces and compute adapters
-receive only the redacted projection. Free text is masked by default.
+receive only the redacted projection. The `wire-v2` policy masks free text and
+keeps only recognized schema fields and small operational numbers. An unknown
+key masks its containing object so the key cannot leak in a JSON Pointer.
+Trace and span IDs containing nine consecutive decimal digits are pseudonymized
+within the tenant. Payloads may contain up to 4,096 JSON values at depth 32.
+Producers must classify the first submission accurately and keep identifiers
+opaque. Reusing a key with different data, schema, class or environment
+conflicts even when sent over a different wire.
 
 ### Runtime and recovery
 
 - Run one dashboard writer per storage directory. Mount a private persistent
-  volume for `SWITCHYARD_WIRE_BUS_DIR` (defaults to `data/wire-bus` beside the
-  agent key). Keep `SWITCHYARD_WIRE_BUS_SECRET` stable and backed up separately.
+  volume without symlinks at `SWITCHYARD_WIRE_BUS_DIR`. The default is a
+  `wire-bus` directory beside the agent key, or `data/wire-bus` if unset.
+  Keep custom volumes outside the checkout and inject secrets at runtime.
+  Keep `SWITCHYARD_WIRE_BUS_SECRET` stable and backed up separately.
   The fallback is `SWITCHYARD_SESSION_SECRET`. A different key fails receipt
   verification. Back up the directory and preserve the Dokploy URL used for its namespace.
+- An exclusive per-project lock covers receipt lookup through publication.
+  Retry `WIRE_STORAGE_BUSY` (HTTP 503) with the same key. After an abrupt
+  dashboard exit, stop all writers before removing an orphaned `.lock` file.
+  The store ignores unpublished `.tmp` files. A damaged receipt or an older
+  trace that violates the disclosure policy blocks the project. Preserve the
+  original files and restore verified receipts before resuming delivery.
 - A mode-0600 atomic file replacement publishes the trace, dead letter and
   downstream inbox receipt together. The default limit is 2,048 detailed traces
   per project and 256 transitions per trace. Replay expires 30 days after failure.
@@ -113,16 +136,20 @@ receive only the redacted projection. Free text is masked by default.
   `getComputeRouter().registerWorker(worker)` or sends
   `getComputeRouter().heartbeat(workerId)` for a registered worker. Default IDs
   match the five worker kinds. Heartbeats expire after 15 seconds by default.
-  Both private classes require local capacity, including on replay.
-- Slots, fencing counters and the installation budget live in the dashboard
-  process and reset on restart. `SWITCHYARD_COMPUTE_BUDGET_MICRO_USD` defaults to
+  Both private classes require local capacity, including on replay. Enroll
+  only trusted local endpoints as local workers. Workers receive a redacted
+  envelope. They have no authority to publish a downstream effect.
+- Fencing tokens increase across every worker in a live router. Slots, fences
+  and the installation budget reset on dashboard restart. `SWITCHYARD_COMPUTE_BUDGET_MICRO_USD` defaults to
   1,000,000. The default delivery records a local inbox receipt and charges the
   estimate. It makes no provider calls. A server-side `WireBusStore` can supply a
   synchronous `compute` adapter returning actual integer micro-USD. Any external
   business write needs its own idempotent receipt at the destination.
 
 Run `npm test -- src/lib/wire-bus/stress-zero-leak.test.ts` for the deterministic
-worker-loss and replay drill. Its local and cloud destinations are synthetic.
+worker-loss and replay drill. It checks 1,000 inputs, including both private
+classes, against synthetic local and cloud destinations. It also scans delivery
+results and persisted receipts for the test canaries.
 
 ## Run locally
 

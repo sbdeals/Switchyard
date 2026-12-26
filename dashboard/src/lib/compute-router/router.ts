@@ -1,8 +1,9 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import type { SwitchyardEnvelope } from "../wire-bus/types";
+import { isAsyncFunction, isGeneratorFunction, isPromise, isProxy } from "node:util/types";
+import type { DataClassification, SwitchyardEnvelope } from "../wire-bus/types";
 import { isDataClass, isTimestamp, isWireId } from "../wire-bus/validation";
-import { assertMicroUsd, selectRoute, workerRef } from "./policy";
+import { assertMicroUsd, optionalField, ownField, selectRoute, workerRef } from "./policy";
 import type {
   ComputeWorker, RouteDecision, RouteInput, RoutePreview, RouteRequest, RouterStatus,
   SlotReservation, WorkerRef, WorkerStatus, WorkerTelemetry,
@@ -16,14 +17,16 @@ export interface ComputeRouterOptions {
 }
 
 type RoutingEnvelope = Pick<SwitchyardEnvelope, "id" | "dataClass">;
+type WorkerRecord = Pick<ComputeWorker, "activeSlots" | "maxSlots" | "heartbeatTtlMs" |
+  "lastHeartbeatAt" | "status" | "supportsDataClasses"> & WorkerRef;
 
 interface WorkerState {
-  worker: ComputeWorker;
+  worker: WorkerRecord;
   fencingToken: number;
   leases: Map<string, SlotReservation>;
 }
 
-function heartbeatExpired(worker: ComputeWorker, now: number): boolean {
+function heartbeatExpired(worker: WorkerRecord, now: number): boolean {
   const age = now - Date.parse(worker.lastHeartbeatAt);
   return age < 0 || age >= worker.heartbeatTtlMs;
 }
@@ -33,36 +36,69 @@ function isStatus(status: unknown): status is WorkerStatus {
 }
 
 /**
- * One synchronous writer per dashboard process. No await or external I/O
- * between the policy check and the slot + budget mutation.
+ * One synchronous writer per dashboard process. The journal can publish
+ * under a validated lease, with all router operations blocked until it returns.
  */
 export class ComputeRouter {
   private readonly workers = new Map<string, WorkerState>();
   private readonly budgetMicroUsd: number;
   private spentMicroUsd = 0;
+  // A token from one worker must never match a live lease on another.
+  private lastFence = 0;
+  private publishing = false;
   private readonly now: () => number;
   private readonly reservationTtlMs: number;
 
   constructor(options: ComputeRouterOptions) {
-    assertMicroUsd(options.budgetMicroUsd);
-    this.budgetMicroUsd = options.budgetMicroUsd;
-    this.now = options.now ?? Date.now;
-    this.reservationTtlMs = options.reservationTtlMs ?? 60_000;
+    if (isProxy(options)) throw new Error("Invalid router options.");
+    this.budgetMicroUsd = ownField(options, "budgetMicroUsd");
+    assertMicroUsd(this.budgetMicroUsd);
+    const clock = optionalField(options, "now") ?? Date.now;
+    // Even a dry run can observe expiry. Never resurrect a stale lease if
+    // the wall clock subsequently moves backwards or becomes invalid.
+    let latest = -Infinity;
+    this.now = () => {
+      const now = clock();
+      if (!Number.isSafeInteger(now) || !Number.isFinite(new Date(now).getTime()) || now < latest) {
+        throw new Error("Invalid router clock.");
+      }
+      latest = now;
+      return now;
+    };
+    this.reservationTtlMs = optionalField(options, "reservationTtlMs") ?? 60_000;
     if (!Number.isSafeInteger(this.reservationTtlMs) || this.reservationTtlMs <= 0) throw new Error("Invalid lease TTL.");
-    for (const worker of options.workers ?? []) this.registerWorker(worker);
+    for (const worker of optionalField(options, "workers") ?? []) this.registerWorker(worker);
+  }
+
+  // Even getStatus() can reclaim a slot. Prohibit reentry while publishing.
+  private requireIdle(): void {
+    if (this.publishing) throw new Error("ROUTER_BUSY");
   }
 
   registerWorker(input: ComputeWorker): void {
-    const worker = structuredClone(input);
-    workerRef(worker);
-    assertMicroUsd(worker.costPer1kTokensMicroUsd);
-    if (!Number.isSafeInteger(worker.maxSlots) || worker.maxSlots <= 0 ||
-        !Number.isSafeInteger(worker.activeSlots) || worker.activeSlots < 0 || worker.activeSlots > worker.maxSlots ||
-        !Number.isSafeInteger(worker.heartbeatTtlMs) || worker.heartbeatTtlMs <= 0 ||
-        !isTimestamp(worker.lastHeartbeatAt) || !isStatus(worker.status) ||
-        !Array.isArray(worker.supportsDataClasses) || !worker.supportsDataClasses.every(isDataClass)) {
+    this.requireIdle();
+    if (isProxy(input)) throw new Error("Invalid compute worker.");
+    const ref = workerRef(input);
+    assertMicroUsd(ownField(input, "costPer1kTokensMicroUsd"));
+    const maxSlots = ownField(input, "maxSlots");
+    const activeSlots = ownField(input, "activeSlots");
+    const heartbeatTtlMs = ownField(input, "heartbeatTtlMs");
+    const lastHeartbeatAt = ownField(input, "lastHeartbeatAt");
+    const status = ownField(input, "status");
+    const classes = ownField(input, "supportsDataClasses");
+    if (!Number.isSafeInteger(maxSlots) || maxSlots <= 0 ||
+        !Number.isSafeInteger(activeSlots) || activeSlots < 0 || activeSlots > maxSlots ||
+        !Number.isSafeInteger(heartbeatTtlMs) || heartbeatTtlMs <= 0 ||
+        !isTimestamp(lastHeartbeatAt) || !isStatus(status) || isProxy(classes) || !Array.isArray(classes)) {
       throw new Error("Invalid compute worker.");
     }
+    const supportsDataClasses: DataClassification[] = [];
+    for (let i = 0; i < classes.length; i++) {
+      const dataClass = ownField(classes, i);
+      if (!isDataClass(dataClass)) throw new Error("Invalid worker capability.");
+      supportsDataClasses.push(dataClass);
+    }
+    const worker = { ...ref, maxSlots, activeSlots, heartbeatTtlMs, lastHeartbeatAt, status, supportsDataClasses };
     const previous = this.workers.get(worker.id);
     if (previous) {
       this.snapshot(this.now(), true);
@@ -72,20 +108,22 @@ export class ComputeRouter {
   }
 
   heartbeat(workerId: string, status: WorkerStatus = "online", activeSlots?: number): void {
+    this.requireIdle();
     const state = this.workers.get(workerId);
     if (!state || !isStatus(status)) throw new Error("Invalid heartbeat.");
     const now = this.now();
     // Reclaim before refreshing, even if nobody checked status during the outage.
     this.snapshot(now, true);
     const external = activeSlots ?? state.worker.activeSlots;
-    if (!Number.isSafeInteger(external) || external < 0 || external > state.worker.maxSlots - state.leases.size) {
+    const held = status === "offline" ? 0 : state.leases.size;
+    if (!Number.isSafeInteger(external) || external < 0 || external > state.worker.maxSlots - held) {
       throw new Error("Invalid worker capacity.");
     }
     if (status === "offline") state.leases.clear();
     state.worker = { ...state.worker, status, activeSlots: external, lastHeartbeatAt: new Date(now).toISOString() };
   }
 
-  /** Derive holds from live leases so preview sees expiry without mutating any state. */
+  /** Derive holds from live leases so previews never mutate slots or budget. */
   private snapshot(now: number, reclaim: boolean): RouterStatus {
     let reservedMicroUsd = 0;
     const workers: WorkerTelemetry[] = [];
@@ -116,10 +154,13 @@ export class ComputeRouter {
   }
 
   getStatus(): RouterStatus {
+    this.requireIdle();
     return this.snapshot(this.now(), true);
   }
 
   previewRoute(input: RouteInput): RoutePreview {
+    this.requireIdle();
+    if (isProxy(input)) throw new Error("Invalid routing input.");
     return selectRoute(this.snapshot(this.now(), false), input);
   }
 
@@ -136,43 +177,71 @@ export class ComputeRouter {
   }
 
   private reserve(
-    { id, dataClass }: RoutingEnvelope,
-    { estimatedCostMicroUsd, preferredWorkerKind }: RouteRequest,
+    envelope: RoutingEnvelope,
+    request: RouteRequest,
     workerId?: string,
   ): RouteDecision {
+    this.requireIdle();
+    if (isProxy(envelope) || isProxy(request)) throw new Error("Invalid routing input.");
+    const id = ownField(envelope, "id");
+    const dataClass = ownField(envelope, "dataClass");
+    const estimatedCostMicroUsd = ownField(request, "estimatedCostMicroUsd");
+    const preferredWorkerKind = optionalField(request, "preferredWorkerKind");
     if (!isWireId(id)) throw new Error("Invalid envelope ID.");
     const now = this.now();
     const decision = selectRoute(this.snapshot(now, true), { dataClass, estimatedCostMicroUsd, preferredWorkerKind }, workerId);
     if (!decision.allowed) return decision;
     const state = this.workers.get(decision.worker.id)!;
-    const fencingToken = state.fencingToken + 1;
-    if (!Number.isSafeInteger(fencingToken)) throw new Error("Worker fencing token exhausted.");
+    const fencingToken = this.lastFence + 1;
+    if (!Number.isSafeInteger(fencingToken)) throw new Error("Router fencing token exhausted.");
     const reservation: SlotReservation = Object.freeze({
       reservationId: randomUUID(), workerId: decision.worker.id, envelopeId: id, fencingToken,
       acquiredAt: new Date(now).toISOString(), expiresAt: new Date(now + this.reservationTtlMs).toISOString(),
       estimatedCostMicroUsd,
     });
+    this.lastFence = fencingToken;
     state.fencingToken = fencingToken;
     state.leases.set(reservation.reservationId, reservation);
     return { ...decision, reservation };
   }
 
-  commitReservation(reservationId: string, fencingToken: number, actualCostMicroUsd: number): void {
+  commitReservation(
+    reservationId: string, fencingToken: number, actualCostMicroUsd: number, beforeCommit?: () => void,
+  ): void {
     assertMicroUsd(actualCostMicroUsd);
-    this.settle(reservationId, fencingToken, actualCostMicroUsd);
+    this.settle(reservationId, fencingToken, actualCostMicroUsd, beforeCommit);
   }
 
   releaseReservation(reservationId: string, fencingToken: number): void {
     this.settle(reservationId, fencingToken, 0);
   }
 
-  private settle(reservationId: string, fencingToken: number, cost: number): void {
+  private publish(write: () => void): void {
+    const invalid = () => new TypeError("Reservation publication must be synchronous.");
+    if (typeof write !== "function" || isProxy(write) || isAsyncFunction(write) || isGeneratorFunction(write)) throw invalid();
+    this.publishing = true;
+    try {
+      const result: unknown = write();
+      if (isPromise(result)) {
+        // A non-async wrapper can still return a rejected promise.
+        void result.catch(() => {});
+        throw invalid();
+      }
+      if (result != null && typeof (result as PromiseLike<unknown>).then === "function") throw invalid();
+    } finally {
+      this.publishing = false;
+    }
+  }
+
+  private settle(reservationId: string, fencingToken: number, cost: number, beforeCommit?: () => void): void {
+    this.requireIdle();
     const { budget } = this.snapshot(this.now(), true);
     for (const { leases } of this.workers.values()) {
       const held = leases.get(reservationId);
       if (!held || held.fencingToken !== fencingToken) continue;
       // Other concurrent slots keep their full reservations.
       if (cost > budget.remainingMicroUsd + held.estimatedCostMicroUsd) throw new Error("BUDGET_EXCEEDED");
+      if (beforeCommit !== undefined) this.publish(beforeCommit);
       this.spentMicroUsd += cost;
       leases.delete(reservationId);
       return;
@@ -195,7 +264,9 @@ function defaultWorker(ref: WorkerRef, endpoint: string): ComputeWorker {
 const runtime = globalThis as typeof globalThis & { __switchyardComputeRouter?: ComputeRouter };
 
 export function getComputeRouter(): ComputeRouter {
-  if (runtime.__switchyardComputeRouter) return runtime.__switchyardComputeRouter;
+  if (Object.hasOwn(runtime, "__switchyardComputeRouter") && runtime.__switchyardComputeRouter) {
+    return runtime.__switchyardComputeRouter;
+  }
   const configured = process.env.SWITCHYARD_COMPUTE_BUDGET_MICRO_USD ?? "1000000";
   if (!/^\d+$/.test(configured)) throw new Error("Invalid compute budget.");
   runtime.__switchyardComputeRouter = new ComputeRouter({

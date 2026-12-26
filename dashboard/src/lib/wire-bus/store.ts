@@ -1,10 +1,12 @@
 import "server-only";
+import { types } from "node:util";
 import {
-  getComputeRouter, isWorkerKind, type ComputeRouter, type RouteRequest, type WorkerRef,
+  getComputeRouter, isMicroUsd, isWorkerKind, type ComputeRouter, type RouteRequest, type WorkerRef,
 } from "../compute-router";
-import { projectEnvelope, replayEnvelope } from "./envelope";
+import { ownRecord, projectEnvelope, replayEnvelope } from "./envelope";
 import { conflict, defaultDirectory, ProjectJournal, projectPath, type Delivery } from "./journal";
 import { serverSecret } from "./redaction";
+import { withProjectLock } from "./storage";
 import { append, fail, failureCode, requireHopCapacity } from "./transitions";
 import type {
   DeadLetterEntry, DeliveryResult, Scope, SwitchyardEnvelope, WireAccess, WireFilters, WireHopStatus, WireTraceRecord,
@@ -32,7 +34,7 @@ export interface IngestOptions extends Partial<RouteRequest>, WireAccess {
 
 function visible({ tenantId, environmentId }: Scope, access: WireAccess) {
   return (access.tenantId === undefined || access.tenantId === tenantId)
-    && (access.environmentIds === undefined || access.environmentIds.includes(environmentId));
+    && (access.environmentIds === undefined || (Array.isArray(access.environmentIds) && access.environmentIds.includes(environmentId)));
 }
 
 function authorize(scope: Scope, access: WireAccess) {
@@ -59,45 +61,48 @@ export class WireBusStore {
     this.secret = options.secret ?? serverSecret();
     this.maxTraces = options.maxTraces ?? 2_048;
     this.now = options.now ?? Date.now;
-    requireValid(this.secret && Number.isSafeInteger(this.maxTraces) && this.maxTraces > 0 && this.maxTraces <= 16_384);
+    requireValid(typeof this.secret === "string" && this.secret.trim()
+      && Number.isSafeInteger(this.maxTraces) && this.maxTraces > 0 && this.maxTraces <= 16_384);
   }
 
-  // Keep only one project's working set resident. A project switch or another
-  // writer's atomic replacement invalidates the index.
-  private open(projectId: string) {
+  private transaction<T>(projectId: string, run: (journal: ProjectJournal) => T): T {
     const dir = projectPath(this.baseDir, projectId);
-    if (!this.journal?.current(dir)) this.journal = new ProjectJournal(dir, this.secret, this.maxTraces);
-    return this.journal;
+    return withProjectLock(dir, (previous, revision) => {
+      if (!this.journal?.current(dir, previous)) this.journal = new ProjectJournal(dir, this.secret, this.maxTraces);
+      const journal = this.journal;
+      const value = run(journal);
+      journal.revision = revision;
+      return value;
+    });
   }
 
   private at() { return new Date(this.now()).toISOString(); }
 
   ingestEnvelope(input: IngestOptions): DeliveryResult {
-    const { wireId, targetNodeId = wireId, estimatedCostMicroUsd = 0, preferredWorkerKind } = input;
+    const { wireId, targetNodeId = wireId, estimatedCostMicroUsd = 0, preferredWorkerKind, envelope: raw, defer } = ownRecord(input);
     requireValid(isWireId(wireId) && isWireId(targetNodeId) &&
-      Number.isSafeInteger(estimatedCostMicroUsd) && estimatedCostMicroUsd >= 0 &&
+      isMicroUsd(estimatedCostMicroUsd) && (defer === undefined || typeof defer === "boolean") &&
       (preferredWorkerKind === undefined || isWorkerKind(preferredWorkerKind)));
-    const envelope = projectEnvelope(input.envelope, this.secret);
+    const envelope = projectEnvelope(raw, this.secret);
     authorize(envelope.scope, input);
-    const journal = this.open(envelope.scope.projectId);
-    const prior = journal.existing(wireId, envelope.idempotencyKey);
-    if (prior) {
-      const existing = prior.trace.envelope;
-      authorize(existing.scope, input);
-      if (existing.scope.environmentId !== envelope.scope.environmentId ||
-          existing.contentId !== envelope.contentId || existing.dataClass !== envelope.dataClass ||
-          existing.schema !== envelope.schema || prior.trace.targetNodeId !== targetNodeId) throw conflict();
-      return result(prior, true);
-    }
-    const at = this.at();
-    const trace = append({ envelope, wireId, targetNodeId, status: "queued", hops: [], updatedAt: at },
-      { status: "queued" }, at);
-    const delivery = { trace, request: { estimatedCostMicroUsd, preferredWorkerKind } };
-    journal.preflight(delivery);
-    journal.makeRoom(envelope.id, this.now());
-    if (!input.defer) return this.deliver(journal, delivery);
-    journal.save(delivery);
-    return result(delivery);
+    return this.transaction(envelope.scope.projectId, journal => {
+      const prior = journal.existing(wireId, envelope.idempotencyKey);
+      if (prior) authorize(prior.trace.envelope.scope, input);
+      journal.checkBinding(envelope);
+      if (prior) {
+        if (prior.trace.targetNodeId !== targetNodeId) throw conflict();
+        return result(prior, true);
+      }
+      const at = this.at();
+      const trace = append({ envelope, wireId, targetNodeId, status: "queued", hops: [], updatedAt: at },
+        { status: "queued" }, at);
+      const delivery = { trace, request: { estimatedCostMicroUsd, preferredWorkerKind } };
+      journal.preflight(delivery);
+      journal.makeRoom(envelope.id, this.now());
+      if (!defer) return this.deliver(journal, delivery);
+      journal.save(delivery);
+      return result(delivery);
+    });
   }
 
   private deliver(journal: ProjectJournal, delivery: Delivery): DeliveryResult {
@@ -113,30 +118,38 @@ export class WireBusStore {
       // worker to recover a receipt for an already completed business write.
       router.previewRoute({ ...request, dataClass: envelope.dataClass });
       next = append(next, { status: "succeeded", effect: "skipped", cost: 0 }, this.at());
-    } else {
-      const route = router.routeEnvelope(next.envelope, request);
-      if (!route.allowed) return this.saveFailure(journal, delivery, route.code);
-      const { worker, reservation: { reservationId, fencingToken } } = route;
-      let cost: number;
-      try {
-        if (next.status !== "running") next = append(next, { status: "running", worker }, this.at());
-        cost = this.options.compute
-          ? this.options.compute(structuredClone(worker), structuredClone(next.envelope), structuredClone(request))
-          : request.estimatedCostMicroUsd;
-        router.commitReservation(reservationId, fencingToken, cost);
-      } catch (error) {
-        try { router.releaseReservation(reservationId, fencingToken); } catch { /* Already fenced. */ }
-        const code = error instanceof Error && error.message === "BUDGET_EXCEEDED" ? "BUDGET_EXCEEDED" : "WORKER_LOST";
-        return this.saveFailure(journal, { ...delivery, trace: { ...next, envelope } }, code);
-      }
-      next = append(next, { status: "succeeded", worker, cost, effect: "committed" }, this.at());
+      const skipped: Delivery = { ...delivery, trace: next, deadLetter: deadLetter && { ...deadLetter, status: "resolved" } };
+      journal.save(skipped);
+      return result(skipped);
     }
-    const done: Delivery = {
-      ...delivery, trace: next,
-      deadLetter: deadLetter && { ...deadLetter, status: alreadyWritten ? "resolved" : "replayed" },
-    };
-    journal.save(done, alreadyWritten ? undefined : targetNodeId);
-    return result(done);
+    const route = router.routeEnvelope(next.envelope, request);
+    if (!route.allowed) return this.saveFailure(journal, delivery, route.code);
+    const { worker, reservation: { reservationId, fencingToken } } = route;
+    let publishing = false;
+    try {
+      if (next.status !== "running") next = append(next, { status: "running", worker }, this.at());
+      const cost = this.options.compute
+        ? this.options.compute(structuredClone(worker), structuredClone(next.envelope), structuredClone(request))
+        : request.estimatedCostMicroUsd;
+      // A misconfigured async adapter must never emit an unhandled rejection.
+      if (types.isPromise(cost)) void cost.catch(() => {});
+      if (!isMicroUsd(cost)) throw new Error("Invalid settlement.");
+      const done: Delivery = {
+        ...delivery, trace: append(next, { status: "succeeded", worker, cost, effect: "committed" }, this.at()),
+        deadLetter: deadLetter && { ...deadLetter, status: "replayed" },
+      };
+      router.commitReservation(reservationId, fencingToken, cost, () => {
+        publishing = true;
+        journal.save(done, targetNodeId);
+      });
+      return result(done);
+    } catch (error) {
+      try { router.releaseReservation(reservationId, fencingToken); } catch { /* Already fenced. */ }
+      // Never overwrite a possibly published receipt with a failure record.
+      if (publishing) throw error;
+      const code = error instanceof Error && error.message === "BUDGET_EXCEEDED" ? "BUDGET_EXCEEDED" : "WORKER_LOST";
+      return this.saveFailure(journal, { ...delivery, trace: { ...next, envelope } }, code);
+    }
   }
 
   private saveFailure(journal: ProjectJournal, delivery: Delivery, code: unknown) {
@@ -146,50 +159,56 @@ export class WireBusStore {
   }
 
   recordHop(projectId: string, envelopeId: string, hop: { status: WireHopStatus; code?: string }): DeliveryResult {
-    requireValid(isHopStatus(hop.status));
-    if (hop.status === "replayed") return this.replayDeadLetter(projectId, envelopeId);
-    if (hop.status === "dead_lettered") return this.deadLetterEnvelope(projectId, envelopeId, hop);
-    const journal = this.open(projectId);
-    const delivery = journal.get(envelopeId);
-    const { trace } = delivery;
-    if (trace.status === hop.status) return result(delivery, true);
-    if (trace.status === "succeeded" || trace.status === "dead_lettered" || trace.status === "failed") throw conflict();
-    // No direct success acknowledgment can bypass the compute or receipt checks.
-    if (hop.status === "succeeded") return this.deliver(journal, delivery);
-    if (hop.status === "queued") throw conflict();
-    const next = append(trace, { status: hop.status, code: hop.status === "failed" ? failureCode(hop.code) : undefined }, this.at());
-    const updated = { ...delivery, trace: next };
-    journal.save(updated);
-    return result(updated);
+    const { status, code } = ownRecord(hop);
+    requireValid(isHopStatus(status));
+    if (status === "replayed") return this.replayDeadLetter(projectId, envelopeId);
+    if (status === "dead_lettered") {
+      return this.deadLetterEnvelope(projectId, envelopeId, { code: code === undefined ? undefined : failureCode(code) });
+    }
+    return this.transaction(projectId, journal => {
+      const delivery = journal.get(envelopeId);
+      const { trace } = delivery;
+      if (trace.status === status) return result(delivery, true);
+      if (trace.status === "succeeded" || trace.status === "dead_lettered" || trace.status === "failed") throw conflict();
+      // No direct success acknowledgment can bypass the compute or receipt checks.
+      if (status === "succeeded") return this.deliver(journal, delivery);
+      if (status === "queued") throw conflict();
+      const next = append(trace, { status, code: status === "failed" ? failureCode(code) : undefined }, this.at());
+      const updated = { ...delivery, trace: next };
+      journal.save(updated);
+      return result(updated);
+    });
   }
 
   deadLetterEnvelope(projectId: string, envelopeId: string, failure: { code?: string; errorMessage?: string } = {}) {
-    const journal = this.open(projectId);
-    const delivery = journal.get(envelopeId);
-    if (delivery.deadLetter?.status === "pending") return result(delivery, true);
-    return this.saveFailure(journal, delivery, failure.code ?? delivery.trace.hops.at(-1)?.code);
+    return this.transaction(projectId, journal => {
+      const delivery = journal.get(envelopeId);
+      if (delivery.deadLetter?.status === "pending") return result(delivery, true);
+      return this.saveFailure(journal, delivery, failure.code ?? delivery.trace.hops.at(-1)?.code);
+    });
   }
 
   replayDeadLetter(projectId: string, envelopeId: string, access: WireAccess = {}): DeliveryResult {
-    const journal = this.open(projectId);
-    const delivery = journal.get(envelopeId);
-    const { trace, deadLetter } = delivery;
-    authorize(trace.envelope.scope, access);
-    if (!deadLetter) throw new WireBusError(409, "NOT_DEAD_LETTERED");
-    if (deadLetter.status !== "pending") return result(delivery, true);
-    if (!trace.envelope.deadLetter || Date.parse(trace.envelope.deadLetter.expiresAt) <= this.now()) {
-      throw new WireBusError(410, "REPLAY_EXPIRED");
-    }
-    const at = this.at();
-    const replay = append({ ...trace, envelope: replayEnvelope(trace.envelope) }, { status: "replayed" }, at);
-    return this.deliver(journal, {
-      ...delivery, trace: replay,
-      deadLetter: { ...deadLetter, replayedCount: deadLetter.replayedCount + 1, lastReplayedAt: at },
+    return this.transaction(projectId, journal => {
+      const delivery = journal.get(envelopeId);
+      const { trace, deadLetter } = delivery;
+      authorize(trace.envelope.scope, access);
+      if (!deadLetter) throw new WireBusError(409, "NOT_DEAD_LETTERED");
+      if (deadLetter.status !== "pending") return result(delivery, true);
+      if (!trace.envelope.deadLetter || Date.parse(trace.envelope.deadLetter.expiresAt) <= this.now()) {
+        throw new WireBusError(410, "REPLAY_EXPIRED");
+      }
+      const at = this.at();
+      const replay = append({ ...trace, envelope: replayEnvelope(trace.envelope) }, { status: "replayed" }, at);
+      return this.deliver(journal, {
+        ...delivery, trace: replay,
+        deadLetter: { ...deadLetter, replayedCount: deadLetter.replayedCount + 1, lastReplayedAt: at },
+      });
     });
   }
 
   private matching(projectId: string, filters: WireFilters) {
-    return Array.from(this.open(projectId).values()).filter(({ trace }) =>
+    return this.transaction(projectId, journal => Array.from(journal.values())).filter(({ trace }) =>
       visible(trace.envelope.scope, filters)
       && (!filters.status || trace.status === filters.status)
       && (!filters.dataClass || trace.envelope.dataClass === filters.dataClass)
@@ -197,23 +216,31 @@ export class WireBusStore {
       .reverse().sort((a, b) => b.trace.updatedAt.localeCompare(a.trace.updatedAt));
   }
 
+  tracePage(projectId: string, filters: WireFilters = {}) {
+    const matches = this.matching(projectId, filters);
+    const entries = matches.flatMap(({ deadLetter }) => deadLetter ? [deadLetter] : []);
+    entries.sort((a, b) => Number(b.status === "pending") - Number(a.status === "pending"));
+    return structuredClone({
+      traces: matches.slice(0, filters.limit).map(({ trace }) => trace),
+      deadLetters: entries.slice(0, filters.limit),
+      summary: {
+        total: matches.length,
+        pending: entries.filter(entry => entry.status === "pending").length,
+        succeeded: matches.filter(({ trace }) => trace.status === "succeeded").length,
+      },
+    });
+  }
+
   listTraces(projectId: string, filters: WireFilters = {}): WireTraceRecord[] {
-    return structuredClone(this.matching(projectId, filters).slice(0, filters.limit).map(({ trace }) => trace));
+    return this.tracePage(projectId, filters).traces;
   }
 
   listDeadLetters(projectId: string, filters: WireFilters = {}): DeadLetterEntry[] {
-    const entries = this.matching(projectId, filters).flatMap(({ deadLetter }) => deadLetter ? [deadLetter] : []);
-    entries.sort((a, b) => Number(b.status === "pending") - Number(a.status === "pending"));
-    return structuredClone(entries.slice(0, filters.limit));
+    return this.tracePage(projectId, filters).deadLetters;
   }
 
   summary(projectId: string, filters: WireFilters = {}) {
-    const matches = this.matching(projectId, filters);
-    return {
-      total: matches.length,
-      pending: matches.filter(({ deadLetter }) => deadLetter?.status === "pending").length,
-      succeeded: matches.filter(({ trace }) => trace.status === "succeeded").length,
-    };
+    return this.tracePage(projectId, { ...filters, limit: 0 }).summary;
   }
 }
 

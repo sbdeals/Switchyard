@@ -9,6 +9,7 @@ export async function GET(request: Request) {
     const scope = project(query.get("projectId"));
     if (scope instanceof Response) return scope;
 
+    if (["status", "dataClass", "wireId", "limit"].some((key) => query.getAll(key).length > 1)) return invalid();
     const status = query.get("status") ?? undefined;
     const dataClass = query.get("dataClass") ?? undefined;
     const wireId = query.get("wireId") ?? undefined;
@@ -20,11 +21,6 @@ export async function GET(request: Request) {
 
     const { projectId, ...access } = scope;
     const filters = { ...access, status, dataClass, wireId, limit: Number(limit) };
-    const store = getWireBusStore();
-    return wireJson({
-      traces: store.listTraces(projectId, filters),
-      deadLetters: store.listDeadLetters(projectId, filters),
-      summary: store.summary(projectId, filters),
-    });
+    return wireJson(getWireBusStore().tracePage(projectId, filters));
   });
 }

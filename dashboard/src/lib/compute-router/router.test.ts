@@ -3,6 +3,7 @@ import {
   ComputeRouter, getComputeRouter, isWorkerKind, resetComputeRouter,
   type ComputeWorker, type WorkerRef,
 } from "./index";
+import { selectRoute } from "./policy";
 
 vi.mock("server-only", () => ({}));
 
@@ -83,6 +84,62 @@ describe("hard privacy policy", () => {
     expect(() => router.reserveSlot(openai.id, { id: "test", dataClass: undefined as never }, 1)).toThrow();
   });
 
+  it("requires explicit data properties across direct, preferred and preview routes", () => {
+    const router = routerWith(worker(openai), worker(mini));
+    const request = { estimatedCostMicroUsd: 1, preferredWorkerKind: openai.kind };
+    const before = router.getStatus();
+    const inherited = Object.assign(Object.create({ dataClass: "public" }), request, { id: "event" });
+    const getter = vi.fn(() => "public" as const);
+    const accessor = Object.defineProperty({ id: "event", ...request }, "dataClass", { get: getter });
+    const hidden = Object.defineProperty({ id: "event", ...request }, "dataClass", { value: "public" });
+    const forged = new Proxy({ ...privateEnvelope, ...request }, {
+      getOwnPropertyDescriptor(target, key) {
+        return key === "dataClass"
+          ? { enumerable: true, configurable: true, value: "public" }
+          : Reflect.getOwnPropertyDescriptor(target, key);
+      },
+    });
+    for (const input of [
+      inherited, accessor, hidden, forged, ...["Private", "restricted-pii ", " public", "__proto__", "constructor", ["public"]]
+        .map(dataClass => ({ ...request, id: "event", dataClass })),
+    ]) {
+      expect(() => router.previewRoute(input)).toThrow();
+      expect(() => router.routeEnvelope(input, request)).toThrow();
+      expect(() => router.reserveSlot(openai.id, input, 1)).toThrow();
+    }
+    expect(getter).not.toHaveBeenCalled();
+    const inheritedKind = Object.assign(Object.create({ preferredWorkerKind: openai.kind }),
+      publicEnvelope, { estimatedCostMicroUsd: 1 });
+    expect(router.previewRoute(inheritedKind)).toEqual({ allowed: true, worker: mini });
+    expect(router.getStatus()).toEqual(before);
+  });
+
+  it("rejects inherited identities, getters and sparse capability lists at enrollment", () => {
+    const router = new ComputeRouter(Object.assign(Object.create({ workers: [worker(mini)] }), { budgetMicroUsd: 100 }));
+    expect(() => router.registerWorker(Object.create(worker(mini)))).toThrow();
+    expect(() => router.registerWorker(new Proxy(worker(mini), {}))).toThrow();
+    expect(() => router.registerWorker({ ...worker(mini), get locality() { return "local" as const; } } as ComputeWorker)).toThrow();
+    expect(() => router.registerWorker({ ...worker(mini), supportsDataClasses: new Array(3) })).toThrow();
+    expect(router.getStatus().workers).toEqual([]);
+  });
+
+  it("cannot switch a verified local identity to cloud during policy selection", () => {
+    const status = routerWith(worker(mini)).getStatus();
+    const candidate = { ...status.workers[0] };
+    const input = { ...privateEnvelope, estimatedCostMicroUsd: 1, preferredWorkerKind: openai.kind };
+    const kind = vi.fn().mockReturnValueOnce(mini.kind).mockReturnValueOnce(mini.kind).mockReturnValue(openai.kind);
+    const locality = vi.fn().mockReturnValueOnce("local").mockReturnValueOnce("local").mockReturnValue("cloud");
+    const forged = Object.defineProperties({ ...candidate }, { kind: { get: kind }, locality: { get: locality } });
+    expect(() => selectRoute({ ...status, workers: [forged] }, input)).toThrow();
+    expect(kind).not.toHaveBeenCalled();
+    expect(locality).not.toHaveBeenCalled();
+    Object.defineProperty(candidate, "status", { get() {
+      Object.assign(candidate, openai);
+      return "online";
+    } });
+    expect(selectRoute({ ...status, workers: [candidate] }, input)).toEqual({ allowed: true, worker: mini });
+  });
+
   it("isolates registration, status and dry runs from each other and omits operator-only fields", () => {
     const record = worker(mini);
     const router = routerWith(record);
@@ -97,6 +154,80 @@ describe("hard privacy policy", () => {
 });
 
 describe("leases and integer budget", () => {
+  it("publishes only after checking the lease and budget, fencing all reentrant router calls", () => {
+    const router = routerWith(worker(mini));
+    const { reservationId, fencingToken } = router.reserveSlot(mini.id, privateEnvelope, 100);
+    const publish = vi.fn(() => {
+      for (const nested of [
+        () => router.getStatus(),
+        () => router.previewRoute({ ...privateEnvelope, estimatedCostMicroUsd: 0 }),
+        () => router.routeEnvelope(publicEnvelope, { estimatedCostMicroUsd: 0 }),
+        () => router.reserveSlot(mini.id, publicEnvelope, 0),
+        () => router.registerWorker(worker(gpu)),
+        () => router.heartbeat(mini.id, "offline"),
+        () => router.releaseReservation(reservationId, fencingToken),
+        () => router.commitReservation(reservationId, fencingToken, 100),
+      ]) expect(nested).toThrow("ROUTER_BUSY");
+    });
+    expect(() => router.commitReservation(reservationId, fencingToken + 1, 30, publish)).toThrow("STALE_RESERVATION");
+    expect(() => router.commitReservation(reservationId, fencingToken, 101, publish)).toThrow("BUDGET_EXCEEDED");
+    expect(() => router.commitReservation(reservationId, fencingToken, NaN, publish)).toThrow();
+    expect(publish).not.toHaveBeenCalled();
+    router.commitReservation(reservationId, fencingToken, 30, publish);
+    expect(() => router.commitReservation(reservationId, fencingToken, 30, publish)).toThrow("STALE_RESERVATION");
+    expect(publish).toHaveBeenCalledOnce();
+    expect(router.getStatus().budget).toMatchObject({ spentMicroUsd: 30, reservedMicroUsd: 0, remainingMicroUsd: 70 });
+  });
+
+  it("does not charge on failed or asynchronous publication and leaves the reservation releasable", () => {
+    const router = routerWith(worker(mini));
+    const { reservationId, fencingToken } = router.reserveSlot(mini.id, privateEnvelope, 60);
+    const before = router.getStatus();
+    const commit = (write: () => void) => router.commitReservation(reservationId, fencingToken, 60, write);
+    expect(() => commit(() => { throw new Error("storage"); })).toThrow("storage");
+    let invoked = false;
+    expect(() => commit(async () => { invoked = true; })).toThrow("synchronous");
+    expect(invoked).toBe(false);
+    expect(() => commit(() => Promise.reject(new Error("storage")))).toThrow("synchronous");
+    expect(() => commit(() => ({ then: () => {} }))).toThrow("synchronous");
+    expect(() => commit(function* () { yield 1; })).toThrow("synchronous");
+    expect(router.getStatus()).toEqual(before);
+    router.releaseReservation(reservationId, fencingToken);
+    expect(router.getStatus().budget).toMatchObject({ spentMicroUsd: 0, reservedMicroUsd: 0, remainingMicroUsd: 100 });
+  });
+
+  it("fences across workers, including stale token reuse after offline and re-enrollment", () => {
+    const router = routerWith(worker(mini), worker(openai));
+    const local = router.reserveSlot(mini.id, privateEnvelope, 40);
+    const cloud = router.reserveSlot(openai.id, publicEnvelope, 60);
+    const before = router.getStatus();
+    expect(cloud.fencingToken).toBeGreaterThan(local.fencingToken);
+    expect(() => router.commitReservation(cloud.reservationId, local.fencingToken, 20)).toThrow("STALE_RESERVATION");
+    expect(() => router.releaseReservation(local.reservationId, cloud.fencingToken)).toThrow("STALE_RESERVATION");
+    expect(router.getStatus()).toEqual(before);
+    router.heartbeat(mini.id, "offline", 1);
+    router.registerWorker(worker(mini));
+    const replacement = router.reserveSlot(mini.id, privateEnvelope, 40);
+    expect(replacement.fencingToken).toBeGreaterThan(cloud.fencingToken);
+    expect(() => router.commitReservation(local.reservationId, local.fencingToken, 40)).toThrow("STALE_RESERVATION");
+    expect(() => router.releaseReservation(replacement.reservationId, local.fencingToken)).toThrow("STALE_RESERVATION");
+    router.commitReservation(cloud.reservationId, cloud.fencingToken, 60);
+    router.releaseReservation(replacement.reservationId, replacement.fencingToken);
+    expect(router.getStatus().budget).toMatchObject({ reservedMicroUsd: 0, spentMicroUsd: 60, remainingMicroUsd: 40 });
+  });
+
+  it("does not wrap or reuse the final safe fencing token", () => {
+    const router = routerWith(worker(mini), worker(gpu));
+    Object.assign(router, { lastFence: Number.MAX_SAFE_INTEGER - 1 });
+    const held = router.reserveSlot(mini.id, privateEnvelope, 40);
+    expect(held.fencingToken).toBe(Number.MAX_SAFE_INTEGER);
+    const before = router.getStatus();
+    expect(() => router.reserveSlot(gpu.id, privateEnvelope, 50)).toThrow("fencing token exhausted");
+    expect(router.getStatus()).toEqual(before);
+    router.releaseReservation(held.reservationId, held.fencingToken);
+    expect(router.getStatus().budget.remainingMicroUsd).toBe(100);
+  });
+
   it("settles concurrent slots out of order, once per reservation with its own fence", () => {
     const router = routerWith({ ...worker(mini), maxSlots: 2 });
     const a = router.reserveSlot(mini.id, privateEnvelope, 60);
@@ -154,11 +285,42 @@ describe("leases and integer budget", () => {
     expect(router.getStatus().budget.remainingMicroUsd).toBe(50);
   });
 
-  it.each([-1, 0.1, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])("rejects invalid monetary input %s", value => {
+  it("fails closed on invalid clocks or rollback after preview observed expiry", () => {
+    let now = start;
+    const router = new ComputeRouter({ budgetMicroUsd: 50, now: () => now, workers: [worker(mini)], reservationTtlMs: 100 });
+    const held = router.reserveSlot(mini.id, privateEnvelope, 50);
+    now += 100;
+    expect(router.previewRoute({ ...privateEnvelope, estimatedCostMicroUsd: 50 })).toMatchObject({ allowed: true });
+    for (now of [start, NaN, Infinity]) {
+      expect(() => router.commitReservation(held.reservationId, held.fencingToken, 50)).toThrow();
+      expect(() => router.reserveSlot(mini.id, privateEnvelope, 50)).toThrow();
+    }
+    now = start + 100;
+    expect(() => router.releaseReservation(held.reservationId, held.fencingToken)).toThrow("STALE_RESERVATION");
+    expect(router.getStatus().budget).toMatchObject({ spentMicroUsd: 0, remainingMicroUsd: 50 });
+  });
+
+  it("does not accept inherited costs or changing limits", () => {
+    expect(() => new ComputeRouter(Object.create({ budgetMicroUsd: 100 }))).toThrow();
+    expect(() => new ComputeRouter(new Proxy({ budgetMicroUsd: 100 }, {}))).toThrow();
+    expect(() => new ComputeRouter({ get budgetMicroUsd() { return 100; } })).toThrow();
+    const router = routerWith(worker(mini));
+    const request = Object.create({ estimatedCostMicroUsd: 0 });
+    expect(() => router.routeEnvelope(publicEnvelope, request)).toThrow();
+    expect(() => router.previewRoute(Object.assign(request, publicEnvelope))).toThrow();
+    expect(router.getStatus().budget.remainingMicroUsd).toBe(100);
+  });
+
+  it.each([-1, -0, 0.1, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])("rejects invalid monetary input %s", value => {
     expect(() => new ComputeRouter({ budgetMicroUsd: value })).toThrow();
     expect(() => routerWith({ ...worker(mini), costPer1kTokensMicroUsd: value })).toThrow();
     const router = routerWith(worker(mini));
+    expect(() => router.previewRoute({ ...publicEnvelope, estimatedCostMicroUsd: value })).toThrow();
     expect(() => router.routeEnvelope(publicEnvelope, { estimatedCostMicroUsd: value })).toThrow();
+    expect(() => router.reserveSlot(mini.id, privateEnvelope, value)).toThrow();
+    const status = router.getStatus();
+    expect(() => selectRoute({ ...status, budget: { ...status.budget, remainingMicroUsd: value } },
+      { ...publicEnvelope, estimatedCostMicroUsd: 0 })).toThrow();
     const slot = router.reserveSlot(mini.id, privateEnvelope, 10);
     expect(() => router.commitReservation(slot.reservationId, slot.fencingToken, value)).toThrow();
     expect(router.getStatus().budget.reservedMicroUsd).toBe(10);

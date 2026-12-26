@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, MotionConfig, motion } from "framer-motion";
 import type { ServiceReferenceGraph } from "@/lib/service-references";
 import { Activity, Boxes, Cable, RefreshCw, Network, LayoutGrid, FolderGit2, Search, ScrollText } from "lucide-react";
-import dynamic from "next/dynamic";
 import { useSearchParams } from "next/navigation";
 import type { Service, ProjectNode} from "@/lib/dokploy";
 import { ServiceCard } from "@/components/ServiceCard";
@@ -12,6 +11,7 @@ import { BulkActionDialog } from "@/components/BulkActionDialog";
 import { QuickDeployMenu } from "@/components/QuickDeployMenu";
 import { ProjectsPanel } from "@/components/ProjectsPanel";
 import { ActivityPanel } from "@/components/ActivityPanel";
+import { inspectorScope, WireBusInspector } from "@/components/wire-bus/WireBusInspector";
 import { FlowCanvas } from "@/components/canvas/FlowCanvas";
 import { ServiceDrawer } from "@/components/service/ServiceDrawer";
 import { DuplicateServiceDialog } from "@/components/service/DuplicateServiceDialog";
@@ -39,8 +39,6 @@ import {
 } from "@/lib/service-filter";
 import { emptySelection, reconcileSelection, replaceSelection, toggleSelection } from "@/lib/bulk-selection";
 import { BULK_ACTION_LABELS, type BulkAction } from "@/lib/bulk-actions";
-
-const WireBusInspector = dynamic(() => import("@/components/wire-bus/WireBusInspector").then((m) => m.WireBusInspector));
 
 type View = "canvas" | "grid" | "logs";
 
@@ -391,8 +389,7 @@ function WorkspaceContent({
       <ProjectsPanel open={projectsOpen} onClose={() => setProjectsOpen(false)} projects={projects} services={services} selectedProjectId={activeProjectId ?? currentProject ?? selectedProjectId} />
       {wiresOpen && (
         <WireBusInspector
-          projects={projects.map(({ projectId, name }) => ({ projectId, name }))}
-          selectedProjectId={currentProject}
+          {...inspectorScope(projects, currentProject)}
           onClose={() => setWiresOpen(false)}
         />
       )}

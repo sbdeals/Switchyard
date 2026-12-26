@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { ChevronDown, Cloud, LockKeyhole, Route, Server } from "lucide-react";
 import { cn } from "@/lib/utils";
 import type { WireHopStatus, WireTraceHop, WireTraceRecord } from "@/lib/wire-bus/types";
+import { safePreview } from "@/lib/wire-bus/validation";
+import { failureCode } from "@/lib/wire-bus/transitions";
 
 const statusColors: Record<WireHopStatus, string> = {
   queued: "bg-idle-soft text-idle",
@@ -28,13 +30,14 @@ function RoutingBadge({ hop }: { hop: WireTraceHop }) {
 
 export function WireTraces({ traces, total, succeeded }: { traces: WireTraceRecord[]; total: number; succeeded: number }) {
   const [expanded, setExpanded] = useState<string | null>(traces[0]?.envelope.id ?? null);
+  const detailsId = useId();
   return (
     <section aria-label="Wire traces">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <h3 className="flex items-center gap-2 text-sm font-semibold"><Route className="size-4 text-fg-muted" /> Wire traces</h3>
         <span className="text-fg-muted">{traces.length} of {total} · {succeeded} succeeded · Updates every 10s</span>
       </div>
-      {!traces.length && <p className="mt-3 text-fg-muted">No envelopes yet. New deliveries will appear here.</p>}
+      {!traces.length && <p role="status" className="mt-3 text-fg-muted">No envelopes yet. New deliveries will appear here.</p>}
       <ul className="space-y-2">
         {traces.map((trace) => {
           const { envelope, status, hops } = trace;
@@ -45,6 +48,7 @@ export function WireTraces({ traces, total, succeeded }: { traces: WireTraceReco
               <button
                 type="button"
                 aria-expanded={open}
+                aria-controls={open ? detailsId : undefined}
                 onClick={() => setExpanded(open ? null : envelope.id)}
                 className="flex w-full items-center gap-2 rounded-xl bg-surface p-3 text-left hover:bg-surface-hover"
               >
@@ -68,7 +72,7 @@ export function WireTraces({ traces, total, succeeded }: { traces: WireTraceReco
                 </span>
                 <ChevronDown className={cn("size-4 shrink-0 text-fg-muted", open && "rotate-180")} />
               </button>
-              {open && <TraceDetail trace={trace} />}
+              {open && <div id={detailsId}><TraceDetail trace={trace} /></div>}
             </li>
           );
         })}
@@ -93,7 +97,7 @@ function TraceDetail({ trace }: { trace: WireTraceRecord }) {
             <div className="flex flex-wrap items-center gap-2">
               <Status status={hop.status} />
               <RoutingBadge hop={hop} />
-              {hop.code && <span className="break-all font-mono text-danger">{hop.code}</span>}
+              {hop.code && <span className="break-all font-mono text-danger">{failureCode(hop.code)}</span>}
               {hop.effect && <span>Write {hop.effect}</span>}
               {hop.budgetCostMicroUsd !== undefined && <span>{hop.budgetCostMicroUsd} µUSD</span>}
             </div>
@@ -109,14 +113,14 @@ function TraceDetail({ trace }: { trace: WireTraceRecord }) {
           </li>
         ))}
       </ol>
-      <div>
+      {safePreview(envelope) ? <div>
         <h4 className="mb-2 flex flex-wrap items-center justify-between gap-2 font-semibold">
           Redacted Payload Preview
           <span className="rounded bg-violet-soft px-1.5 py-0.5 font-mono font-normal text-violet">trust: {provenance.trust}</span>
         </h4>
-        <pre tabIndex={0} className="max-h-56 overflow-auto rounded-lg bg-code-bg p-3 font-mono">{JSON.stringify(envelope.payload, null, 2)}</pre>
+        <pre tabIndex={0} aria-label="Redacted payload" className="max-h-56 overflow-auto rounded-lg bg-code-bg p-3 font-mono">{JSON.stringify(envelope.payload, null, 2)}</pre>
         <h4 className="mt-3 font-medium">Redaction manifest · {redaction.policyRevision}</h4>
-        <dl className="mt-2 grid max-h-44 grid-cols-[auto_1fr] gap-x-4 gap-y-1 overflow-auto text-fg-muted">
+        <dl tabIndex={0} aria-label="Redaction manifest" className="mt-2 grid max-h-44 grid-cols-[auto_1fr] gap-x-4 gap-y-1 overflow-auto text-fg-muted">
           {(["masked", "omitted"] as const).map((type) => (
             <div key={type} className="contents">
               <dt>{type} ({redaction[type].length})</dt>
@@ -126,7 +130,7 @@ function TraceDetail({ trace }: { trace: WireTraceRecord }) {
             </div>
           ))}
         </dl>
-      </div>
+      </div> : <p role="alert">Redacted payload preview unavailable.</p>}
     </div>
   );
 }

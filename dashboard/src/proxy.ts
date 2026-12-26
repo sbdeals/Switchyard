@@ -52,21 +52,24 @@ export function authDecision(
 
 export function proxy(request: NextRequest): NextResponse {
   const { pathname } = request.nextUrl;
-  if (!["GET", "HEAD", "OPTIONS"].includes(request.method) && !isDashboardMutation(request)) {
-    return pathname.startsWith("/api/")
-      ? NextResponse.json({ error: OTHER_PAGE_MESSAGE, code: "forbidden" },
-        { status: 403, headers: { "Cache-Control": "no-store" } })
-      // As below, Next's action client only shows the text of a text/plain answer.
-      : new NextResponse(OTHER_PAGE_MESSAGE, { status: 403, headers: { "Content-Type": "text/plain" } });
-  }
+  const wireApi = pathname.startsWith("/api/wires/") || pathname.startsWith("/api/compute-router/");
   const decision = authDecision(
     pathname,
     request.method,
     request.cookies.has(SESSION_COOKIE),
     request.headers.has("next-action"),
   );
-
+  if ((!wireApi || decision === "allow") && !["GET", "HEAD", "OPTIONS"].includes(request.method)
+      && !isDashboardMutation(request, { requireMatchingOrigin: wireApi })) {
+    return pathname.startsWith("/api/")
+      ? NextResponse.json({ error: OTHER_PAGE_MESSAGE, code: "forbidden" },
+        { status: 403, headers: { "Cache-Control": "no-store" } })
+      // As below, Next's action client only shows the text of a text/plain answer.
+      : new NextResponse(OTHER_PAGE_MESSAGE, { status: 403, headers: { "Content-Type": "text/plain" } });
+  }
   if (decision === "allow") {
+    // Cover framework-generated responses too, including unsupported methods.
+    if (wireApi) return NextResponse.next({ headers: { "Cache-Control": "no-store" } });
     // Next also compares Origin with the first forwarded host on Server
     // Actions. Pass the validated public host upstream if a proxy rewrote it.
     const origin = request.headers.get("origin");

@@ -78,3 +78,43 @@ describe("wire projection", () => {
     expect(() => canonicalJson("x".repeat(131073))).toThrow("PAYLOAD_TOO_LARGE");
   });
 });
+
+describe("projection limits and schema fields", () => {
+  it("encodes repeated tilde and slash sequences without exposing unknown keys", () => {
+    const projection = redactPayload({
+      "a~1/~0//b": [{ ssn: "000-12-3456" }, { token: "Bearer test" }],
+      rows: [{ Jane_Doe: true }, { "Bearer.raw": true }, { "12.....3456789": 0 }, { "unknown-key": "approved" }],
+      notes: [1234, 98765],
+    }, "private");
+    expect(projection.redaction).toMatchObject({
+      omitted: ["/a~01~1~00~1~1b/1/token"],
+      masked: ["/a~01~1~00~1~1b/0/ssn", "/notes/0", "/notes/1", "/rows/0", "/rows/1", "/rows/2", "/rows/3"],
+    });
+    expect(JSON.stringify(projection)).not.toMatch(/Jane|Bearer|3456|unknown-key|1234|98765/);
+  });
+
+  it("never runs accessors, proxy traps or custom array iterators during projection", () => {
+    const read = vi.fn(() => { throw new Error("secret"); });
+    const inputs = [
+      Object.defineProperty({}, "status", { get: read, enumerable: true }),
+      new Proxy({}, { ownKeys: read }), Object.assign(["paid"], { [Symbol.iterator]: read }),
+      Object.assign(["paid"], { extra: "secret" }), new Array(1), { [Symbol("secret")]: 1 },
+    ];
+    for (const input of inputs) expect(() => canonicalJson(input)).toThrow("INVALID_ENVELOPE");
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("counts depth, keys, UTF-8 bytes and repeated subtrees before expanding them", () => {
+    let deep: unknown = 1;
+    for (let i = 0; i < 32; i++) deep = [deep];
+    expect(canonicalJson(deep)).toBe(JSON.stringify(deep));
+    expect(() => redactPayload([deep], "private")).toThrow("INVALID_ENVELOPE");
+    expect(() => canonicalJson(Object.fromEntries(Array.from({ length: 4096 }, (_, i) => [i, false]))))
+      .toThrow("INVALID_ENVELOPE");
+    expect(Buffer.byteLength(canonicalJson("λ".repeat(65535)))).toBe(131072);
+    expect(() => canonicalJson({ ["λ".repeat(65535)]: true })).toThrow("PAYLOAD_TOO_LARGE");
+    expect(() => canonicalJson(Array(4095).fill("x".repeat(65536)))).toThrow("PAYLOAD_TOO_LARGE");
+    expect(() => redactPayload({ ["~".repeat(64)]: Array(3000).fill("secret") }, "internal"))
+      .toThrow("TRACE_TOO_LARGE");
+  });
+});
