@@ -13,6 +13,8 @@
 # testing
 /coverage
 /data/pending-changes/
+/data/calls/
+/.switchyard/
 
 # next.js
 /.next/

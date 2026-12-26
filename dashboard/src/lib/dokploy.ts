@@ -3327,10 +3327,21 @@ export async function loadWorkspace({ includeRuntime = true, serviceIds }: {
   return { services, projects: projectsFromTree(tree) };
 }
 
-/** Decrypt first, then validate with Dokploy using this request's own cookie. */
-export async function verifySessionForRequest(request: Request) {
+function requireRequestSession(request: Request) {
   const session = sessionFromRequest(request);
   if (!session) throw Object.assign(new Error("Not signed in."), { status: 401 });
+  return session;
+}
+
+/** Ask Dokploy for the requesting user's current organization membership.
+ * As with project access, never consult a background collector's credentials. */
+export function currentMemberForRequest(request: Request): Promise<unknown> {
+  return fetchDokploy(requireRequestSession(request).dokployCookie, "user.get");
+}
+
+/** Decrypt first, then validate with Dokploy using this request's own cookie. */
+export async function verifySessionForRequest(request: Request) {
+  const session = requireRequestSession(request);
   const tree = await fetchDokploy<RawProject[]>(session.dokployCookie, "project.all");
   // Invalid upstream responses must never become an authorization success.
   if (!Array.isArray(tree) || tree.some((p) => !p || !Array.isArray(p.environments))) {
