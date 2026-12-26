@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { Command } from "commander";
 
+import { createBackupCommand } from "./commands/backup.js";
 import { claudeCommand } from "./commands/claude.js";
 import { configCommand } from "./commands/config.js";
 import { createDeployCommand } from "./commands/deploy.js";
@@ -53,6 +54,7 @@ program.command("status").description("Show stack status, container health, and 
 program.addCommand(createDeployCommand());
 program.addCommand(createLinkCommand());
 program.addCommand(createVariablesCommand());
+program.addCommand(createBackupCommand());
 
 program
   .command("down")

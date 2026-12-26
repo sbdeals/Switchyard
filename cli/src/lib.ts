@@ -2,6 +2,7 @@
  * Helpers re-exported for the node:test suite
  * (tests import from dist/lib.js so they run against the built artifact).
  */
+export { createBackupCommand } from "./commands/backup.js";
 export { connectDeployClient, createDeployCommand, deployDirectory } from "./commands/deploy.js";
 export { createLinkCommand, linkDirectory } from "./commands/link.js";
 export { createVariablesCommand, variables } from "./commands/variables.js";
