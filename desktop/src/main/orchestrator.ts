@@ -10,9 +10,9 @@
  */
 import { EventEmitter } from "node:events";
 
-import type { SwitchyardConfig } from "../../../cli/src/core/config.js";
+import type { LoadedConfig, SwitchyardConfig } from "../../../cli/src/core/config.js";
 import { assertLocalDokployEndpoint, loadHostConfig, saveConfig } from "../../../cli/src/core/config.js";
-import { dockerAvailability, dockerOk } from "../../../cli/src/core/docker.js";
+import { dockerAvailability, dockerOk, withDesktopDockerContext } from "../../../cli/src/core/docker.js";
 import { hasNoAdmin, replaceWeakPassword, signInProbe, signUp, waitHttpReady } from "../../../cli/src/core/dokploy-api.js";
 import { clearSession } from "../../../cli/src/core/dokploy-session.js";
 import { repairComposeStacks } from "../../../cli/src/core/repair.js";
@@ -28,6 +28,7 @@ import {
 } from "../../../cli/src/core/switchyard-container.js";
 import { generatePassword, PASSWORD_RULE, randomSecret } from "../../../cli/src/core/util.js";
 import { dockerDesktopPlatform } from "../../../cli/src/platform/docker-desktop.js";
+import { ensureDesktopSwarm } from "../../../cli/src/platform/desktop-swarm.js";
 import { CLI_VERSION } from "../../../cli/src/version.js";
 import { log, onLog, recentLogs } from "./logging.js";
 import * as prereqs from "./prereqs.js";
@@ -186,18 +187,7 @@ export class Orchestrator extends EventEmitter {
   async run(opts: { force?: boolean } = {}): Promise<void> {
     if (this.busy) return;
     this.busy = true;
-    try {
-      this.state.steps = freshSteps();
-      this.set({
-        phase: "starting",
-        error: undefined,
-        wizard: undefined,
-        credentials: undefined,
-        dashboardUrl: undefined,
-      });
-
-      const loaded = loadHostConfig();
-      await this.ensureEngine();
+    const start = async (loaded: LoadedConfig) => {
       const cfg = loaded.config;
       this.cfg = cfg;
       if (cfg.platform === "linux") {
@@ -209,6 +199,8 @@ export class Orchestrator extends EventEmitter {
 
       // Adopt an existing install's ports / auto-resolve conflicts (up.ts,
       // minus the prompts: the desktop app always takes the sensible default).
+      this.setStep("services", "active", "checking Docker Swarm manager ...");
+      const swarm = await ensureDesktopSwarm(log, { preflight: true });
       this.setStep("services", "active");
       const dokployExists = await serviceExists("dokploy");
       if (dokployExists) {
@@ -243,7 +235,7 @@ export class Orchestrator extends EventEmitter {
       saveConfig(cfg, loaded.path);
       log(`Config: ${loaded.path}`);
 
-      await dockerDesktopPlatform.ensureDokploy(cfg, { force: !!opts.force }, (m) => log(m));
+      await dockerDesktopPlatform.ensureDokploy(cfg, { force: !!opts.force, swarm }, log);
       this.setStep("services", "done");
 
       this.setStep("dokploy", "active");
@@ -324,6 +316,20 @@ export class Orchestrator extends EventEmitter {
       log(`Ready — dashboard on ${dashboardUrl}, Dokploy on ${base}.`);
       this.set({ phase: "ready", dashboardUrl, dokployUrl: base });
       this.emit("ready", { cfg, dashboardUrl, dokployUrl: base } satisfies ReadyInfo);
+    };
+
+    try {
+      this.state.steps = freshSteps();
+      this.set({
+        phase: "starting",
+        error: undefined,
+        wizard: undefined,
+        credentials: undefined,
+        dashboardUrl: undefined,
+      });
+      const loaded = loadHostConfig();
+      await this.ensureEngine();
+      await withDesktopDockerContext(() => start(loaded));
     } catch (e) {
       this.fail(e);
     } finally {
@@ -589,6 +595,8 @@ export class Orchestrator extends EventEmitter {
         { id: "freshStart", label: "Retry purge", kind: "danger" },
         { id: "logs", label: "View logs" },
       ];
+    } else if (/Docker Swarm's certificate/i.test(message)) {
+      title = "Docker Swarm needs a valid certificate";
     } else if (/data from an earlier install/i.test(message)) {
       title = "Data from a previous install";
       actions = [

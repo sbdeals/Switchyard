@@ -13,8 +13,8 @@ source of truth for HOW the stack is provisioned.
    (`install --accept-license` after the user accepts in our UI), silent
    attach+copy on macOS with a Finder fallback. Handles the reboot-required
    (3010) case.
-2. **Engine**: starts Docker Desktop if installed but not running, and polls
-   `docker info` until the daemon answers.
+2. **Engine**: starts Docker Desktop if installed but not running, checks
+   for a responsive engine, then checks [Swarm readiness](#docker-swarm-startup).
 3. **Converge**: the same flow as `switchyard up` headless — port
    adoption/auto-bump, generated admin credentials, `ensureDokploy`,
    `ensureSwitchyard`, deep health check. Progress streams into the status
@@ -43,11 +43,51 @@ control-plane data, leaving workloads and their volumes orphaned. Remove
 workloads through Dokploy before resetting for a clean install. Automatic
 ownership-aware workload/orphan cleanup remains a follow-up.
 
-Auto-update: `electron-updater` against GitHub Releases (`latest.yml` is
-published by the release workflow). Windows works unsigned; macOS auto-update
-works on release builds, which are signed and notarized in CI (see
-[Releasing](#releasing) — unsigned mac builds, e.g. local `npm run dist`, are
-rejected by Squirrel.Mac and fall back to the tray's manual update check).
+## Docker Swarm startup
+
+Desktop and `switchyard up` on Windows and macOS keep each startup attempt
+on one Docker context. A new attempt picks up a changed selection. Explicit
+`DOCKER_HOST` and `DOCKER_CONTEXT` settings still take precedence. Confirm
+that they point at the local engine holding your data.
+
+During a Docker restart or leader election, Switchyard waits up to a minute
+per readiness check. It initializes only an inactive Swarm. Before creating
+the attachable overlay it verifies the same engine, active membership,
+manager control, no Swarm error and a successful node listing.
+
+If startup stops, these checks are read-only:
+
+```sh
+docker context show
+docker info --format 'state={{.Swarm.LocalNodeState}} manager={{.Swarm.ControlAvailable}}'
+docker node ls
+```
+
+For a worker or an unexpected engine, select the intended local manager.
+Wait for `active`, `manager=true` and a working node list, then choose **Try again**.
+If Docker reports an expired node certificate, first verify the system clock
+and context. Updating Switchyard cannot renew that certificate. **Do not reset
+Docker, leave the Swarm or reset the control plane.** Check for another healthy
+manager. If recovery is necessary, plan downtime and take a private
+[Docker Desktop backup](https://docs.docker.com/desktop/settings-and-maintenance/backup-and-restore/)
+with Docker fully stopped. Preserve bind mounts, Switchyard configuration,
+[Swarm state and keys](https://docs.docker.com/engine/swarm/admin_guide/#back-up-the-swarm).
+Test recovery on an isolated copy first.
+
+## Desktop updates
+
+Packaged builds check [GitHub Releases](https://github.com/sbdeals/Switchyard/releases)
+on launch and every six hours. The tray's **Check for updates** uses the same
+feed. A version in a pull request becomes available only after release.
+Windows uses `latest.yml` and the versioned NSIS installer. macOS uses
+`latest-mac.yml` and a signed, notarized ZIP. A manual check reports a failed
+download or verification so you can retry. **Later** keeps the stack running
+and lets the update apply when you quit.
+
+To verify an update on Windows, compare the newest startup version in
+`%APPDATA%\Switchyard\logs\switchyard-desktop.log` with the release.
+Keep logs private. A successful installation can still be followed by a
+separate Docker startup error.
 
 ## Dev
 
@@ -55,6 +95,7 @@ rejected by Squirrel.Mac and fall back to the tray's manual update check).
 cd desktop
 npm install
 npm run typecheck
+npm test           # simulated lifecycle, updates, tray and installer metadata
 npm start          # build + launch the app
 npm run smoke      # headless end-to-end: converge + auto-login proof (exit 0 = pass)
 npm run dist       # build the installer locally (no publish)
