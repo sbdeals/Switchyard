@@ -4,11 +4,13 @@ import { InvalidAiResponse, readAiBody, requestAi } from "./ai-http";
 import { normalizeAiEndpoint, openAiBaseUrl } from "./ai-endpoint";
 import { isAiModel, type AiNode, type AiProbe } from "./ai-node";
 
+type ProbeTarget = Pick<AiNode, "providerType" | "endpointUrl" | "defaultModel">;
+
 const TIMEOUT_MS = 6000;
 const MAX_BYTES = 1024 * 1024;
 const MAX_MODELS = 512;
 
-function requestModels(node: AiNode, signal: AbortSignal, apiKey?: string): Promise<IncomingMessage> {
+function requestModels(node: ProbeTarget, signal: AbortSignal, apiKey?: string): Promise<IncomingMessage> {
   const url = new URL(node.providerType === "ollama"
     ? `${normalizeAiEndpoint(node.endpointUrl)}/api/tags`
     : `${openAiBaseUrl(node.endpointUrl)}/models`);
@@ -21,7 +23,7 @@ function requestModels(node: AiNode, signal: AbortSignal, apiKey?: string): Prom
   return requestAi(url, { method: "GET", headers, signal });
 }
 
-async function readModels(response: IncomingMessage, node: AiNode, apiKey?: string): Promise<string[]> {
+async function readModels(response: IncomingMessage, node: ProbeTarget, apiKey?: string): Promise<string[]> {
   const body = JSON.parse(await readAiBody(response, MAX_BYTES));
   const ollama = node.providerType === "ollama";
   const rows = ollama ? body?.models : body?.data;
@@ -38,10 +40,10 @@ async function readModels(response: IncomingMessage, node: AiNode, apiKey?: stri
   return [...models];
 }
 
-export async function probeAiNode(node: AiNode, apiKey?: string): Promise<AiProbe> {
+export async function probeAiNode(node: ProbeTarget, apiKey?: string, timeout = TIMEOUT_MS): Promise<AiProbe> {
   const start = performance.now();
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), timeout);
   let response: IncomingMessage | undefined;
   const timing = () => ({
     reachable: Boolean(response),

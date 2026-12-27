@@ -1,7 +1,7 @@
 import "server-only";
 import { contextRedactor, serverSecrets } from "../context-graph/redact";
 import { runtimeLogSeverity } from "../deployment-runtime-logs";
-import { DRIVER_IDS, type AgentDriverId, type AgentDriverSpec, type DriverAvailability,
+import { DRIVER_IDS, isRegistryDriver, type AgentDriverId, type RegistryDriverId, type ConnectedDriverId, type AgentDriverSpec, type DriverAvailability,
   type DriverInput, type DriverResult } from "./types";
 import { invokeCli } from "./driver-cli";
 import { probeModel, runModel } from "./driver-http";
@@ -36,7 +36,7 @@ function endpoint(id: Parameters<typeof probeModel>[0], name: string, authDescri
   };
 }
 
-const registry: Record<AgentDriverId, DriverAdapter> = {
+const registry: Record<RegistryDriverId, DriverAdapter> = {
   "codex-cli": native("codex-cli", "Codex CLI", "Native ChatGPT login in Codex CLI"),
   "claude-code": native("claude-code", "Claude Code", "Native Claude subscription in Claude Code"),
   "gemini-cli": native("gemini-cli", "Gemini CLI", "Native Google login in Gemini CLI"),
@@ -134,12 +134,17 @@ function analyze({ snapshot, kind, prompt, plan }: DriverInput): string {
   return lines.join("\n");
 }
 
+export type ConnectionRunner = (id: ConnectedDriverId, instructions: string, prompt: string) => Promise<string>;
+
 export async function runDriverTurn(
   id: AgentDriverId, input: DriverInput, actorId?: string, redact = contextRedactor(serverSecrets()), allowExternal = true,
+  runConnected?: ConnectionRunner,
 ): Promise<DriverResult> {
-  if (allowExternal) {
+  if (allowExternal && id !== "builtin") {
     try {
-      const result = await registry[id].run(providerPrompt(input, redact), actorId);
+      const prompt = providerPrompt(input, redact);
+      const result = isRegistryDriver(id) ? await registry[id].run(prompt, actorId)
+        : await runConnected?.(id, instructions, prompt) ?? "";
       const text = redact(result).trim();
       if (text) return { source: "external", text: text.slice(0, 8000) };
     } catch {

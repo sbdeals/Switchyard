@@ -11,7 +11,7 @@ import { AgentError, forbidden } from "./errors";
 import { AgentSessionStore } from "./store";
 import { AgentSupervisor, type DecisionRequest } from "./supervisor";
 import { serviceType } from "./actions";
-import { DRIVER_IDS, type AgentDriverId, type AgentScope, type AgentSession, type TurnRequest } from "./types";
+import { isAgentDriver, type AgentDriverId, type AgentScope, type AgentSession, type TurnRequest } from "./types";
 
 type Principal = Awaited<ReturnType<typeof verifySessionForRequest>> & { secrets: string[] };
 type Body = Record<string, unknown>;
@@ -114,7 +114,9 @@ export async function identity(principal: Principal) {
   // Match the workflow API's explicit user and organization requirements.
   const canManage = active && !!actor && actor === user.userId && !!org && org === user.organizationId
     && canAdministerWorkspace(user.role);
-  return { actor, org, active, canEdit: active && canEditWorkspace(user.role), canManage };
+  const connectionOrg = active && actor && actor === user.userId && org && org === user.organizationId
+    && canEditWorkspace(user.role) ? org : undefined;
+  return { actor, org, active, canEdit: active && canEditWorkspace(user.role), canManage, connectionOrg };
 }
 
 export async function checkGraphOrganization(principal: Principal, projectId: string) {
@@ -123,13 +125,13 @@ export async function checkGraphOrganization(principal: Principal, projectId: st
 }
 
 export async function supervisor(principal: Principal) {
-  const { actor, org, active, canEdit } = await identity(principal);
+  const { actor, org, active, canEdit, connectionOrg } = await identity(principal);
   const owner = actor ? `user:${actor}` : `session:${principal.session.dokployCookie}`;
   const namespace = org ? JSON.stringify([org, owner]) : owner;
   return new AgentSupervisor(new AgentSessionStore(namespace),
     (scope, resources) => active && hasAccess(principal, scope, resources),
     canEdit, actor, principal.secrets,
-    (projectId) => principal.tree.find((p) => p.projectId === projectId)?.organizationId);
+    (projectId) => principal.tree.find((p) => p.projectId === projectId)?.organizationId, connectionOrg);
 }
 
 function invalid(): never {
@@ -191,14 +193,13 @@ export function checkedScope(principal: Principal, input: Body): AgentScope {
 }
 
 export function driverId(value: unknown): AgentDriverId {
-  return DRIVER_IDS.find((id) => id === value) ?? invalid();
+  return isAgentDriver(value) ? value : invalid();
 }
 
 export function expectedDriver(value: unknown): AgentDriverId | undefined {
   if (value === undefined) return undefined;
-  const driver = DRIVER_IDS.find((id) => id === value);
-  if (!driver) throw new AgentError(409, "Driver changed. Refresh the session.");
-  return driver;
+  if (!isAgentDriver(value)) throw new AgentError(409, "Driver changed. Refresh the session.");
+  return value;
 }
 
 function key(value: unknown) {

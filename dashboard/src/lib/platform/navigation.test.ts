@@ -16,7 +16,7 @@ vi.mock("@/components/LogoutButton", () => ({ LogoutButton: () => "Sign out" }))
 beforeEach(() => auth.mockReset().mockResolvedValue({ role: "admin", scope: "account" }));
 
 describe("platform navigation", () => {
-  it.each(["/workflows", "/publisher", "/ops", "/backups", "/stacks"] as const)(
+  it.each(["/workflows", "/publisher", "/ops", "/backups", "/stacks", "/devices"] as const)(
     "marks the active destination and keeps a main landmark on %s", async path => {
       const html = renderToStaticMarkup(await PlatformPage({ path, children: "Tool contents" }));
       expect(auth).toHaveBeenCalledWith(expect.any(Request), path === "/stacks" ? "catalog" : "manage");
@@ -30,7 +30,7 @@ describe("platform navigation", () => {
       expect(html).not.toContain("private");
     });
 
-  it("links all five tools from Services without bypassing the unsaved work guard", () => {
+  it("links all six tools from Services without bypassing the unsaved work guard", () => {
     const nav = renderToStaticMarkup(createElement(PlatformNav, { path: "/" }));
     expect(nav).toContain('aria-label="Switchyard"');
     for (const path of Object.keys(destinations)) expect(nav).toContain('href="' + path + '"');

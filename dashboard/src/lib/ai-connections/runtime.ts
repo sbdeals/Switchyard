@@ -1,0 +1,140 @@
+import "server-only";
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { invokeCli } from "../agent-runtime/driver-cli";
+import { runModel } from "../agent-runtime/driver-http";
+import { listDrivers } from "../agent-runtime/drivers";
+import { isRegistryDriver, type AgentDriverSpec, type ConnectedDriverId,
+  type DriverAvailability, type RegistryDriverId } from "../agent-runtime/types";
+import { isAiModel } from "../ai-node";
+import { chatWithNode } from "../ai-nodes/chat";
+import { probeAiNode } from "../ai-probe";
+import { contextRedactor } from "../context-graph/redact";
+import { asAiNode, ConnectionError, containsCredential, saved, selected, type Choice, type RecordWithKey } from "./store";
+import type { Discovery, PoolModel } from "./types";
+
+type Option = AgentDriverSpec & DriverAvailability;
+
+const local = [
+  { name: "Ollama", port: 11434, kind: "ollama" },
+  { name: "LM Studio", port: 1234, kind: "compatible" },
+  { name: "llama.cpp", port: 8080, kind: "compatible" },
+  { name: "vLLM", port: 8000, kind: "compatible" },
+] as const;
+
+/** No arbitrary subnet scan, ambient credentials, user prompts or model downloads. */
+async function discoverLocal() {
+  const hosts = ["127.0.0.1"];
+  if (existsSync("/.dockerenv")) hosts.push("host.docker.internal");
+  const probes = hosts.flatMap(host => local.map(async ({ name, port, kind }) => {
+    const url = `http://${host}:${port}`;
+    const probe = await probeAiNode(asAiNode({ name, url, kind, model: "" }), undefined, 1800);
+    return probe.models.filter(id => !containsCredential(id)).slice(0, 32).map(model => ({ name, url, kind, model }));
+  }));
+  return (await Promise.all(probes)).flat();
+}
+
+function poolId(org: string, project: string, model: string): PoolModel["id"] {
+  const digest = createHash("sha256").update(JSON.stringify([org, project, model])).digest("hex");
+  return `pool-${digest.slice(0, 32)}`;
+}
+
+async function poolModels(org: string, projectId?: string): Promise<PoolModel[]> {
+  if (!projectId) return [];
+  const { deviceModels } = await import("../devices/inference");
+  const models = await deviceModels(org, projectId);
+  return [...new Set(models.filter(id => isAiModel(id) && !containsCredential(id)))]
+    .map(model => ({ model, id: poolId(org, projectId, model) }));
+}
+
+export async function discover(org: string, actor: string, projectId?: string): Promise<Pick<Discovery, "drivers" | "pool" | "found">> {
+  const [drivers, found, pool] = await Promise.all([listDrivers(actor), discoverLocal(), poolModels(org, projectId)]);
+  return {
+    found, pool,
+    drivers: drivers.map(({ id, name, available, authMode }) =>
+      ({ id: id as RegistryDriverId, name, available, subscription: authMode === "subscription" })),
+  };
+}
+
+export async function resolveChoice(org: string, actor: string, id: unknown, projectId?: string): Promise<Choice> {
+  if (id === "builtin") return { id };
+  if (isRegistryDriver(id)) {
+    if ((await listDrivers(actor)).some(driver => driver.id === id && driver.available)) return { id };
+    throw new ConnectionError("This server connection is unavailable for your account.", 409);
+  }
+  if (typeof id === "string" && id.startsWith("ai-")) return { id: (await saved(org, id)).id };
+  if (projectId && typeof id === "string" && id.startsWith("pool-")) {
+    const pool = await poolModels(org, projectId);
+    const choice = pool.find(item => item.id === id);
+    if (choice) return choice;
+  }
+  throw new ConnectionError("Choose a connection available for this scope.", 409);
+}
+
+async function runSaved(record: RecordWithKey, instructions: string, prompt: string, signal?: AbortSignal) {
+  const { key } = record;
+  const answer = await chatWithNode(asAiNode(record), key, instructions, prompt, false, signal);
+  return key ? contextRedactor([key])(answer) : answer;
+}
+
+async function runPool(org: string, projectId: string, choice: PoolModel, instructions: string, prompt: string, signal?: AbortSignal) {
+  const body = instructions + "\n" + prompt;
+  if (body.length > 64_000 || poolId(org, projectId, choice.model) !== choice.id) throw new Error();
+  const { runDeviceModel } = await import("../devices/inference");
+  return runDeviceModel(org, projectId, choice.model, body, signal);
+}
+
+export async function testConnection(org: string, actor: string, id: unknown, projectId?: string, signal?: AbortSignal) {
+  const started = performance.now();
+  const instructions = "Reply in plain text. Do not use tools.";
+  const prompt = "Reply with just the word OK.";
+  try {
+    let answer: string;
+    if (isRegistryDriver(id)) {
+      answer = id === "local-ollama" || id === "openai-compatible"
+        ? await runModel(id, instructions, prompt)
+        : await invokeCli(id, actor, instructions + "\n" + prompt);
+    } else if (typeof id === "string" && id.startsWith("ai-")) {
+      answer = await runSaved(await saved(org, id), instructions, prompt, signal);
+    } else {
+      const choice = await resolveChoice(org, actor, id, projectId);
+      if (!projectId || !("model" in choice)) throw new ConnectionError("Choose a model to test.");
+      answer = await runPool(org, projectId, choice, instructions, prompt, signal);
+    }
+    // Provider text and diagnostics stay out of the admin API and test history.
+    if (!answer.trim()) throw new Error();
+    return { ok: true, latencyMs: Math.round(performance.now() - started) };
+  } catch (error) {
+    if (error instanceof ConnectionError) throw error;
+    throw new ConnectionError("No complete reply. Check the loaded model, credentials and network access, then retry.", 502);
+  }
+}
+
+export async function preference(org: string, projectId?: string): Promise<Option | RegistryDriverId | undefined> {
+  const { choice, model, override } = await selected(org, projectId);
+  if (!choice && !projectId) return;
+  if (choice && isRegistryDriver(choice.id)) return choice.id;
+  const pool = choice && "model" in choice;
+  const builtin = !choice || choice.id === "builtin";
+  return {
+    id: choice?.id ?? "builtin",
+    name: builtin ? "Built-in analyzer" : pool ? `Device pool · ${choice.model}` : `${model?.name} · ${model?.model}`,
+    authMode: builtin || pool ? "local" : "custom",
+    authDescription: override ? "Project AI" : "Switchyard AI",
+    available: true,
+    detail: builtin ? "No external requests." : pool ? "Uses an approved device in this project." : new URL(model!.url).host,
+    capabilities: ["context.read", "diagnosis.run", "plan.propose"],
+  };
+}
+
+/** Session IDs pin the exact immutable model. Re-read the verified project's
+ * choice for every turn. A removed or reassigned model may only fail locally. */
+export async function runSelected(
+  org: string, projectId: string, id: ConnectedDriverId, instructions: string, prompt: string, signal?: AbortSignal,
+) {
+  const { choice, model } = await selected(org, projectId);
+  if (choice?.id !== id) throw new Error();
+  if ("model" in choice) return runPool(org, projectId, choice, instructions, prompt, signal);
+  if (!model || model.id !== id) throw new Error();
+  return runSaved(model, instructions, prompt, signal);
+}

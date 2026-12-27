@@ -1,0 +1,125 @@
+"use client";
+
+import { useState } from "react";
+import { ArrowUpRight, Box, Send, Sparkles } from "lucide-react";
+import type { DeviceAction, DeviceSnapshot, Job, Task } from "@/lib/devices/types";
+import { Dialog } from "./shared";
+
+export function Work({ data, busy, submit }: {
+  data: DeviceSnapshot; busy: boolean; submit: (input: DeviceAction) => Promise<boolean>;
+}) {
+  const [projectId, setProject] = useState(data.projects.length === 1 ? data.projects[0].projectId : "");
+  const [kind, setKind] = useState<Task["kind"]>("app");
+  const [target, setTarget] = useState("");
+  const [model, setModel] = useState("");
+  const [prompt, setPrompt] = useState("");
+  const [image, setImage] = useState("");
+  const [port, setPort] = useState("80");
+  const [stop, setStop] = useState<Job>();
+  const [notice, setNotice] = useState("");
+  const app = kind === "app";
+  const eligible = data.devices.filter(d => d.status === "online" && d.projectIds.includes(projectId) &&
+    (app ? d.roles.includes("host") && d.machine.docker : d.machine.models.length > 0));
+  const pool = eligible.filter(d => d.roles.includes("pool"));
+  const direct = eligible.filter(d => app || d.roles.includes("delegate"));
+  const available = target ? direct.filter(d => d.id === target) : pool;
+  const models = [...new Set(available.flatMap(d => d.machine.models))];
+  const valid = data.projects.some(p => p.projectId === projectId) && available.length > 0 &&
+    (app ? !!image.trim() : !!prompt.trim() && models.includes(model));
+  const jobs = data.jobs.filter(j => !projectId || j.projectId === projectId);
+  const active = (job: Job) => ["queued", "running", "ready"].includes(job.status);
+  return <div className="grid items-start gap-5 lg:grid-cols-[minmax(19rem,25rem)_1fr]">
+    <form className="sy-card space-y-4" onSubmit={async event => {
+      event.preventDefault();
+      if (!valid || busy) return;
+      const task: Task = app ? { kind, image: image.trim(), port: Number(port) } : { kind, model, prompt };
+      setNotice("");
+      if (await submit({ action: "run", projectId, deviceId: target || undefined, task })) {
+        setPrompt(""); setNotice("Request received. Follow its progress in Recent work.");
+      }
+    }}>
+      <h2 className="font-semibold">Send work</h2>
+      <label className="block text-sm">Project
+        <select className="sy-field mt-1" value={projectId} onChange={e => {
+          setProject(e.target.value); setTarget(""); setModel(""); setNotice("");
+        }} required>
+          <option value="">Choose a project</option>
+          {data.projects.map(p => <option value={p.projectId} key={p.projectId}>{p.name}</option>)}
+        </select>
+      </label>
+      <div className="flex flex-wrap gap-2">
+        {(["app", "ai"] as const).map(id => <button type="button" key={id} aria-pressed={id === kind}
+          className="sy-button flex-1 aria-pressed:border-brand aria-pressed:bg-brand-soft aria-pressed:text-brand"
+          onClick={() => { setKind(id); setTarget(""); setModel(""); setNotice(""); }}>
+          {id === "app" ? <><Box size={16} />App preview</> : <><Sparkles size={16} />AI request</>}
+        </button>)}
+      </div>
+      {projectId && <label className="block text-sm">Run on
+        <select className="sy-field mt-1" value={target} onChange={e => { setTarget(e.target.value); setModel(""); }}>
+          <option value="">Shared pool ({pool.length} online)</option>
+          {direct.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+          {target && !available.length && <option value={target} disabled>Device unavailable</option>}
+        </select>
+      </label>}
+      {projectId && !available.length && <p className="sy-muted">
+        {direct.length ? "Choose an online computer above." :
+          <>No compatible device online. <a className="text-brand underline" href="#machines">Manage computers</a> to enable {app ? "Docker hosting" : "a local model"} for this project.</>}
+      </p>}
+      {app ? <>
+        <label className="block text-sm">Docker Hub image
+          <input className="sy-field mt-1" value={image} onChange={e => setImage(e.target.value)} placeholder="traefik/whoami" required />
+        </label>
+        <label className="block text-sm">Container HTTP port
+          <input type="number" className="sy-field mt-1" min={1} max={65535} value={port} onChange={e => setPort(e.target.value)} required />
+        </label>
+        <p className="sy-muted">For trusted, stateless HTTP images. No volumes or outbound network. The link opens on the host computer unless private LAN access is enabled.</p>
+      </> : <>
+        <label className="block text-sm">Local model
+          <select className="sy-field mt-1" value={model} onChange={e => setModel(e.target.value)} required>
+            <option value="">Choose a model</option>
+            {models.map(id => <option key={id}>{id}</option>)}
+          </select>
+        </label>
+        <label className="block text-sm">Prompt
+          <textarea className="sy-field mt-1" rows={4} value={prompt} onChange={e => setPrompt(e.target.value)} maxLength={16000} required />
+        </label>
+        <p className="sy-muted">The selected computer or an approved replacement will see the prompt. Leave out secrets.</p>
+      </>}
+      <button className="sy-primary w-full" disabled={busy || !valid}><Send size={16} />{app ? "Start preview" : "Send request"}</button>
+      <p role="status" className="text-sm text-ok">{notice}</p>
+    </form>
+    <section className="min-w-0 space-y-3">
+      <h2 className="font-semibold">Recent work</h2>
+      {!jobs.length && <div className="sy-card sy-muted">Your app links, progress and AI replies will appear here.</div>}
+      {jobs.map(job => <article className="sy-card sy-enter space-y-2" key={job.id}>
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="mr-auto font-medium">{job.label}</h3>
+          <span className={"text-sm capitalize " + (job.status === "failed" ? "text-danger" :
+            ["ready", "done"].includes(job.status) ? "text-ok" : "text-fg-muted")}>{job.status}</span>
+        </div>
+        <p className="text-xs text-fg-muted">{data.projects.find(p => p.projectId === job.projectId)?.name}
+          {job.deviceId && " · " + (data.devices.find(d => d.id === job.deviceId)?.name ?? "Former device")}
+          {" · "}{new Date(job.createdAt).toLocaleString()}</p>
+        {job.result && <p className="max-h-72 overflow-auto rounded-lg bg-surface p-3 text-sm whitespace-pre-wrap">{job.result}</p>}
+        {job.error && <p className="sy-muted">{job.error} {job.kind === "app" ?
+          "Check the listening port and whether the image supports an unprivileged, read-only container." :
+          "Check that the model is loaded on an approved device."}</p>}
+        {active(job) && <div className="flex flex-wrap gap-2">
+          {job.url && job.status === "ready" && <>
+            <a href={job.url} target="_blank" rel="noopener noreferrer" className="sy-primary">Open preview <ArrowUpRight size={16} /></a>
+            <code className="self-center text-xs">{job.url}</code>
+          </>}
+          <button className="sy-button ml-auto" onClick={() => setStop(job)} disabled={busy}>
+            {job.status === "ready" ? "Stop preview" : "Cancel"}
+          </button>
+        </div>}
+      </article>)}
+    </section>
+    {stop && <Dialog title={"Stop " + stop.label + "?"} close={() => setStop(undefined)}>
+      <p className="sy-muted mb-4">This cancels the job and closes any preview link.</p>
+      <button className="sy-primary" disabled={busy} onClick={() => {
+        setStop(undefined); setNotice(""); void submit({ action: "cancel", jobId: stop.id });
+      }}>Confirm stop</button>
+    </Dialog>}
+  </div>;
+}

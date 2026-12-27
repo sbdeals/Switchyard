@@ -15,7 +15,7 @@ export function DriverPicker({ drivers, driverId, session, disabled, onChange, o
   const notice = useId();
   const driver = drivers.find((item) => item.id === driverId);
   const history = session?.handoffs ?? [];
-  const name = (id: AgentDriverId) => drivers.find((item) => item.id === id)?.name ?? id;
+  const name = (id: AgentDriverId) => drivers.find((item) => item.id === id)?.name ?? "Former connection";
   return (
     <div className="space-y-2 text-xs">
       <div className="flex flex-wrap items-center gap-2">
@@ -27,6 +27,7 @@ export function DriverPicker({ drivers, driverId, session, disabled, onChange, o
           disabled={disabled}
           className="min-w-0 flex-1 rounded-lg border border-[var(--color-border-control)] bg-[var(--color-surface)] px-2 py-2 font-medium"
         >
+          {!driver && <option value={driverId}>Former connection · Built-in analyzer</option>}
           {drivers.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
         </select>
         {driver && (
@@ -51,7 +52,8 @@ export function DriverPicker({ drivers, driverId, session, disabled, onChange, o
         </p>
       )}
       <p id={notice} className="text-[var(--color-fg-muted)]">
-        Each turn may send your redacted question, project metadata and session summaries to the active driver.
+        Each turn may send your redacted question, project metadata and session summaries to the active driver.{" "}
+        <a href="/devices#ai" className="underline underline-offset-2">AI settings</a>
       </p>
       {session && driverId !== session.activeDriver && (
         <p role="status" className="text-[var(--color-warn)]">

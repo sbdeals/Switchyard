@@ -153,8 +153,8 @@ function Conversation({ session, drivers }: { session: AgentSession; drivers: Dr
         <div key={turn.id} className="space-y-2">
           <p dir="auto" className="ml-auto w-fit max-w-[90%] rounded-xl bg-[var(--color-brand-soft)] px-3 py-2">{turn.prompt || turn.kind}</p>
           <p className="text-xs font-medium text-[var(--color-fg-muted)]">
-            {drivers.find((item) => item.id === turn.driverId)?.name ?? turn.driverId}
-            {turn.source === "builtin" && " · Built-in analyzer"}
+            {drivers.find((item) => item.id === turn.driverId)?.name ?? "Former connection"}
+            {turn.source === "builtin" && turn.driverId !== "builtin" && " · Built-in analyzer"}
           </p>
           <p dir="auto">{turn.response}</p>
           {session.approvals.filter((item) => turn.approvalIds.includes(item.id) && item.status !== "pending_approval").map((item) => (
