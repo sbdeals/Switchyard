@@ -74,3 +74,7 @@ export { configCommand } from "./commands/config.js";
 export { ensureAdmin, upCommand } from "./commands/up.js";
 export { ensureHttpLogs, renderHttpLogsRotation } from "./core/http-logs.js";
 export { mergeCodexConfig, mergeJsonConfig } from "./core/mcp-config.js";
+export { dashboardOrigin } from "./core/cluster-api.js";
+export { WorkerLeases } from "./core/worker.js";
+export { hubImage, previewArgs, previewServer } from "./core/worker-apps.js";
+export { discoverModels, inferLocal, localProvider, probeEnvironment } from "./core/worker-machine.js";

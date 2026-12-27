@@ -3,6 +3,8 @@ import { lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
+import { dashboardOrigin, type DashboardRoute } from "../core/cluster-api.js";
+import { dashboardCall } from "../core/cluster-views.js";
 import { dokployBaseUrl, isLocalDokployEndpoint, loadConfig, writePrivateFile } from "../core/config.js";
 import { UserError } from "../core/errors.js";
 import { mergeCodexConfig, mergeJsonConfig } from "../core/mcp-config.js";
@@ -70,6 +72,22 @@ export async function mcpCommand(action: string | undefined, flags: McpFlags): P
   // Never fall back to owner access for a delegated command or ignore a
   // misplaced scope or preview flag.
   const only = (...keys: (keyof McpFlags)[]) => Object.keys(flags).every((key) => keys.includes(key as keyof McpFlags));
+  if ((action === "team" || action === "admin") && only("url")) {
+    if (!flags.url) throw new UserError("Specify a trusted dashboard origin with --url.");
+    const origin = dashboardOrigin(flags.url);
+    const delegated = action === "team";
+    const call = (route: DashboardRoute, body?: { action: string; [key: string]: unknown }, signal?: AbortSignal) => {
+      if (body?.action === "invite" || body?.key !== undefined) throw new UserError("Use the dashboard to manage secrets.");
+      return dashboardCall(origin, delegated, route, body, signal);
+    };
+    try {
+      const { default: cluster } = await import(new URL("./mcp-cluster.cjs", import.meta.url).href);
+      return await cluster.serveCluster(delegated, call);
+    } catch (error) {
+      if (error instanceof UserError) throw error;
+      throw new UserError("Could not start the dashboard MCP server. Check your access and dashboard URL.");
+    }
+  }
   if (action === "connect" && only("url")) {
     process.env.SWITCHYARD_MCP_URL = flags.url ?? "http://127.0.0.1:3741/mcp";
     await import(new URL("./mcp-connect.cjs", import.meta.url).href);

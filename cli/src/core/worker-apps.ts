@@ -1,0 +1,200 @@
+import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Duplex } from "node:stream";
+import { setTimeout as delay } from "node:timers/promises";
+
+import type { Task } from "../../../dashboard/src/lib/devices/types.js";
+import { run } from "./docker.js";
+import { UserError } from "./errors.js";
+import { probeEnvironment } from "./worker-machine.js";
+
+type App = Extract<Task, { kind: "app" }>;
+const helper = "docker.io/library/busybox:1.37";
+const imagePattern = /^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)?(?::[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}|@sha256:[a-f0-9]{64})?$/;
+
+export function hubImage(name: string): string {
+  const namespace = name.split("/")[0]!;
+  if (name.length > 255 || !imagePattern.test(name) ||
+    (name.includes("/") && (namespace.includes(".") || namespace === "localhost"))) throw new Error("Invalid image.");
+  return "docker.io/" + (name.includes("/") ? "" : "library/") + name;
+}
+
+// No ambient SSH/TCP engine, registry or proxy credentials.
+export async function localEngine() {
+  const env = probeEnvironment();
+  let host = process.env.DOCKER_HOST;
+  if (!host || process.env.DOCKER_CONTEXT) {
+    const result = await run("docker", ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
+      { env: { ...env, DOCKER_CONTEXT: process.env.DOCKER_CONTEXT, DOCKER_CONFIG: process.env.DOCKER_CONFIG }, timeout: 5000 });
+    if (result.code === 0) host = result.stdout.trim();
+    else host = undefined;
+  }
+  if (!host || !/^(?:unix:\/\/\/[^\r\n]+|npipe:\/\/\/\/\.\/pipe\/[\w.-]+)$/.test(host)) {
+    throw new UserError("Select a local Docker socket or Docker Desktop engine before using --allow-apps.");
+  }
+  const config = mkdtempSync(join(tmpdir(), "switchyard-preview-"));
+  const args = ["--config", config, "--host", host];
+  const execute = async (command: string[], timeout: number, signal?: AbortSignal) => {
+    signal?.throwIfAborted();
+    const process = spawn("docker", [...args, ...command], {
+      env, timeout, signal, windowsHide: true, stdio: ["ignore", "pipe", "ignore"],
+    });
+    let output = "";
+    process.stdout.on("data", chunk => { if (output.length < 1024) output += chunk; });
+    const [status] = await once(process, "close");
+    if (status !== 0) throw new Error("Docker command failed.");
+    return output.trim();
+  };
+  const dispose = () => rmSync(config, { force: true, recursive: true });
+  try {
+    // A totally empty config can make Docker auto-discover an OS keychain.
+    // A nonempty auths map with no matching registry disables that fallback.
+    writeFileSync(join(config, "config.json"), JSON.stringify({ auths: { "unused.invalid": {} } }), { mode: 0o600 });
+    if (await execute(["version", "--format", "{{.Server.Os}}"], 5000) !== "linux") throw new Error();
+  } catch {
+    dispose();
+    throw new UserError("Start Docker with Linux containers, then retry --allow-apps.");
+  }
+  return { args, env, execute, dispose };
+}
+type Engine = Awaited<ReturnType<typeof localEngine>>;
+
+async function pull(engine: Engine, image: string, signal: AbortSignal): Promise<string> {
+  await engine.execute(["pull", "--quiet", image], 120_000, signal);
+  // Pin the validated image. Reject image-declared anonymous volumes,
+  // which otherwise provide unlimited writable storage on a read-only root.
+  const id = await engine.execute(["image", "inspect", "--format",
+    "{{if not .Config.Volumes}}{{.Id}}{{end}}", image], 5000, signal);
+  if (!/^sha256:[a-f0-9]{64}$/.test(id)) throw new Error("Unsupported image.");
+  return id;
+}
+
+const sandbox = ["--rm", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+  "--log-driver", "none", "--label", "traefik.enable=false", "--pull", "never"];
+
+export function previewArgs(name: string, relay: string, id: string) {
+  const scratch = (path: string) => ["--tmpfs", path + ":rw,noexec,nosuid,nodev,size=32m,mode=1777"];
+  return ["run", "-d", "--name", name, ...sandbox, "--user", "65532:65532", "--memory", "512m",
+    "--memory-swap", "512m", "--cpus", "1", "--pids-limit", "128", ...scratch("/tmp"), ...scratch("/run"),
+    ...scratch("/var/cache/nginx"), "--network", "container:" + relay, "--pid", "container:" + relay, id];
+}
+
+/** Loopback inside an isolated network namespace. Only this worker opens
+ * a listening port. Never expose Docker, forward browser credentials across
+ * ports or let an untrusted preview set cookies for the dashboard's host. */
+export function previewServer(connect: () => Duplex) {
+  const server = http.createServer({ requestTimeout: 30_000, headersTimeout: 10_000 }, (incoming, outgoing) => {
+    if (!incoming.url?.startsWith("/") || !["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].includes(incoming.method ?? "")) {
+      outgoing.writeHead(400).end();
+      return;
+    }
+    const headers: http.OutgoingHttpHeaders = { Connection: "close" };
+    for (const key of ["accept", "content-type", "content-length", "range", "if-none-match"]) {
+      if (incoming.headers[key]) headers[key] = incoming.headers[key];
+    }
+    const fail = () => {
+      if (outgoing.headersSent) outgoing.destroy();
+      else outgoing.writeHead(502).end();
+    };
+    let request: http.ClientRequest;
+    try {
+      request = http.request({
+        method: incoming.method, path: incoming.url, headers, createConnection: connect, signal: AbortSignal.timeout(30_000),
+      }, response => {
+        response.on("error", fail);
+        for (const key of ["content-type", "content-encoding", "content-length", "content-range", "etag"]) {
+          if (response.headers[key]) outgoing.setHeader(key, response.headers[key]);
+        }
+        outgoing.setHeader("Cache-Control", "no-store");
+        outgoing.setHeader("Referrer-Policy", "no-referrer");
+        // Cookies are shared across ports. Give the preview an opaque origin
+        // so browser code cannot read/write dashboard cookies or install a
+        // persistent service worker on this ephemeral port.
+        outgoing.setHeader("Content-Security-Policy", "sandbox allow-scripts allow-forms; default-src 'self' data: blob: 'unsafe-inline'; form-action 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'");
+        outgoing.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+        outgoing.setHeader("X-Content-Type-Options", "nosniff");
+        outgoing.writeHead(response.statusCode ?? 502);
+        response.pipe(outgoing);
+      });
+    } catch { fail(); return; }
+    request.on("error", fail);
+    outgoing.once("close", () => request.destroy());
+    incoming.pipe(request);
+  });
+  server.maxConnections = 16;
+  return server;
+}
+
+async function healthy(port: number, host: string, signal: AbortSignal) {
+  return new Promise<boolean>(resolve => {
+    const request = http.get({ host, port, agent: false, signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]) }, response => {
+      resolve(!!response.statusCode && response.statusCode < 500);
+      response.destroy();
+    });
+    request.on("error", () => resolve(false));
+  });
+}
+
+export async function hostApp(engine: Engine, app: App, host: string, signal: AbortSignal, ready: (port: number) => void) {
+  const id = await pull(engine, hubImage(app.image), signal);
+  const relayId = await pull(engine, helper, signal);
+  signal.throwIfAborted();
+  const name = "sy-preview-" + randomUUID();
+  const relay = name + "-relay";
+  // The helper owns a private PID namespace. Its exit (including lost
+  // stdin or a frozen worker) makes the kernel reap the preview as well.
+  const watchdog = spawn("docker", [...engine.args, "run", "--name", relay, "-i", ...sandbox, "--user", "65534:65534",
+    "--memory", "32m", "--cpus", "0.25", "--pids-limit", "32", "--network", "none",
+    "--sysctl", "net.ipv4.ip_unprivileged_port_start=0", relayId, "sh", "-c",
+    "echo ready; while read -r -t 30 tick; do :; done"],
+  { env: engine.env, stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+  const lost = new AbortController();
+  watchdog.on("error", () => lost.abort());
+  watchdog.on("close", () => lost.abort());
+  watchdog.stdin.on("error", () => lost.abort());
+  const active = AbortSignal.any([signal, lost.signal]);
+  const tick = setInterval(() => watchdog.stdin.write("keep\n"), 3000);
+  const server = previewServer(() => {
+    const child = spawn("docker", [...engine.args, "exec", "-i", relay, "nc", "127.0.0.1", String(app.port)],
+      { env: engine.env, stdio: ["pipe", "pipe", "ignore"], windowsHide: true, timeout: 35_000 });
+    const socket = Duplex.from({ readable: child.stdout, writable: child.stdin });
+    child.once("error", () => socket.destroy(new Error("Relay unavailable.")));
+    socket.once("close", () => child.kill());
+    return socket;
+  });
+  try {
+    await once(watchdog.stdout, "data", { signal: AbortSignal.any([active, AbortSignal.timeout(10_000)]) });
+    await engine.execute(previewArgs(name, relay, id), 15_000, active);
+    server.listen(0, host);
+    await once(server, "listening", { signal: active });
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error();
+    let failures = 0;
+    let started = false;
+    for (;;) {
+      active.throwIfAborted();
+      if (await healthy(address.port, host, active)) {
+        if (!started) ready(address.port);
+        started = true;
+        failures = 0;
+      } else if (++failures >= (started ? 2 : 20)) {
+        throw new Error("Application is unhealthy.");
+      }
+      await delay(started ? 5000 : 750, undefined, { signal: active });
+    }
+  } finally {
+    clearInterval(tick);
+    server.close();
+    server.closeAllConnections();
+    watchdog.stdin.end();
+    try {
+      await engine.execute(["rm", "-f", "-v", name, relay], 6000);
+    } catch { /* --rm and watchdog exit normally race this cleanup. */ }
+    watchdog.kill();
+  }
+}

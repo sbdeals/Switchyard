@@ -2,12 +2,15 @@
 import { Command } from "commander";
 
 import { agentCommand, agents } from "./commands/agent.js";
+import { createAiCommand } from "./commands/ai.js";
 import { createBackupCommand } from "./commands/backup.js";
 import { createBlueprintCommand } from "./commands/blueprint.js";
 import { configCommand } from "./commands/config.js";
 import { createDeployCommand } from "./commands/deploy.js";
+import { createDevicesCommand, createTeamCommand } from "./commands/devices.js";
 import { doctorCommand } from "./commands/doctor.js";
 import { downCommand } from "./commands/down.js";
+import { createJoinCommand } from "./commands/join.js";
 import { localIngressCommand } from "./commands/local-ingress.js";
 import { createLinkCommand } from "./commands/link.js";
 import { logsCommand } from "./commands/logs.js";
@@ -23,13 +26,23 @@ import { CLI_VERSION, VIA_NPX } from "./version.js";
 
 const program = new Command();
 const backup = createBackupCommand();
+const devices = createDevicesCommand();
+const team = createTeamCommand();
+const ai = createAiCommand();
 
 program
   .name("switchyard")
   .enablePositionalOptions()
   .hook("preAction", (_, command) => {
-    // A recovery session must not reach agent launchers, npm or Docker.
-    if (command.parent !== backup) delete process.env.SWITCHYARD_SESSION_COOKIE;
+    // Credentials stay in the command that consumes them. In particular,
+    // neither workers nor agent launchers may inherit dashboard access.
+    const mcp = command.name() === "mcp" ? command.args[0] : undefined;
+    const delegated = process.env.SWITCHYARD_TEAM_TOKEN !== undefined;
+    const dashboard = command.parent === devices || command.parent === team ||
+      (command.parent === ai && command.name() !== "load") || mcp === "admin";
+    if (command.parent !== backup && (!dashboard || delegated)) delete process.env.SWITCHYARD_SESSION_COOKIE;
+    if (command.parent !== devices && mcp !== "team") delete process.env.SWITCHYARD_TEAM_TOKEN;
+    if (mcp !== "connect") delete process.env.SWITCHYARD_MCP_TOKEN;
   })
   .description(
     "One-command install & management for the Dokploy + Switchyard stack.\n" +
@@ -64,6 +77,10 @@ program.addCommand(createDeployCommand());
 program.addCommand(createLinkCommand());
 program.addCommand(createVariablesCommand());
 program.addCommand(backup);
+program.addCommand(createJoinCommand());
+program.addCommand(devices);
+program.addCommand(team);
+program.addCommand(ai);
 
 program
   .command("down")
@@ -112,7 +129,7 @@ for (const agent of ["codex", "claude"] as const) {
 program
   .command("mcp")
   .description("Connect an MCP client or manage scoped access")
-  .argument("[action]", "serve (owner), gateway, grant, grants, revoke, or connect (delegated)")
+  .argument("[action]", "serve, gateway, grant, grants, revoke, connect, team, or admin")
   .option("--client <client>", "configure owner access for codex, claude or cursor")
   .option("--dry-run", "preview the setup without changing files")
   .option("--print", "alias for --dry-run")
@@ -124,7 +141,7 @@ program
   .option("--ttl-hours <hours>", "grant lifetime in hours, 1–720 (default 24)")
   .option("--id <id>", "revoke a grant by ID from switchyard mcp grants")
   .option("--port <port>", "gateway port on 127.0.0.1 (default 3741)", parsePort)
-  .option("--url <url>", "connect to the gateway (default http://127.0.0.1:3741/mcp)")
+  .option("--url <url>", "dashboard origin for team/admin or gateway URL for connect (default http://127.0.0.1:3741/mcp)")
   .addHelpText("after", `
 Run switchyard mcp gateway under the owner account.
 Issue a 24-hour viewer token in another terminal.
@@ -132,7 +149,13 @@ Issue a 24-hour viewer token in another terminal.
 Save the returned token now. It is displayed only once.
 On a separate OS account or machine, set SWITCHYARD_MCP_TOKEN privately
 and configure the agent to run switchyard mcp connect.
-For remote access, forward the loopback port through SSH.`)
+For remote access, forward the loopback port through SSH.
+
+Dashboard tools use a separate stdio connection with a fixed trusted origin.
+  switchyard mcp team --url https://dashboard.example   (SWITCHYARD_TEAM_TOKEN)
+  switchyard mcp admin --url https://dashboard.example  (SWITCHYARD_SESSION_COOKIE)
+Team tools are limited to the invited project's jobs. Admin tools can manage
+devices, revoke team access and change AI settings. Neither issues credentials.`)
   .action(mcpCommand);
 
 // Commander can quote a whole flag (including its value) or an unrecognized

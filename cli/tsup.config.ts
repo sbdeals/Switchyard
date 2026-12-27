@@ -18,6 +18,7 @@ export default defineConfig({
         "mcp-server": "../mcp/src/index.ts",
         "mcp-gateway": "../mcp/src/gateway.ts",
         "mcp-connect": "../mcp/src/connect.ts",
+        "mcp-cluster": "../mcp/src/cluster.ts",
       },
       outdir: "dist",
       outExtension: { ".js": ".cjs" },
