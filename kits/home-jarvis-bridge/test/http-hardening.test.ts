@@ -60,6 +60,19 @@ it("accepts one unambiguous credential and never normalizes a different target i
   expect(await send(base, "/health", {}, "POST")).toBe(401);
 });
 
+it("checks the entire token at the size limit without truncating longer credentials", async () => {
+  const full = "A".repeat(4095) + "!";
+  const base = await listen(createHttpServer({
+    token: full, health: () => {}, routes: { "GET /api/status": () => ({}) },
+  }));
+  for (const [value, status] of [
+    [full, 200], [full.slice(0, -1), 401], [full.slice(0, -1) + "?", 401], [full + "!", 401],
+  ] as const) {
+    expect(await send(base, "/api/status", { "X-API-Key": value })).toBe(status);
+    expect(await send(base, "/api/status", { Authorization: "Bearer " + value })).toBe(status);
+  }
+});
+
 it("applies security headers to assets, public health, errors and protected endpoints without reflecting secrets", async () => {
   const logged = vi.spyOn(console, "error").mockImplementation(() => {});
   const base = await listen(createHttpServer({

@@ -64,6 +64,7 @@ describe("Replay dependency map", () => {
     expect(html.match(/>Unknown</g)).toHaveLength(2);
     expect(html).toContain("Remote");
     expect(html).toContain("Uses &lt;script&gt; (reference)");
-    expect(html).not.toMatch(/__proto__|<script>|outside-graph|NaN|undefined/);
+    expect(html.toLowerCase()).not.toContain("<script");
+    expect(html).not.toMatch(/__proto__|outside-graph|NaN|undefined/);
   });
 });

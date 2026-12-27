@@ -10,6 +10,12 @@ function encodedMetadata(value: unknown): string {
 }
 
 describe("reference environment persistence", () => {
+  it("reads an existing v1 UTF-8 checksum without rewriting the original source", () => {
+    const source = "Label=${{app.NAME}}\r\n";
+    const marker = encodedMetadata({ source, sha256: "0b6e40ffdc89938e4329ba5b8d58ba042cbdb348f27eb86550088321a855f780" });
+    expect(readReferenceEnvironment(`Label=猫\r\n\n${prefix}${marker}\n`)).toBe(source);
+  });
+
   it.each(["", "KEY=value", "KEY=value\n", "# comment\r\nKEY='value'\r\n"])("leaves an unchanged environment byte-for-byte intact: %j", (source) => {
     expect(storeReferenceEnvironment(source, source)).toBe(source);
     expect(readReferenceEnvironment(source)).toBe(source);

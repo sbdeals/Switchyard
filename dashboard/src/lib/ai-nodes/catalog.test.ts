@@ -92,7 +92,7 @@ describe("privacy selection and cross-page setup", () => {
     expect(html).toContain(tier.note);
     expect(onChange).not.toHaveBeenCalled();
     if (tier.id === "local") expect(html).toContain("every component on the same device");
-    if (tier.id === "tee") expect(html).toMatch(/Tinfoil.*Maple.*PPQ.AI.*confidentialinference.net.*cannot attest/);
+    if (tier.id === "tee") expect(html).toMatch(/Tinfoil.*Maple.*PPQ\.AI.*confidentialinference\.net.*cannot attest/);
     if (tier.id === "policy") expect(html).toContain("not hardware-enforced");
   });
 

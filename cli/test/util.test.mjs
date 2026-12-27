@@ -25,7 +25,8 @@ test("isValidEmail", () => {
   }
 });
 
-test("sha256 is deterministic", () => {
+test("sha256 preserves UTF-8 fingerprints from existing Docker labels", () => {
+  assert.equal(sha256("東京\r\n🚀\n"), "e9b1e4e68d6f2a8264088f2b0a2d54f66b42fe36fa2ddf2017e7cc36a95530d0");
   assert.equal(sha256("x"), sha256("x"));
   assert.notEqual(sha256("x"), sha256("y"));
 });

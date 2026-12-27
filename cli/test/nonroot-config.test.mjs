@@ -393,7 +393,7 @@ test("client status authenticates against configured Dokploy URL without local D
       await statusCommand();
       assert.equal(docker.calls.length, 0);
       assert.ok(fetches.includes("https://dokploy.example.test/api/project.all"));
-      assert.ok(fetches.every((url) => url.startsWith("https://dokploy.example.test")));
+      for (const url of fetches) assert.equal(new URL(url).origin, "https://dokploy.example.test");
     } finally { docker.restore(); output.mock.restore(); fetch.mock.restore(); }
   });
 });

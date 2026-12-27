@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { ZodError } from "zod";
@@ -31,25 +31,34 @@ export function jsonRoute(limit: number, run: Handler) {
   return { limit, run };
 }
 
+const MAX_TOKEN_BYTES = 4096;
+
+function validToken(value: string) {
+  return value.length > 0 && value.length <= MAX_TOKEN_BYTES && !/[^\x21-\x7e]/.test(value);
+}
+
 export function resolveToken(env: NodeJS.ProcessEnv): string {
   const token = env.API_TOKEN;
-  if (!token || !/^[\x21-\x7e]{1,4096}$/.test(token)) {
+  if (!token || !validToken(token)) {
     throw new Error("Set API_TOKEN to a random, printable token without whitespace");
   }
   return token;
 }
 
-function matches(actual: string, expected: string) {
-  const digest = (value: string) => createHash("sha256").update(value).digest();
-  return timingSafeEqual(digest(actual), digest(expected));
+// Printable ASCII excludes NUL, so zero padding preserves exact equality.
+// Always compare the full buffer, regardless of the configured token length.
+function paddedToken(value: string) {
+  const bytes = Buffer.alloc(MAX_TOKEN_BYTES);
+  bytes.write(value);
+  return bytes;
 }
 
-function authenticated(req: IncomingMessage, token: string) {
+function authenticated(req: IncomingMessage, expected: Buffer) {
   const bearer = req.headersDistinct.authorization ?? [];
   const keys = req.headersDistinct["x-api-key"] ?? [];
   if (bearer.length + keys.length !== 1) return false;
-  const value = keys[0] ?? bearer[0].match(/^Bearer ([\x21-\x7e]+)$/i)?.[1];
-  return matches(value ?? "", token);
+  const value = keys[0] ?? bearer[0].match(/^Bearer ([\x21-\x7e]+)$/i)?.[1] ?? "";
+  return validToken(value) && timingSafeEqual(paddedToken(value), expected);
 }
 
 async function readBody(req: IncomingMessage, limit: number) {
@@ -120,7 +129,7 @@ const assets = new Map([
 ]);
 
 export function createHttpServer({ token, health, routes, webhookSecret }: Options) {
-  resolveToken({ API_TOKEN: token });
+  const expected = paddedToken(resolveToken({ API_TOKEN: token }));
   if (webhookSecret && !webhookSecret.trim()) throw new Error("Invalid WEBHOOK_SECRET");
   let intakeBytes = 0;
   const handlers = Object.entries(routes).map(([key, handler]) => {
@@ -151,7 +160,7 @@ export function createHttpServer({ token, health, routes, webhookSecret }: Optio
         await health();
         return res.end(JSON.stringify({ ok: true }));
       }
-      if (!authenticated(req, token)) {
+      if (!authenticated(req, expected)) {
         res.setHeader("WWW-Authenticate", "Bearer");
         throw new HttpError(401, "API token required");
       }
@@ -182,7 +191,9 @@ export function createHttpServer({ token, health, routes, webhookSecret }: Optio
         if (pathname === "/api/webhooks/email" && webhookSecret) {
           const headers = req.headersDistinct["x-webhook-signature"] ?? [];
           const signature = "sha256=" + createHmac("sha256", webhookSecret).update(bytes).digest("hex");
-          if (headers.length !== 1 || !matches(headers[0], signature)) {
+          const supplied = Buffer.from(headers[0] ?? "");
+          if (headers.length !== 1 || supplied.length !== signature.length ||
+              !timingSafeEqual(supplied, Buffer.from(signature))) {
             throw new HttpError(401, "Invalid webhook signature");
           }
         }

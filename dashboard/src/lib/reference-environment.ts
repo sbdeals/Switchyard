@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import crypto from "node:crypto";
 import { setVariable, variableValues } from "./shared-variables.ts";
 
 const MARKER_PREFIX = "# switchyard:reference-source:v1:";
@@ -13,8 +13,13 @@ export class ReferenceVariableError extends Error {
   }
 }
 
+/** The v1 marker checksums UTF-8 text already stored alongside it. */
 function digest(value: string): string {
-  return createHash("sha256").update(value, "utf8").digest("hex");
+  if (crypto.hash) return crypto.hash("sha256", value, "hex");
+  // The CLI and MCP also compile this module for earlier Node 20 releases.
+  const checksum = crypto.createHash("sha256");
+  checksum.end(value, "utf8");
+  return (checksum.read() as Buffer).toString("hex");
 }
 
 function markerLines(value: string): RegExpMatchArray[] {

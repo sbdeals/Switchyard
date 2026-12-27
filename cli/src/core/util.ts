@@ -1,9 +1,13 @@
-import { createHash, randomBytes } from "node:crypto";
+import crypto, { randomBytes } from "node:crypto";
 import { UserError } from "./errors.js";
 
-/** Stable content hash used to fingerprint the rendered container spec. */
+/** Byte-compatible content checksum for Docker labels, never a password verifier. */
 export function sha256(input: string): string {
-  return createHash("sha256").update(input).digest("hex");
+  if (crypto.hash) return crypto.hash("sha256", input, "hex");
+  // The CLI also supports Node 20 releases before the one-shot API.
+  const checksum = crypto.createHash("sha256");
+  checksum.end(input, "utf8");
+  return (checksum.read() as Buffer).toString("hex");
 }
 
 export const PASSWORD_RULE =

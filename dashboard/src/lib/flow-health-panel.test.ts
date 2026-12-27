@@ -80,6 +80,12 @@ function click(text: string) {
   button!.onClick();
 }
 
+function healthCounts(html: string) {
+  const list = html.match(/<dl\b[^>]*>([\s\S]*?)<\/dl>/)?.[1] ?? "";
+  return Array.from(list.matchAll(/<dt\b[^>]*>([^<]+)<\/dt>\s*<dd\b[^>]*>(\d+)<\/dd>/g),
+    ([, label, count]) => [label, Number(count)]);
+}
+
 describe("Flow & Health", () => {
   beforeEach(() => {
     ui.state = [];
@@ -121,7 +127,7 @@ describe("Flow & Health", () => {
     click("Flow &amp; Health");
     const html = render();
     expect(html).toContain('aria-live="polite"');
-    expect(html.match(/<dl.*?<\/dl>/)?.[0].replace(/<[^>]+>/g, "")).toBe("Healthy1Degraded2Error1Idle1");
+    expect(healthCounts(html)).toEqual([["Healthy", 1], ["Degraded", 2], ["Error", 1], ["Idle", 1]]);
     expect(html.indexOf("Last deployment failed")).toBeLessThan(html.indexOf("Missing.PORT"));
     expect(html).toContain("Downstream dependency Postgres");
     expect(html).toMatch(/Inferred AI<\/span><span[^>]*>Healthy/);
@@ -184,7 +190,7 @@ describe("Flow & Health", () => {
     click("Flow &amp; Health");
     const failed = render(snapshot("offline"));
     expect(failed).toContain("Flow &amp; Health, 2 issues");
-    expect(failed.match(/<dl.*?<\/dl>/)?.[0].replace(/<[^>]+>/g, "")).toBe("Healthy0Degraded1Error1Idle0");
+    expect(healthCounts(failed)).toEqual([["Healthy", 0], ["Degraded", 1], ["Error", 1], ["Idle", 0]]);
     expect(failed).toMatch(/AI<\/span><span[^>]*>Error/);
     expect(failed).toContain("AI probe · Offline (42ms)");
     expect(failed).not.toContain("private-host");
