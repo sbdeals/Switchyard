@@ -1,4 +1,4 @@
-import type { Action, Engine, Service } from "./dokploy";
+import type { Action, Engine, MountServiceType, Service } from "./dokploy";
 import { redactErrorMessage } from "./error-redaction";
 
 export type BulkAction = "redeploy" | "restart" | "stop" | "start";
@@ -27,6 +27,7 @@ type LifecycleHandlers = {
   database: (engine: Engine, id: string, action: Action) => Promise<BulkActionResult>;
   application: (id: string, action: Action) => Promise<BulkActionResult>;
   compose: (id: string, action: Action) => Promise<BulkActionResult>;
+  restart: (type: MountServiceType, id: string) => Promise<BulkActionResult>;
 };
 
 /** Dispatch through the same ownership-checked server actions as each service. */
@@ -35,17 +36,11 @@ export async function runServiceAction(
   action: BulkAction,
   handlers: LifecycleHandlers
 ): Promise<BulkActionResult> {
-  const run = (lifecycle: Action) => {
-    if (service.kind === "database") return handlers.database(service.engine, service.id, lifecycle);
-    if (service.kind === "compose") return handlers.compose(service.id, lifecycle);
-    return handlers.application(service.id, lifecycle);
-  };
-  if (action === "restart") {
-    const stopped = await run("stop");
-    if (!stopped.ok) return stopped;
-    return run("start");
-  }
-  return run(action === "redeploy" ? "deploy" : action);
+  if (action === "restart") return handlers.restart(service.kind === "database" ? service.engine : service.kind, service.id);
+  const lifecycle = action === "redeploy" ? "deploy" : action;
+  if (service.kind === "database") return handlers.database(service.engine, service.id, lifecycle);
+  if (service.kind === "compose") return handlers.compose(service.id, lifecycle);
+  return handlers.application(service.id, lifecycle);
 }
 
 /** Two services run at a time; each result and snapshot retains input order. */

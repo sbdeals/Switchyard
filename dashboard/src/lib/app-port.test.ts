@@ -55,6 +55,37 @@ describe("resolveAppPort", () => {
     expect(resolveAppPort({ exposedPorts: ["3000/tcp", "443/tcp", "8080/tcp"] })).toBe(443);
   });
 
+  it.each([
+    ["Gitea", ["22/tcp", "3000/tcp"], 3000],
+    ["GitLab", ["22/tcp", "80/tcp", "443/tcp"], 80],
+    ["Pi-hole", ["53/tcp", "53/udp", "80/tcp", "443/tcp"], 80],
+    ["an image without any other", ["25/tcp", "587/tcp"], 25],
+  ])("skips the ports of SSH, DNS and mail for a link: %s", (_, exposedPorts, port) => {
+    expect(resolveAppPort({ image: "example/app", exposedPorts })).toBe(port);
+  });
+
+  it.each([
+    // The ports that these images declare in their registries.
+    ["mailhog/mailhog", ["1025/tcp", "8025/tcp"], 8025],
+    ["axllent/mailpit:v1.20", ["1025/tcp", "1110/tcp", "8025/tcp"], 8025],
+    ["ghcr.io/axllent/mailpit:latest", ["1025/tcp", "1110/tcp", "8025/tcp"], 8025],
+    ["portainer/portainer", ["8000/tcp", "9000/tcp", "9443/tcp"], 9000],
+    ["portainer/portainer-ce:lts", ["8000/tcp", "9000/tcp", "9443/tcp"], 9000],
+    [`registry.example:5000/portainer/portainer-ee@sha256:${"a".repeat(64)}`, ["8000/tcp", "9000/tcp", "9443/tcp"], 9000],
+    ["rabbitmq:4-management", ["4369/tcp", "5671/tcp", "5672/tcp", "15671/tcp", "15672/tcp", "15691/tcp", "15692/tcp", "25672/tcp"], 15672],
+  ])("takes the port of the web page for %s", (image, exposedPorts, port) => {
+    expect(resolveAppPort({ image, exposedPorts })).toBe(port);
+    expect(resolveAppPort({ image, exposedPorts, env: "PORT=5006" })).toBe(5006);
+  });
+
+  it.each([
+    ["rabbitmq:4", ["4369/tcp", "5671/tcp", "5672/tcp", "15691/tcp", "15692/tcp", "25672/tcp"], 4369],
+    ["example/mailhog-exporter", ["1025/tcp", "8025/tcp"], 1025],
+    ["example/portainer", ["8000/tcp"], 8000],
+  ])("keeps the lowest port if %s has no known web page", (image, exposedPorts, port) => {
+    expect(resolveAppPort({ image, exposedPorts })).toBe(port);
+  });
+
   it("ignores malformed, UDP, and out-of-range exposed ports", () => {
     expect(resolveAppPort({ exposedPorts: ["0/tcp", "65536/tcp", "80/udp", "8000", "1e3/tcp", "80/HTTP"] })).toBe(3000);
   });

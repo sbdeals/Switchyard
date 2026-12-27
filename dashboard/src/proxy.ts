@@ -3,25 +3,23 @@
  *
  * NOTE ON THE FILENAME: Next.js 16 deprecated `middleware.ts` and renamed the
  * convention to `proxy.ts` (verified against node_modules/next/dist/docs —
- * `03-file-conventions/proxy.md`). Same job as the old middleware: it runs
+ * `app/api-reference/file-conventions/proxy.md`). Same job as the old middleware: it runs
  * before every matched route, including Server Actions (which POST to the route
  * that uses them) and API/SSE routes.
  *
- * This is a COARSE gate: it only checks that a Switchyard session cookie is
- * present. The cookie is validated (decrypted + authenticated) on the actual
+ * For sign-in this is a COARSE gate: it only checks that a Switchyard session
+ * cookie is present. The cookie is validated (decrypted + authenticated) on the actual
  * data path in src/lib/session.ts / src/lib/dokploy.ts, which redirects to
  * /login if it is forged or expired. Per the Next docs, auth is verified again
  * inside server code rather than trusting the proxy alone.
  */
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
-import { SESSION_EXPIRED_MESSAGE } from "@/lib/action-call";
-
+import { OTHER_PAGE_MESSAGE, SESSION_EXPIRED_MESSAGE } from "@/lib/action-call";
+import { isDashboardMutation } from "@/lib/request-origin";
+import { isMachineWebhook } from "@/lib/platform/webhook";
+import { requestSessionToken, SESSION_COOKIE } from "@/lib/session-cookie";
 import { safeNextPath } from "@/lib/deeplink";
-
-// Mirror of SESSION_COOKIE in src/lib/session.ts (kept a literal so the proxy
-// bundle stays free of node:crypto).
-const SESSION_COOKIE = "switchyard_session";
 
 /**
  * Paths reachable without a session:
@@ -51,14 +49,44 @@ export function authDecision(
 
 export function proxy(request: NextRequest): NextResponse {
   const { pathname } = request.nextUrl;
+  // Detached deliveries have no browser credentials. Only the dedicated POST
+  // handler can consume them, after checking the HMAC and reserving replay IDs.
+  if (isMachineWebhook(request)) return NextResponse.next({ headers: { "Cache-Control": "no-store" } });
+  const wireApi = pathname.startsWith("/api/wires/") || pathname.startsWith("/api/compute-router/");
+  const agentApi = pathname === "/api/agent-sessions" || pathname.startsWith("/api/agent-sessions/");
+  const token = requestSessionToken(request.headers);
+  const hasSession = !!token && token === request.cookies.get(SESSION_COOKIE)?.value;
   const decision = authDecision(
     pathname,
     request.method,
-    request.cookies.has(SESSION_COOKIE),
+    hasSession,
     request.headers.has("next-action"),
   );
-
-  if (decision === "allow") return NextResponse.next();
+  if ((!wireApi || decision === "allow") && !["GET", "HEAD", "OPTIONS"].includes(request.method)
+      && !isDashboardMutation(request, { requireMatchingOrigin: wireApi || agentApi })) {
+    return pathname.startsWith("/api/")
+      ? NextResponse.json({ error: OTHER_PAGE_MESSAGE, code: "forbidden" },
+        { status: 403, headers: { "Cache-Control": "no-store" } })
+      // As below, Next's action client only shows the text of a text/plain answer.
+      : new NextResponse(OTHER_PAGE_MESSAGE, { status: 403, headers: { "Content-Type": "text/plain", "Cache-Control": "no-store" } });
+  }
+  if (decision === "allow") {
+    // Cover framework-generated responses too, including unsupported methods.
+    if (pathname.startsWith("/api/")) return NextResponse.next({ headers: { "Cache-Control": "no-store" } });
+    // Next also compares Origin with the first forwarded host on Server
+    // Actions. Pass the validated public host upstream if a proxy rewrote it.
+    const origin = request.headers.get("origin");
+    if (request.method === "POST" && origin) {
+      const host = new URL(origin).host;
+      const forwarded = request.headers.get("x-forwarded-host")?.split(",")[0].trim();
+      if (host !== (forwarded || request.headers.get("host"))) {
+        const headers = new Headers(request.headers);
+        headers.set("x-forwarded-host", host);
+        return NextResponse.next({ request: { headers } });
+      }
+    }
+    return NextResponse.next();
+  }
 
   if (decision === "expired-action") {
     // Next's action client preserves a text/plain error body (with this exact
@@ -73,17 +101,19 @@ export function proxy(request: NextRequest): NextResponse {
   if (decision === "unauthorized") {
     return NextResponse.json(
       { error: "Unauthorized. Sign in at /login." },
-      { status: 401 },
+      { status: 401, headers: { "Cache-Control": "no-store" } },
     );
   }
 
-  const loginUrl = new URL("/login", request.url);
+  // If the cookie map selected a token but the raw header was ambiguous,
+  // direct the browser through recovery to avoid a /login redirect loop.
+  const loginUrl = new URL(request.cookies.has(SESSION_COOKIE) ? "/api/session/expired" : "/login", request.url);
   loginUrl.searchParams.set("next", safeNextPath(pathname + request.nextUrl.search));
-  return NextResponse.redirect(loginUrl);
+  return NextResponse.redirect(loginUrl, { headers: { "Cache-Control": "no-store" } });
 }
 
 export const config = {
   // Run on everything except Next internals and static assets. API and Server
   // Action requests are intentionally covered so the gate applies to them too.
-  matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"],
+  matcher: ["/((?!_next/static/|_next/image$|favicon\\.ico$).*)"],
 };

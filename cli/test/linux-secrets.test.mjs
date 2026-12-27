@@ -117,11 +117,21 @@ test("Linux metrics provisioning passes its password through the private env fil
     }
     const calls = records();
     assert.equal(calls.length, 2);
+    assert.deepEqual(calls[0].args.slice(0, -2), ["SWITCHYARD_HTTP_LOGS=0"]);
     assert.equal(calls[0].file, undefined);
     assert.ok(calls[1].args.some((arg) => arg.endsWith("switchyard-store-up.sh")));
     assert.equal(calls.some(({ args }) => args.some((arg) => arg.includes(password))), false);
     assert.ok(calls[1].contents.includes("SYNTH-store-pw-123"));
     assert.equal(existsSync(dirname(calls[1].file)), false);
+  });
+});
+
+test("without Dokploy's Traefik, the launcher doesn't start it", needsBash, async (t) => {
+  await withFakeSudo(t, async ({ dir, records }) => {
+    process.env.SWITCHYARD_TEST_CAPTURE_ONLY = "1";
+    writeFileSync(join(dir, "docker"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    await linuxPlatform.ensureDokploy({ ...defaultConfig("linux"), store: false, skipTraefik: true }, {}, () => {});
+    assert.deepEqual(records()[0].args.slice(0, -2), ["SWITCHYARD_HTTP_LOGS=0", "SWITCHYARD_SKIP_TRAEFIK=1"]);
   });
 });
 
@@ -140,4 +150,11 @@ test("direct script callers can still export secrets without an env file", needs
   const result = spawnSync("bash", ["-c", '. "$1"; printf "%s" "$SWITCHYARD_METRICS_PASSWORD"', "bash", lib], { env, encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, password);
+});
+
+// The CLI marks the scripts as executable when it starts. A checkout must not look changed after that.
+test("the launch scripts are marked as executable in git", (t) => {
+  const { status, stdout } = spawnSync("git", ["ls-files", "-s", "*.sh"], { cwd: dirname(lib), encoding: "utf8" });
+  if (status !== 0) return t.skip("not a git checkout");
+  assert.deepEqual(stdout.trim().split("\n").filter((line) => !line.startsWith("100755 ")), []);
 });

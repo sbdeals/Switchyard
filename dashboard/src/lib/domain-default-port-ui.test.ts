@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   useDirtyGuard: vi.fn(),
   createDomainAction: vi.fn(),
   generateDomainAction: vi.fn(),
+  updateDomainAction: vi.fn(),
 }));
 
 vi.mock("react", async (importOriginal) => ({
@@ -27,6 +28,7 @@ vi.mock("@/components/DirtyGuard", () => ({ useDirtyGuard: mocks.useDirtyGuard }
 vi.mock("@/lib/client-actions", () => ({
   createDomainAction: mocks.createDomainAction,
   generateDomainAction: mocks.generateDomainAction,
+  updateDomainAction: mocks.updateDomainAction,
 }));
 vi.mock("@/app/actions", () => ({}));
 vi.mock("@/app/deploy-trigger-actions", () => ({}));
@@ -61,9 +63,10 @@ function edit(node: ReactNode, patch: Record<string, string>) {
 function generate(node: ReactNode) {
   (component(node, "GenerateUrlBtn").props.onClick as () => void)();
 }
-function add(node: ReactNode) {
-  const button = elements(node).find((item) => item.type === "button");
-  if (!button) throw new Error("Missing Add button");
+function click(node: ReactNode, label: string) {
+  const button = elements(node).find((item) => item.type === "button" &&
+    (item.props["aria-label"] === label || [item.props.children].flat().includes(label)));
+  if (!button) throw new Error(`Missing ${label} button`);
   (button.props.onClick as () => void)();
 }
 
@@ -76,6 +79,7 @@ beforeEach(() => {
   mocks.transitions = [];
   mocks.createDomainAction.mockResolvedValue({ ok: true });
   mocks.generateDomainAction.mockResolvedValue({ ok: true, host: "example.invalid" });
+  mocks.updateDomainAction.mockResolvedValue({ ok: true });
 });
 
 describe("new domain defaults", () => {
@@ -107,18 +111,66 @@ describe("new domain defaults", () => {
     expect(mocks.useDirtyGuard).toHaveBeenLastCalledWith("Domains", false);
   });
 
-  it("preserves edits and their dirty baseline when a background port hint changes", () => {
-    let node = render(app);
-    edit(node, { port: "8080" });
-    node = render({ ...app, suggestedDomainPort: 5006 });
-    expect(port(node)).toBe("8080");
+  it("keeps a typed port when the hint changes in the background, also one that equals an older hint", () => {
+    edit(render(app), { port: "8080" });
+    const hinted = { ...app, suggestedDomainPort: 5006 };
+    expect(port(render(hinted))).toBe("8080");
     expect(mocks.useDirtyGuard).toHaveBeenLastCalledWith("Domains", true);
-    edit(node, { port: "3000" });
-    node = render({ ...app, suggestedDomainPort: 5006 });
-    expect(mocks.useDirtyGuard).toHaveBeenLastCalledWith("Domains", false);
-    expect(port(node)).toBe("5006");
+    edit(render(hinted), { port: "3000" });
+    const node = render(hinted);
+    expect(port(node)).toBe("3000");
+    expect(mocks.useDirtyGuard).toHaveBeenLastCalledWith("Domains", true);
     generate(node);
-    expect(mocks.generateDomainAction).toHaveBeenCalledWith("app-1", "example-app", 5006);
+    expect(mocks.generateDomainAction).toHaveBeenCalledWith("app-1", "example-app", 3000);
+  });
+
+  it("is clean again when what has been typed is what the form shows by itself", () => {
+    edit(render(app), { host: "www", port: "8080" });
+    edit(render(app), { host: "", port: "3000" });
+    render(app);
+    expect(mocks.useDirtyGuard).toHaveBeenLastCalledWith("Domains", false);
+  });
+
+  // The app's port is a guess until its image has been pulled.
+  it("follows a corrected port while only something else has been typed", async () => {
+    edit(render(app), { host: "www.example.invalid" });
+    const node = render({ ...app, suggestedDomainPort: 8080 });
+    expect(port(node)).toBe("8080");
+    click(node, "Add");
+    await Promise.all(mocks.transitions);
+    expect(mocks.createDomainAction).toHaveBeenCalledWith("app-1", expect.objectContaining({ host: "www.example.invalid", port: 8080 }));
+  });
+
+  it.each(["80", "8080", "800"])("lets somebody type %s after the port was corrected from 80 to 3000", async (typed) => {
+    const image = { ...app, sourceType: "docker" } as Application;
+    edit(render(image), { host: "www.example.invalid" });
+    const corrected = { ...image, suggestedDomainPort: 3000 };
+    let field = "";
+    for (const key of typed) {
+      edit(render(corrected), { port: field + key });
+      field = port(render(corrected));
+    }
+    expect(field).toBe(typed);
+    click(render(corrected), "Add");
+    await Promise.all(mocks.transitions);
+    expect(mocks.createDomainAction).toHaveBeenCalledWith("app-1", expect.objectContaining({ port: Number(typed) }));
+  });
+
+  it.each([[{}, 8080], [{ port: "3000" }, 3000]])("edits a link whose port gets corrected meanwhile: %j", async (typed, saved) => {
+    const row = (port: number) => {
+      const states = mocks.states;
+      mocks.states = [];
+      const { type, props } = component(render({ ...app, domains: [{
+        domainId: "domain-1", host: "web.example.invalid", port, https: true, certificateType: "none", path: "/",
+      }] } as unknown as Application), "DomainRow");
+      Object.assign(mocks, { states, cursor: 0 });
+      return (type as (props: unknown) => ReactNode)(props);
+    };
+    click(row(80), "Edit domain");
+    edit(row(80), { path: "/app", ...typed });
+    click(row(8080), "Save");
+    await Promise.all(mocks.transitions);
+    expect(mocks.updateDomainAction).toHaveBeenCalledWith("domain-1", expect.objectContaining({ path: "/app", port: saved }));
   });
 
   it("saves the edited port, then resets to the app hint and a clean baseline", async () => {
@@ -126,7 +178,7 @@ describe("new domain defaults", () => {
     let node = render(hinted);
     edit(node, { host: "new.example.invalid", port: "8080" });
     node = render(hinted);
-    add(node);
+    click(node, "Add");
     await Promise.all(mocks.transitions);
     expect(mocks.createDomainAction).toHaveBeenCalledWith("app-1", expect.objectContaining({
       host: "new.example.invalid", port: 8080,

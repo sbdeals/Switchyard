@@ -22,5 +22,31 @@ describe("deployment logs client boundary", () => {
     expect(html).not.toContain("Newer deployment");
     expect(html).toContain("Runtime logs");
     expect(html).toContain("Loading deployment logs");
+    expect(html).toContain("Search build logs");
+    expect(html).toContain("Copy visible");
+    expect(html).toContain("Download visible");
+    expect(html).not.toContain("Pause follow");
+  });
+
+  it("can render as a successful deployment tab without a runtime navigation callback", () => {
+    const service = {
+      id: "app", kind: "application",
+      deployments: [{ deploymentId: "successful", title: "Successful deployment", status: "done" }],
+    } as Service;
+    const html = renderToStaticMarkup(createElement(DeploymentLogs, { service, deploymentId: "successful" }));
+    expect(html).toContain("Successful deployment");
+    expect(html).toContain("Build logs");
+    expect(html).not.toContain("Runtime logs");
+    expect(html).not.toContain("Pause follow");
+  });
+
+  it("shows follow controls for a deployment that is still building", () => {
+    const service = {
+      id: "app", kind: "application",
+      deployments: [{ deploymentId: "building", title: "Building deployment", status: "running" }],
+    } as Service;
+    const html = renderToStaticMarkup(createElement(DeploymentLogs, { service, deploymentId: "building" }));
+    expect(html).toContain("Pause follow");
+    expect(html).toContain('aria-pressed="true"');
   });
 });

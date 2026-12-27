@@ -1,4 +1,6 @@
-import { requireAppAccess } from "@/lib/api-auth";
+import { json } from "@/lib/platform/api";
+import { createTextRedactor } from "@/lib/error-redaction";
+import { redactOutput, serviceCommand, serviceSecrets } from "../access";
 import {
   fetchRows,
   listTables,
@@ -34,55 +36,48 @@ export const dynamic = "force-dynamic";
 //   { op: "tables";  target? }
 //   { op: "rows";    target?, schema, table, limit?, offset? }
 //   { op: "query";   target?, sql, allowWrites? }
-// The body is parsed as a flat bag of unknowns and each field is validated with
-// a typeof check below, so a malformed body can never coerce past the guards.
-interface Body {
-  app?: unknown;
-  op?: unknown;
-  target?: unknown;
-  schema?: unknown;
-  table?: unknown;
-  limit?: unknown;
-  offset?: unknown;
-  sql?: unknown;
-  allowWrites?: unknown;
-}
-
-const bad = (error: string, status = 400) => Response.json({ error }, { status });
+const bad = (error: string, status = 400) => json({ error }, status);
 
 export async function POST(request: Request) {
-  let body: Body;
-  try {
-    body = (await request.json()) as Body;
-  } catch {
-    return bad("Invalid JSON body.");
+  const access = await serviceCommand(request);
+  if (access instanceof Response) return access;
+  const { app, body, allowed } = access;
+  const op = body.op;
+  if (op !== "targets" && op !== "tables" && op !== "rows" && op !== "query") {
+    return bad("Invalid operation.");
   }
-
-  const app = typeof body.app === "string" ? body.app : "";
-  const op = typeof body.op === "string" ? body.op : "";
-  if (!app) return bad("Missing service name.");
-  if (!op) return bad("Missing op.");
-
-  const allowed = await requireAppAccess(request, app);
-  if (allowed instanceof Response) return allowed;
+  if (body.target !== undefined && (typeof body.target !== "string" || !body.target)) {
+    return bad("Invalid Postgres target.");
+  }
 
   try {
     if (op === "targets") {
       const targets = await listTargets(app);
-      return Response.json({ targets });
+      return json({ targets });
     }
 
-    // Every other op needs a concrete target container.
-    const targetKey = typeof body.target === "string" ? body.target : undefined;
-    const target = await resolveTarget(app, targetKey);
+    const target = await resolveTarget(app, body.target);
     if (!target) {
       return bad("No running Postgres container found for this service.", 404);
     }
+    // A stale selector may resolve to the last remaining container. Never
+    // direct an approved write to a different database after a redeploy.
+    if (body.target && target.meta.key !== body.target && op === "query" && body.allowWrites === true) {
+      return bad("Postgres target changed. Select the database again.", 409);
+    }
+    const secrets = serviceSecrets(request, allowed, app);
+    if (target.identity.password) secrets.push(target.identity.password);
+    const redact = redactOutput(secrets);
+    // psql may echo credentials as data as well as in a notice, including
+    // when a write-mode command reads its environment. Keep SQL NULL intact.
+    const redactCell = createTextRedactor(secrets, "***");
+    const rows = (values: (string | null)[][]) =>
+      values.map(row => row.map(value => value === null ? null : redactCell(value)));
 
     if (op === "tables") {
       const res = await listTables(target);
-      if (!res.ok) return bad(res.error, 422);
-      return Response.json({ target: target.meta, schemas: res.schemas });
+      if (!res.ok) return bad(redact(res.error), 422);
+      return json({ target: target.meta, schemas: res.schemas });
     }
 
     if (op === "rows") {
@@ -96,34 +91,29 @@ export async function POST(request: Request) {
         typeof body.limit === "number" ? body.limit : 50,
         typeof body.offset === "number" ? body.offset : 0,
       );
-      if (!res.ok) return bad(res.error, 422);
-      return Response.json(res.page);
+      if (!res.ok) return bad(redact(res.error), 422);
+      return json({ ...res.page, rows: rows(res.page.rows) });
     }
 
-    if (op === "query") {
-      const sql = typeof body.sql === "string" ? body.sql : "";
-      const allowWrites = body.allowWrites === true;
-      const res = await runUserQuery(target, sql, allowWrites);
-      if (!res.ok) {
-        // 403 when the read-only guard rejected a write; 422 for a SQL error.
-        return Response.json(
-          { error: res.error, readonlyRejected: res.readonlyRejected ?? false },
-          { status: res.readonlyRejected ? 403 : 422 },
-        );
-      }
-      return Response.json({
-        columns: res.grid?.columns ?? [],
-        rows: res.grid?.rows ?? [],
-        rowCount: res.rowCount ?? 0,
-        ms: res.ms ?? 0,
-        messages: res.messages,
-        truncated: res.truncated ?? false,
-      });
+    const sql = typeof body.sql === "string" ? body.sql : "";
+    const allowWrites = body.allowWrites === true;
+    const res = await runUserQuery(target, sql, allowWrites);
+    if (!res.ok) {
+      // 403 when the read-only guard rejected a write; 422 for a SQL error.
+      return json(
+        { error: redact(res.error ?? "Query failed."), readonlyRejected: res.readonlyRejected ?? false },
+        res.readonlyRejected ? 403 : 422,
+      );
     }
-
-    return bad(`Unknown op "${op}".`);
-  } catch (e) {
-    const message = e instanceof Error ? e.message : String(e);
-    return bad(message, 500);
+    return json({
+      columns: res.grid?.columns.map(redactCell) ?? [],
+      rows: rows(res.grid?.rows ?? []),
+      rowCount: res.rowCount ?? 0,
+      ms: res.ms ?? 0,
+      messages: res.messages ? redact(res.messages) : undefined,
+      truncated: res.truncated ?? false,
+    });
+  } catch {
+    return bad("Postgres unavailable. Check the container and try again.", 503);
   }
 }

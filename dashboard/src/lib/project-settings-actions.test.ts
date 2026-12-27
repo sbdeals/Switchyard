@@ -5,7 +5,6 @@ const mocks = vi.hoisted(() => ({
   updateProjectSettings: vi.fn(),
   updateProjectEnvironment: vi.fn(),
   deleteProjectSettings: vi.fn(),
-  revalidatePath: vi.fn(),
   unstable_rethrow: vi.fn(),
 }));
 
@@ -13,7 +12,6 @@ vi.mock("server-only", () => ({}));
 vi.mock("@/lib/docker", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/docker")>()), listVolumeDiskUsage: vi.fn(async () => null) }));
 vi.mock("@/lib/dokploy", () => ({}));
 vi.mock("@/lib/project-settings-server", () => mocks);
-vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("next/navigation", () => ({ unstable_rethrow: mocks.unstable_rethrow }));
 
 import {
@@ -36,7 +34,6 @@ describe("project settings actions", () => {
   it.each(cases)("$name scrubs backend credentials", async ({ run, backend }) => {
     backend.mockRejectedValue(new Error("Failure at https://USER_SENTINEL:PASSWORD_SENTINEL@localhost/?token=TOKEN_SENTINEL"));
     expect(await run()).toEqual({ ok: false, error: "Failure at https://localhost/?token=***" });
-    expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
   it.each(cases)("$name preserves useful validation errors", async ({ run, backend }) => {
@@ -49,13 +46,11 @@ describe("project settings actions", () => {
     backend.mockRejectedValue(redirect);
     mocks.unstable_rethrow.mockImplementation((error) => { throw error; });
     await expect(run()).rejects.toBe(redirect);
-    expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
-  it("passes the full deletion confirmation to the server and refreshes after success", async () => {
+  it("passes the full deletion confirmation to the server", async () => {
     mocks.deleteProjectSettings.mockResolvedValue(undefined);
     expect(await removeProjectAction("project", "Name", "project", true, "inventory")).toEqual({ ok: true });
     expect(mocks.deleteProjectSettings).toHaveBeenCalledExactlyOnceWith("project", "Name", "project", true, "inventory");
-    expect(mocks.revalidatePath).toHaveBeenCalledExactlyOnceWith("/");
   });
 });

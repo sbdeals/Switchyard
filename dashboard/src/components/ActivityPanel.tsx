@@ -50,13 +50,13 @@ export function ActivityPanel({
 
   return (
     <div className="fixed inset-0 z-[70]">
-      <div className="absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
+      <div className="sy-overlay absolute inset-0 bg-black/50 backdrop-blur-sm" onClick={onClose} />
       <aside
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="absolute inset-y-0 right-0 flex w-full max-w-2xl flex-col border-l border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] shadow-2xl"
+        className="sy-panel absolute inset-y-0 right-0 flex w-full max-w-2xl flex-col border-l border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] shadow-2xl"
       >
         <header className="border-b border-[var(--color-border)] px-6 py-5">
           <div className="flex items-center justify-between gap-3">

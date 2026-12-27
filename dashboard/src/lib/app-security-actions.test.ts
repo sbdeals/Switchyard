@@ -8,7 +8,6 @@ const mocks = vi.hoisted(() => ({
   createSecurity: vi.fn(),
   updateSecurity: vi.fn(),
   deleteSecurity: vi.fn(),
-  revalidatePath: vi.fn(),
   unstable_rethrow: vi.fn(),
 }));
 
@@ -16,7 +15,6 @@ vi.mock("server-only", () => ({}));
 vi.mock("@/lib/docker", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/docker")>()), listVolumeDiskUsage: vi.fn(async () => null) }));
 vi.mock("@/lib/dokploy", () => mocks);
 vi.mock("@/lib/project-settings-server", () => ({}));
-vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("next/navigation", () => ({ unstable_rethrow: mocks.unstable_rethrow }));
 
 import {
@@ -99,7 +97,6 @@ describe("application HTTP setting actions", () => {
     expect(mocks.assertApplicationAccess.mock.invocationCallOrder[0]).toBeLessThan(
       mutation.mock.invocationCallOrder[0],
     );
-    expect(mocks.revalidatePath).toHaveBeenCalledExactlyOnceWith("/");
     for (const other of mutations.filter((fn) => fn !== mutation)) expect(other).not.toHaveBeenCalled();
   });
 
@@ -107,7 +104,6 @@ describe("application HTTP setting actions", () => {
     mocks.assertApplicationAccess.mockRejectedValue(new Error("Application access denied."));
     expect(await run()).toMatchObject({ ok: false });
     for (const mutation of mutations) expect(mutation).not.toHaveBeenCalled();
-    expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -126,7 +122,6 @@ describe("application HTTP setting actions", () => {
     const result = await run();
     expect(result).toMatchObject({ ok: false, error: expect.any(String) });
     for (const mutation of mutations) expect(mutation).not.toHaveBeenCalled();
-    expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -136,7 +131,6 @@ describe("application HTTP setting actions", () => {
   ])("does not echo a password from a basic-auth API failure", async ({ run, mutation, error }) => {
     mutation.mockRejectedValue(new Error(`Upstream failure includes ${password}`));
     expect(await run()).toEqual({ ok: false, error });
-    expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 
   it("preserves the login redirect when a basic-auth session expires", async () => {
@@ -145,6 +139,5 @@ describe("application HTTP setting actions", () => {
     mocks.unstable_rethrow.mockImplementation((error) => { throw error; });
     await expect(createSecurityAction("app", "visitor", password)).rejects.toBe(redirect);
     expect(mocks.createSecurity).not.toHaveBeenCalled();
-    expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 });

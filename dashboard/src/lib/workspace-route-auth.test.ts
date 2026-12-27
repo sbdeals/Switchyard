@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GET } from "../app/api/workspace/route";
 
+const getWorkspace = (query = "") => GET(new Request(`http://localhost/api/workspace${query}`));
+
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
   getCookie: vi.fn(),
@@ -36,7 +38,7 @@ describe("workspace polling authentication through loadWorkspace", () => {
     mocks.getCookie.mockReturnValue(token ? { value: token } : undefined);
     mocks.openSession.mockReturnValue(null);
 
-    await expect(GET()).rejects.toBe(mocks.redirect);
+    await expect(getWorkspace()).rejects.toBe(mocks.redirect);
     expect(mocks.openSession).toHaveBeenCalledWith(token);
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
@@ -46,9 +48,9 @@ describe("workspace polling authentication through loadWorkspace", () => {
     mocks.openSession.mockReturnValue({ dokployCookie: "first-user-session" });
     mocks.fetch.mockImplementation(async () => Response.json([]));
 
-    expect(await (await GET()).json()).toEqual({ services: [], projects: [], edges: [], graph: { edges: [], warnings: {} } });
+    expect(await (await getWorkspace()).json()).toEqual({ services: [], projects: [], edges: [], graph: { edges: [], warnings: {} } });
     mocks.openSession.mockReturnValue({ dokployCookie: "second-user-session" });
-    expect(await (await GET()).json()).toEqual({ services: [], projects: [], edges: [], graph: { edges: [], warnings: {} } });
+    expect(await (await getWorkspace()).json()).toEqual({ services: [], projects: [], edges: [], graph: { edges: [], warnings: {} } });
 
     expect(mocks.fetch).toHaveBeenCalledTimes(2);
     expect(mocks.fetch.mock.calls[0][1].headers.Cookie).toBe("first-user-session");
@@ -60,7 +62,7 @@ describe("workspace polling authentication through loadWorkspace", () => {
     mocks.openSession.mockReturnValue({ dokployCookie: "expired-user-session" });
     mocks.fetch.mockResolvedValue(new Response(null, { status: 401 }));
 
-    await expect(GET()).rejects.toBe(mocks.redirect);
+    await expect(getWorkspace()).rejects.toBe(mocks.redirect);
     expect(mocks.fetch).toHaveBeenCalledTimes(1);
     expect(mocks.fetch.mock.calls[0][1].headers.Cookie).toBe("expired-user-session");
   });

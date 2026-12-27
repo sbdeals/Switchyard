@@ -57,6 +57,7 @@ import GlobalError from "../app/global-error";
 import NotFound from "../app/not-found";
 import Loading from "../app/loading";
 import { DokployUnavailable } from "../components/DokployUnavailable";
+import { OTHER_PAGE_MESSAGE } from "./action-call";
 
 function findRetry(node: ReactNode): (() => void) | undefined {
   if (Array.isArray(node)) {
@@ -150,14 +151,12 @@ describe("workspace load failures", () => {
     expect(mocks.unstableRethrow).toHaveBeenCalledWith(error);
   });
 
-  it.each([
-    Object.assign(new Error("Unauthorized"), { status: 401 }),
-    Object.assign(new Error("Forbidden"), { status: 403 }),
-  ])("keeps rethrowing auth failures: %s", async (error) => {
-    mocks.loadWorkspace.mockRejectedValueOnce(error);
-    await expect(Page()).rejects.toBe(error);
-    expect(mocks.unstableRethrow).toHaveBeenCalledWith(error);
-    expect(console.error).not.toHaveBeenCalled();
+  it("says what an account without an organization can do, and lets it sign out", async () => {
+    mocks.loadWorkspace.mockRejectedValueOnce(Object.assign(new Error("Your Dokploy account isn't allowed to do this."), { status: 403 }));
+    const html = renderToStaticMarkup(await Page());
+    expect(html).toContain("Your Dokploy account isn&#x27;t allowed to do this.");
+    expect(html).not.toContain("We couldn&#x27;t load this page.");
+    expect(html).toContain("Sign out");
   });
 });
 
@@ -199,6 +198,13 @@ describe("route fallback UI", () => {
     expect(retry).toBeDefined();
     retry!();
     expect(reset).toHaveBeenCalledOnce();
+  });
+
+  it("says why a change was refused", () => {
+    const html = renderToStaticMarkup(createElement(ErrorPage, { error: new Error(OTHER_PAGE_MESSAGE), reset: vi.fn() }));
+    expect(html).toContain("Nothing was changed, because this request didn&#x27;t come from a page of this dashboard.");
+    expect(html).toContain("Host header");
+    expect(html).not.toContain("load this page");
   });
 
   it("renders global errors with their own document", () => {

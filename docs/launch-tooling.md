@@ -21,7 +21,8 @@ This is the reference for the root [`Makefile`](../Makefile) and the [`scripts/`
 | `make down` | `sudo bash scripts/dokploy-down.sh` | Stop the stack, keep data |
 | `make down PURGE=1` | `sudo bash scripts/dokploy-down.sh --purge` | Stop the stack **and** wipe network, secrets, and data volumes |
 | `make claude` | `bash scripts/claude-up.sh` | Launch Claude Code in this repo (no root) |
-| `make doctor` | `bash scripts/doctor.sh` | Check prerequisites for both tools (no root) |
+| `make codex` | `bash scripts/codex-up.sh` | Launch OpenAI Codex in this repo (no root) |
+| `make doctor` | `bash scripts/doctor.sh` | Check prerequisites and optional agent CLIs (no root) |
 
 ## Shared helpers: `scripts/lib.sh`
 
@@ -51,7 +52,7 @@ The return code is a protocol: `10` means "config changed, restart dockerd". `en
 
 ### Advertise address detection
 
-Docker Swarm needs an `--advertise-addr`. `detect_advertise_addr` picks the first global IPv4 that isn't loopback or the `docker0` bridge, via `ip -4 -o addr show scope global`. Minimal containers may lack `iproute2`, so it falls back to `hostname -I`, skipping `172.17.x.x` (docker0's default subnet) to match the `ip(8)` path. An `ADVERTISE_ADDR` env var overrides both.
+Docker Swarm needs an `--advertise-addr`. `detect_advertise_addr` picks the first global IPv4 that isn't loopback or on one of Docker's own networks (`docker0`, `docker_gwbridge`, `br-<id>`, `veth…`), via `ip -4 -o addr show scope global`. Minimal containers may lack `iproute2`, so it falls back to `hostname -I`, skipping `172.17.x.x` (docker0's default subnet) to match the `ip(8)` path. An `ADVERTISE_ADDR` env var overrides both.
 
 ### Health waits
 
@@ -65,20 +66,20 @@ Docker Swarm needs an `--advertise-addr`. `detect_advertise_addr` picks the firs
 ```bash
 sudo scripts/dokploy-up.sh
 # Env: ADVERTISE_ADDR=…    override the Swarm advertise IP (auto-detected)
-#      DOKPLOY_VERSION=…   pin a Dokploy version (default "latest")
+#      DOKPLOY_VERSION=…   override the Dokploy version (default "v0.32.0")
 #      FORCE=1             install even when leftover Dokploy data volumes exist
 ```
 
 The flow, in order:
 
 1. `require_root`, `ensure_docker` (mirror + dockerd as above).
-2. **Idempotency short-circuit**: if the `dokploy` Swarm service already exists, print "already deployed" and `exec` into `dokploy-status.sh`. `make up` is therefore always safe to re-run.
+2. **Idempotency short-circuit**: if the `dokploy` Swarm service already exists, print "already deployed", start Traefik if it's missing (an install that was cut off may not have got that far), and `exec` into `dokploy-status.sh`. `make up` is therefore always safe to re-run.
 3. Detect the advertise address (die if none can be found).
-4. **Failure trap 1 — stale `dokploy-postgres` volume.** The upstream installer runs `docker swarm leave --force`, which wipes the Swarm *secrets* — including the generated Postgres password — while Docker *volumes* survive. A leftover `dokploy-postgres` volume then holds data initialized with a password that no longer matches the fresh install's secret, and Dokploy crash-loops on DB auth. The script **refuses to install** when it finds that volume, unless you either wipe first (`scripts/dokploy-down.sh --purge`) or explicitly opt in with `FORCE=1`.
+4. **Failure trap 1 — stale `dokploy-postgres` volume.** The upstream installer runs `docker swarm leave --force`, which removes the Swarm service of every app and database Dokploy has deployed, along with the Swarm *secrets*. Docker *volumes* survive, and the installer gives a leftover `dokploy-postgres` volume the new password, so projects and settings come back but the apps don't. Compose stacks aren't Swarm services: they keep running, but their links don't work until you deploy them again. The script **refuses to install** when it finds that volume (or `dokploy-postgres-database`, its name up to Dokploy 0.25, which it then copies), unless you either wipe first (`scripts/dokploy-down.sh --purge`) or explicitly opt in with `FORCE=1`. One of those secrets signs people in and encrypts the variables and passwords Dokploy stores. So with `FORCE=1`, the script first fetches it with a short-lived Swarm service and hands it to the installer, which would otherwise make a new one. Until the new `dokploy` service exists, a copy stays in `/etc/switchyard/dokploy-auth-secret`, which only root can read: if the run is cut off, the next one uses it. The script also adds the encryption key to `/etc/dokploy/encryption.key`, where Dokploy looks for older keys.
 5. **Failure trap 2 — `traefik.yml` created as a directory.** If a previous install started the Traefik container before the Dokploy app wrote its config file, Docker turned the `traefik.yml` bind-mount *source* into a directory, and Traefik crash-loops forever. The script deletes a bogus `/etc/dokploy/traefik/traefik.yml` directory so the app can write the real file.
-6. Download and run the **official installer** (`https://dokploy.com/install.sh`) with three tweaks:
+6. Download and run the **official installer** (`https://dokploy.com/install.sh`) with these tweaks:
    - `ADVERTISE_ADDR` from step 3;
-   - `DOKPLOY_VERSION` defaulting to `latest` — the installer's own version detection follows a `github.com` redirect, and behind proxies that block it the "version" silently becomes a URL, producing an invalid image tag;
+   - `DOKPLOY_VERSION` defaulting to `v0.32.0` to bypass the installer's version detection, which can produce an invalid image tag when a proxy blocks the `github.com` redirect.
    - `container=lxc` — see the next section.
 7. **Verify** the `dokploy` service actually exists — the installer prints "Congratulations" even when service creation failed.
 8. Wait for the container healthcheck (up to 80 tries) and then for real HTTP on `:3000` (up to 40 tries); warn (not die) if it isn't serving yet, then `exec` into `dokploy-status.sh`.
@@ -111,12 +112,14 @@ sudo scripts/dokploy-down.sh --purge  # stop AND wipe data
 | Swarm services `dokploy`, `dokploy-postgres`, `dokploy-redis` | removed | removed |
 | `dokploy-traefik` container | removed | removed |
 | `dokploy-network` overlay | kept | removed |
-| Secrets `dokploy_postgres_password`, `dokploy_auth_secret` | kept | removed |
+| Secrets `dokploy_postgres_password`, `dokploy_auth_secret` (and its copy, see trap 1) | kept | removed |
 | Volumes `dokploy`, `dokploy-postgres`, `dokploy-redis` | kept | removed |
+
+It also finds the names that older versions of Dokploy used.
 
 Every removal tolerates already-missing resources (`|| true`), so `down` is idempotent too.
 
-Note the interaction with `up`: after a plain `down`, the `dokploy-postgres` volume still exists, so the next `make up` hits failure trap 1 above and refuses to reinstall. For a clean slate use `--purge` (or `make down PURGE=1`); use `FORCE=1` only when you understand you're reinstalling on top of existing data. On this **ephemeral** sandbox host, remember that Dokploy's state lives in those Docker volumes — a fresh container means a fresh install regardless.
+Note the interaction with `up`: after a plain `down`, the `dokploy-postgres` volume still exists, so the next `make up` hits failure trap 1 above and refuses to reinstall. `FORCE=1` brings your projects and settings back, but you then have to deploy every app and database again. That's why a plain `down` warns, and asks when it has a terminal. For a clean slate use `--purge` (or `make down PURGE=1`). On this **ephemeral** sandbox host, remember that Dokploy's state lives in those Docker volumes — a fresh container means a fresh install regardless.
 
 ## `doctor.sh` — prerequisite checks
 
@@ -126,12 +129,26 @@ scripts/doctor.sh    # or: make doctor
 
 Read-only diagnostics in four groups, printed as `ok` / `FAIL` / `info`:
 
-- **Claude Code**: `claude` CLI on PATH (with version), `node`.
+- **Coding agents** checks `codex` and `claude` versions on PATH and looks for `node`.
 - **Host commands the scripts rely on**: `curl` (**FAIL** if missing — required to fetch the installer), `ip` (info — falls back to `hostname -I`), `jq` (info — without it an existing `daemon.json` can't be merged).
 - **Dokploy / Docker**: `docker` binary, daemon running, registry mirror configured, Swarm state, whether the `dokploy` service is deployed.
 - **Kernel quirks**: reads `/proc/config.gz` for `CONFIG_IP_VS` and reports whether Swarm VIP routing would work — either way, the scripts' dnsrr handling keeps things safe.
 
 It diagnoses; it never changes anything.
+
+## `codex-up.sh` — launch OpenAI Codex
+
+```bash
+npm install -g @openai/codex
+make codex
+```
+
+`scripts/codex-up.sh` checks for `codex` on PATH, enters the repo root and
+forwards arguments to Codex. Run the script directly to supply flags.
+For MCP, install `switchyard-cli` globally, configure your
+[Dokploy account](../mcp/README.md#connect-with-the-switchyard-cli) and run
+`switchyard mcp --client codex` as your own user before launching.
+Codex reads `~/.codex/config.toml`. Check the result with `codex mcp list`.
 
 ## `claude-up.sh` — launch Claude Code
 
@@ -139,7 +156,12 @@ It diagnoses; it never changes anything.
 scripts/claude-up.sh [extra claude args…]    # or: make claude
 ```
 
-Verifies the `claude` CLI is on PATH (with an install hint if not), prints its version, `cd`s to the repo root, and `exec`s `claude` with any pass-through arguments. Claude Code is the agent that drives this project; [`CLAUDE.md`](../CLAUDE.md) gives it the project context, including the host quirks documented above.
+Verifies the `claude` CLI is on PATH (with an install hint if not), prints its version, `cd`s to the repo root, and `exec`s `claude` with any pass-through arguments. [`CLAUDE.md`](../CLAUDE.md) gives it the project context, including the host quirks documented above.
+
+Claude Code uses the repo's [`.mcp.json`](../.mcp.json) for the
+[standalone build](../mcp/README.md#build-and-run-from-source).
+For the bundled server in another project, use `switchyard mcp --client claude`.
+Cursor users can run `switchyard mcp --client cursor` to update `~/.cursor/mcp.json`.
 
 ## Idempotency guarantees
 
@@ -156,6 +178,7 @@ Verifies the `claude` CLI is on PATH (with an install hint if not), prints its v
 | Variable | Used by | Meaning |
 |---|---|---|
 | `ADVERTISE_ADDR` | `dokploy-up.sh` (via `lib.sh`) | Override the auto-detected Swarm advertise IP |
-| `DOKPLOY_VERSION` | `dokploy-up.sh` | Pin a Dokploy image version; defaults to `latest` |
+| `DOKPLOY_VERSION` | `dokploy-up.sh` | Override the Dokploy image tag (default `v0.32.0`) |
 | `FORCE=1` | `dokploy-up.sh` | Install even when a leftover `dokploy-postgres` volume exists |
 | `PURGE=1` | `Makefile` (`make down`) | Pass `--purge` to `dokploy-down.sh` |
+| `SWITCHYARD_CONFIRMED=1` | `dokploy-down.sh` | Stop without the warning and the question; the CLI sets it after asking itself |

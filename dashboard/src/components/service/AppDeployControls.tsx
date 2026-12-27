@@ -3,8 +3,8 @@
 import { useId, useRef, useState, useTransition } from "react";
 import { ChevronDown, Loader2, Rocket } from "lucide-react";
 import type { Application } from "@/lib/dokploy";
-import { appLifecycleAction } from "@/lib/client-actions";
-import { deployOptionsAction } from "@/app/deploy-actions";
+import { appLifecycleAction, deployOptionsAction } from "@/lib/client-actions";
+import { resolveServiceAction } from "@/lib/service-meta";
 import { useDialogFocus } from "@/components/use-focus-trap";
 import {
   DEPLOY_DESCRIPTION_MAX_LENGTH,
@@ -26,8 +26,12 @@ export function AppDeployControls({ app }: { app: Application }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const panelId = useId();
   const menuRef = useDialogFocus<HTMLDivElement>(() => setOpen(false));
-  const busy = pending || lifecycle.pending;
-  const state = getDeployOptionsState({ pending: busy, status: app.status, sourceType: app.sourceType });
+  const busy = pending || lifecycle.pending || resolveServiceAction(app.status, app.runtime, app) === null;
+  const state = getDeployOptionsState({
+    pending: busy,
+    status: app.status === "running" && !busy ? "done" : app.status,
+    sourceType: app.sourceType,
+  });
 
   function submit(input: DeployOptionsRequest) {
     setOpen(false);
@@ -68,6 +72,7 @@ export function AppDeployControls({ app }: { app: Application }) {
       <LifecycleButtons
         status={app.status}
         runtime={app.runtime}
+        service={app}
         pending={busy}
         error={error ?? lifecycle.error}
         run={lifecycle.run}

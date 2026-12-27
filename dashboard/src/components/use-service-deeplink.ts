@@ -1,7 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useTransition } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import type { Service } from "@/lib/dokploy";
 import { parseDeeplink, serializeDeeplink, type TabId } from "@/lib/deeplink";
 import { decideDeeplinkNavigation } from "@/lib/dirty-guard";
@@ -10,24 +10,15 @@ import { installPopstateGuard, replayPopstate } from "@/lib/popstate-guard";
 
 export function useServiceDeeplink(services: Service[]) {
   const query = useSearchParams().toString();
-  const router = useRouter();
   const { navigate: guard, getState, activateScope, session } = useGuardedNavigation();
-  const [refreshing, startRefresh] = useTransition();
   const [deployedId, setDeployedId] = useState<string | null>(null);
   const { serviceId, tab, invalidService, invalidTab } = parseDeeplink(query, services);
   const scope = serviceId ? JSON.stringify([serviceId, tab, session]) : null;
   const currentUrl = useRef<string | null>(null);
   const currentState = useRef<unknown>(null);
   const latestServices = useRef(services);
-  const missing = invalidService ? query : null;
-  const [lastMissing, setLastMissing] = useState(missing);
-  const [notice, setNotice] = useState(missing);
-
-  // Keep the message visible briefly after the invalid URL has been repaired.
-  if (missing !== lastMissing) {
-    setLastMissing(missing);
-    if (missing !== null) setNotice(missing);
-  }
+  // Stays visible briefly after navigateUrl below has repaired the invalid URL.
+  const [notice, setNotice] = useState(invalidService ? query : null);
 
   useLayoutEffect(() => {
     latestServices.current = services;
@@ -105,6 +96,7 @@ export function useServiceDeeplink(services: Service[]) {
   useEffect(() => {
     if (!invalidService && !invalidTab) return;
     const url = new URL(window.location.href);
+    // The old address is rendered once more after closing, also without a service that was just deleted.
     if (url.searchParams.toString() !== query) return;
     navigateUrl(url, true);
   }, [query, invalidService, invalidTab, navigateUrl]);
@@ -115,16 +107,30 @@ export function useServiceDeeplink(services: Service[]) {
     navigateUrl(url, replace);
   }, [navigateUrl]);
 
+  const arrived = services.some((service) => service.id === deployedId);
   useEffect(() => {
-    if (refreshing || deployedId === null) return;
-    // Consume this request once when the external router refresh completes.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setDeployedId(null);
+    if (deployedId === null) return;
     // A creation result is not authority to display a service: wait for it to
     // arrive in the signed-in workspace before asking to abandon the old form.
-    if (services.some((service) => service.id === deployedId)) navigate(deployedId, "overview");
-    else setNotice(deployedId);
-  }, [refreshing, deployedId, services, navigate]);
+    // On a slow server, that can take as long as one request to Dokploy may.
+    let timer: number | undefined;
+    const wait = () => {
+      window.clearTimeout(timer);
+      // Nothing is fetched while the browser shows another tab.
+      if (!arrived && document.visibilityState === "hidden") return;
+      timer = window.setTimeout(() => {
+        setDeployedId(null);
+        if (arrived) navigate(deployedId, "overview");
+        else setNotice(deployedId);
+      }, arrived ? 0 : 30_000);
+    };
+    wait();
+    document.addEventListener("visibilitychange", wait);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", wait);
+    };
+  }, [deployedId, arrived, navigate]);
 
   return {
     service: services.find((service) => service.id === serviceId) ?? null,
@@ -134,11 +140,6 @@ export function useServiceDeeplink(services: Service[]) {
     open: (id: string, nextTab: TabId = "overview") => navigate(id, nextTab),
     close: () => navigate(null),
     selectTab: (nextTab: TabId) => navigate(serviceId, nextTab, true),
-    onDeployed: (id: string) => {
-      startRefresh(() => {
-        setDeployedId(id);
-        router.refresh();
-      });
-    },
+    onDeployed: setDeployedId,
   };
 }

@@ -1,3 +1,5 @@
+import { variableValues } from "./shared-variables";
+
 export interface DotenvRawIssue {
   line: number;
   message: string;
@@ -18,6 +20,9 @@ interface DotenvAssignment {
   valueEnd: number;
   comment: string;
 }
+
+// Dokploy reads variables with dotenv: a quote after a backslash doesn't end a value if another one follows.
+const QUOTED_VALUE = /("(?:\\"|[^"])*"|'(?:\\'|[^'])*'|`(?:\\`|[^`])*`)[^\S\r\n]*(?:#[^\r\n]*)?(?=\r?\n|$)/y;
 
 function scanDotenvRaw(text: string) {
   let offset = 0;
@@ -51,52 +56,23 @@ function scanDotenvRaw(text: string) {
       continue;
     }
 
-    let remainder = assignment.slice(separator + 1).trimStart();
+    const remainder = assignment.slice(separator + 1).trimStart();
     const valueStart = firstLine.start + firstLine.source.length - remainder.length;
-    let remainderStart = valueStart;
     let valueEnd = valueStart;
-    const quote = remainder[0];
     let value = "";
-    if (quote === '"' || quote === "'") {
-      let closed = false;
-      let position = 1;
-      while (true) {
-        while (position < remainder.length) {
-          const character = remainder[position++];
-          if (character === quote) {
-            closed = true;
-            break;
-          }
-          if (quote === '"' && character === "\\" && position < remainder.length) {
-            const escaped = remainder[position++];
-            switch (escaped) {
-              case "n": value += "\n"; break;
-              case "r": value += "\r"; break;
-              case "t": value += "\t"; break;
-              case '"': value += '"'; break;
-              case "\\": value += "\\"; break;
-              default: value += `\\${escaped}`;
-            }
-          } else {
-            value += character;
-          }
-        }
-        if (closed || index + 1 >= lines.length) break;
-        value += "\n";
-        remainder = lines[++index].source;
-        remainderStart = lines[index].start;
-        position = 0;
-      }
-      if (!closed) {
-        errors.push({ line, message: "Unclosed quoted value." });
+    const quote = remainder[0];
+    if (quote === '"' || quote === "'" || quote === "`") {
+      QUOTED_VALUE.lastIndex = valueStart;
+      const quoted = QUOTED_VALUE.exec(text)?.[1];
+      const closing = quoted ? valueStart + quoted.length - 1 : text.indexOf(quote, valueStart + 1);
+      while (index + 1 < lines.length && (closing < 0 || lines[index + 1].start <= closing)) index++;
+      if (!quoted) {
+        errors.push({ line, message: closing < 0 ? "Unclosed quoted value." : "Unexpected text after quoted value." });
         continue;
       }
-      const trailing = remainder.slice(position).trim();
-      if (trailing && !trailing.startsWith("#")) {
-        errors.push({ line, message: "Unexpected text after quoted value." });
-        continue;
-      }
-      valueEnd = remainderStart + position;
+      valueEnd = closing + 1;
+      value = quoted.slice(1, -1).replace(/\r\n/g, "\n");
+      if (quote === '"') value = value.replace(/\\n/g, "\n").replace(/\\r/g, "\r");
     } else {
       value = remainder.split("#", 1)[0].trimEnd();
       valueEnd = valueStart + value.length;
@@ -130,20 +106,29 @@ export function parseDotenvRaw(text: string): DotenvRawResult {
   return { variables, errors, warnings };
 }
 
-function serializeDotenvValue(value: string): string {
-  if (!/[\s#"'\\]/.test(value)) return value;
-  const quoted = value
-    .replace(/\\/g, "\\\\")
-    .replace(/"/g, '\\"')
-    .replace(/\n/g, "\\n")
-    .replace(/\r/g, "\\r")
-    .replace(/\t/g, "\\t");
-  return `"${quoted}"`;
+/**
+ * Dokploy hands quotes and backslashes to the app as they are written; only \n and \r mean something,
+ * in double quotes. So write a value in the first way that gives it back and leaves the other lines alone.
+ */
+function writeValue(text: string, key: string, value: string, place: (written: string) => string): string {
+  const doubleQuoted = `"${value.replace(/\n/g, "\\n").replace(/\r/g, "\\r")}"`;
+  const ways = !/[\s#"'`\\]/.test(value) ? [value]
+    : !/["\\]/.test(value) ? [doubleQuoted]
+      : [value, `'${value}'`, `\`${value}\``, doubleQuoted];
+  const readers = [variableValues, (source: string) => parseDotenvRaw(source).variables].map((read) => ({ read, before: read(text) }));
+  const next = ways.map(place).find((candidate) => readers.every(({ read, before }) => {
+    const after = read(candidate);
+    return after[key] === value && Object.keys({ ...before, ...after }).every((name) => name === key || after[name] === before[name]);
+  }));
+  if (next === undefined) {
+    throw new Error("This value can't be stored: it mixes several kinds of quotes or backslashes with a # or a line break.");
+  }
+  return next;
 }
 
-/** Canonical dotenv text; quotes protect whitespace, comments and escapes. */
+/** Canonical dotenv text; quotes protect whitespace and comments. */
 export function serializeDotenvRaw(variables: Record<string, string>): string {
-  return Object.entries(variables).map(([key, value]) => `${key}=${serializeDotenvValue(value)}`).join("\n");
+  return Object.entries(variables).reduce((text, [key, value]) => appendDotenvKey(text, key, value), "");
 }
 
 /** Edit only the last (effective) occurrence; unchanged values retain their exact text. */
@@ -152,7 +137,7 @@ export function setDotenvValue(text: string, key: string, value: string): string
   if (parsed.errors.length) return text;
   const assignment = parsed.assignments.findLast((entry) => entry.key === key);
   if (!assignment || assignment.value === value) return text;
-  return text.slice(0, assignment.valueStart) + serializeDotenvValue(value) + text.slice(assignment.valueEnd);
+  return writeValue(text, key, value, (written) => text.slice(0, assignment.valueStart) + written + text.slice(assignment.valueEnd));
 }
 
 /** Remove every occurrence so an earlier duplicate cannot become effective. Keep comments. */
@@ -172,7 +157,7 @@ export function appendDotenvKey(text: string, key: string, value: string): strin
   const newline = text.match(/\r\n|\n/)?.[0] ?? "\n";
   const separator = text && !text.endsWith("\n") ? newline : "";
   const ending = text.endsWith("\n") ? newline : "";
-  return `${text}${separator}${key}=${serializeDotenvValue(value)}${ending}`;
+  return writeValue(text, key, value, (written) => `${text}${separator}${key}=${written}${ending}`);
 }
 
 /** Return only key names so previews never need to expose secret values. */

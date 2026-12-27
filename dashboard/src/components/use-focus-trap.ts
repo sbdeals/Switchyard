@@ -21,7 +21,7 @@ import { focusBoundaryIndex, removeDialog, type DialogEntry } from "@/lib/dialog
 import { SHORTCUTS } from "@/lib/shortcuts";
 
 const FOCUSABLE =
-  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+  'a[href], summary, button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 const stack: DialogEntry<HTMLElement>[] = [];
 

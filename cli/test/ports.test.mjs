@@ -19,6 +19,16 @@ test("portFree reflects a busy vs free port", async () => {
   assert.equal(await portFree(port), true);
 });
 
+for (const host of ["0.0.0.0", "127.0.0.1", "::", "::1"]) {
+  test(`portFree notices a program that listens on ${host}`, async (t) => {
+    const srv = net.createServer();
+    const error = await new Promise((resolve) => srv.once("error", resolve).listen({ port: 0, host }, resolve));
+    if (error) return t.skip(`This machine has no ${host}: ${error.code}`);
+    t.after(() => srv.close());
+    assert.equal(await portFree(srv.address().port), false);
+  });
+}
+
 test("nextFreePort skips the busy port", async () => {
   const srv = await occupy();
   const port = srv.address().port;
@@ -26,6 +36,7 @@ test("nextFreePort skips the busy port", async () => {
     const free = await nextFreePort(port);
     assert.notEqual(free, null);
     assert.ok(free > port);
+    assert.ok(await nextFreePort(port, free) > free);
   } finally {
     await new Promise((r) => srv.close(r));
   }

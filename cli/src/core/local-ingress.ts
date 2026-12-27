@@ -116,7 +116,8 @@ export async function ensureLocalIngress(
 ): Promise<EnsureResult> {
   const plan = renderLocalIngress(cfg);
 
-  if (!(await dockerOk(["network", "inspect", NETWORK_NAME]))) {
+  const network = await docker(["network", "inspect", NETWORK_NAME, "--format", "{{.Id}}"]);
+  if (network.code !== 0) {
     throw new UserError(
       `Network ${NETWORK_NAME} is missing — run \`switchyard up\` first, then retry.`,
     );
@@ -148,13 +149,11 @@ export async function ensureLocalIngress(
     "inspect",
     LOCAL_INGRESS_CONTAINER,
     "--format",
-    `{{ index .Config.Labels "${HASH_LABEL}" }}|{{ .State.Running }}`,
+    `{{ index .Config.Labels "${HASH_LABEL}" }}|{{ .State.Running }}|{{ with index .NetworkSettings.Networks "${NETWORK_NAME}" }}{{ .NetworkID }}{{ end }}`,
   ]);
   const exists = existing.code === 0;
-  if (exists) {
-    const [hash, running] = existing.stdout.trim().split("|");
-    if (hash === plan.hash && running === "true") return "unchanged";
-  }
+  // Leaving the Swarm deletes the network. A new one has the same name, but nobody reaches this container through it.
+  if (existing.stdout.trim() === `${plan.hash}|true|${network.stdout.trim()}`) return "unchanged";
 
   const pulled = (await dockerInherit(["pull", plan.image])) === 0;
   if (!pulled && !(await dockerOk(["image", "inspect", plan.image]))) {

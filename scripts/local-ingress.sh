@@ -20,6 +20,7 @@
 #   bash scripts/local-ingress.sh down
 #
 # Env:
+#   SWITCHYARD_HTTP_LOGS=0  skip HTTP logging convergence for this invocation
 #   TRAEFIK_IMAGE  traefik image to run (default traefik:v3.6.7). Do NOT pin
 #                  v3.1.x: its docker/swarm providers speak Docker API 1.24,
 #                  which engines >= 29 reject (MinAPIVersion 1.40) — providers
@@ -63,7 +64,8 @@ do_up() {
   local http="${1:-8080}" https="${2:-8443}"
 
   docker version >/dev/null 2>&1 || die "Docker is not available. Start Docker Desktop and retry."
-  docker network inspect "$NETWORK" >/dev/null 2>&1 \
+  local network
+  network="$(docker network inspect "$NETWORK" --format '{{.Id}}' 2>/dev/null)" \
     || die "Network $NETWORK is missing — run \`switchyard up\` first."
 
   # Dokploy writes its Traefik static+dynamic config into $TRAEFIK_DIR; without
@@ -74,6 +76,9 @@ do_up() {
 Deploy an application in Dokploy first (that makes Dokploy generate the config),
 then re-run this command."
   fi
+
+  bash "$(dirname "${BASH_SOURCE[0]}")/http-logs.sh" \
+    || warn "HTTP logs are off for now (see above). Everything else goes on."
 
   # Prometheus metrics for the dashboard's HTTP panels: ensure the (Dokploy-
   # owned) traefik.yml exposes them, and publish Traefik's internal :8080.
@@ -86,11 +91,12 @@ then re-run this command."
   local hash
   hash="$(fingerprint "$spec")"
 
-  # Idempotent: same config + already running => nothing to do.
+  # Idempotent: same config + already running => nothing to do. Leaving the Swarm
+  # deletes the network, and nobody reaches the container through a new one.
   local existing
   existing="$(docker inspect "$CONTAINER" \
-    --format "{{ index .Config.Labels \"$HASH_LABEL\" }}|{{ .State.Running }}" 2>/dev/null || true)"
-  if [ "$existing" = "$hash|true" ]; then
+    --format "{{ index .Config.Labels \"$HASH_LABEL\" }}|{{ .State.Running }}|{{ with index .NetworkSettings.Networks \"$NETWORK\" }}{{ .NetworkID }}{{ end }}" 2>/dev/null || true)"
+  if [ "$existing" = "$hash|true|$network" ]; then
     ok "Local ingress already running on http://localhost:$http (unchanged)."
     return 0
   fi

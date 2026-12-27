@@ -11,7 +11,7 @@
  */
 import { join } from "node:path";
 
-import { app, BrowserWindow, dialog, ipcMain, Menu, session, shell } from "electron";
+import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Menu, session, shell } from "electron";
 
 import { CONTROL_PLANE_RESET_NOTICE } from "../../../cli/src/core/control-plane.js";
 import { establishDashboardSession } from "./autologin.js";
@@ -22,7 +22,7 @@ import { augmentPath, DOCKER_INSTALL_DOCS_URL, DOCKER_LICENSE_URL } from "./prer
 import { loadSettings, saveSettings } from "./settings.js";
 import { createTray, refreshTray, TrayDeps } from "./tray.js";
 import { checkForUpdatesInteractive, initUpdater } from "./updater.js";
-import { isTrustedIpcSender, navigationDecision, permissionDecision } from "./url-policy.js";
+import { isTrustedIpcSender, navigationDecision, pageAfterSignIn, permissionDecision, shouldShowStatusOnLoadFailure } from "./url-policy.js";
 
 const SMOKE = process.env.SWITCHYARD_DESKTOP_SMOKE === "1";
 const SMOKE_TIMEOUT_MS = 12 * 60_000;
@@ -33,7 +33,11 @@ const EXTERNAL_URL_ALLOWLIST = [DOCKER_LICENSE_URL, DOCKER_INSTALL_DOCS_URL];
 
 let win: BrowserWindow | null = null;
 let currentView: "status" | "dashboard" = "status";
+let ready: ReadyInfo | null = null;
+let signedInAt = 0;
+let signingIn = Promise.resolve(false);
 let quitting = false;
+let asking = false;
 
 const orchestrator = new Orchestrator();
 const settings = loadSettings();
@@ -90,12 +94,17 @@ async function main(): Promise<void> {
 
   createWindow(!hiddenLaunch);
   createTray(trayDeps());
-  initUpdater();
+  initUpdater(leavePage);
   wireOrchestrator();
   wireIpc();
 
   app.on("activate", () => showWindow()); // macOS dock click
-  app.on("before-quit", () => {
+  app.on("before-quit", (e) => {
+    if (asking) e.preventDefault();
+    else quitting = true;
+  });
+  // On a Mac, an update closes the window before "before-quit".
+  autoUpdater.on("before-quit-for-update", () => {
     quitting = true;
   });
   app.on("window-all-closed", () => {
@@ -106,6 +115,14 @@ async function main(): Promise<void> {
 }
 
 // ---- window ------------------------------------------------------------------
+
+// Electron can destroy the contents before "closed". Updater logs can arrive
+// even later, after both the renderer and the native window are gone.
+function liveWindow(): BrowserWindow | null {
+  if (!win || win.isDestroyed()) return null;
+  const contents = win.webContents;
+  return contents && !contents.isDestroyed() ? win : null;
+}
 
 function createWindow(show: boolean): void {
   win = new BrowserWindow({
@@ -123,12 +140,16 @@ function createWindow(show: boolean): void {
       nodeIntegration: false,
     },
   });
+  win.once("closed", () => {
+    win = null;
+  });
 
   // Closing the window minimizes to the tray; the stack (and the app) live on.
   win.on("close", (e) => {
+    if (asking) return e.preventDefault();
     if (!quitting) {
       e.preventDefault();
-      win?.hide();
+      liveWindow()?.hide();
     }
   });
 
@@ -136,8 +157,19 @@ function createWindow(show: boolean): void {
   // everything else (deployed app URLs, GitHub, Dokploy) opens in the browser.
   const decideNavigation = (url: string) =>
     navigationDecision(url, STATUS_FILE_PATH, orchestrator.snapshot().dashboardUrl);
+  const afterSignIn = (url: string) => pageAfterSignIn(url, orchestrator.snapshot().dashboardUrl);
+  let answering = false;
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (decideNavigation(url) !== "deny") {
+    if (afterSignIn(url)) {
+      // The page's notice stays for a while, so people click again. They get one answer at a time.
+      if (answering) return { action: "deny" };
+      answering = true;
+      void signInAgain().then(async (ok) => {
+        if (!ok && !(await signingIn)) return loadDashboard(url);
+        const target = liveWindow();
+        if (target && !quitting) await dialog.showMessageBox(target, { type: "info", title: "Switchyard", message: "You're signed in again.", detail: "Repeat your last step." });
+      }).finally(() => { answering = false; });
+    } else if (decideNavigation(url) !== "deny") {
       const { protocol } = new URL(url);
       if (protocol === "http:" || protocol === "https:") void shell.openExternal(url);
     }
@@ -150,10 +182,17 @@ function createWindow(show: boolean): void {
       if (decision === "external") void shell.openExternal(url);
     }
   };
+  const onNavigated = (_e: unknown, url: string) => {
+    const page = afterSignIn(url);
+    if (page) void signInAgain().then((ok) => { if (ok) void loadDashboard(page); });
+  };
+  win.webContents.on("did-navigate", onNavigated);
+  win.webContents.on("did-navigate-in-page", onNavigated);
   win.webContents.on("will-navigate", guardNavigation);
   win.webContents.on("will-redirect", guardNavigation);
   win.webContents.session.setPermissionCheckHandler(
     (contents, permission, requestingOrigin, details) => {
+      if (contents?.isDestroyed()) return false;
       let requestingUrl = details.requestingUrl || requestingOrigin;
       // A file origin alone cannot identify the bundled document. Only the main
       // frame may fall back to the webContents URL when its full URL is absent.
@@ -169,6 +208,7 @@ function createWindow(show: boolean): void {
     },
   );
   win.webContents.session.setPermissionRequestHandler((contents, permission, callback, details) => {
+    if (contents.isDestroyed()) return callback(false);
     const requestingUrl = details.requestingUrl || (details.isMainFrame ? contents.getURL() : "");
     callback(
       permissionDecision(
@@ -179,8 +219,32 @@ function createWindow(show: boolean): void {
       ),
     );
   });
+  // Browsers ask before they leave a page with unsaved text. Electron stays there without
+  // a word, so "Quit" would do nothing.
+  win.webContents.on("will-prevent-unload", (e) => {
+    const target = liveWindow();
+    if (!target) return;
+    showWindow();
+    asking = true;
+    const choice = dialog.showMessageBoxSync(target, {
+      type: "question",
+      title: "Switchyard",
+      message: "Discard unsaved changes?",
+      detail: "The page has changes that aren't saved.",
+      buttons: ["Keep editing", "Discard"],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    });
+    asking = false;
+    if (choice === 1) {
+      e.preventDefault();
+      // Clicking the window's X while the question is open stops the quitting.
+      if (quitting) target.once("closed", () => app.quit());
+    } else quitting = false;
+  });
   win.webContents.on("did-fail-load", (_e, code, desc, url) => {
-    if (currentView === "dashboard") {
+    if (shouldShowStatusOnLoadFailure(currentView, code)) {
       log(`Dashboard window failed to load (${code} ${desc} at ${url}) — showing status view.`);
       void loadStatusView();
     }
@@ -190,45 +254,84 @@ function createWindow(show: boolean): void {
 }
 
 async function loadStatusView(): Promise<void> {
-  if (!win) return;
+  const target = liveWindow();
+  if (!target || quitting) return;
   currentView = "status";
-  await win.loadFile(STATUS_FILE_PATH).catch(() => {});
+  await target.loadFile(STATUS_FILE_PATH).catch(() => {});
+}
+
+/** Before an update's installer starts, which waits for no answer. False if unsaved text should stay. */
+async function leavePage(): Promise<boolean> {
+  const target = liveWindow();
+  if (!target || quitting) return false;
+  try {
+    await target.loadFile(STATUS_FILE_PATH);
+  } catch {
+    return false;
+  }
+  if (quitting || liveWindow() !== target) return false;
+  currentView = "status";
+  return true;
 }
 
 async function loadDashboard(url: string): Promise<void> {
-  if (!win) return;
+  const target = liveWindow();
+  if (!target || quitting) return;
   currentView = "dashboard";
-  await win.loadURL(url).catch(() => {});
+  await target.loadURL(url).catch(() => {});
+}
+
+/**
+ * The dashboard's session ends after a week, or after three days without use. The app made
+ * the account's password and has never shown it, so nobody could sign in there. If this
+ * doesn't help, the sign-in page stays.
+ */
+async function signInAgain(): Promise<boolean> {
+  if (!ready || Date.now() - signedInAt < 60_000) return false;
+  signedInAt = Date.now();
+  signingIn = establishDashboardSession(session.defaultSession, ready.cfg);
+  return signingIn;
 }
 
 function showWindow(): void {
-  if (!win) return;
-  if (!win.isVisible()) win.show();
-  if (win.isMinimized()) win.restore();
-  win.focus();
+  const target = liveWindow();
+  if (!target) return;
+  if (!target.isVisible()) target.show();
+  if (target.isMinimized()) target.restore();
+  target.focus();
 }
 
 // ---- orchestrator wiring --------------------------------------------------------
 
 function wireOrchestrator(): void {
   orchestrator.on("state", (state: UiState) => {
+    if (quitting) return;
     refreshTray(trayDeps());
+    const target = liveWindow();
+    if (!target) return;
     if (state.phase !== "ready" && currentView === "dashboard") {
       void loadStatusView(); // a restart/stop/error pulls the window back to status
     } else if (currentView === "status") {
-      win?.webContents.send("state", state);
+      try {
+        target.webContents.send("state", state);
+      } catch (e) {
+        // A native window can disappear during the send. Surface unrelated errors.
+        if (liveWindow() === target) throw e;
+        return;
+      }
     }
     // Anything that needs the user should surface even after a hidden launch.
     if (
       (state.phase === "wizard" || state.phase === "credentials" || state.phase === "error") &&
-      win &&
-      !win.isVisible()
+      liveWindow()?.isVisible() === false
     ) {
       showWindow();
     }
   });
 
   orchestrator.on("ready", (info: ReadyInfo) => {
+    if (quitting || !liveWindow()) return;
+    ready = info;
     void (async () => {
       await establishDashboardSession(session.defaultSession, info.cfg);
       await loadDashboard(info.dashboardUrl);
@@ -240,12 +343,12 @@ function wireOrchestrator(): void {
 
 function wireIpc(): void {
   ipcMain.handle("getState", (e) => {
-    if (!isTrustedIpcSender(e.senderFrame, win?.webContents.mainFrame, STATUS_FILE_PATH)) return null;
+    if (quitting || !isTrustedIpcSender(e.senderFrame, liveWindow()?.webContents.mainFrame, STATUS_FILE_PATH)) return null;
     return orchestrator.snapshot();
   });
   ipcMain.handle("action", async (e, id: unknown, payload: unknown) => {
     // The dashboard is web content — only the bundled status view may drive the app.
-    if (!isTrustedIpcSender(e.senderFrame, win?.webContents.mainFrame, STATUS_FILE_PATH)) return;
+    if (quitting || !isTrustedIpcSender(e.senderFrame, liveWindow()?.webContents.mainFrame, STATUS_FILE_PATH)) return;
     if (typeof id !== "string") return;
     await dispatchAction(id, payload);
   });

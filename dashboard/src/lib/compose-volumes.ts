@@ -7,7 +7,7 @@ export interface ComposeVolume {
   type: "volume" | "bind" | "tmpfs" | "other";
 }
 
-interface ComposeVolumesResult {
+export interface ComposeVolumesResult {
   volumes: ComposeVolume[];
   error: string | null;
 }

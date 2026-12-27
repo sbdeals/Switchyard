@@ -10,3 +10,5 @@ vitest.config.ts
 .git
 Dockerfile
 .dockerignore
+
+data

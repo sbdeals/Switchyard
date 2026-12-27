@@ -11,14 +11,16 @@ import {
   type Shortcut,
 } from "@/lib/shortcuts";
 
-export function KeyboardShortcuts() {
-  const [open, setOpen] = useState(false);
+export function KeyboardShortcuts({ launch = 0, simple = false }: { launch?: number; simple?: boolean }) {
+  const [manual, setManual] = useState(false);
+  const [dismissed, setDismissed] = useState(0);
+  const open = manual || (launch > 0 && launch !== dismissed);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (!shouldOpenShortcuts(event)) return;
       event.preventDefault();
-      setOpen(true);
+      setManual(true);
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -28,7 +30,9 @@ export function KeyboardShortcuts() {
     <>
       <button
         type="button"
-        onClick={() => setOpen(true)}
+        onClick={() => setManual(true)}
+        hidden={simple}
+        aria-expanded={open}
         aria-label="Keyboard shortcuts"
         aria-keyshortcuts={SHORTCUTS.help.keys[0]}
         aria-haspopup="dialog"
@@ -37,7 +41,10 @@ export function KeyboardShortcuts() {
       >
         {SHORTCUTS.help.keys[0]}
       </button>
-      {open && <ShortcutsDialog onClose={() => setOpen(false)} />}
+      {open && <ShortcutsDialog onClose={() => {
+        setManual(false);
+        setDismissed(launch);
+      }} />}
     </>
   );
 }
@@ -45,17 +52,17 @@ export function KeyboardShortcuts() {
 function ShortcutsDialog({ onClose }: { onClose: () => void }) {
   const titleId = useId();
   const dialogRef = useDialogFocus<HTMLDivElement>(onClose);
-  const platform = navigator.platform;
+  const platform = typeof navigator === "undefined" ? "" : navigator.platform;
 
   return (
     <div className="fixed inset-0 z-[80] flex items-center justify-center p-4">
-      <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
+      <div className="sy-overlay absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
       <div
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="relative flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] shadow-2xl"
+        className="sy-enter relative flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] shadow-2xl"
       >
         <div className="flex items-center justify-between border-b border-[var(--color-border)] px-5 py-4">
           <div>

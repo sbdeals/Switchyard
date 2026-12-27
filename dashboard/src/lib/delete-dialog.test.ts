@@ -2,12 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement, type ComponentProps, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { DeleteConfirmDialog } from "../components/DeleteConfirmDialog";
+import { DangerZone } from "../components/service/primitives";
 import { deleteImpact, serviceDeleteImpact } from "./delete-impact";
+import type { Service } from "./dokploy";
 
 // Render the actual dialog without a browser; focus and interaction are covered
 // by the local browser proof. Portals only change where the markup is mounted.
 vi.mock("react-dom", () => ({ createPortal: (children: ReactNode) => children }));
 vi.mock("@/components/use-focus-trap", () => ({ useDialogFocus: () => undefined }));
+vi.mock("@/lib/client-actions", () => ({}));
 
 beforeEach(() => {
   vi.stubGlobal("document", { body: {} });
@@ -117,5 +120,28 @@ describe("DeleteConfirmDialog markup", () => {
     expect(html).toContain("<li>S3 destination configuration</li>");
     expect(html).toContain("<li>Backup schedules linked to this destination</li>");
     expect(html).not.toContain("Named-volume data");
+  });
+});
+
+describe("Destroy during a deployment", () => {
+  const danger = (service: object) => renderToStaticMarkup(createElement(DangerZone, {
+    service: { name: "My app", ...service } as Service, message: "Removes the service.", onDeleted: vi.fn(),
+  }));
+  const deployments = (status: string) => [{ deploymentId: "build", status, createdAt: "2026-01-01T12:00:00Z" }];
+
+  it.each(["application", "compose"])("waits for the deployment and says how to stop a build that hangs (%s)", (kind) => {
+    const building = danger({ kind, status: "running", deployments: deployments("running") });
+    expect(building).toContain('disabled=""');
+    expect(building).toContain("Kill Build");
+    for (const status of ["done", "error"]) {
+      const finished = danger({ kind, status, deployments: deployments(status) });
+      expect(finished).not.toContain('disabled=""');
+      expect(finished).not.toContain("Kill Build");
+    }
+  });
+
+  it("doesn't mention builds for databases and other actions", () => {
+    expect(danger({ kind: "database", status: "running" })).not.toContain("Kill Build");
+    expect(danger({ kind: "application", status: "done", pendingAction: "stop" })).not.toContain("Kill Build");
   });
 });

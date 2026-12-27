@@ -1,6 +1,7 @@
 "use client";
 
 import { ErrorPanel } from "@/components/ErrorPanel";
+import { OTHER_PAGE_MESSAGE } from "@/lib/action-call";
 
 export default function ErrorPage({
   error,
@@ -9,8 +10,10 @@ export default function ErrorPage({
   error: Error & { digest?: string };
   reset: () => void;
 }) {
+  // Other messages can contain private details.
+  const message = error.message === OTHER_PAGE_MESSAGE ? error.message : undefined;
   return (
-    <ErrorPanel reference={error.digest}>
+    <ErrorPanel message={message} reference={error.digest}>
       <button
         type="button"
         onClick={() => reset()}

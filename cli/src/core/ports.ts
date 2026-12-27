@@ -1,25 +1,35 @@
 import net from "node:net";
 
 /**
- * Can we bind this port? Binding 0.0.0.0 collides with anything already
- * listening on the port for any interface, which is the conflict we care
- * about for published container ports.
+ * Can we bind this port? Binding 0.0.0.0 alone doesn't tell: Windows and macOS
+ * allow it next to a program that only listens on localhost, and no system
+ * notices one that only uses IPv6.
  */
-export function portFree(port: number, host = "0.0.0.0"): Promise<boolean> {
+export async function portFree(port: number): Promise<boolean> {
+  for (const host of ["0.0.0.0", "127.0.0.1", "::", "::1"]) {
+    if (!(await canListen(port, host))) return false;
+  }
+  return true;
+}
+
+function canListen(port: number, host: string): Promise<boolean> {
   return new Promise((resolve) => {
     const srv = net.createServer();
     srv.unref();
-    srv.once("error", () => resolve(false));
+    srv.once("error", ({ code }: NodeJS.ErrnoException) => resolve(
+      code === "EAFNOSUPPORT" || code === "EADDRNOTAVAIL" || // This computer doesn't use IPv6.
+      (process.platform === "linux" && code === "EACCES"), // Without root, low ports are refused even when they're free.
+    ));
     srv.listen({ port, host, exclusive: true }, () => {
       srv.close(() => resolve(true));
     });
   });
 }
 
-/** First free port at or above `start` (scans up to 100 candidates). */
-export async function nextFreePort(start: number, host = "0.0.0.0"): Promise<number | null> {
+/** First free port at or above `start` (scans up to 100 candidates), other than `except`. */
+export async function nextFreePort(start: number, except?: number): Promise<number | null> {
   for (let p = start; p < start + 100 && p <= 65535; p++) {
-    if (await portFree(p, host)) return p;
+    if (p !== except && (await portFree(p))) return p;
   }
   return null;
 }

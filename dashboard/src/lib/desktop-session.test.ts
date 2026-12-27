@@ -4,6 +4,7 @@ vi.mock("server-only", () => ({}));
 vi.mock("../../../desktop/src/main/logging.js", () => ({ log: vi.fn() }));
 
 import { establishDashboardSession } from "../../../desktop/src/main/autologin";
+import { shouldShowStatusOnLoadFailure } from "../../../desktop/src/main/url-policy";
 import { defaultConfig } from "../../../cli/src/core/config";
 import { openSession, SESSION_COOKIE, SESSION_MAX_AGE } from "./session";
 
@@ -15,6 +16,12 @@ beforeEach(() => {
   })));
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+
+it("keeps the dashboard open on Keep editing but shows status for a real load failure", () => {
+  expect(shouldShowStatusOnLoadFailure("dashboard", -3)).toBe(false); // ERR_ABORTED
+  expect(shouldShowStatusOnLoadFailure("dashboard", -102)).toBe(true); // ERR_CONNECTION_REFUSED
+  expect(shouldShowStatusOnLoadFailure("status", -102)).toBe(false);
+});
 
 describe("desktop session cookie", () => {
   it.each([

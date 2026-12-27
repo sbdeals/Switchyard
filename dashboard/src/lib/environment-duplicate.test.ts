@@ -133,6 +133,13 @@ describe("planEnvironmentDuplicate", () => {
     expect(planEnvironmentDuplicate(project, options, [source]).services[0].mounts).toEqual([{ type: "volume", mountPath: "/data", sourceVolumeName: "production-data" }]);
   });
 
+  it("copies the files of a stack from a template, which have no path", () => {
+    const source = compose();
+    source.mounts = [{ mountId: "old", type: "file", mountPath: "", filePath: "datasource.yml", content: "apiVersion: 1", volumeName: null }];
+    expect(planEnvironmentDuplicate(project, options, [source]).services[0].mounts)
+      .toEqual([{ type: "file", mountPath: "/", filePath: "datasource.yml", content: "apiVersion: 1" }]);
+  });
+
   it("retains private source volume identity so shared mount topology can be recreated", () => {
     const source = compose();
     source.mounts = [

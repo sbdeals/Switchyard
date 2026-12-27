@@ -6,6 +6,7 @@ import {
   removeDestinationAction,
   removeEnvironmentAction,
   removeProjectAction,
+  restartServiceAction,
 } from "../app/actions";
 
 const api = vi.hoisted(() => ({
@@ -28,9 +29,9 @@ const api = vi.hoisted(() => ({
     )) throw new Error("Service unavailable.");
   },
 }));
-const revalidatePath = vi.hoisted(() => vi.fn());
 
 vi.mock("server-only", () => ({}));
+vi.mock("@/lib/builder-auto", () => ({ autoDetectAppBuilder: vi.fn(), saveChosenAppBuilder: vi.fn() }));
 vi.mock("@/lib/docker", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/docker")>()), listVolumeDiskUsage: vi.fn(async () => null) }));
 vi.mock("@/lib/dokploy", () => api);
 // Project deletion moved to the settings dialog's confirmed flow (#110); mirror
@@ -39,13 +40,17 @@ vi.mock("@/lib/project-settings-server", () => ({
   getProjectSettings: vi.fn(),
   updateProjectSettings: vi.fn(),
   updateProjectEnvironment: vi.fn(),
+  deleteProjectEnvironment: async (id: string, reviewed: string[]) => {
+    const projects: { environments: { environmentId: string }[] }[] = await api.listProjects();
+    if (!projects.some((project) => project.environments.some(({ environmentId }) => environmentId === id))) throw new Error("Environment not found in this workspace.");
+    await api.removeEnvironment(id, reviewed);
+  },
   deleteProjectSettings: async (id: string) => {
     const projects: { projectId: string }[] = await api.listProjects();
     if (!projects.some((project) => project.projectId === id)) throw new Error("Project not found or access denied.");
     await api.removeProject(id);
   },
 }));
-vi.mock("next/cache", () => ({ revalidatePath }));
 vi.mock("next/navigation", () => ({ unstable_rethrow: vi.fn() }));
 
 beforeEach(() => {
@@ -75,9 +80,9 @@ const deleteCases = [
     args: ["project-owned"],
   },
   {
-    name: "environment", id: "environment-owned", remove: removeEnvironmentAction,
+    name: "environment", id: "environment-owned", remove: (id: string) => removeEnvironmentAction(id, ["app-owned"]),
     mutation: api.removeEnvironment, lookup: api.listProjects,
-    args: ["environment-owned"],
+    args: ["environment-owned", ["app-owned"]],
   },
   {
     name: "application", id: "app-owned", remove: (id: string) => appLifecycleAction(id, "remove"),
@@ -107,20 +112,39 @@ describe.each(deleteCases)("$name deletion ownership", ({ id, remove, mutation, 
     await expect(remove(id)).resolves.toEqual({ ok: true });
     expect(mutation).toHaveBeenCalledExactlyOnceWith(...args);
     expect(lookup.mock.invocationCallOrder[0]).toBeLessThan(mutation.mock.invocationCallOrder[0]);
-    expect(revalidatePath).toHaveBeenCalledExactlyOnceWith("/");
   });
 
   it("does not delete a resource outside the workspace", async () => {
     await expect(remove("unowned")).resolves.toMatchObject({ ok: false });
     expect(mutation).not.toHaveBeenCalled();
-    expect(revalidatePath).not.toHaveBeenCalled();
   });
 
   it("does not delete when the membership lookup fails", async () => {
     lookup.mockRejectedValueOnce(new Error("Workspace unavailable."));
     await expect(remove(id)).resolves.toMatchObject({ ok: false });
     expect(mutation).not.toHaveBeenCalled();
-    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+});
+
+describe.each([
+  ["application", "app-owned", api.applicationAction, ["app-owned"]],
+  ["compose", "compose-owned", api.composeAction, ["compose-owned"]],
+  ["mongo", "mongo-owned", api.databaseAction, ["mongo", "mongo-owned"]],
+] as const)("restart of %s", (type, id, step, args) => {
+  it("stops and starts it in one request", async () => {
+    await expect(restartServiceAction(type, id)).resolves.toEqual({ ok: true });
+    expect(step.mock.calls).toEqual([[...args, "stop"], [...args, "start"]]);
+  });
+
+  it("does not start it when it can't be stopped", async () => {
+    step.mockRejectedValueOnce(new Error("Cannot stop"));
+    await expect(restartServiceAction(type, id)).resolves.toEqual({ ok: false, error: "Cannot stop" });
+    expect(step).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not touch a service outside the workspace", async () => {
+    await expect(restartServiceAction(type, "unowned")).resolves.toMatchObject({ ok: false });
+    expect(step).not.toHaveBeenCalled();
   });
 });
 
@@ -151,7 +175,11 @@ describe("service deletion scope", () => {
     await expect(appLifecycleAction("app-owned", action)).resolves.toEqual({ ok: true });
     await expect(composeLifecycleAction("compose-owned", action)).resolves.toEqual({ ok: true });
     await expect(lifecycleAction("postgres", "postgres-owned", action)).resolves.toEqual({ ok: true });
-    expect(api.loadWorkspace).not.toHaveBeenCalled();
+    if (action === "deploy") {
+      // Builder re-detection now requires ownership before probing a source.
+      expect(api.loadWorkspace).toHaveBeenCalledOnce();
+      expect(api.loadWorkspace.mock.invocationCallOrder[0]).toBeLessThan(api.applicationAction.mock.invocationCallOrder[0]);
+    } else expect(api.loadWorkspace).not.toHaveBeenCalled();
     expect(api.applicationAction).toHaveBeenCalledWith("app-owned", action);
     expect(api.composeAction).toHaveBeenCalledWith("compose-owned", action);
     expect(api.databaseAction).toHaveBeenCalledWith("postgres", "postgres-owned", action);

@@ -3,6 +3,8 @@ import type { Node } from "@xyflow/react";
 import {
   createCanvasLayoutActions,
   loadPositions,
+  offerCanvasPlacement,
+  placeCanvasGroup,
   positionsForCanvasSync,
   savePositions,
 } from "./canvas-layout-actions";
@@ -79,6 +81,26 @@ describe("canvas layout actions", () => {
     expect(storage.setItem).not.toHaveBeenCalled();
     expect(storage.removeItem).not.toHaveBeenCalled();
     expect(frames.size).toBe(0);
+  });
+
+  it("places a blueprint below existing cards and moves already-polled resources with the group", () => {
+    savePositions({ hidden: { x: 120, y: 90 } });
+    const place = vi.fn();
+    const release = offerCanvasPlacement({
+      getPositions: () => ({ existing: { x: 0, y: 190 }, database: { x: 0, y: 980 } }),
+      place,
+    });
+    try {
+      placeCanvasGroup({ database: { x: 0, y: 0 }, app: { x: 380, y: 180 } });
+      const group = { database: { x: 0, y: 430 }, app: { x: 380, y: 610 } };
+      expect(place).toHaveBeenCalledWith(group);
+      expect(loadPositions()).toEqual({ hidden: { x: 120, y: 90 }, ...group });
+    } finally {
+      release();
+    }
+    placeCanvasGroup({ third: { x: 900, y: 350 } });
+    expect(place).toHaveBeenCalledOnce();
+    expect(loadPositions().third).toEqual({ x: 900, y: 350 });
   });
 
   it("restores saved positions after hydration instead of keeping server defaults", () => {
@@ -192,9 +214,9 @@ describe("canvas layout actions", () => {
     expect(onAnimating).toHaveBeenLastCalledWith(true);
     expect(onUndoAvailable).toHaveBeenLastCalledWith(true);
 
-    advanceFrame(175);
+    advanceFrame(120);
     expect(positions).toEqual({ a: { x: 200, y: 100 }, b: { x: 450, y: 200 } });
-    advanceFrame(350);
+    advanceFrame(240);
     expect(positions).toEqual(target);
     expect(onAnimating).toHaveBeenLastCalledWith(false);
     expect(onSettled).toHaveBeenCalledTimes(1);
@@ -296,6 +318,22 @@ describe("canvas layout actions", () => {
     expect(positions).toEqual(initial);
     expect(onSettled).toHaveBeenCalledTimes(2);
     expect(onAnimating).toHaveBeenLastCalledWith(false);
+  });
+
+  it("settles immediately if motion is disabled while arranging the canvas", () => {
+    const preference = { matches: false };
+    vi.stubGlobal("window", { matchMedia: () => preference });
+    actions.tidy(target);
+    advanceFrame(50);
+    expect(positions).not.toEqual(target);
+    preference.matches = true;
+    advanceFrame(66);
+    expect(positions).toEqual(target);
+    expect(frames.size).toBe(0);
+    expect(onSettled).toHaveBeenCalledOnce();
+    actions.undo();
+    expect(positions).toEqual(initial);
+    expect(frames.size).toBe(0);
   });
 
   it("continues to animate and Undo when storage is unavailable", () => {

@@ -165,13 +165,13 @@ Work through these in order; each has a [troubleshooting](troubleshooting.md)
 entry if it fails.
 
 1. **Services converged.** `docker service ls` shows `dokploy`,
-   `dokploy-postgres`, `dokploy-redis`, and `switchyard-metrics` at `1/1`.
+   `dokploy-postgres`, and `switchyard-metrics` at `1/1`.
 2. **Dokploy answers.** Open http://localhost:3000 (or the `dokployPort` in
    your config): you get the Dokploy login (or `/register` on a manual first
    run) and can sign in as the admin.
 3. **Switchyard loads.** Open http://127.0.0.1:3001: after signing in at
    `/login` (skipped by the desktop app's auto-login) you see the workspace
-   canvas — *not* a red "Couldn't reach Dokploy" card.
+   canvas — *not* "Can't reach Dokploy".
 4. **End to end.** Create a database from Switchyard: it appears on the
    canvas, reaches a running state, and its Logs and Metrics tabs stream live
    data. Unlike Windows, no `DOCKER_SOCKET` override is needed — macOS has

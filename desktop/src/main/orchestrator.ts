@@ -10,21 +10,25 @@
  */
 import { EventEmitter } from "node:events";
 
-import type { SwitchyardConfig } from "../../../cli/src/core/config.js";
-import { loadConfig, saveConfig } from "../../../cli/src/core/config.js";
-import { docker, dockerAvailability, dockerOk } from "../../../cli/src/core/docker.js";
-import { signInProbe, signUp, waitHttpReady } from "../../../cli/src/core/dokploy-api.js";
+import type { LoadedConfig, SwitchyardConfig } from "../../../cli/src/core/config.js";
+import { assertLocalDokployEndpoint, loadHostConfig, saveConfig } from "../../../cli/src/core/config.js";
+import { dockerAvailability, dockerOk, withDesktopDockerContext } from "../../../cli/src/core/docker.js";
+import { hasNoAdmin, replaceWeakPassword, signInProbe, signUp, waitHttpReady } from "../../../cli/src/core/dokploy-api.js";
+import { clearSession } from "../../../cli/src/core/dokploy-session.js";
 import { repairComposeStacks } from "../../../cli/src/core/repair.js";
 import { UserError } from "../../../cli/src/core/errors.js";
+import { ensureHttpLogs } from "../../../cli/src/core/http-logs.js";
 import { nextFreePort, portFree } from "../../../cli/src/core/ports.js";
 import { serviceExists, servicePublishedPort } from "../../../cli/src/core/swarm.js";
 import {
   CONTAINER_NAME,
   ensureSwitchyard,
+  oldDashboardNote,
   waitSwitchyardHealthy,
 } from "../../../cli/src/core/switchyard-container.js";
-import { generatePassword, randomSecret } from "../../../cli/src/core/util.js";
+import { generatePassword, PASSWORD_RULE, randomSecret } from "../../../cli/src/core/util.js";
 import { dockerDesktopPlatform } from "../../../cli/src/platform/docker-desktop.js";
+import { ensureDesktopSwarm } from "../../../cli/src/platform/desktop-swarm.js";
 import { CLI_VERSION } from "../../../cli/src/version.js";
 import { log, onLog, recentLogs } from "./logging.js";
 import * as prereqs from "./prereqs.js";
@@ -82,7 +86,7 @@ export interface UiState {
 
 const STEP_DEFS: ReadonlyArray<readonly [string, string]> = [
   ["engine", "Container engine (Docker Desktop)"],
-  ["services", "Core services — Dokploy, Postgres, Redis"],
+  ["services", "Core services — Dokploy and Postgres"],
   ["dokploy", "Dokploy API"],
   ["admin", "Admin account"],
   ["dashboard", "Switchyard dashboard"],
@@ -183,19 +187,8 @@ export class Orchestrator extends EventEmitter {
   async run(opts: { force?: boolean } = {}): Promise<void> {
     if (this.busy) return;
     this.busy = true;
-    try {
-      this.state.steps = freshSteps();
-      this.set({
-        phase: "starting",
-        error: undefined,
-        wizard: undefined,
-        credentials: undefined,
-        dashboardUrl: undefined,
-      });
-
-      await this.ensureEngine();
-
-      const loaded = loadConfig();
+    const recovery = process.env.SWITCHYARD_RECOVERY === "1";
+    const start = async (loaded: LoadedConfig) => {
       const cfg = loaded.config;
       this.cfg = cfg;
       if (cfg.platform === "linux") {
@@ -207,6 +200,8 @@ export class Orchestrator extends EventEmitter {
 
       // Adopt an existing install's ports / auto-resolve conflicts (up.ts,
       // minus the prompts: the desktop app always takes the sensible default).
+      this.setStep("services", "active", "checking Docker Swarm manager ...");
+      const swarm = await ensureDesktopSwarm(log, { preflight: true });
       this.setStep("services", "active");
       const dokployExists = await serviceExists("dokploy");
       if (dokployExists) {
@@ -216,14 +211,14 @@ export class Orchestrator extends EventEmitter {
           cfg.dokployPort = pub.PublishedPort;
         }
       } else if (!(await portFree(cfg.dokployPort))) {
-        const next = await nextFreePort(cfg.dokployPort + 1);
+        const next = await nextFreePort(cfg.dokployPort + 1, cfg.dashboardPort);
         if (next === null) throw new UserError(`No free port near ${cfg.dokployPort} for Dokploy.`);
         log(`Port ${cfg.dokployPort} is busy — publishing Dokploy on :${next} instead.`);
         cfg.dokployPort = next;
       }
       const switchyardExists = await dockerOk(["container", "inspect", CONTAINER_NAME]);
-      if (!switchyardExists && !(await portFree(cfg.dashboardPort))) {
-        const next = await nextFreePort(cfg.dashboardPort + 1);
+      if (cfg.dashboardPort === cfg.dokployPort || (!switchyardExists && !(await portFree(cfg.dashboardPort)))) {
+        const next = await nextFreePort(cfg.dashboardPort + 1, cfg.dokployPort);
         if (next === null) throw new UserError(`No free port near ${cfg.dashboardPort} for the dashboard.`);
         log(`Port ${cfg.dashboardPort} is busy — publishing the dashboard on :${next} instead.`);
         cfg.dashboardPort = next;
@@ -231,6 +226,7 @@ export class Orchestrator extends EventEmitter {
 
       // Fresh installs get a generated admin identity; the Ready screen and
       // config.json both show it (same behavior as the CLI's headless mode).
+      assertLocalDokployEndpoint(cfg);
       if (!cfg.adminEmail) cfg.adminEmail = "admin@switchyard.local";
       if (!cfg.adminPassword) {
         cfg.adminPassword = generatePassword();
@@ -240,10 +236,15 @@ export class Orchestrator extends EventEmitter {
       saveConfig(cfg, loaded.path);
       log(`Config: ${loaded.path}`);
 
-      await dockerDesktopPlatform.ensureDokploy(cfg, { force: !!opts.force }, (m) => log(m));
+      await dockerDesktopPlatform.ensureDokploy(cfg, { force: !!opts.force, swarm }, log);
       this.setStep("services", "done");
 
       this.setStep("dokploy", "active");
+      if (!(await servicePublishedPort("dokploy")) && (await portFree(cfg.dokployPort))) {
+        throw new UserError(
+          'Dokploy\'s port is closed, and Switchyard needs it. In Switchyard\'s menu, choose "Stop control plane", then "Start control plane".',
+        );
+      }
       const base = `http://localhost:${cfg.dokployPort}`;
       const ready = await waitHttpReady(base, 5 * 60_000, (elapsed) =>
         this.setStep("dokploy", "active", `waiting ${Math.round(elapsed / 1000)}s ...`),
@@ -256,24 +257,30 @@ export class Orchestrator extends EventEmitter {
       this.setStep("dokploy", "done");
 
       this.setStep("admin", "active");
-      await this.ensureAdmin(cfg, base);
+      await this.ensureAdmin(cfg, base, loaded.path);
       saveConfig(cfg, loaded.path);
       this.setStep("admin", "done", cfg.adminEmail);
 
-      // Self-heal stacks wedged by a Docker Desktop VM reset (mirrors
-      // up.ts — keep the two flows in sync). Never fatal; a no-op when
-      // everything is running.
-      try {
-        const repair = await repairComposeStacks(cfg, (m) => log(m));
-        if (repair.repaired.length > 0) {
-          log(`Re-deployed ${repair.repaired.length} stack(s) broken by an engine reset: ${repair.repaired.join(", ")}.`);
+      if (recovery) {
+        log("Recovery mode skips automatic Compose repairs, HTTP log setup and local ingress setup. Dokploy and the dashboard still start.");
+      } else {
+        // Self-heal stacks wedged by a Docker Desktop VM reset, as in up.ts.
+        try {
+          const repair = await repairComposeStacks(cfg, (m) => log(m));
+          if (repair.repaired.length > 0) {
+            log(`Re-deployed ${repair.repaired.length} stack(s) broken by an engine reset: ${repair.repaired.join(", ")}.`);
+          }
+          for (const failure of repair.failures) log(`Stack repair: ${failure}`);
+        } catch (e) {
+          log(`Stack repair skipped: ${e instanceof Error ? e.message : e}`);
         }
-        for (const failure of repair.failures) log(`Stack repair: ${failure}`);
-      } catch (e) {
-        log(`Stack repair skipped: ${e instanceof Error ? e.message : e}`);
       }
 
       this.setStep("dashboard", "active");
+      if (!recovery) {
+        await ensureHttpLogs(cfg, (m) => log(m)).catch((e) => log(e instanceof Error ? e.message : String(e)));
+        saveConfig(cfg, loaded.path);
+      }
       const result = await ensureSwitchyard(cfg, CLI_VERSION, (m) => log(m));
       log(
         result === "unchanged"
@@ -286,19 +293,23 @@ export class Orchestrator extends EventEmitter {
           `The Switchyard container did not answer on http://127.0.0.1:${cfg.dashboardPort}/api/health.\nCheck: docker logs ${CONTAINER_NAME}`,
         );
       }
+      const oldDashboard = oldDashboardNote(cfg, health.version, CLI_VERSION);
+      if (oldDashboard) log(oldDashboard);
       if (!health.deep) {
         const err = health.deepError ?? "unknown error";
         const remedy = /origin/i.test(err)
           ? `Dokploy rejected the request origin. The container presents http://localhost:${cfg.dokployPort} — if Dokploy's port or domain changed, use "Restart / converge" so it catches up.`
-          : /sign-in|401|403|credential/i.test(err)
-            ? "Dokploy rejected the stored admin credentials — retry and enter the correct ones when asked."
-            : `The container could not reach Dokploy at ${cfg.dokployUrlInContainer}.`;
+          : /\((429|5\d\d)\)/.test(err)
+            ? "Dokploy is busy or had an error. Wait a minute, then try again."
+            : /sign-in|401|403|credential/i.test(err)
+              ? "Dokploy accepts the password, but doesn't let the dashboard in. If this Dokploy is new, it may still be creating the account: wait two minutes, then try again. Otherwise, check that this account is an admin in Dokploy."
+              : `The container could not reach Dokploy at ${cfg.dokployUrlInContainer}.`;
         throw new UserError(`The dashboard is running but can't talk to Dokploy (${err}).\n${remedy}`);
       }
       this.setStep("dashboard", "done");
 
       // Opt-in local ingress parity with `up` — never fatal.
-      if (cfg.localIngress) {
+      if (cfg.localIngress && !recovery) {
         try {
           await dockerDesktopPlatform.localIngress("up", cfg, (m) => log(m));
         } catch (e) {
@@ -310,6 +321,20 @@ export class Orchestrator extends EventEmitter {
       log(`Ready — dashboard on ${dashboardUrl}, Dokploy on ${base}.`);
       this.set({ phase: "ready", dashboardUrl, dokployUrl: base });
       this.emit("ready", { cfg, dashboardUrl, dokployUrl: base } satisfies ReadyInfo);
+    };
+
+    try {
+      this.state.steps = freshSteps();
+      this.set({
+        phase: "starting",
+        error: undefined,
+        wizard: undefined,
+        credentials: undefined,
+        dashboardUrl: undefined,
+      });
+      const loaded = loadHostConfig();
+      await this.ensureEngine();
+      await withDesktopDockerContext(() => start(loaded));
     } catch (e) {
       this.fail(e);
     } finally {
@@ -446,7 +471,7 @@ export class Orchestrator extends EventEmitter {
   // ---- admin account ---------------------------------------------------------
 
   /** up.ts#ensureAdmin with the terminal prompts swapped for the credentials view. */
-  private async ensureAdmin(cfg: SwitchyardConfig, base: string): Promise<void> {
+  private async ensureAdmin(cfg: SwitchyardConfig, base: string, configFilePath: string): Promise<void> {
     let lastRejection = "";
     const attempt = async (email: string, password: string): Promise<boolean> => {
       const probe = await signInProbe(base, email, password);
@@ -461,6 +486,8 @@ export class Orchestrator extends EventEmitter {
         log(`Signed into Dokploy as ${email}.`);
         return true;
       }
+      // The account can exist even if Dokploy's answer gets lost. The next start must know it.
+      if (await hasNoAdmin(base)) saveConfig({ ...cfg, adminEmail: email, adminPassword: password }, configFilePath);
       const su = await signUp(base, cfg.adminName || "Admin", email, password);
       if (su.status === "created") {
         cfg.adminEmail = email;
@@ -476,15 +503,22 @@ export class Orchestrator extends EventEmitter {
     };
 
     if (await attempt(cfg.adminEmail, cfg.adminPassword)) return;
+    if (await replaceWeakPassword(cfg, base, configFilePath)) {
+      log("Dokploy won't take the stored admin password for a new account. The new one is stored in the config file.");
+      if (await attempt(cfg.adminEmail, cfg.adminPassword)) return;
+    }
 
-    let message =
-      `This Dokploy already has an admin, and the stored credentials for ${cfg.adminEmail} were rejected. ` +
-      `Enter the existing admin's email and password.`;
+    const rule = `Check the email address, and use a password with ${PASSWORD_RULE}.`;
+    const isNew = await hasNoAdmin(base);
+    let message = isNew
+      ? `Dokploy didn't create an account for ${cfg.adminEmail}. ${rule}`
+      : `This Dokploy already has an admin, and the stored credentials for ${cfg.adminEmail} were rejected. ` +
+        `Enter the existing admin's email and password.`;
     for (;;) {
       const creds = await this.waitForCredentials(message, cfg.adminEmail);
       this.set({ phase: "starting", credentials: undefined });
       if (await attempt(creds.email.trim(), creds.password)) return;
-      message = `Sign-in failed${lastRejection ? " (and registration is closed)" : ""}. Try again.`;
+      message = isNew ? `That didn't work (${lastRejection}). ${rule}` : "Sign-in failed (and registration is closed). Try again.";
     }
   }
 
@@ -507,6 +541,7 @@ export class Orchestrator extends EventEmitter {
     if (this.busy) return;
     this.busy = true;
     try {
+      loadHostConfig();
       this.set({ phase: "working", dashboardUrl: undefined, error: undefined });
       log("Stopping the control plane (data volumes survive) ...");
       await dockerDesktopPlatform.downDokploy({ purge: false }, (m) => log(m));
@@ -525,16 +560,18 @@ export class Orchestrator extends EventEmitter {
     if (this.busy) return;
     this.busy = true;
     try {
+      loadHostConfig();
       this.set({ phase: "working", dashboardUrl: undefined, error: undefined });
       log("Resetting the control plane: removing its services, secrets, and data volumes ...");
       await dockerDesktopPlatform.downDokploy({ purge: true }, (m) => log(m));
       // The admin account and metrics store died with their volumes; stale
       // secrets would send the next converge down the wrong path (down.ts).
-      const loaded = loadConfig();
+      const loaded = loadHostConfig();
       loaded.config.adminEmail = "";
       loaded.config.adminPassword = "";
       loaded.config.storePassword = "";
       saveConfig(loaded.config, loaded.path);
+      clearSession(loaded.path);
       log("Cleared stored admin credentials (the account was deleted with the data).");
     } catch (e) {
       this.fail(e, true);
@@ -563,7 +600,9 @@ export class Orchestrator extends EventEmitter {
         { id: "freshStart", label: "Retry purge", kind: "danger" },
         { id: "logs", label: "View logs" },
       ];
-    } else if (/leftover dokploy-postgres volume/i.test(message)) {
+    } else if (/Docker Swarm's certificate/i.test(message)) {
+      title = "Docker Swarm needs a valid certificate";
+    } else if (/data from an earlier install/i.test(message)) {
       title = "Data from a previous install";
       actions = [
         { id: "forceKeepData", label: "Keep the old data", kind: "primary" },

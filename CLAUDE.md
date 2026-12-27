@@ -34,9 +34,11 @@ operations as tools to Claude Code.
 - `switchyard up` must stay **idempotent**, like `make up`. The dashboard
   container is fingerprinted with a config-hash label; same config → no-op.
 - The dashboard image is `ghcr.io/sbdeals/switchyard`, built from
-  `dashboard/Dockerfile` (Next standalone output). Releasing: tag `vX.Y.Z`
-  (must equal `cli/package.json` version) → `.github/workflows/release.yml`
-  pushes the image then npm-publishes (needs the `NPM_TOKEN` repo secret).
+  `dashboard/Dockerfile` (Next standalone output). Releasing: describe the
+  version in `CHANGELOG.md`, then tag its commit on `main` with `vX.Y.Z` (must
+  equal `cli/package.json` version) → `.github/workflows/release.yml` waits until
+  all tests of that commit have passed, pushes the image, then npm-publishes
+  (needs the `NPM_TOKEN` repo secret).
 - The dashboard requires a **per-user Dokploy login** (`/login`; gate lives in
   `dashboard/src/proxy.ts`). A login gate is not TLS, so the CLI still binds it
   to 127.0.0.1 by default; keep any new exposure path behind explicit

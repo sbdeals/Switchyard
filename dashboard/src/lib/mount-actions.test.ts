@@ -8,7 +8,6 @@ const api = vi.hoisted(() => ({
   updateMount: vi.fn(),
   removeMount: vi.fn(),
   applicationAction: vi.fn(),
-  revalidatePath: vi.fn(),
   unstable_rethrow: vi.fn(),
 }));
 
@@ -16,7 +15,6 @@ vi.mock("server-only", () => ({}));
 vi.mock("@/lib/docker", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/docker")>()), listVolumeDiskUsage: vi.fn(async () => null) }));
 vi.mock("@/lib/dokploy", () => api);
 vi.mock("@/lib/project-settings-server", () => ({}));
-vi.mock("next/cache", () => ({ revalidatePath: api.revalidatePath }));
 vi.mock("next/navigation", () => ({ unstable_rethrow: api.unstable_rethrow }));
 
 import { createMountAction, listMountsAction, removeMountAction, updateMountAction } from "../app/actions";
@@ -45,7 +43,6 @@ describe("mount server actions", () => {
     expect(api.listMounts).toHaveBeenCalledWith("application", "owned-app");
     expect(api.createMount).toHaveBeenCalledWith(input);
     expect(api.listMounts.mock.invocationCallOrder[0]).toBeLessThan(api.createMount.mock.invocationCallOrder[0]);
-    expect(api.revalidatePath).toHaveBeenCalledWith("/");
     expect(api.applicationAction).not.toHaveBeenCalled();
   });
 
@@ -71,7 +68,6 @@ describe("mount server actions", () => {
   ])("rejects invalid creates before mutation", async (invalid) => {
     expect((await createMountAction(invalid)).ok).toBe(false);
     expect(api.createMount).not.toHaveBeenCalled();
-    expect(api.revalidatePath).not.toHaveBeenCalled();
   });
 
   it("does not mutate when the service is outside the user's tree", async () => {
@@ -120,7 +116,6 @@ describe("mount server actions", () => {
   it("removes only an owned mount and does not deploy", async () => {
     expect(await removeMountAction("application", "owned-app", volume.mountId)).toEqual({ ok: true });
     expect(api.removeMount).toHaveBeenCalledWith(volume.mountId);
-    expect(api.revalidatePath).toHaveBeenCalledWith("/");
     expect(api.applicationAction).not.toHaveBeenCalled();
   });
 

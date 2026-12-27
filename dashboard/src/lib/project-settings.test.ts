@@ -5,6 +5,7 @@ import {
   projectResources,
   requireOwnedProject,
   requiresRunningConfirmation,
+  sortEnvironments,
   validateEnvironmentName,
   validateProjectDeletion,
   validateProjectDetails,
@@ -38,6 +39,19 @@ describe("project details", () => {
   it("allows an empty description and does not impose arbitrary length limits", () => {
     expect(validateProjectDetails(" My project ", "")).toBeNull();
     expect(validateProjectDetails("x".repeat(1000), "y".repeat(10000))).toBeNull();
+  });
+});
+
+describe("environment order", () => {
+  it.each([
+    ["the default one first", [["preview 10", false], ["main", true], ["preview 9", false], ["Audit", false]], ["main", "Audit", "preview 9", "preview 10"]],
+    ["production first where Dokploy names no default", [["a"], ["production"], ["z"]], ["production", "a", "z"]],
+  ] as [string, [string, boolean?][], string[]][])("starts with %s, whatever Dokploy's order is", (_what, given, order) => {
+    const environments = given.map(([name, isDefault]) => ({ name, isDefault }));
+    for (const list of [environments, [...environments].reverse()]) {
+      expect(sortEnvironments(list).map(({ name }) => name)).toEqual(order);
+    }
+    expect(environments.map(({ name }) => name)).toEqual(given.map(([name]) => name));
   });
 });
 

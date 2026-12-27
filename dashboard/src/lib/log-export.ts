@@ -22,9 +22,10 @@ export function logDownloadFilename(service: string, format: LogFormat, now = ne
   return `${name}-${now.toISOString().replace(/[:.]/g, "-")}.${format}`;
 }
 
-/** Strip CSI styling/cursor codes, OSC links/titles, and other ANSI escapes. */
+/** Strip CSI styling/cursor codes, OSC links/titles, and other ANSI escapes. A
+ * link or title that never ends is dropped up to the end, as in the log view. */
 export function stripAnsi(text: string): string {
-  return text.replace(/(?:\x1b\][\s\S]*?(?:\x07|\x1b\\)|\x9d[\s\S]*?(?:\x07|\x9c)|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~])/g, "");
+  return text.replace(/(?:\x1b\][\s\S]*?(?:\x07|\x1b\\|$)|\x9d[\s\S]*?(?:\x07|\x9c|$)|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~])/g, "");
 }
 
 export function formatVisibleLogs(lines: readonly ExportLogLine[]): string {
@@ -76,13 +77,14 @@ export function parseDockerLogLines(bytes: Uint8Array, now = Date.now()): Export
     } else if (!state.pending) {
       state.order = order++;
     }
-    state.pending += state.decoder.decode(chunk, { stream: true });
-    let newline: number;
-    while ((newline = state.pending.indexOf("\n")) !== -1) {
-      records.push({ order: state.order, text: state.pending.slice(0, newline), stream });
-      state.pending = state.pending.slice(newline + 1);
+    const parts = state.decoder.decode(chunk, { stream: true }).split("\n");
+    const rest = parts.pop() ?? "";
+    for (const part of parts) {
+      records.push({ order: state.order, text: state.pending + part, stream });
+      state.pending = "";
       state.order = order++;
     }
+    state.pending += rest;
   };
 
   let offset = 0;
@@ -104,7 +106,8 @@ export function parseDockerLogLines(bytes: Uint8Array, now = Date.now()): Export
     const parsed = match ? Date.parse(match[1]) : NaN;
     return {
       ts: Number.isNaN(parsed) ? now : parsed,
-      text: match && !Number.isNaN(parsed) ? match[2] : text,
+      // Docker cuts long lines every 16 KB, and puts the same time in front of each piece.
+      text: match && !Number.isNaN(parsed) ? match[2].replaceAll(`${match[1]} `, "") : text,
       stream,
     };
   });

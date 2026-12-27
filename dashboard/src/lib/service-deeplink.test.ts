@@ -10,10 +10,8 @@ const mocks = vi.hoisted(() => ({
   useLayoutEffect: vi.fn(),
   useRef: vi.fn(),
   useCallback: vi.fn(),
-  useTransition: vi.fn(),
   useSearchParams: vi.fn(),
   useGuardedNavigation: vi.fn(),
-  refresh: vi.fn(),
 }));
 
 vi.mock("react", () => ({
@@ -22,14 +20,12 @@ vi.mock("react", () => ({
   useLayoutEffect: mocks.useLayoutEffect,
   useRef: mocks.useRef,
   useCallback: mocks.useCallback,
-  useTransition: mocks.useTransition,
 }));
 vi.mock("@/components/DirtyGuard", () => ({
   useGuardedNavigation: mocks.useGuardedNavigation,
 }));
 vi.mock("next/navigation", () => ({
   useSearchParams: mocks.useSearchParams,
-  useRouter: () => ({ refresh: mocks.refresh }),
 }));
 
 const services = [
@@ -39,14 +35,13 @@ const services = [
 
 type Effect = { deps: unknown[]; cleanup?: void | (() => void) };
 
-// Execute the real hook with persistent state/effects. Query re-renders and
-// completion of router.refresh are explicit; browser proof covers Next itself.
+// Execute the real hook with persistent state/effects. Query re-renders are
+// explicit; browser proof covers Next itself.
 function mount(path = "/", initialHistoryState: unknown = null, synchronousNext = false) {
   const location = { href: new URL(path, "http://localhost:3067").href };
   const entries = [location.href];
   const entryStates = [initialHistoryState];
   let entry = 0;
-  let refreshing = false;
   let mounted = false;
   let renderedServices = services;
   let dirty = false;
@@ -131,6 +126,16 @@ function mount(path = "/", initialHistoryState: unknown = null, synchronousNext 
     return true;
   });
   vi.stubGlobal("window", { location, history, setTimeout, clearTimeout, addEventListener, removeEventListener, dispatchEvent });
+  const visibility = new Set<() => void>();
+  vi.stubGlobal("document", {
+    visibilityState: "visible",
+    addEventListener: (_type: string, listener: () => void) => visibility.add(listener),
+    removeEventListener: (_type: string, listener: () => void) => visibility.delete(listener),
+  });
+  function show(visibilityState: "visible" | "hidden") {
+    Object.assign(document, { visibilityState });
+    [...visibility].forEach((listener) => listener());
+  }
   // Run the same head bootstrap before Next registers its window listener.
   // Window-target listeners dispatch in registration order, regardless of capture.
   new Function("window", POPSTATE_GUARD_SCRIPT)(window);
@@ -172,11 +177,6 @@ function mount(path = "/", initialHistoryState: unknown = null, synchronousNext 
     if (!callbacks[index] || !sameDeps(callbacks[index].deps, deps)) callbacks[index] = { deps, value };
     return callbacks[index].value;
   });
-  const startRefresh = (run: () => void) => {
-    refreshing = true;
-    run();
-  };
-  mocks.useTransition.mockImplementation(() => [refreshing, startRefresh]);
 
   function flushEffects() {
     const layoutCallbacks = pendingLayouts;
@@ -221,6 +221,7 @@ function mount(path = "/", initialHistoryState: unknown = null, synchronousNext 
   }
 
   return {
+    show,
     location, history, render, flushEffects, guard, registry, entries, addEventListener, removeEventListener, dispatchEvent, nextPopstate,
     back: () => travel(-1),
     forward: () => travel(1),
@@ -239,7 +240,6 @@ function mount(path = "/", initialHistoryState: unknown = null, synchronousNext 
     },
     get pending() { return pendingNavigation !== null; },
     get listenerCount() { return listeners.size; },
-    finishRefresh: () => { refreshing = false; },
     unmount: () => {
       mounted = false;
       for (const effect of [...layouts, ...effects]) effect?.cleanup?.();
@@ -322,7 +322,6 @@ describe("service drawer navigation", () => {
       null, "", "/workspace?project=one&filter=a&filter=b#canvas",
     );
     expect(hook.render().service).toBeNull();
-    expect(mocks.refresh).not.toHaveBeenCalled();
   });
 
   it("restores the previous service and tab, then closes, on Back and reopens on Forward", () => {
@@ -342,15 +341,13 @@ describe("service drawer navigation", () => {
     hook.render().close();
     hook.back();
     expect(hook.render()).toMatchObject({ service: services[1], tab: "data" });
-    expect(mocks.refresh).not.toHaveBeenCalled();
   });
 
-  it("restores a pasted link immediately without a navigation or refresh", () => {
+  it("restores a pasted link immediately without a navigation", () => {
     const hook = mount("/?service=db&tab=data");
     expect(hook.render()).toMatchObject({ service: services[1], tab: "data", notFound: false });
     expect(hook.history.pushState).not.toHaveBeenCalled();
     expect(hook.history.replaceState).not.toHaveBeenCalled();
-    expect(mocks.refresh).not.toHaveBeenCalled();
   });
 
   it("does not create duplicate history entries for unchanged selections", () => {
@@ -393,7 +390,6 @@ describe("invalid drawer links", () => {
     vi.advanceTimersByTime(1);
     expect(hook.render().notFound).toBe(false);
     expect(hook.history.replaceState).toHaveBeenCalledTimes(1);
-    expect(mocks.refresh).not.toHaveBeenCalled();
     expect(hook.guard.navigate).not.toHaveBeenCalled();
   });
 
@@ -405,7 +401,23 @@ describe("invalid drawer links", () => {
     );
     hook.render();
     expect(hook.history.replaceState).toHaveBeenCalledTimes(1);
-    expect(mocks.refresh).not.toHaveBeenCalled();
+  });
+
+  it("says nothing about the open service after its deletion, although the old address is rendered once more", () => {
+    const hook = mount("/?service=app&tab=settings");
+    hook.render().close();
+    mocks.useSearchParams.mockReturnValueOnce(new URLSearchParams("service=app&tab=settings"));
+    expect(hook.render(services.slice(1))).toMatchObject({ service: null, notFound: false });
+    expect(hook.history.replaceState).not.toHaveBeenCalled();
+  });
+
+  it("says that the open service is gone when somebody else deleted it", () => {
+    const hook = mount("/?service=app&tab=settings");
+    hook.render();
+    expect(hook.render(services.slice(1))).toMatchObject({ service: null, notFound: true });
+    expect(hook.location.href).toBe("http://localhost:3067/");
+    vi.advanceTimersByTime(4000);
+    expect(hook.render(services.slice(1)).notFound).toBe(false);
   });
 
   it("does not overwrite a newer URL when an older invalid-link effect runs", () => {
@@ -422,29 +434,50 @@ describe("newly created service links", () => {
   it("waits for the refreshed authorized service before writing its link", () => {
     const hook = mount();
     hook.render().onDeployed("new-app");
-    expect(mocks.refresh).toHaveBeenCalledTimes(1);
     expect(hook.history.pushState).not.toHaveBeenCalled();
     expect(hook.location.href).toBe("http://localhost:3067/");
     expect(hook.render()).toMatchObject({ service: null, notFound: false });
     expect(hook.history.replaceState).not.toHaveBeenCalled();
     const created = { ...services[0], id: "new-app" };
-    hook.finishRefresh();
+    vi.advanceTimersByTime(29_999);
+    expect(hook.render()).toMatchObject({ service: null, notFound: false });
+    hook.render([...services, created]);
+    vi.advanceTimersByTime(0);
     expect(hook.render([...services, created])).toMatchObject({ service: created, tab: "overview", notFound: false });
     expect(hook.history.pushState).toHaveBeenCalledExactlyOnceWith(
       null, "", "/?service=new-app&tab=overview",
     );
     expect(hook.history.replaceState).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(60_000);
+    expect(hook.render([...services, created])).toMatchObject({ service: created, notFound: false });
+    expect(hook.history.pushState).toHaveBeenCalledTimes(1);
   });
 
   it("shows a missing-service notice without writing an unknown service URL", () => {
     const hook = mount();
     hook.render().onDeployed("new-app");
     hook.render();
-    hook.finishRefresh();
+    vi.advanceTimersByTime(30_000);
     expect(hook.render()).toMatchObject({ service: null, notFound: true });
     expect(hook.location.href).toBe("http://localhost:3067/");
     expect(hook.history.pushState).not.toHaveBeenCalled();
     expect(hook.history.replaceState).not.toHaveBeenCalled();
+  });
+
+  it("waits on while the browser shows another tab, because nothing is fetched then", () => {
+    const hook = mount();
+    hook.render().onDeployed("new-app");
+    hook.render();
+    vi.advanceTimersByTime(10_000);
+    hook.show("hidden");
+    vi.advanceTimersByTime(600_000);
+    expect(hook.render()).toMatchObject({ service: null, notFound: false });
+    hook.show("visible");
+    vi.advanceTimersByTime(5000);
+    const all = [...services, { ...services[0], id: "new-app" }];
+    hook.render(all);
+    vi.advanceTimersByTime(0);
+    expect(hook.render(all)).toMatchObject({ service: all[2], notFound: false });
   });
 });
 

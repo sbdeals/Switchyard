@@ -2,6 +2,11 @@ import { describe, expect, it } from "vitest";
 import { parseVariables, removeVariable, setVariable, sharedReference, sharedReferences, variableValues } from "./shared-variables";
 
 describe("parseVariables", () => {
+  it("handles long blank runs and malformed quoted values without rescanning every suffix", () => {
+    const input = " \n".repeat(50000) + 'A="' + '\\"'.repeat(20000) + "x\nB=two";
+    expect(parseVariables(input).map(({ key }) => key)).toEqual(["A", "B"]);
+  });
+
   it("parses dotenv quoting, comments, exports, colon separators, and permissive keys", () => {
     const source = "# header\nexport HELLO = world # inline\nEMPTY=\nLOWER.case-key: value\n1KEY=yes\nSINGLE='a # b'\nDOUBLE=\"a # b\"\nTICK=`a # b`\n";
     expect({ ...variableValues(source) }).toEqual({ HELLO: "world", EMPTY: "", "LOWER.case-key": "value", "1KEY": "yes", SINGLE: "a # b", DOUBLE: "a # b", TICK: "a # b" });

@@ -35,12 +35,8 @@ surface area:
 
 ## 2. Version pinning and API/license drift
 
-The stack currently deploys `dokploy/dokploy:latest`, so upstream API changes
-— or a change in Dokploy's licensing posture — land here immediately and
-untested. When touching the launch tooling, weigh pinning a known-good
-Dokploy version and reviewing upstream release notes (including license-file
-diffs) as part of the upgrade routine. This is as much an engineering
-exposure as a legal one.
+New installs default to `dokploy/dokploy:v0.32.0`. When updating the pin,
+review the upstream release notes and license-file changes.
 
 ## Trademarks
 

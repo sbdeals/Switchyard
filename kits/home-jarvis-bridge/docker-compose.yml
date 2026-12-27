@@ -1,0 +1,81 @@
+services:
+  bridge:
+    build: .
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    ports: ["127.0.0.1:3002:3002"]
+    networks: [default, devices]
+    depends_on:
+      mosquitto:
+        condition: service_healthy
+    environment:
+      API_TOKEN: ${API_TOKEN:?Set a random API_TOKEN}
+      STATE_FILE: /app/.data/state.json
+      TZ: ${TZ:-UTC}
+      SIMULATION_MODE: ${SIMULATION_MODE:-false}
+      MOSQUITTO_URL: ${MOSQUITTO_URL:-mqtt://mosquitto:1883}
+      HA_URL: ${HA_URL:-}
+      HA_TOKEN: ${HA_TOKEN:-}
+      PLEX_URL: ${PLEX_URL:-}
+      PLEX_TOKEN: ${PLEX_TOKEN:-}
+      SWITCHYARD_AI_BASE_URL: ${SWITCHYARD_AI_BASE_URL:-}
+      SWITCHYARD_AI_MODEL: ${SWITCHYARD_AI_MODEL:-llama3.1:8b}
+      SWITCHYARD_AI_API_KEY: ${SWITCHYARD_AI_API_KEY:-}
+      SWITCHYARD_AI_PROVIDER: ${SWITCHYARD_AI_PROVIDER:-}
+      LOCAL_AI_ONLY: "true"
+      AI_FALLBACK: ${AI_FALLBACK:-false}
+    volumes: [state:/app/.data]
+
+  mosquitto:
+    image: eclipse-mosquitto:2.0.20
+    restart: unless-stopped
+    networks: [devices]
+    volumes:
+      - ./mosquitto/config/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - broker:/mosquitto/data
+    healthcheck:
+      test: ["CMD", "mosquitto_pub", "-h", "127.0.0.1", "-t", "bridge/health", "-q", "1", "-n"]
+      interval: 15s
+      timeout: 20s
+      retries: 5
+
+  home-assistant:
+    image: ghcr.io/home-assistant/home-assistant:2025.1.4
+    restart: unless-stopped
+    ports: ["127.0.0.1:8123:8123"]
+    networks: [default, devices]
+    environment:
+      TZ: ${TZ:-UTC}
+    volumes: [assistant:/config]
+
+  plex:
+    image: plexinc/pms-docker:1.43.6.11212-fa660d0cd
+    profiles: ["plex"]
+    restart: unless-stopped
+    ports: ["127.0.0.1:32400:32400"]
+    environment:
+      TZ: ${TZ:-UTC}
+      PLEX_CLAIM: ${PLEX_CLAIM:-}
+    volumes:
+      - plex:/config
+      - media:/data:ro
+
+  ollama:
+    image: ollama/ollama:0.5.7
+    profiles: ["ollama"]
+    restart: unless-stopped
+    volumes: [models:/root/.ollama]
+
+networks:
+  devices:
+    internal: true
+
+volumes:
+  state:
+  broker:
+  assistant:
+  plex:
+  media:
+  models:

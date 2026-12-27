@@ -53,9 +53,10 @@ vi.mock("framer-motion", () => ({
 
 import { ConsoleTab } from "../components/service/ConsoleTab";
 import { DataTab } from "../components/service/DataTab";
+import { DeploymentNetworkLogs } from "../components/service/DeploymentNetworkLogs";
+import { DeploymentRuntimeLogs } from "../components/service/DeploymentRuntimeLogs";
 import { LogsTab } from "../components/service/LogsTab";
 import { MetricsTab } from "../components/service/MetricsTab";
-import { AgentPanel } from "../components/agent/AgentPanel";
 import { SESSION_EXPIRED_MESSAGE } from "./action-call";
 import { isSessionExpired, setSessionExpired } from "./session-expiry";
 
@@ -92,10 +93,6 @@ function click(matches: (control: Control) => boolean) {
   return (control(matches).onClick as () => void | Promise<void>)();
 }
 const settle = () => vi.advanceTimersByTimeAsync(0);
-const config = {
-  configured: true, source: "ui", masked: "masked", provider: "anthropic", baseUrl: null,
-  model: "test-model", models: [{ id: "test-model", label: "Test", hint: "" }], presets: [],
-};
 
 beforeEach(() => {
   ui.states = [];
@@ -172,58 +169,28 @@ describe.each([
     await settle();
     expect(render(element)).toContain(message);
   });
+});
 
-  it("shows agent configuration read errors", async () => {
-    const element = createElement(AgentPanel);
-    render(element);
-    await click(({ props }) => props["aria-label"] === "Open agent");
+describe("live logs of a deployment", () => {
+  it.each([
+    ["deploy logs", DeploymentRuntimeLogs, 3_000, { lines: [{ ts: 0, text: "listening", severity: "info" }], live: true }, "listening"],
+    ["HTTP logs", DeploymentNetworkLogs, 5_000, { state: "ready", live: true, entries: [{ time: "2026-01-01T12:00:00Z", method: "GET", path: "/listening", status: 200, durationMs: 1, client: null }] }, "/listening"],
+  ])("goes on after a failed refresh (%s)", async (_name, Logs, interval, data, text) => {
+    const element = createElement(Logs, { service: { id: "app" } as Service, deploymentId: "build" });
+    ui.fetch.mockImplementation(async () => Response.json(data));
     render(element);
     mountEffects();
     await settle();
-    expect(render(element)).toContain(message);
-  });
+    expect(render(element)).toContain(text);
 
-  async function agent(write: "key" | "chat" | "provider") {
-    ui.fetch.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (init?.method === "POST") return Response.json({ error: message, code }, { status });
-      return Response.json(url.endsWith("/config") ? { ...config, configured: write !== "key" } : { configured: write !== "key", changes: [] });
-    });
-    const element = createElement(AgentPanel);
-    render(element);
-    await click(({ props }) => props["aria-label"] === "Open agent");
-    render(element);
-    mountEffects();
-    await settle();
-    render(element);
-    return element;
-  }
+    ui.fetch.mockImplementation(async () => Response.json({ error: "Try again later.", code: "unavailable" }, { status: 503 }));
+    await vi.advanceTimersByTimeAsync(interval);
+    expect(render(element)).toContain("Try again later.");
 
-  it("keeps the key draft and shows a failed agent configuration write", async () => {
-    const element = await agent("key");
-    change(({ props }) => props.type === "password", "test-key-draft");
-    render(element);
-    await click(({ tag, props }) => tag === "button" && props.children === "Save");
-    expect(render(element)).toContain(message);
-    expect(control(({ props }) => props.type === "password").value).toBe("test-key-draft");
-    expect(ui.refresh).not.toHaveBeenCalled();
-  });
-
-  it("stops a multi-step provider change on the first rejection and displays it", async () => {
-    const element = await agent("provider");
-    change(({ tag }) => tag === "select", "custom");
-    await settle();
-    expect(render(element)).toContain(message);
-    expect(ui.fetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
-  });
-
-  it("keeps the chat draft and renders the error without refreshing away editor state", async () => {
-    const element = await agent("chat");
-    change(({ tag }) => tag === "textarea", "Inspect my service");
-    render(element);
-    await click(({ props }) => props["aria-label"] === "Send");
-    await settle();
-    expect(render(element)).toContain(message);
-    expect(control(({ tag }) => tag === "textarea").value).toBe("Inspect my service");
-    expect(ui.refresh).not.toHaveBeenCalled();
+    ui.fetch.mockImplementation(async () => Response.json(data));
+    await vi.advanceTimersByTimeAsync(interval);
+    const html = render(element);
+    expect(html).toContain(text);
+    expect(html).not.toContain("Try again later.");
   });
 });

@@ -1,14 +1,17 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
 import { unstable_rethrow } from "next/navigation";
+import { after } from "next/server";
 import { randomUUID } from "node:crypto";
+import { aiEditorSource } from "@/lib/ai-service-key";
+import { exclusive } from "@/lib/metadata-file";
+import { canEditWorkspace } from "@/lib/workspace-access";
 import {
   createDatabase,
   databaseAction,
+  deployDatabaseImage,
   createProject,
   createEnvironment,
-  removeEnvironment,
   listProjects,
   loadWorkspace,
   updateServiceNotes,
@@ -17,11 +20,10 @@ import {
   getServiceComposeFile,
   getServiceCommands,
   getApplicationSource,
-  getServiceDockerImage,
+  getDatabaseImage,
   requireServiceOwnership,
   saveEnvironment,
   updateDatabase,
-  reloadDatabase,
   createApplication,
   setAppDockerSource,
   setAppGitSource,
@@ -38,12 +40,12 @@ import {
   type GithubBranch,
   applicationAction,
   updateApplication,
-  saveAppBuildType,
   saveApplicationEnvironment,
   createDomain,
   createComposeDomain,
   domainHttpsConfigured,
   ensureAutoDomain,
+  correctImagePort,
   generateHostFor,
   updateDomain,
   deleteDomain,
@@ -114,13 +116,16 @@ import {
   type UpdateBackupInput,
   type RestoreBackupInput,
 } from "@/lib/dokploy";
-import { ENGINE_META } from "@/lib/engines";
+import { ENGINES, ENGINE_META, POSTGRES_KEEPS_ITS_VERSION } from "@/lib/engines";
 import { randomPassword, randomServiceName } from "@/lib/names";
 import { sessionExpiredResult } from "@/lib/session-action-error";
+import { autoDetectAppBuilder, saveChosenAppBuilder } from "@/lib/builder-auto";
+import { resolveDefaultGitBranch } from "@/lib/dockerfile-detection";
 import {
   getProjectSettings,
   updateProjectSettings,
   updateProjectEnvironment,
+  deleteProjectEnvironment,
   deleteProjectSettings,
 } from "@/lib/project-settings-server";
 import type { ProjectSettings } from "@/lib/project-settings";
@@ -129,15 +134,26 @@ import { readServiceVolumes } from "@/lib/volume-usage.server";
 import type { VolumeUsage } from "@/lib/volume-usage";
 import { duplicateService } from "@/lib/service-duplicate-operation";
 import type { DuplicateServiceRef } from "@/lib/service-duplicate";
-import { parseEnvironment, validateCron, validatePort } from "@/lib/validation";
+import { parseEnvironment, validateCron, validatePort, validateReplicas } from "@/lib/validation";
+import { keepOutsideChanges } from "@/lib/variable-merge";
 import { updateResourceSettings } from "@/lib/resource-settings";
 import type { ResourceInputs } from "@/lib/resource-limits";
-import { normalizeServiceNotes } from "@/lib/service-notes";
+import {
+  isCanvasNodeRole,
+  normalizeServiceNotes,
+  parseServiceDescription,
+  serializeServiceDescription,
+  type CanvasNodeRole,
+} from "@/lib/service-notes";
 import { validateComposeFile } from "@/lib/compose-validation";
+import { CURATED_TEMPLATES } from "@/lib/switchyard-templates";
+import { renderCuratedTemplateEnv } from "@/lib/templates/env.server";
 import { parseAppPort } from "@/lib/app-port";
 import { validateMount } from "@/lib/mounts";
 import { preserveUrlCredentials } from "@/lib/url-credentials";
 import { redactErrorMessage } from "@/lib/error-redaction";
+import { ReferenceVariableError } from "@/lib/reference-environment";
+import { PendingChangesError } from "@/lib/pending-changes";
 import { validateRedirect, validateBasicAuth } from "@/lib/app-security";
 
 type ActionFailure = { ok: false; error: string; code?: "unauthenticated" };
@@ -158,7 +174,6 @@ function fail(e: unknown): ActionFailure {
 async function wrap(fn: () => Promise<unknown>): Promise<ActionResult> {
   try {
     await fn();
-    revalidatePath("/");
     return { ok: true };
   } catch (e) {
     return fail(e);
@@ -173,13 +188,13 @@ async function wrapSensitive(
 ): Promise<ActionResult> {
   try {
     await fn();
-    revalidatePath("/");
     return { ok: true };
   } catch (e) {
     const expired = sessionExpiredResult(e);
     if (expired) return expired;
     unstable_rethrow(e);
-    return { ok: false, error: secrets === null ? error : redactErrorMessage(e, error, secrets) };
+    return { ok: false, error: e instanceof ReferenceVariableError || e instanceof PendingChangesError ? e.message
+      : secrets === null ? error : redactErrorMessage(e, error, secrets) };
   }
 }
 
@@ -187,7 +202,6 @@ async function wrapSensitive(
 async function wrapId(fn: () => Promise<string>): Promise<QuickDeployResult> {
   try {
     const id = await fn();
-    revalidatePath("/");
     return { ok: true, id };
   } catch (e) {
     return fail(e);
@@ -206,6 +220,7 @@ export async function duplicateServiceAction(
       unstable_rethrow(error);
       // Copies include secrets fetched only on the server. Backend errors may
       // echo any of them, so expose only our own validation/cleanup messages.
+      if (error instanceof ReferenceVariableError) throw error;
       throw new Error("Could not duplicate the service. Please try again.");
     }
   }, ref, name, environmentId, randomUUID()));
@@ -215,41 +230,71 @@ export async function duplicateServiceAction(
 async function wrapHost(fn: () => Promise<string>): Promise<GenerateUrlResult> {
   try {
     const host = await fn();
-    revalidatePath("/");
     return { ok: true, host };
   } catch (e) {
     return fail(e);
   }
 }
 
-/** Resolve a target environment, creating a default project/env if none exist. */
+/** Validate selections against the signed-in caller's current project tree. */
 async function resolveTargetEnv(environmentId?: string): Promise<string> {
-  if (environmentId) return environmentId;
-  const envs = (await listProjects()).flatMap((p) => p.environments);
-  if (envs.length > 0) return envs[0].environmentId;
-  // No project yet — create one (Dokploy auto-creates a default environment).
-  await createProject("My Project");
-  const after = (await listProjects()).flatMap((p) => p.environments);
-  if (after.length === 0) throw new Error("Could not create a default environment.");
-  return after[0].environmentId;
+  if (environmentId !== undefined && (typeof environmentId !== "string" || !environmentId.trim())) {
+    throw new Error("Invalid environment.");
+  }
+  let envs = (await listProjects()).flatMap((p) => p.environments);
+  if (!envs.length && environmentId === undefined) {
+    // Dokploy creates the first project's default environment automatically.
+    await createProject("My Project");
+    envs = (await listProjects()).flatMap((p) => p.environments);
+    if (envs.length !== 1) throw new Error("Refresh the workspace and choose an environment.");
+  }
+  const selected = environmentId ?? (envs.length === 1 ? envs[0].environmentId : undefined);
+  if (!selected?.trim() || envs.filter((e) => e.environmentId === selected).length !== 1) {
+    throw new Error("Environment unavailable. Refresh the workspace and choose an environment.");
+  }
+  return selected;
 }
 
-/** Resolve ownership and the service type from the current user's workspace. */
-export async function saveServiceNotesAction(id: string, notes: string): Promise<ActionResult> {
+async function requireWorkspaceEditor() {
+  const member = await request<{ role?: unknown }>("user.get");
+  if (!canEditWorkspace(member?.role)) throw new Error("Access denied.");
+}
+
+/** Merge just the edited field with the owned service's latest description. */
+async function saveServiceDescription(id: string, change: { notes: string } | { role: CanvasNodeRole | null }): Promise<ActionResult> {
   try {
-    if (typeof id !== "string" || !id.trim() || typeof notes !== "string") {
-      throw new Error("Invalid service notes.");
+    if (typeof id !== "string" || !id.trim()) throw new Error("Invalid service.");
+    if ("notes" in change ? typeof change.notes !== "string" : change.role !== null && !isCanvasNodeRole(change.role)) {
+      throw new Error("Invalid service description.");
     }
-    const { services } = await loadWorkspace();
-    const service = services.find((candidate) => candidate.id === id);
-    if (!service) throw new Error("Service unavailable.");
-    await updateServiceNotes(service, normalizeServiceNotes(notes));
-    revalidatePath("/");
+    // A role change and a notes save share one Dokploy description. Read
+    // inside the lock so neither can restore the other's previous value.
+    await exclusive(`description:${id}`, async () => {
+      await requireWorkspaceEditor();
+      const { services } = await loadWorkspace({ includeRuntime: false, serviceIds: [id] });
+      const matches = services.filter((candidate) => candidate.id === id);
+      if (matches.length !== 1) throw new Error("Service unavailable.");
+      const service = matches[0];
+      const description = parseServiceDescription(service.description);
+      if ("notes" in change) description.notes = normalizeServiceNotes(change.notes);
+      else description.role = change.role;
+      await updateServiceNotes(service, serializeServiceDescription(description));
+    });
     return { ok: true };
   } catch (e) {
+    const expired = sessionExpiredResult(e);
+    if (expired) return expired;
     unstable_rethrow(e);
-    return { ok: false, error: "Could not save service notes. Please try again." };
+    return { ok: false, error: `Could not save service ${"notes" in change ? "notes" : "role"}. Please try again.` };
   }
+}
+
+export async function saveServiceNotesAction(id: string, notes: string): Promise<ActionResult> {
+  return saveServiceDescription(id, { notes });
+}
+
+export async function saveServiceRoleAction(id: string, role: CanvasNodeRole | null): Promise<ActionResult> {
+  return saveServiceDescription(id, { role });
 }
 
 // --- databases ----------------------------------------------------------------
@@ -287,45 +332,66 @@ export async function lifecycleAction(
   });
 }
 
-/**
- * Patch a database's settings. Image/resource/port changes are applied to the
- * running container with a reload.
- */
+/** Both steps in one request: if the page is closed in between, the service must not stay stopped. */
+export async function restartServiceAction(type: MountServiceType, id: string): Promise<ActionResult> {
+  return wrap(async () => {
+    await requireServiceOwnership(type, id);
+    for (const action of ["stop", "start"] as const) {
+      if (type === "application") await applicationAction(id, action);
+      else if (type === "compose") await composeAction(id, action);
+      else await databaseAction(type, id, action);
+    }
+  });
+}
+
+/** Patch a database's settings. A new image, limit or port is deployed at once. */
 export async function updateDatabaseAction(
   engine: Engine,
   id: string,
-  appName: string,
   patch: DatabasePatch
 ): Promise<ActionResult> {
   const secrets = [patch.dockerImage];
   return wrapSensitive(async () => {
-    const savedPatch = { ...patch };
-    if (typeof savedPatch.dockerImage === "string") {
-      savedPatch.dockerImage = preserveUrlCredentials(
-        savedPatch.dockerImage, await getServiceDockerImage(engine, id)
-      );
-      secrets.push(savedPatch.dockerImage);
+    const { externalPort, ...settings } = patch;
+    if (typeof settings.dockerImage === "string") {
+      const before = await getDatabaseImage(engine, id);
+      const dockerImage = preserveUrlCredentials(settings.dockerImage, before.dockerImage);
+      if (engine === "postgres" && dockerImage !== before.dockerImage) throw new ReferenceVariableError(POSTGRES_KEEPS_ITS_VERSION);
+      secrets.push(dockerImage);
+      await updateDatabase(engine, id, { ...settings, dockerImage });
+      await deployDatabaseImage(engine, id, dockerImage, before);
     } else {
       await requireServiceOwnership(engine, id);
+      await updateDatabase(engine, id, settings);
+      // Not "reload": that only restarts the old containers with the old limits.
+      if (settings.cpuLimit !== undefined || settings.memoryLimit !== undefined) await databaseAction(engine, id, "deploy");
     }
-    await updateDatabase(engine, id, savedPatch);
-    const needsReload =
-      patch.dockerImage !== undefined ||
-      patch.cpuLimit !== undefined ||
-      patch.memoryLimit !== undefined ||
-      patch.externalPort !== undefined;
-    if (needsReload) await reloadDatabase(engine, id, appName);
+    // Dokploy deploys a new external port itself.
+    if (externalPort !== undefined) await updateDatabase(engine, id, { externalPort });
   }, "Could not save database settings.", secrets);
 }
 
-export async function saveEnvironmentAction(
-  engine: Engine,
-  id: string,
-  env: string
-): Promise<ActionResult> {
+type SavedEnvironment = { ok: true; env: string } | ActionFailure;
+
+/** `loaded` is the text that the editor started with: what changed elsewhere since then stays. */
+async function saveVariables(env: string, fallback: string, save: () => Promise<string>): Promise<SavedEnvironment> {
   const { error } = parseEnvironment(env);
   if (error) return { ok: false, error };
-  return wrap(() => saveEnvironment(engine, id, env));
+  let savedEnv = env;
+  const result = await wrapSensitive(async () => {
+    savedEnv = await save();
+  }, fallback, null);
+  return result.ok ? { ok: true, env: aiEditorSource(savedEnv) } : result;
+}
+
+export async function saveEnvironmentAction(engine: Engine, id: string, env: string, loaded?: string): Promise<SavedEnvironment> {
+  if (!ENGINES.includes(engine)) return { ok: false, error: "Invalid database engine." };
+  return saveVariables(env, "Could not save environment variables.", async () => {
+    if (loaded === undefined) await requireServiceOwnership(engine, id);
+    const next = loaded === undefined ? env : keepOutsideChanges(loaded, await getServiceEnvironment(engine, id), env);
+    await saveEnvironment(engine, id, next);
+    return next;
+  });
 }
 
 /** Persist resource settings without deploying or reloading a container. */
@@ -346,12 +412,12 @@ export async function loadServiceEnvAction(
   id: string
 ): Promise<{ ok: true; env: string } | { ok: false; error: string }> {
   try {
-    return { ok: true, env: await getServiceEnvironment(type, id) };
+    return { ok: true, env: aiEditorSource(await getServiceEnvironment(type, id)) };
   } catch (e) {
     const expired = sessionExpiredResult(e);
     if (expired) return expired;
     unstable_rethrow(e);
-    return { ok: false, error: "Could not load environment variables." };
+    return { ok: false, error: e instanceof ReferenceVariableError ? e.message : "Could not load environment variables." };
   }
 }
 
@@ -429,15 +495,9 @@ export async function createEnvironmentAction(
 export async function renameEnvironmentAction(id: string, name: string): Promise<ActionResult> {
   return wrapSensitive(() => updateProjectEnvironment(id, name), "Could not rename environment.");
 }
-export async function removeEnvironmentAction(id: string): Promise<ActionResult> {
-  return wrap(async () => {
-    if (!(await listProjects()).some((project) =>
-      project.environments.some((environment) => environment.environmentId === id)
-    )) {
-      throw new Error("Environment not found in this workspace.");
-    }
-    await removeEnvironment(id);
-  });
+/** Deletes its services too. `reviewed` holds the ids of those that the page showed. */
+export async function removeEnvironmentAction(id: string, reviewed: string[]): Promise<ActionResult> {
+  return wrap(() => deleteProjectEnvironment(id, reviewed));
 }
 
 // --- applications -----------------------------------------------------------
@@ -460,17 +520,20 @@ export async function quickDeployImageAction(
       await resolveTargetEnv(environmentId)
     );
     await setAppDockerSource(id, trimmed);
-    await mintAutoDomain(id, explicitPort);
+    const guess = await mintAutoDomain(id, explicitPort);
     await applicationAction(id, "deploy");
+    // If this fails, the app's page still offers to change the port.
+    if (explicitPort === undefined && guess) after(() => correctImagePort(id, guess).catch(() => {}));
     return id;
   });
 }
 
-/** Deploy an application from a public Git repository (Nixpacks build). */
+/** Deploy a public Git repository, preferring a Dockerfile at its build root. */
 export async function quickDeployRepoAction(
   repoUrl: string,
   branch?: string,
-  environmentId?: string
+  environmentId?: string,
+  buildPath = "/"
 ): Promise<QuickDeployResult> {
   return wrapId(async () => {
     const url = repoUrl.trim();
@@ -481,8 +544,21 @@ export async function quickDeployRepoAction(
       randomServiceName(derived),
       await resolveTargetEnv(environmentId)
     );
-    await setAppGitSource(id, url, branch?.trim() || "main");
-    await mintAutoDomain(id);
+    let selectedBranch = branch?.trim();
+    let detectionOptions: { deadline: number; defaultBranchError?: string } | undefined;
+    if (!selectedBranch) {
+      // Resolve only after the authenticated app creation. Share the repository
+      // probe budget with Dockerfile detection rather than waiting twice.
+      const deadline = Date.now() + 8000;
+      const resolved = await resolveDefaultGitBranch(url, undefined, deadline);
+      selectedBranch = resolved.status === "resolved" ? resolved.branch : "main";
+      detectionOptions = { deadline, ...(resolved.status === "failed" ? { defaultBranchError: resolved.reason } : {}) };
+    }
+    await setAppGitSource(id, url, selectedBranch, buildPath);
+    const dockerfilePort = detectionOptions
+      ? await autoDetectAppBuilder(id, true, detectionOptions)
+      : await autoDetectAppBuilder(id, true);
+    await mintAutoDomain(id, undefined, dockerfilePort);
     await applicationAction(id, "deploy");
     return id;
   });
@@ -491,11 +567,12 @@ export async function quickDeployRepoAction(
 /**
  * Best-effort: prepare a new app's public URL before deploying (no-op off the
  * Linux/Traefik path — see `ensureAutoDomain`). Never fails the deploy over
- * domain creation; the user can always add one in the Domains tab.
+ * domain creation; the user can always add one in the Domains tab. Returns the
+ * URL's port.
  */
-async function mintAutoDomain(applicationId: string, port?: number): Promise<void> {
+async function mintAutoDomain(applicationId: string, port?: number, dockerfilePort?: number): Promise<number | null | undefined> {
   try {
-    await ensureAutoDomain(applicationId, port);
+    return (await ensureAutoDomain(applicationId, port, dockerfilePort))?.port;
   } catch {
     /* leave the app domain-less rather than failing the deploy */
   }
@@ -553,6 +630,7 @@ export async function quickDeployGithubAction(input: {
   repository: string;
   branch: string;
   environmentId?: string;
+  buildPath?: string;
 }): Promise<QuickDeployResult> {
   return wrapId(async () => {
     const { githubId, owner, repository, branch } = input;
@@ -562,8 +640,9 @@ export async function quickDeployGithubAction(input: {
       randomServiceName(repository),
       await resolveTargetEnv(input.environmentId)
     );
-    await setAppGithubSource(id, { githubId, owner, repository, branch });
-    await mintAutoDomain(id);
+    await setAppGithubSource(id, { githubId, owner, repository, branch, buildPath: input.buildPath });
+    const dockerfilePort = await autoDetectAppBuilder(id, true);
+    await mintAutoDomain(id, undefined, dockerfilePort);
     await applicationAction(id, "deploy");
     return id;
   });
@@ -572,6 +651,10 @@ export async function quickDeployGithubAction(input: {
 export async function appLifecycleAction(id: string, action: Action): Promise<ActionResult> {
   return wrap(async () => {
     if (action === "remove") await requireServiceOwnership("application", id);
+    if (action === "deploy") {
+      await requireServiceOwnership("application", id);
+      await autoDetectAppBuilder(id);
+    }
     await applicationAction(id, action);
   });
 }
@@ -581,6 +664,8 @@ export async function updateApplicationAction(
   patch: ApplicationPatch,
   redeploy = false
 ): Promise<ActionResult> {
+  const invalid = patch.replicas == null ? null : validateReplicas(patch.replicas);
+  if (invalid) return { ok: false, error: invalid };
   // Free-text errors can echo fragments of an inline secret, so these edits
   // retain the generic fallback. Scalar settings keep their validation errors.
   const hasFreeText = Boolean(patch.command || patch.healthCheckSwarm?.Test?.length || patch.description);
@@ -591,14 +676,8 @@ export async function updateApplicationAction(
   }, "Could not save application settings.", hasFreeText ? null : []);
 }
 
-export async function saveApplicationEnvAction(id: string, env: string): Promise<{ ok: true; env: string } | ActionFailure> {
-  const { error } = parseEnvironment(env);
-  if (error) return { ok: false, error };
-  let savedEnv = env;
-  const result = await wrapSensitive(async () => {
-    savedEnv = await saveApplicationEnvironment(id, env);
-  }, "Could not save application variables.", null);
-  return result.ok ? { ok: true, env: savedEnv } : result;
+export async function saveApplicationEnvAction(id: string, env: string, loaded?: string): Promise<SavedEnvironment> {
+  return saveVariables(env, "Could not save application variables.", () => saveApplicationEnvironment(id, env, {}, loaded));
 }
 
 /** Set an application's build strategy (Nixpacks / Dockerfile / Railpack / …). */
@@ -608,7 +687,7 @@ export async function saveAppBuildTypeAction(
   redeploy = false
 ): Promise<ActionResult> {
   return wrap(async () => {
-    await saveAppBuildType(id, patch);
+    await saveChosenAppBuilder(id, patch);
     if (redeploy) await applicationAction(id, "deploy");
   });
 }
@@ -747,7 +826,7 @@ export async function generateComposeDomainAction(
   });
 }
 
-// HTTP settings (applies on next deploy) — Dokploy v0.30.10 shapes.
+// HTTP settings (apply at once) — Dokploy v0.30.10 shapes.
 
 export async function createRedirectAction(
   applicationId: string,
@@ -801,8 +880,8 @@ export async function createPortAction(
   return wrap(() => createPort(applicationId, { publishedPort, targetPort, protocol, publishMode }));
 }
 
-export async function deletePortAction(portId: string): Promise<ActionResult> {
-  return wrap(() => deletePort(portId));
+export async function deletePortAction(portId: string, applicationId: string): Promise<ActionResult> {
+  return wrap(() => deletePort(portId, applicationId));
 }
 
 export async function createSecurityAction(
@@ -843,7 +922,6 @@ export async function deleteSecurityAction(applicationId: string, securityId: st
 async function wrapSecurity(fn: () => Promise<unknown>, error: string): Promise<ActionResult> {
   try {
     await fn();
-    revalidatePath("/");
     return { ok: true };
   } catch (e) {
     const expired = sessionExpiredResult(e);
@@ -863,7 +941,10 @@ export async function updateAppGitBranchAction(
   branch: string
 ): Promise<ActionResult> {
   return wrapSensitive(
-    () => updateAppGitBranch(applicationId, branch),
+    async () => {
+      await updateAppGitBranch(applicationId, branch);
+      await autoDetectAppBuilder(applicationId);
+    },
     "Could not save Git branch.",
     null,
   );
@@ -898,6 +979,7 @@ export async function updateGitDeployAction(
         config.buildPath?.trim() || "/",
         (config.watchPaths ?? []).map((p) => p.trim()).filter(Boolean)
       );
+      await autoDetectAppBuilder(applicationId);
     }
     await setAppAutoDeploy(applicationId, config.autoDeploy);
   }, "Could not save Git deploy settings.", secrets);
@@ -985,7 +1067,6 @@ export async function runScheduleAction(scheduleId: string): Promise<RunSchedule
   try {
     // Dokploy can return HTTP 200 with status "error"; surface it.
     const result = await runSchedule(scheduleId);
-    revalidatePath("/");
     return scheduleRunResult(result?.status);
   } catch (e) {
     unstable_rethrow(e);
@@ -1015,22 +1096,27 @@ export async function composeLifecycleAction(id: string, action: Action): Promis
 export async function saveComposeFileAction(
   id: string,
   composeFile: string,
-  redeploy = false
+  redeploy = false,
+  loaded?: string
 ): Promise<ActionResult> {
   if (redeploy) {
     const error = validateComposeFile(composeFile, true);
     if (error) return { ok: false, error };
   }
   return wrapSensitive(async () => {
+    if (loaded !== undefined && await getServiceComposeFile(id) !== loaded) {
+      throw new ReferenceVariableError("Nothing was saved: this file was changed somewhere else after you opened it. Copy your changes, then reload the page.");
+    }
     await updateComposeFile(id, composeFile);
     if (redeploy) await composeAction(id, "deploy");
   }, "Could not save compose file.", null);
 }
 
-export async function saveComposeEnvAction(id: string, env: string): Promise<ActionResult> {
-  const { error } = parseEnvironment(env);
-  if (error) return { ok: false, error };
-  return wrap(() => saveComposeEnvironment(id, env));
+export async function saveComposeEnvAction(id: string, env: string, loaded?: string): Promise<SavedEnvironment> {
+  return saveVariables(env, "Could not save environment variables.", async () => {
+    if (loaded === undefined) await requireServiceOwnership("compose", id);
+    return saveComposeEnvironment(id, env, loaded);
+  });
 }
 
 // --- backups ----------------------------------------------------------------
@@ -1132,6 +1218,35 @@ export async function restoreBackupAction(input: RestoreBackupInput): Promise<Ac
 
 // --- templates (one-click catalog) ------------------------------------------
 
+/** Clients select a known stack. Only the server supplies YAML and credentials. */
+export async function quickDeployCuratedTemplateAction(
+  templateId: string,
+  environmentId?: string
+): Promise<QuickDeployResult> {
+  const template = CURATED_TEMPLATES.find((item) => item.id === templateId);
+  if (!template) return { ok: false, error: "Unknown Switchyard template." };
+  try {
+    await requireWorkspaceEditor();
+    const target = await resolveTargetEnv(environmentId);
+    const env = renderCuratedTemplateEnv(template);
+    const notes = template.setupChecklist.map((step, i) => `${i + 1}. ${step}`).join("\n");
+    const id = await createCompose(template.name, target, template.composeFile, {
+      description: normalizeServiceNotes(notes),
+      // As in deployTemplate, let Dokploy attach routed services to Traefik.
+      isolatedDeployment: false,
+    });
+    await saveComposeEnvironment(id, env);
+    await composeAction(id, "deploy");
+    return { ok: true, id };
+  } catch (error) {
+    const expired = sessionExpiredResult(error);
+    if (expired) return expired;
+    unstable_rethrow(error);
+    // Even a failed deployment can echo the generated environment or part of it.
+    return { ok: false, error: "Could not deploy the template. Check your environment and permissions, then refresh before retrying." };
+  }
+}
+
 export type TemplateListResult =
   | { ok: true; templates: DokployTemplate[] }
   | { ok: false; error: string };
@@ -1200,7 +1315,6 @@ export async function createMountAction(input: CreateMountInput): Promise<Action
     const error = validateMount(mount, mounts);
     if (error) return { ok: false, error };
     await createMount({ serviceType: input.serviceType, serviceId: input.serviceId, ...mount });
-    revalidatePath("/");
     return { ok: true };
   } catch (e) {
     unstable_rethrow(e);
@@ -1231,7 +1345,6 @@ export async function updateMountAction(
     const error = validateMount(mount, mounts, mountId);
     if (error) return { ok: false, error };
     await updateMount(mountId, mount);
-    revalidatePath("/");
     return { ok: true };
   } catch (e) {
     unstable_rethrow(e);
@@ -1249,7 +1362,6 @@ export async function removeMountAction(
     const mount = mounts.find((mount) => mount.mountId === mountId);
     if (!mount || mount.type === "bind") return { ok: false, error: "Could not remove mount." };
     await removeMount(mountId);
-    revalidatePath("/");
     return { ok: true };
   } catch (e) {
     unstable_rethrow(e);

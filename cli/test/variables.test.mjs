@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { createVariablesCommand, variables } from "../dist/lib.js";
+import { connectDeployClient, createVariablesCommand, defaultConfig, variables } from "../dist/lib.js";
 
 const app = { applicationId: "app/1", name: "web" };
 const buildSettings = { buildArgs: "MODE=prod", buildSecrets: "KEY=fixture", createEnvFile: true };
@@ -40,6 +40,34 @@ function save(env) {
 
 const quiet = { log: () => {} };
 const selected = { service: "web" };
+
+for (const failAt of ["project.all", detail, "application.saveEnvironment", "application.deploy"]) {
+  test(`variables preserves safe rate-limit diagnostics during ${failAt}`, async (t) => {
+    const directory = await mkdtemp(join(tmpdir(), "cli-vars-auth-"));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    let signIns = 0;
+    t.mock.method(globalThis, "fetch", async (url) => {
+      if (url.endsWith("/auth/sign-in/email")) {
+        if (++signIns === 1) return new Response("{}", { headers: { "set-cookie": "session=fixture; Max-Age=3600" } });
+        return new Response("echoed-secret", { status: 429, headers: { "retry-after": "17" } });
+      }
+      const path = url.split("/api/")[1];
+      if (path === failAt) return new Response("echoed-secret", { status: 401 });
+      if (path === "project.all") return Response.json([project]);
+      if (path === detail) return Response.json({ ...app, env: "A=old\n", ...buildSettings });
+      if (path === "application.saveEnvironment") return Response.json({});
+      assert.fail(`Unexpected request: ${path}`);
+    });
+    const client = await connectDeployClient({ ...defaultConfig(), adminEmail: "test@example.invalid", adminPassword: "fixture-only" }, join(directory, "config.json"));
+    await assert.rejects(variables("set", ["A=new"], { ...selected, deploy: true }, client, quiet), (error) => {
+      assert.match(error.message, /Dokploy is rate limiting sign-ins; retry in 17 s/);
+      assert.ok(!error.message.includes("echoed-secret"));
+      if (failAt === "application.deploy") assert.match(error.message, /Variables saved/);
+      return true;
+    });
+    assert.equal(signIns, 2);
+  });
+}
 
 test("variables defaults to list and parses set/unset flags and values", async () => {
   let parsed;
@@ -117,6 +145,70 @@ test("set on empty environment uses the last value supplied for a duplicate key"
   await variables("set", ["A=first", "A=last"], selected, client, quiet);
   client.done();
 });
+
+test("unset refuses a variable that another one still uses", async () => {
+  const env = "NAME=a\nSHARED=${{project.NAME}}\nCOPY=\"x ${{NAME}}\"\n# ${{OTHER}}\nOTHER=b\n";
+  const client = clientFor(env);
+  await assert.rejects(variables("unset", ["NAME"], { ...selected, deploy: true }, client, quiet), (error) => {
+    assert.equal(error.message, "COPY uses ${{NAME}}, so nothing was saved. Change COPY first, or unset both.");
+    return true;
+  });
+  client.done();
+  for (const [names, left] of [
+    [["NAME", "COPY"], "SHARED=${{project.NAME}}\n# ${{OTHER}}\nOTHER=b\n"],
+    [["OTHER"], env.replace("OTHER=b\n", "")],
+    [["MISSING"], env],
+  ]) {
+    const client = clientFor(env, [save(left)]);
+    await variables("unset", names, selected, client, quiet);
+    client.done();
+  }
+});
+
+for (const link of ["${{Postgres.DATABASE_URL}}", "${{ My DB.DATABASE_URL }}", "${{web-1.MODE}}"]) {
+  test(`set refuses ${link}, which only the dashboard can fill in`, async () => {
+    const client = clientFor("A=old\n");
+    await assert.rejects(variables("set", ["A=new", `URL=x${link}?ssl=true`], { ...selected, deploy: true }, client, quiet), (error) => {
+      assert.equal(error.message, `${link} is a link to another service. Only the dashboard can fill it in, so nothing was saved. Set URL in the app's Variables tab instead.`);
+      return true;
+    });
+    client.done();
+  });
+}
+
+for (const [value, message] of [
+  ["${{TYPO}}", "The app has no variable for ${{TYPO}}, so nothing was saved. Check the name."],
+  ["${{a}}/${{A}}", "The app has no variable for ${{a}}, so nothing was saved. Check the name."],
+  ["#${{}}", "The app has no variable for ${{}}, so nothing was saved. Check the name."],
+  ["${{A}}${{ A }}", "Write ${{ A }} without spaces: ${{A}}. Nothing was saved."],
+  ["${{NEW }}", "Write ${{NEW }} without spaces: ${{NEW}}. Nothing was saved."],
+  ["${{ project.KEY }}", "Write ${{ project.KEY }} without spaces: ${{project.KEY}}. Nothing was saved."],
+  ["${{environment.KEY }}", "Write ${{environment.KEY }} without spaces: ${{environment.KEY}}. Nothing was saved."],
+]) {
+  test(`set refuses ${value}, which Dokploy can't fill in`, async () => {
+    const client = clientFor("A=old\n");
+    await assert.rejects(variables("set", ["NEW=1", `B=${value}`], { ...selected, deploy: true }, client, quiet), (error) => {
+      assert.equal(error.message, message);
+      return true;
+    });
+    client.done();
+  });
+}
+
+test("set accepts the name of a variable from the same command", async () => {
+  const client = clientFor("A=old\n", [save("A=old\nB=${{NEW}}\nNEW=1\n")]);
+  await variables("set", ["B=${{NEW}}", "NEW=1"], selected, client, quiet);
+  client.done();
+});
+
+for (const value of ["${{A}}", "${{project.KEY}}", "${{environment.KEY}}", "${{vault.main.KEY}}", "${{DOKPLOY_DEPLOY_URL}}", "${{dotted.key}}", "{{x.y}}", "$x.y"]) {
+  test(`set accepts ${value}, which needs no other service`, async () => {
+    const env = "A=old\ndotted.key=1\n";
+    const client = clientFor(env, [save(`${env}B=${value}\n`)]);
+    await variables("set", [`B=${value}`], selected, client, quiet);
+    client.done();
+  });
+}
 
 test("unquoted values ending in a backslash round-trip through set, list, and unset", async () => {
   const expected = "A=space\\\nB=ends'\n";

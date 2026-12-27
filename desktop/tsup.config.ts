@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { defineConfig } from "tsup";
+import { httpLogsSource, rotationOnlySource } from "../scripts/http-logs-source.mjs";
 
 const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8"));
 const cliPkg = JSON.parse(readFileSync(new URL("../cli/package.json", import.meta.url), "utf8"));
@@ -24,6 +25,8 @@ export default defineConfig({
   // copied next to the bundles so dist/ is the complete app payload.
   publicDir: "src/renderer",
   define: {
+    __HTTP_LOGS_SCRIPT__: JSON.stringify(httpLogsSource()),
+    __HTTP_LOGS_ROTATE_SCRIPT__: JSON.stringify(rotationOnlySource()),
     // The cli sources version-tag the dashboard image with __CLI_VERSION__;
     // inject the same value the published CLI would use so the desktop app
     // converges on the identical container spec (hash-stable with `up`).

@@ -11,6 +11,13 @@ export type Shortcut = {
 // DOM key values are shared with handlers where practical. Canvas gestures also
 // document React Flow's enabled defaults in FlowCanvas (not service actions).
 export const SHORTCUTS = {
+  tools: {
+    group: "Global",
+    label: "Open More tools",
+    context: "Search for pages and actions",
+    keys: ["K"],
+    modifier: "primary",
+  },
   help: {
     group: "Global",
     label: "Keyboard shortcuts",
@@ -38,21 +45,8 @@ export const SHORTCUTS = {
   submitField: {
     group: "Global",
     label: "Submit or save the focused field",
-    context: "Quick deploy, project/environment names, and copilot settings",
+    context: "Quick deploy, and project and environment names",
     keys: ["Enter"],
-  },
-  sendMessage: {
-    group: "Global",
-    label: "Send copilot message",
-    context: "Copilot message field",
-    keys: ["Enter"],
-  },
-  messageNewline: {
-    group: "Global",
-    label: "New line in copilot message",
-    context: "Copilot message field",
-    keys: ["Enter"],
-    modifier: "shift",
   },
   openService: {
     group: "Canvas",

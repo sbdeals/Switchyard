@@ -1,6 +1,6 @@
 import type { SwitchyardConfig } from "./config.js";
 import { docker } from "./docker.js";
-import { apiRequest, signInCookie } from "./dokploy-api.js";
+import { connectDokployClient, DokployAuthError } from "./dokploy-api.js";
 
 /**
  * Self-heal compose stacks after loss of Docker Desktop VM config.
@@ -37,22 +37,25 @@ export interface RepairResult {
 export async function repairComposeStacks(
   cfg: SwitchyardConfig,
   log: (msg: string) => void,
+  configPath?: string,
 ): Promise<RepairResult> {
   const result: RepairResult = { checked: 0, repaired: [], failures: [] };
   if (!cfg.adminEmail || !cfg.adminPassword) return result;
 
   const base = `http://localhost:${cfg.dokployPort}`;
-  const cookie = await signInCookie(base, cfg.adminEmail, cfg.adminPassword);
-  // Converge already validated the credentials; a sign-in failure here means
-  // something transient — skip quietly rather than failing the install.
-  if (cookie === null) return result;
+  let client;
+  try {
+    client = await connectDokployClient({ base, email: cfg.adminEmail, password: cfg.adminPassword, configPath });
+  } catch (error) {
+    if (error instanceof DokployAuthError && ["invalid", "unreachable"].includes(error.reason)) return result;
+    throw error;
+  }
 
-  for (const composeId of collectComposeIds(await apiRequest(base, cookie, "project.all"))) {
+  const projects = await client.request("project.all");
+  for (const composeId of collectComposeIds(projects)) {
     let name = composeId;
     try {
-      const one = await apiRequest<Record<string, unknown>>(
-        base,
-        cookie,
+      const one = await client.request<Record<string, unknown>>(
         `compose.one?composeId=${encodeURIComponent(composeId)}`,
       );
       name = typeof one.name === "string" && one.name ? one.name : composeId;
@@ -80,7 +83,7 @@ export async function repairComposeStacks(
         const rm = await docker(["rm", "-f", ...stale]);
         if (rm.code !== 0) throw new Error(`removing stale containers failed: ${rm.stderr.trim()}`);
       }
-      await apiRequest(base, cookie, "compose.redeploy", { method: "POST", body: { composeId } });
+      await client.request("compose.redeploy", { method: "POST", body: { composeId } });
       result.repaired.push(name);
     } catch (e) {
       result.failures.push(`${name}: ${e instanceof Error ? e.message : String(e)}`);

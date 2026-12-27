@@ -12,6 +12,8 @@ describe("parseImageReference", () => {
     ["docker.io/nginx", "docker.io/library/nginx:latest"],
     ["index.docker.io/library/nginx:stable", "docker.io/library/nginx:stable"],
     ["registry-1.docker.io/library/nginx:stable", "docker.io/library/nginx:stable"],
+    ["index.docker.io.example.org/nginx", "index.docker.io.example.org/nginx:latest"],
+    ["mirror.registry-1.docker.io/nginx", "mirror.registry-1.docker.io/nginx:latest"],
     ["user/image", "docker.io/user/image:latest"],
     ["ghcr.io/owner/image:Main", "ghcr.io/owner/image:Main"],
     ["GHCR.IO/owner/image", "ghcr.io/owner/image:latest"],

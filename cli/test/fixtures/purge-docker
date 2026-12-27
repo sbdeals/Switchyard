@@ -14,13 +14,22 @@ function finish(code = 0, stdout = "", stderr = "") {
 }
 
 const [kind, action, ...rest] = args;
+if (state.ctrlC === `${kind} ${action}`) {
+  process.on("SIGINT", () => {}); // As Docker's commands do it: they end by themselves.
+  process.kill(0, "SIGINT");
+}
 if (kind === "version") finish(0, "28.0.0");
 if (kind === "info" || kind === "rm") finish();
-if (kind === "service" && action === "rm") finish();
+if (state.noSwarm && (kind === "service" || kind === "secret")) finish(1, "", `Error response from daemon: ${state.noSwarm}`);
+const slow = state.slowService || "dokploy"; // The one that takes a while to stop.
+if (kind === "service" && action === "rm") {
+  state.services = (state.services || []).filter((name) => !rest.includes(name));
+  finish();
+}
 if (kind === "service" && action === "ls") {
   const busy = state.servicePolls > 0;
   if (busy) state.servicePolls--;
-  finish(0, [...(busy ? ["dokploy"] : []), ...Object.keys(state.serviceAttachments || {})].join("\n"));
+  finish(0, [...(busy ? [slow] : []), ...(state.services || []), ...Object.keys(state.serviceAttachments || {})].join("\n"));
 }
 if (kind === "service" && action === "inspect") {
   if (state.serviceInspectFailure) finish(1, "", "Cannot inspect service attachments");
@@ -31,12 +40,11 @@ if (kind === "ps") {
     if (state.attachmentFailure) finish(1, "", "Cannot inspect network attachments");
     finish(0, (state.containerAttachments || []).map(({ name, service = "" }) => `${name}\t${service}`).join("\n"));
   }
-  const busy = state.containerPolls > 0;
-  if (busy) state.containerPolls--;
   const nameFilter = args.find((arg) => arg.startsWith("label=com.docker.swarm.service.name="));
-  const matches = !nameFilter || nameFilter.endsWith("=dokploy");
+  const busy = state.containerPolls > 0 && (!nameFilter || nameFilter.endsWith(`=${slow}`));
+  if (busy) state.containerPolls--;
   const format = args[args.indexOf("--format") + 1] || "";
-  finish(0, busy && matches ? (format.includes("Label") ? "dokploy" : "fake-task") : "");
+  finish(0, busy ? (format.includes("Label") ? "dokploy" : "fake-task") : "");
 }
 
 const resources = state.resources[kind];

@@ -172,7 +172,9 @@ function planService(raw: RawDuplicateService, options: Required<DuplicateOption
     }
   }
 
-  const mounts = (raw.mounts ?? records(detail.mounts)).map((mount) => {
+  const mounts = (raw.mounts ?? records(detail.mounts)).map((stored) => {
+    // Templates store no path for a stack's files, because the compose file has it. Dokploy's API needs one.
+    const mount = stored.type === "file" ? { ...stored, mountPath: stored.mountPath || "/" } : stored;
     if (!["volume", "bind", "file"].includes(String(mount.type)) || typeof mount.mountPath !== "string" || !mount.mountPath) {
       fail(`${name}: a mount definition could not be copied safely.`);
     }

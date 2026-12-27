@@ -1,0 +1,48 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    ports: ["127.0.0.1:3001:3001"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      API_TOKEN: ${API_TOKEN:?Set a random API_TOKEN}
+      DATABASE_URL: postgresql://tracker:${POSTGRES_PASSWORD:?Set a hex POSTGRES_PASSWORD}@postgres:5432/documents
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      ALERT_WEBHOOK_SECRET: ${ALERT_WEBHOOK_SECRET:-}
+      SLA_STALLED_MINUTES: ${SLA_STALLED_MINUTES:-60}
+      SWITCHYARD_AI_BASE_URL: ${SWITCHYARD_AI_BASE_URL:-}
+      SWITCHYARD_AI_MODEL: ${SWITCHYARD_AI_MODEL:-llama3.1:8b}
+      SWITCHYARD_AI_API_KEY: ${SWITCHYARD_AI_API_KEY:-}
+      SWITCHYARD_AI_PROVIDER: ${SWITCHYARD_AI_PROVIDER:-}
+      LOCAL_AI_ONLY: "true"
+      AI_FALLBACK: ${AI_FALLBACK:-false}
+
+  postgres:
+    image: postgres:16.6-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: documents
+      POSTGRES_USER: tracker
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a hex POSTGRES_PASSWORD}
+    volumes: [documents:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "tracker", "-d", "documents"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  ollama:
+    image: ollama/ollama:0.5.7
+    profiles: ["ollama"]
+    restart: unless-stopped
+    volumes: [models:/root/.ollama]
+
+volumes:
+  documents:
+  models:

@@ -1,5 +1,6 @@
 import { CANVAS_POSITIONS_KEY, parsePositions, type Positions } from "./canvas-layout";
-const ANIMATION_MS = 350;
+import { panelDurationMs, reducedMotionQuery } from "./motion";
+
 const UNDO_MS = 10_000;
 
 export function loadPositions(): Positions {
@@ -17,6 +18,33 @@ export function savePositions(positions: Positions) {
   } catch {
     /* ignore */
   }
+}
+
+interface ActiveCanvas {
+  getPositions: () => Positions;
+  place: (positions: Positions) => void;
+}
+let activeCanvas: ActiveCanvas | null = null;
+
+export function offerCanvasPlacement(canvas: ActiveCanvas) {
+  activeCanvas = canvas;
+  return () => { if (activeCanvas === canvas) activeCanvas = null; };
+}
+
+/** Move a new group as a unit if it would cover cards already on the canvas. */
+export function placeCanvasGroup(positions: Positions) {
+  const points = Object.values(positions);
+  if (!points.length) return;
+  const saved = loadPositions();
+  // Polling may have picked up some of this group while provisioning was running.
+  const occupied = Object.entries({ ...saved, ...activeCanvas?.getPositions() })
+    .filter(([id]) => !Object.hasOwn(positions, id)).map(([, point]) => point);
+  const collides = points.some((p) => occupied.some((q) =>
+    Math.abs(p.x - q.x) < 264 && Math.abs(p.y - q.y) < 216));
+  const offset = collides ? Math.max(...occupied.map((p) => p.y)) + 240 - Math.min(...points.map((p) => p.y)) : 0;
+  const placed = Object.fromEntries(Object.entries(positions).map(([id, { x, y }]) => [id, { x, y: y + offset }]));
+  savePositions({ ...saved, ...placed });
+  activeCanvas?.place(placed);
 }
 
 export function positionsForCanvasSync(
@@ -67,15 +95,16 @@ export function createCanvasLayoutActions({
       onSettled();
     }
 
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+    const preference = window.matchMedia?.(reducedMotionQuery);
+    if (preference?.matches) {
       finish();
       return;
     }
 
     const start = performance.now();
     function step(time: number) {
-      const progress = Math.min(1, Math.max(0, (time - start) / ANIMATION_MS));
-      if (progress === 1) {
+      const progress = Math.min(1, Math.max(0, (time - start) / panelDurationMs));
+      if (preference?.matches || progress === 1) {
         finish();
         return;
       }

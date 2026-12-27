@@ -1,4 +1,5 @@
 import { unstable_rethrow } from "next/navigation";
+import { readReferenceEnvironment } from "./reference-environment";
 import {
   buildDuplicatePlan,
   duplicateServiceNameError,
@@ -66,6 +67,10 @@ export async function duplicateService(
     const composeFile = await api(`compose.getConvertedCompose?composeId=${encodeURIComponent(ref.id)}`);
     if (typeof composeFile !== "string") throw new Error("Save or fetch the source compose file before duplicating this service.");
     source.composeFile = composeFile;
+  }
+  // In another environment, the links of the copy stand for the services there.
+  if (typeof source.env === "string" && !rows(target[collection(type)]).some((s) => s[`${type}Id`] === ref.id)) {
+    source.env = readReferenceEnvironment(source.env);
   }
   const mounts = rows(await api(
     `mounts.listByServiceId?serviceType=${type}&serviceId=${encodeURIComponent(ref.id)}`

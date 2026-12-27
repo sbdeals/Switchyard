@@ -28,7 +28,7 @@ const ACTIONS = ["deploy", "start", "stop", "remove"];
 
 test("service lifecycle requests match the dashboard mappings", async (t) => {
   const env = {
-    DOKPLOY_URL: "http://dokploy.test",
+    DOKPLOY_URL: "https://dokploy.test",
     DOKPLOY_EMAIL: "test@example.com",
     DOKPLOY_PASSWORD: "test-password",
   };

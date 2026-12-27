@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canvasAutoLayout, type LayoutNode } from "./canvas-auto-layout";
+import { canvasAutoLayout, canvasGroupedLayout, type LayoutNode } from "./canvas-auto-layout";
 
 import type { Positions } from "./canvas-layout";
 
@@ -82,17 +82,50 @@ describe("canvasAutoLayout", () => {
     expectNoOverlaps(nodes, positions);
   });
 
-  it("keeps isolated services below connected layers and databases together at the bottom", () => {
+  it("puts connected databases in the last column and everything unconnected below", () => {
     const nodes = [service("web"), service("api"), service("isolated"),
-      service("postgres", { kind: "database" }), service("redis", { kind: "database" })];
+      service("postgres", { kind: "database" }), service("redis", { kind: "database" }),
+      service("unused", { kind: "database" })];
     const positions = canvasAutoLayout(nodes, [
       edge("web", "api"), edge("api", "postgres"), edge("redis", "web"),
     ]);
     expect(positions.api.x).toBeGreaterThan(positions.web.x);
-    expect(positions.isolated.y).toBeGreaterThan(positions.api.y + 80);
-    expect(positions.postgres.y).toBeGreaterThan(positions.isolated.y + 80);
-    expect(positions.redis.y).toBe(positions.postgres.y);
-    expect(positions.postgres.x).toBeLessThan(positions.redis.x);
+    expect(positions.postgres.x).toBeGreaterThan(positions.api.x);
+    expect(positions.redis.x).toBe(positions.postgres.x);
+    const bottom = Math.max(...["web", "api", "postgres", "redis"].map((id) => positions[id].y + 80));
+    expect(positions.isolated.y).toBeGreaterThan(bottom);
+    expect(positions.unused.y).toBeGreaterThan(positions.isolated.y + 80);
+    expectNoOverlaps(nodes, positions);
+  });
+
+  it("puts a service nothing points at beside what it uses", () => {
+    const nodes = [service("web"), service("api"), service("worker"),
+      service("cache", { kind: "database" }), service("postgres", { kind: "database" })];
+    const positions = canvasAutoLayout(nodes, [
+      edge("web", "api"), edge("api", "cache"), edge("api", "postgres"),
+      edge("worker", "cache"), edge("worker", "postgres"),
+    ]);
+    expect(positions.worker.x).toBe(positions.api.x);
+    expect(positions.worker.y).toBeGreaterThan(positions.api.y);
+  });
+
+  it("moves a card down when an arrow would run behind it", () => {
+    const nodes = [service("web"), service("api"), service("postgres", { kind: "database" })];
+    const positions = canvasAutoLayout(nodes, [
+      edge("web", "api"), edge("api", "postgres"), edge("web", "postgres"),
+    ]);
+    expect(positions.postgres.y).toBe(positions.web.y);
+    expect(positions.api.y).toBeGreaterThan(positions.web.y + 40);
+  });
+
+  it("points arrows right even when a service skips straight to a database", () => {
+    const nodes = [service("web"), service("api"), service("worker"),
+      service("postgres", { kind: "database" })];
+    const edges = [edge("web", "api"), edge("web", "postgres"), edge("api", "postgres"), edge("worker", "postgres")];
+    const positions = canvasAutoLayout(nodes, edges);
+    for (const { source, target } of edges) {
+      expect(positions[source].x, `${source} to ${target}`).toBeLessThan(positions[target].x);
+    }
     expectNoOverlaps(nodes, positions);
   });
 
@@ -135,5 +168,28 @@ describe("canvasAutoLayout", () => {
     const positions = canvasAutoLayout(nodes, edges);
     expect(performance.now() - start).toBeLessThan(50);
     expectNoOverlaps(nodes, positions);
+  });
+});
+
+describe("canvasGroupedLayout", () => {
+  it("keeps each project together and wraps projects into rows", () => {
+    const groups = Array.from({ length: 6 }, (_, project) => ["web", "db"].map((name) => (
+      service(`${name}-${project}`, { kind: name === "db" ? "database" : "application" })
+    )));
+    const edges = groups.map(([web, db]) => edge(web.id, db.id));
+    const positions = canvasGroupedLayout(groups, edges);
+    expectNoOverlaps(groups.flat(), positions);
+    for (const [web, db] of groups) {
+      expect(positions[db.id]).toEqual({ x: positions[web.id].x + 380, y: positions[web.id].y });
+    }
+    const width = Math.max(...Object.values(positions).map(({ x }) => x + 240));
+    const height = Math.max(...Object.values(positions).map(({ y }) => y + 80));
+    expect(width / height).toBeGreaterThan(1);
+    expect(width / height).toBeLessThan(5);
+  });
+
+  it("copes with no projects and with empty ones", () => {
+    expect(canvasGroupedLayout([], [])).toEqual({});
+    expect(canvasGroupedLayout([[], [service("only")]], [])).toEqual({ only: { x: 0, y: 0 } });
   });
 });

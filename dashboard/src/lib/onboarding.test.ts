@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { ComposeService, Database, ProjectNode } from "./dokploy";
 import { redactServiceForClient } from "./service-redaction";
-import { dismissOnboarding, getOnboardingChecklist, getWorkspaceScope, isOnboardingDismissed, onboardingStorageKey } from "./onboarding";
+import {
+  dismissOnboarding, getOnboardingChecklist, getWorkspaceScope, isOnboardingDismissed,
+  onboardingDestination, onboardingStorageKey,
+} from "./onboarding";
 
 function project(projectId = "project-1", environmentIds = ["production"]): ProjectNode {
   return { projectId, name: projectId, environments: environmentIds.map((environmentId) => ({ environmentId, name: environmentId })) };
@@ -91,6 +94,27 @@ describe("getOnboardingChecklist", () => {
     expect(state.complete).toBe(true);
     expect(state.items[2]).toMatchObject({ done: true, serviceId: "compose-1" });
     expect(getOnboardingChecklist([project()], []).completedCount).toBe(1);
+  });
+});
+
+describe("onboarding destinations", () => {
+  const empty = { hasProject: false, hasEnvironment: false, canAddAi: false };
+  const ready = { hasProject: true, hasEnvironment: true, canAddAi: true };
+
+  it.each(["app", "ai"] as const)("guides %s setup through prerequisites before opening its form", goal => {
+    expect(onboardingDestination(goal, empty)).toBe("project");
+    expect(onboardingDestination(goal, { ...empty, hasProject: true })).toBe("environment");
+    expect(onboardingDestination(goal, ready)).toBe(goal);
+  });
+
+  it("leaves the automation editor available without deployment infrastructure", () => {
+    expect(onboardingDestination("workflow", empty)).toBe("workflow");
+  });
+
+  it("withholds AI setup after permission loss without blocking app templates", () => {
+    const scope = { ...ready, canAddAi: false };
+    expect(onboardingDestination("ai", scope)).toBe("access");
+    expect(onboardingDestination("app", scope)).toBe("app");
   });
 });
 

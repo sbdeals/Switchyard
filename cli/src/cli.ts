@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import { Command } from "commander";
 
-import { claudeCommand } from "./commands/claude.js";
+import { agentCommand, agents } from "./commands/agent.js";
+import { createBackupCommand } from "./commands/backup.js";
+import { createBlueprintCommand } from "./commands/blueprint.js";
 import { configCommand } from "./commands/config.js";
 import { createDeployCommand } from "./commands/deploy.js";
 import { doctorCommand } from "./commands/doctor.js";
@@ -9,6 +11,7 @@ import { downCommand } from "./commands/down.js";
 import { localIngressCommand } from "./commands/local-ingress.js";
 import { createLinkCommand } from "./commands/link.js";
 import { logsCommand } from "./commands/logs.js";
+import { mcpCommand } from "./commands/mcp.js";
 import { openCommand } from "./commands/open.js";
 import { statusCommand } from "./commands/status.js";
 import { upCommand } from "./commands/up.js";
@@ -16,12 +19,18 @@ import { createVariablesCommand } from "./commands/variables.js";
 import { UserError } from "./core/errors.js";
 import { pc } from "./core/prompts.js";
 import { parsePort } from "./core/util.js";
-import { CLI_VERSION } from "./version.js";
+import { CLI_VERSION, VIA_NPX } from "./version.js";
 
 const program = new Command();
+const backup = createBackupCommand();
 
 program
   .name("switchyard")
+  .enablePositionalOptions()
+  .hook("preAction", (_, command) => {
+    // A recovery session must not reach agent launchers, npm or Docker.
+    if (command.parent !== backup) delete process.env.SWITCHYARD_SESSION_COOKIE;
+  })
   .description(
     "One-command install & management for the Dokploy + Switchyard stack.\n" +
       "Stands up Dokploy, registers the admin, and runs the Switchyard dashboard as a managed container.",
@@ -33,8 +42,11 @@ program
   .description("Install/converge the whole stack (idempotent — also upgrades)")
   .option("--dokploy-port <port>", "host port for Dokploy (default 3000; adopted from an existing install)", parsePort)
   .option("--dashboard-port <port>", "host port for the Switchyard dashboard (default 3001)", parsePort)
-  .option("--expose", "publish the dashboard on all interfaces (NO auth — requires confirmation)")
+  .option("--host-ip <ip>", "pin the host IPv4 for automatic app URLs (otherwise detected each run)")
+  .option("--expose", "publish the dashboard on all interfaces (login, but plain HTTP; requires confirmation)")
   .option("--skip-traefik", "don't run the Traefik proxy (domains won't route)")
+  .option("--http-logs", "enable bounded HTTP request logs (default on; restores a saved opt-out)")
+  .option("--no-http-logs", "stop recording visits to your sites, and turn off the HTTP Logs view")
   .option("--tag <tag>", "Switchyard image tag (default: the CLI version)")
   .option("--email <email>", "Dokploy admin email")
   .option("--password <password>", "Dokploy admin password")
@@ -47,9 +59,11 @@ program
 
 program.command("status").description("Show stack status, container health, and URLs").action(statusCommand);
 
+program.addCommand(createBlueprintCommand());
 program.addCommand(createDeployCommand());
 program.addCommand(createLinkCommand());
 program.addCommand(createVariablesCommand());
+program.addCommand(backup);
 
 program
   .command("down")
@@ -60,10 +74,10 @@ program
 
 program
   .command("config")
-  .description("Read or change persisted settings (set recreates the container)")
+  .description("Read or change persisted settings (host settings can recreate the container)")
   .argument("<action>", "list | get | set")
   .argument("[key]")
-  .argument("[value]")
+  .argument("[value]", "setting value (omit a secret to use a masked prompt or standard input)")
   .option("--no-restart", "save only; don't recreate the container")
   .option("--show-secrets", "print secret values in list/set output")
   .action(configCommand);
@@ -85,15 +99,46 @@ program
 
 program.command("open").description("Open the dashboard in your browser").action(openCommand);
 
+for (const agent of ["codex", "claude"] as const) {
+  program
+    .command(agent)
+    .description(`Launch ${agents[agent].name} here (offers to install the CLI if needed)`)
+    .argument("[args...]", `arguments passed through to ${agent}`)
+    .passThroughOptions()
+    .allowUnknownOption()
+    .action((args: string[]) => agentCommand(agent, args));
+}
+
 program
-  .command("claude")
-  .description("Launch Claude Code here (installs the CLI first if needed)")
-  .argument("[args...]", "arguments passed through to claude")
-  .action((args: string[]) => claudeCommand(args ?? []));
+  .command("mcp")
+  .description("Connect Codex, Claude Code or Cursor to the Switchyard MCP server")
+  .argument("[action]", "serve to run the stdio server for an MCP client")
+  .option("--client <client>", "update MCP settings for codex, claude or cursor")
+  .option("--dry-run", "preview the setup without changing files")
+  .option("--print", "alias for --dry-run")
+  .action(mcpCommand);
+
+// Commander can quote a whole flag (including its value) or an unrecognized
+// subcommand. Keep static diagnostics and the backup group's own safe hints.
+function protectArguments(command: Command, path = command.name()) {
+  if (command === backup) return;
+  command.configureOutput({
+    outputError(message, write) {
+      if (/^error: (unknown |command-argument value |option '[^']+' argument ')/.test(message)) {
+        write(`Invalid arguments. See ${path} --help.\n`);
+      } else write(message);
+    },
+  });
+  for (const child of command.commands) protectArguments(child, path + " " + child.name());
+}
+protectArguments(program);
 
 program.parseAsync().catch((err: unknown) => {
   if (err instanceof UserError) {
     console.error(`\n${pc.red("✗")} ${err.message}`);
+    if (VIA_NPX && err.message.includes("`switchyard ")) {
+      console.error(pc.dim("Where it says `switchyard`, type `npx switchyard-cli@latest`."));
+    }
     process.exit(1);
   }
   console.error(err);

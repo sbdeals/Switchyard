@@ -5,7 +5,6 @@ const mocks = vi.hoisted(() => ({
   setAppDockerSource: vi.fn(),
   getApplicationSource: vi.fn(),
   applicationAction: vi.fn(),
-  revalidatePath: vi.fn(),
   unstable_rethrow: vi.fn(),
 }));
 
@@ -17,7 +16,6 @@ vi.mock("@/lib/dokploy", () => ({
 }));
 vi.mock("@/lib/engines", () => ({ ENGINE_META: {} }));
 vi.mock("@/lib/names", () => ({ randomPassword: vi.fn(), randomServiceName: vi.fn() }));
-vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("next/navigation", () => ({ unstable_rethrow: mocks.unstable_rethrow }));
 
 const stored = {
@@ -36,11 +34,10 @@ describe("setAppDockerSourceAction", () => {
     mocks.getApplicationSource.mockResolvedValue(stored);
   });
 
-  it("trims and saves the image, then refreshes the dashboard without deploying", async () => {
+  it("trims and saves the image without deploying", async () => {
     expect(await setAppDockerSourceAction("app-1", "  nginx:alpine \n")).toEqual({ ok: true });
 
     expect(mocks.setAppDockerSource).toHaveBeenCalledExactlyOnceWith("app-1", "nginx:alpine", undefined, stored);
-    expect(mocks.revalidatePath).toHaveBeenCalledExactlyOnceWith("/");
     expect(mocks.applicationAction).not.toHaveBeenCalled();
   });
 
@@ -73,11 +70,10 @@ describe("setAppDockerSourceAction", () => {
     });
 
     expect(mocks.setAppDockerSource).not.toHaveBeenCalled();
-    expect(mocks.revalidatePath).not.toHaveBeenCalled();
     expect(mocks.applicationAction).not.toHaveBeenCalled();
   });
 
-  it("returns save failures without revalidating or deploying", async () => {
+  it("returns save failures without deploying", async () => {
     const error = new Error("Could not save image.");
     mocks.setAppDockerSource.mockRejectedValueOnce(error);
 
@@ -87,7 +83,6 @@ describe("setAppDockerSourceAction", () => {
     });
 
     expect(mocks.unstable_rethrow).toHaveBeenCalledExactlyOnceWith(error);
-    expect(mocks.revalidatePath).not.toHaveBeenCalled();
     expect(mocks.applicationAction).not.toHaveBeenCalled();
   });
 

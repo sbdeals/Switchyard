@@ -1,6 +1,5 @@
 "use server";
 
-import { revalidatePath } from "next/cache";
 import { unstable_rethrow } from "next/navigation";
 import { updateDeployTriggers } from "../lib/dokploy";
 import { parseDeployTriggers, type DeployTriggerKind } from "../lib/deploy-triggers";
@@ -18,7 +17,6 @@ export async function updateDeployTriggersAction(
 ): Promise<ActionResult> {
   try {
     await updateDeployTriggers(kind, id, input);
-    revalidatePath("/");
     return { ok: true };
   } catch (e) {
     unstable_rethrow(e);

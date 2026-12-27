@@ -32,7 +32,7 @@ beforeEach(async () => {
       projectId: user, environments: [{ environmentId: `${user}-env`, applications: ids.map((applicationId) => ({ applicationId })) }],
     }]);
     const id = new URL(url).searchParams.get("applicationId");
-    return Response.json({ appName: `${user}-${id}` });
+    return Response.json({ serverId: null, appName: `${user}-${id}` });
   });
   names = (await import("./dokploy")).knownAppNamesForRequest;
   signOut = (await import("./dokploy")).signOutOfDokploy;
@@ -137,6 +137,35 @@ describe("verified-session app name cache", () => {
     ids = ["id-1"];
     await names(request());
     expect(detailCalls()).toHaveLength(1);
+  });
+
+  it.each([undefined, "", "remote"])("rechecks the selected service after placement changes to %s", async serverId => {
+    const app = "alice-service-id";
+    expect(await names(request())).toContain(app);
+    fetchMock.mockResolvedValueOnce(Response.json([{
+      projectId: "alice", environments: [{ environmentId: "alice-env", applications: [{ applicationId: "service-id" }] }],
+    }])).mockResolvedValueOnce(Response.json({ appName: app, serverId }));
+    expect(await names(request(), { app })).not.toContain(app);
+  });
+
+  it("does not grant a Docker name shared by two services", async () => {
+    ids = ["a", "b"];
+    fetchMock.mockImplementation(async (url: string) => url.endsWith("project.all")
+      ? Response.json([{ projectId: "alice", environments: [{
+          environmentId: "alice-env", applications: ids.map(applicationId => ({ applicationId })),
+        }] }])
+      : Response.json({ serverId: null, appName: "ambiguous" }));
+    expect(await names(request(), { app: "ambiguous" })).toEqual(new Set());
+  });
+
+  it.each([
+    { applicationId: "other" }, { environmentId: "other" }, { projectId: "other" },
+    { environment: { environmentId: "other" } }, { environment: { project: { projectId: "other" } } },
+  ])("rejects a detail from a different scope (%j)", async detail => {
+    fetchMock.mockResolvedValueOnce(Response.json([{
+      projectId: "alice", environments: [{ environmentId: "alice-env", applications: [{ applicationId: "service-id" }] }],
+    }])).mockResolvedValueOnce(Response.json({ appName: "app", serverId: null, ...detail }));
+    await expect(names(request(), { app: "app" })).rejects.toMatchObject({ status: 403 });
   });
 
   it("does not cache failed or incomplete resolutions", async () => {

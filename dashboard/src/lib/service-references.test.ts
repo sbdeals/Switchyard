@@ -158,14 +158,41 @@ describe("buildServiceReferenceGraph", () => {
     });
   });
 
-  it("uses exact case-sensitive names for explicit references", () => {
+  it("uses case-insensitive display names and appNames for explicit references", () => {
     expect(buildServiceReferenceGraph([
-      service("api", { env: "URL=${{DB.HOST}}" }),
-      service("db"),
+      service("api", { env: "URL=${{DB.HOST}}\nPORT=${{POSTGRES-ZD9K.PORT}}" }),
+      service("db", { appName: "postgres-zd9k" }),
     ])).toEqual({
-      edges: [],
-      warnings: { api: [{ serviceName: "DB", variable: "HOST", reason: "missing" }] },
+      edges: [{ source: "api", target: "db", kind: "reference", variables: ["HOST", "PORT"] }],
+      warnings: {},
     });
+  });
+
+  it("finds a service that was renamed, or whose name another one got, by the app name of the last save", () => {
+    const api = service("api", { env: "URL=${{Postgres.HOST}}" });
+    const remembered = (source: ReferenceService) => new Map(source === api ? [["postgres", "postgres-zd9k"]] : []);
+    const db = (name: string) => service("db", { name, appName: "postgres-zd9k" });
+    const edge = { source: "api", target: "db", kind: "reference", variables: ["HOST"] };
+    for (const services of [[api, db("Main database")], [api, db("Postgres"), service("other", { name: "Postgres" })]]) {
+      expect(buildServiceReferenceGraph(services, remembered)).toEqual({ edges: [edge], warnings: {} });
+    }
+    // The name as it is now comes first, and a deleted service stays missing.
+    expect(buildServiceReferenceGraph([api, db("Main database"), service("other", { name: "Postgres" })], remembered).edges)
+      .toEqual([{ ...edge, target: "other" }]);
+    expect(buildServiceReferenceGraph([api, service("other")], remembered))
+      .toEqual({ edges: [], warnings: { api: [{ serviceName: "Postgres", variable: "HOST", reason: "missing" }] } });
+  });
+
+  it("does not draw service warnings for native shared and vault references", () => {
+    expect(buildServiceReferenceGraph([
+      service("api", { env: "A=${{project.KEY}}\nB=${{environment.KEY}}\nC=${{vault.KEY}}\nD=${{vault.production.API_KEY}}\nE=${{project.NESTED.KEY}}" }),
+    ])).toEqual({ edges: [], warnings: {} });
+  });
+
+  it("does not draw an edge or warning for a native dotted self-reference", () => {
+    const api = service("api", { env: "db.PGHOST=literal\nHOST=${{db.PGHOST}}" });
+    expect(buildServiceReferenceGraph([api])).toEqual({ edges: [], warnings: {} });
+    expect(buildServiceReferenceGraph([api, service("db")])).toEqual({ edges: [], warnings: {} });
   });
 
   it("resolves display names with spaces and dots exactly", () => {

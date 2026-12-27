@@ -132,6 +132,14 @@ describe("variables editor", () => {
     expect(renderEditor(state)).not.toContain("PORT · Switchyard-provided");
   });
 
+  it("says how to apply saved variables for each kind of service", () => {
+    const state = createEditorState("TOKEN=loaded");
+    const database = { ...service, kind: "database", engine: "postgres" } as unknown as Service;
+    expect(renderEditor(state)).toContain("Saved variables take effect with the next deployment");
+    expect(renderEditor(state, database)).toContain("To apply saved variables, use Redeploy in the Overview tab.");
+    expect(renderEditor(state, database)).not.toContain("Deploy changes");
+  });
+
   it("uses the loaded baseline for masked added, changed and removed review entries", () => {
     let state = dotenvEditorReducer(createEditorState(null), {
       type: "loaded", env: "CHANGED=old-secret\nREMOVED=removed-secret\nUNCHANGED=same-secret",

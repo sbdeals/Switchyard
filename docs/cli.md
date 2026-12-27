@@ -1,8 +1,8 @@
 # The `switchyard` CLI
 
 `switchyard-cli` (npm) is the one-command installer and manager for the whole
-stack: Dokploy + the Switchyard dashboard + the Claude Code handoff. The bin
-it installs is called `switchyard`.
+stack. Its command is called `switchyard`. It can also launch OpenAI Codex
+and Claude Code and connect MCP clients to Dokploy.
 
 > **npm naming note:** the package is `switchyard-cli` — the bare name
 > `switchyard` on npm is an unrelated, abandoned package. Never run
@@ -29,10 +29,14 @@ probes the well-known OrbStack (`~/.orbstack/run/docker.sock`) and Colima
 npx switchyard-cli up
 ```
 
+The commands on this page are written as `switchyard …`. That works after
+`npm install -g switchyard-cli`. Without installing it, put
+`npx switchyard-cli@latest` where it says `switchyard`.
+
 Flags after the curl form reach `up` too:
 
 ```bash
-curl -fsSL .../install.sh | bash -s -- --headless --email you@example.com --password s3cret
+curl -fsSL .../install.sh | bash -s -- --headless --email you@example.com
 ```
 
 ## What `up` does
@@ -43,7 +47,8 @@ curl -fsSL .../install.sh | bash -s -- --headless --email you@example.com --pass
 2. **Detects existing installs and port conflicts** — an already-deployed
    `dokploy` service has its published port *adopted* into the config; busy
    ports get an interactive suggestion or a `--dokploy-port`/`--dashboard-port`
-   hint.
+   hint. On Linux, a new install needs ports 80, 443 and 3000 to be free, because
+   Dokploy's installer stops otherwise.
 3. **Stands up Dokploy** (idempotent):
    - *Linux*: runs the repo's `scripts/dokploy-up.sh` under sudo — same code
      path as `make up`, including the no-systemd, registry-mirror, and dnsrr
@@ -51,15 +56,26 @@ curl -fsSL .../install.sh | bash -s -- --headless --email you@example.com --pass
    - *Windows/macOS (Docker Desktop)*: replays the manual procedure
      from [getting-started.md](getting-started.md#path-b-windows-11-with-docker-desktop)
      programmatically — Swarm init, overlay network, secrets, `/etc/dokploy`
-     pre-creation inside the VM, and the three services (ingress publish).
+     pre-creation inside the VM, and service creation (ingress publish).
      Tested end-to-end on Windows 11; macOS shares this code path but is not
      yet verified end-to-end.
 4. **Creates the Dokploy admin from the terminal** — prompts for email and
-   password (or generates one), registers via
+   password (or generates one). Dokploy wants at least 8 characters, including
+   a capital letter, a small letter, a number and a special character. Registers via
    `POST /api/auth/sign-up/email`, and verifies by signing in. If the install
    already has an admin, it asks for those credentials instead and validates
    them. Nothing to copy into env files.
-5. **Runs the dashboard as a managed container** —
+5. **Switches on HTTP request logs** — Traefik records each visit to your sites,
+   so that the dashboard can show them: the time, the full address and the
+   visitor's IP address. It keeps about 20 MB in
+   `/etc/dokploy/traefik/dynamic/switchyard-access`. When this is switched on or
+   off, Traefik restarts once, and your sites can't be reached for a moment.
+   If Traefik doesn't stay up with these settings, `up` puts the old ones back,
+   leaves the logs off and says so.
+   Without a running Traefik, as on Windows and macOS, nothing is recorded yet,
+   and `up` says that too.
+   `--no-http-logs` stops the recording. See [network-logs.md](network-logs.md).
+6. **Runs the dashboard as a managed container** —
    `ghcr.io/sbdeals/switchyard`, attached to `dokploy-network` (it reaches
    Dokploy at `http://dokploy:3000` by service DNS; for the auth Origin header
    the dashboard probes both that URL and the host-facing
@@ -69,27 +85,43 @@ curl -fsSL .../install.sh | bash -s -- --headless --email you@example.com --pass
    `--restart unless-stopped`, published on **127.0.0.1**:3001 by default.
    Then verifies `/api/health?deep=1` — a full container → Dokploy sign-in —
    before declaring success.
-6. **Offers Claude Code** — installs `@anthropic-ai/claude-code` globally if
+7. **Offers Claude Code** — installs `@anthropic-ai/claude-code` globally if
    missing; `switchyard claude` launches it (its own first run signs you in).
+8. **Checks that Traefik runs** — it serves all your sites. If it's down, `up`
+   ends with an error that says how to find the reason, not with "Ready". On
+   Linux, `up` starts it if it's stopped or missing, for example after an install
+   that was cut off.
 
 Re-running `up` converges: same config → no-op; changed config or a newer CLI
 version → the container is recreated (that's also the upgrade path:
-`npx switchyard-cli@latest up`).
+`npx switchyard-cli@latest up`). With an image tag of your own (`--tag` or
+`imageTag`), the dashboard stays on that image. If it's older than the CLI, `up`
+says so. `switchyard config set imageTag ""` replaces it with the CLI's version.
 
-The CLI mounts the named Docker volume `switchyard-data` at `/app/data` and
-sets `SWITCHYARD_AGENT_KEY_FILE=/app/data/agent-key.json`. This explicit setting
-keeps the dashboard's development default unchanged. Saved agent provider,
-API key, and OAuth state, plus other files written under `/app/data` (including
-dashboard backups), survive container replacements. The desktop app calls the
-same launcher and inherits this storage.
+On Linux, every `up` refreshes the host IPv4 used for automatic app URLs.
+An explicit `--host-ip` or `config set hostIp` override wins; the existing
+`ADVERTISE_ADDR` environment override is also honored. Otherwise cloud
+metadata (GCP, AWS IMDSv2, then Azure, with short timeouts) is tried before
+the existing host-interface detection. The detected address is saved and
+passed to the dashboard as `SWITCHYARD_HOST_IP`. An unchanged address leaves
+the container's config hash unchanged; failed detection retains the last
+known address. Existing domains change only after you click **Update N auto
+URLs** in the dashboard. See [ephemeral-IP hosts](#ephemeral-ip-hosts).
 
-On the first replacement of an older container without this volume, the
-launcher migrates its saved agent key file before removing the old container.
-If migration fails, replacement aborts and the old container is retained so
-the settings can be recovered. An identical file already in the volume is safe
-to retry; conflicting contents abort instead of overwriting either copy.
-This migration does not recover files from a container that has already been
-deleted or copy other legacy files outside the agent key file.
+A private address, such as `10.0.0.5` or `192.168.1.20`, never replaces a
+public one: neither the saved address nor the public one that Dokploy found when
+its admin account was created. So on a server behind a router, app URLs use the
+public address. To get URLs that only work in your own network, see
+[troubleshooting](troubleshooting.md#app-links-dont-open-on-a-server-behind-a-router).
+
+The CLI mounts the named Docker volume `switchyard-data` at `/app/data`. Files
+the dashboard writes there (how each app's builder was chosen, what each app was
+last deployed with, and any dashboard backups) survive container replacements.
+The desktop app calls the same launcher and inherits this storage.
+
+The dashboard uses the parent directory of
+`SWITCHYARD_AGENT_KEY_FILE=/app/data/agent-key.json` to locate its data.
+Starting the dashboard leaves any key saved by the former built-in chat untouched.
 
 ## Commands
 
@@ -97,39 +129,116 @@ deleted or copy other legacy files outside the agent key file.
 |---|---|
 | `switchyard up` | Install/converge/upgrade the whole stack (idempotent) |
 | `switchyard deploy [path]` | Upload and deploy a local directory to Dokploy (see flags below) |
+| `switchyard backup schedules` | List backup schedules, retention and last result |
+| `switchyard backup rotations` | Inspect managed key rotation stages |
+| `switchyard backup pitr --dry-run < manifest.json` | Check restore readiness without changing data. The [backup commands](PLATFORM.md#backups-and-recovery) also accept `dr` in place of `backup` |
+| `switchyard blueprint` | [Validate, plan and apply a blueprint](blueprints.md#cli) from a file or description |
 | `switchyard link` | Remember an existing project, environment, and application for this directory |
 | `switchyard variables [list\|set\|unset]` | List or edit application variables (values are masked by default) |
 | `switchyard status` | Services, container health, URLs, config path |
-| `switchyard down` | Stop the control plane and remove the Switchyard container; deployed workloads keep running and volumes survive, including `switchyard-data` |
-| `switchyard down --purge` | Also delete control-plane data, stored admin credentials, and saved agent settings/backups in `switchyard-data`; deployed workloads and their volumes remain orphaned |
+| `switchyard down` | Stop the control plane and remove the Switchyard container; deployed workloads keep running and volumes survive, including `switchyard-data`. On Linux, read [starting again](#starting-again-after-down-on-linux) first |
+| `switchyard down --purge` | Also delete control-plane data, stored admin credentials, and the dashboard's own files and backups in `switchyard-data`; deployed workloads and their volumes remain orphaned |
 | `switchyard config list \| get <k> \| set <k> <v>` | Read/change persisted settings; `set` recreates the container |
 | `switchyard local-ingress up \| down` | Opt-in demo Traefik on alternate ports so domains route locally over **HTTP** (see below) |
 | `switchyard doctor` | Read-only prerequisite + health check |
 | `switchyard logs [switchyard\|dokploy] [-f]` | Tail the dashboard container or the Dokploy service logs |
 | `switchyard open` | Open the dashboard in a browser |
 | `switchyard claude [args...]` | Launch Claude Code (installs it first if needed) |
+| `switchyard codex [args...]` | Launch OpenAI Codex in the current directory |
+| `switchyard mcp --client codex\|claude\|cursor [--dry-run]` | Register the bundled MCP server with one client |
+| `switchyard mcp serve` | Run the stdio server for an MCP client |
 
 `down --purge` verifies that `switchyard-data` was removed and reports a failure
 if Docker cannot remove it (for example, another container still uses it).
 Plain `down` preserves the volume for the next `up`.
 
+### Connect an MCP client
+
+Install `switchyard-cli` globally so the client can find `switchyard` on its
+`PATH`. Use your own account, without `sudo`. The server reads the
+[Switchyard user config](#configuration) at startup. On Linux the host's
+root credentials stay separate. Set the Dokploy endpoint, email and password
+in your own config if needed. Use `switchyard config set adminPassword --no-restart`
+for a masked prompt.
+
+```sh
+switchyard mcp --client codex --dry-run
+switchyard mcp --client codex
+switchyard codex
+```
+
+`switchyard codex` checks `codex --version` and offers to install
+`@openai/codex` in a terminal. For noninteractive use, install it first with
+`npm install -g @openai/codex`. Codex handles sign-in. Pass flags directly,
+or use `switchyard codex -- --help` to see Codex's own help.
+
+| Client | File updated by `switchyard mcp --client …` |
+|---|---|
+| `codex` | `~/.codex/config.toml` or `$CODEX_HOME/config.toml` |
+| `claude` | `.mcp.json` in the current project directory |
+| `cursor` | `~/.cursor/mcp.json` |
+
+Setup updates the Switchyard command and arguments. It preserves other
+servers, environment settings and approval rules. `--dry-run` (also `--print`)
+shows a credential-free example without writing. For a new registration,
+the equivalent [native Codex command](https://developers.openai.com/codex/mcp/)
+is `codex mcp add switchyard -- switchyard mcp serve`. Check `codex mcp list`
+or restart Codex and use `/mcp`.
+
+Only grant access to trusted clients. Tools can read service logs and
+remove services. The [MCP guide](../mcp/README.md) covers TOML, standalone
+builds and limits on Docker access with remote endpoints.
+
+### Starting again after `down` on Linux
+
+On Windows and macOS, `switchyard up` starts everything again after a plain
+`down`. On Linux it can't do that yet, so `down` says so and asks first. Without
+a terminal it needs `--yes`.
+
+After a `down` on Linux, `switchyard up` stops when it finds Dokploy's old data.
+You then have two ways on:
+
+- `switchyard up --force` installs Dokploy again on top of that data. Your
+  account, projects and settings come back, and stored data is kept. Then deploy
+  every app and database again: databases and apps from an image, Git or a folder
+  have stopped. Compose stacks, such as catalog apps, keep running, but their
+  links don't work until then.
+- `switchyard down --purge` deletes Dokploy's data for a fresh start. The next
+  `up` also removes databases and apps from an image, Git or a folder that are
+  still running. Compose stacks keep running, but the new Dokploy doesn't know
+  them. All volumes of your apps are kept.
+
 ### `up` flags
 
 | Flag | Meaning |
 |---|---|
-| `--dokploy-port <n>` | Host port for Dokploy (default 3000; ignored when an existing install is adopted) |
+| `--dokploy-port <n>` | Host port for Dokploy (default 3000, or the port of an existing install). On Linux it also moves an existing install, and opens a port that was closed. On Windows and macOS, run `down` first |
 | `--dashboard-port <n>` | Host port for the dashboard (default 3001) |
+| `--host-ip <IPv4>` | Pin the host address used for automatic URLs; persisted as an explicit override |
 | `--expose` | Publish the dashboard on all interfaces — a Dokploy login is required but there's **no TLS**; requires confirmation (`--yes` in scripts) |
-| `--skip-traefik` | Don't run the Traefik proxy (domains won't route); default on Docker Desktop |
-| `--tag <tag>` | Dashboard image tag (default: the CLI's own version; `latest` works too) |
+| `--skip-traefik` | Don't run the Traefik proxy (domains won't route); default on Docker Desktop. On Linux, this removes Dokploy's Traefik. To get it back, run `switchyard config set skipTraefik false`, then `switchyard up`. A new install still needs ports 80 and 443 free until it's done |
+| `--no-http-logs` | Stop recording visits to your sites, and turn off the dashboard's HTTP Logs view. Stays off in later runs until you use `--http-logs` |
+| `--tag <tag>` | Dashboard image tag (default: the CLI's own version; `latest` works too). It's stored as `imageTag` |
 | `--email` / `--password` / `--admin-name` | Dokploy admin identity (otherwise prompted or generated) |
 | `--headless` | Never prompt; generate missing credentials; implies `--no-claude` |
 | `--no-claude` | Skip the Claude Code step |
 | `--force` | Install over leftover Dokploy data volumes (the scripts' `FORCE=1`) |
 | `--yes` | Assume yes on confirmations |
 
-Environment passthrough: `ADVERTISE_ADDR` and `DOKPLOY_VERSION` are honored
-exactly as documented for `scripts/dokploy-up.sh`.
+New installs use `dokploy/dokploy:v0.32.0` by default. Set `DOKPLOY_VERSION`
+to override the tag. Re-running `up` keeps the existing Dokploy service's image.
+On Linux, `ADVERTISE_ADDR` overrides the Swarm advertise IP.
+
+If you closed Dokploy's port on Linux, for example because Dokploy has its own
+domain, `up` stops and says so. `switchyard up --dokploy-port 3000` opens it and
+goes on. Afterwards you can close it again:
+
+```bash
+docker service update --publish-rm mode=host,target=3000 dokploy
+```
+
+The dashboard works without this port. `switchyard deploy` and other commands on
+the server need it.
 
 ### Deploy a directory
 
@@ -148,7 +257,10 @@ switchyard deploy . --service web --project demos --detach
 | `--service <name>` | Reuse or create an application with this exact name in the linked or selected environment (default: linked service or directory name) |
 | `--project <name>` | Reuse or create a project with this exact name |
 | `--detach` | Return once the deployment is queued, without waiting for the result |
+| `--domain` | Request a generated public URL, including for an existing private application |
+| `--no-domain` | Skip automatic public URL creation for a new application |
 | `--include-env` | Allow `.env` and `.env.*` files through the env-file guard; ignore rules still apply |
+| `--builder <builder>` | Build with `nixpacks`, `dockerfile`, `railpack`, `static`, `heroku_buildpacks`, or `paketo_buildpacks` (default: an existing application keeps its builder; a new one uses the root `Dockerfile` if there is one, otherwise Nixpacks) |
 
 With no target flags, deploy uses `.switchyard/link.json` in the current
 directory, even when uploading a different `[path]`. `--service` overrides
@@ -166,11 +278,12 @@ defaults to the upload directory name when no link or `--service` is supplied.
 
 The directory needs a root `Dockerfile`, or a project Dokploy can build with
 Nixpacks: Node (`package.json`), Python (`requirements.txt`, `pyproject.toml`,
-or `Pipfile`), or Go (`go.mod`). Other projects need a `Dockerfile`.
+or `Pipfile`), or Go (`go.mod`). Other projects need a `Dockerfile`, or
+`--builder` with every deploy: `--builder static` for a plain website.
 
 The CLI uploads a ZIP using Dokploy's drop deployment source. Reusing an
-application replaces its source and build type; its variables and domains
-remain configured. Packing honors
+application replaces its source; its builder, variables, and domains remain
+configured. Use `--builder` to build it another way. Packing honors
 `.gitignore` files, including nested ones, and the root `.dockerignore`
 (or `Dockerfile.dockerignore`, which takes precedence when present).
 Negation (`!`) rules apply within each ignore system; Docker rules never
@@ -180,19 +293,37 @@ retained despite Docker exclusions so builds can use them. `.git`,
 `.env.*` at any depth are excluded by default, except `.env.example`; the CLI
 prints the excluded paths. Use `--include-env` to opt in to uploading these
 files (it does not override Git or Docker ignore rules). Symlinks are skipped
-with a notice.
+with a notice. The active CLI config and session cache (including temporary
+write files) are always excluded, even if `SWITCHYARD_CONFIG` places them
+inside the source directory.
 Both the total included file size and the ZIP are
 limited to 100 MiB; use ignore rules to remove build output or other large
 files if the upload is too large. Dokploy's ZIP extraction does not preserve
 executable bits; if the build runs uploaded scripts, make them executable
 in the Dockerfile (for example, `RUN chmod +x ./start.sh`).
 
-Deploy uses the local Dokploy port and admin credentials saved by
-`switchyard up`. Missing credentials, rejected login, or a stopped platform
-produce an error before deployment. By default it polls the new deployment
-for up to 15 minutes and exits with an error on failure or timeout. It prints
-an existing application URL when available; attach a domain in the dashboard
-if the application has none. Deploy does not create domains.
+Deploy uses the configured Dokploy URL (or the local Dokploy port) and the
+current user's credentials/session. By default it streams the new deployment's
+build log while polling for up to 15 minutes, then prints its URL. Failure or
+timeout exits with an error; `--detach` returns after queueing the upload.
+The CLI masks recognizable credentials and configured secret values in build
+output and omits individual lines longer than 16,384 characters. Build scripts
+should keep sensitive data out of their logs.
+Existing domains are preserved. For a newly created application on a remote
+endpoint or a local installation with Traefik enabled, deploy requests a public
+URL before the upload, so the application keeps it if its first deployment
+fails. The run that creates the URL shows it right away and says that it's
+public. The URL and the injected `PORT` use your own `PORT` variable if you set
+one, then the first port the root `Dockerfile` exposes (80, 443 or from 1024
+up, if it has one) or port 80 for the `static` builder, then 3000.
+An application that has already been deployed without a public URL keeps
+its variables, because other applications may reach it on its current port.
+An existing private application requires `--domain` to opt in, and gets its URL
+after success (after upload acceptance with `--detach`). A configured
+`hostIp` is used in the generated address, as in dashboard quick deploy, unless
+it's private and Dokploy knows a public one. If automatic domain creation is
+unavailable, deployment continues with guidance to attach a domain in the
+dashboard. Use `--no-domain` to skip creation.
 
 ### Link a directory
 
@@ -235,6 +366,10 @@ configuration. Changes print `redeploy to apply`; add `--deploy` to queue a
 deployment of the application's configured source immediately instead.
 New keys must use letters, digits, and underscores, without a leading digit.
 Values that cannot be represented safely in dotenv are rejected before saving.
+So are links to another service, such as `${{Postgres.DATABASE_URL}}`: only the
+dashboard can fill them in, so set them in the app's Variables tab. Write a link
+to one of the app's own variables exactly like its name, without spaces:
+`${{MODE}}`.
 
 ## Configuration
 
@@ -243,40 +378,79 @@ you can change it **afterwards**:
 
 | OS | Config file |
 |---|---|
-| Linux | `/etc/switchyard/config.json` |
+| Linux host installation (root) | `/etc/switchyard/config.json` |
+| Linux client commands (non-root) | `$XDG_CONFIG_HOME/switchyard/config.json`, or `~/.config/switchyard/config.json` |
 | Windows | `%APPDATA%\switchyard\config.json` |
 | macOS | `~/Library/Application Support/switchyard/config.json` |
 
 Override the location with the `SWITCHYARD_CONFIG` environment variable. The
-file is mode 0600 — it stores the Dokploy admin password (that's how the
-dashboard container gets its credentials without hand-edited env files).
+config stores the Dokploy admin password. On POSIX, the CLI writes the config
+and session cache with mode 0600. On Windows, keep them in a directory whose
+ACL restricts access to your account.
+
+Linux `up` still manages the host installation and reports
+`Run with sudo: needs to write /etc/switchyard` when root is required.
+Client commands (`deploy`, `link`, `variables`, `mcp serve`, and API status) can use a
+separate per-user config without reading or copying root's secrets:
+
+```bash
+switchyard config set dokployUrl http://localhost:3000
+switchyard config set adminEmail you@example.invalid
+switchyard config set adminPassword
+switchyard status
+```
+
+These settings save to the user's mode-0600 config and do not recreate the
+host's dashboard. Use your own Dokploy credentials; no root credentials are
+copied automatically. Omit the password argument to enter it at a masked prompt,
+or pipe the value from a secret manager. For a remote host, set its HTTPS
+Dokploy URL. Keep each endpoint or account in a separate `SWITCHYARD_CONFIG`
+outside your deployment directories.
+With `dokployUrl` set, status uses the authenticated Dokploy API without
+requiring Docker. Local status uses the Docker CLI with your existing group
+permissions. Docker group membership grants root-equivalent access to the host.
+Users who only need the Dokploy API can use the client config above.
+
+Client sessions are cached beside their config with an expiry. Client commands
+reuse the session. An API 401 renews it once.
+Changing credentials or endpoints with `config set` clears the cached session.
+`switchyard up` verifies the password it gives the dashboard and caches the
+resulting session for subsequent commands.
+A rejected sign-in (401/403), an unavailable server, and sign-in rate limiting
+produce distinct errors. Dokploy allows three sign-ins in ten seconds, for
+everybody together. The CLI waits that out and tries once more.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `dokployPort` | `3000` | Host port Dokploy publishes (adopted from existing installs) |
+| `dokployPort` | `3000` | Host port Dokploy publishes (adopted from existing installs). To move an existing Dokploy, run `up` with `--dokploy-port <n>`. On Windows and macOS, run `down` after `config set`, then `up` |
+| `dokployUrl` | `""` | Client API URL. Empty uses `http://localhost:<dokployPort>`. Remote endpoints require HTTPS. Loopback also accepts HTTP. |
 | `dashboardPort` | `3001` | Host port the dashboard publishes |
 | `expose` | `false` | `false` = bind 127.0.0.1 |
 | `assumeHttps` | `false` | Force Secure session cookies for TLS proxies that omit `X-Forwarded-Proto: https`. Adds `SWITCHYARD_ASSUME_HTTPS=1` only when enabled; plain HTTP sign-in will stop working |
 | `skipTraefik` | `false` on Linux, `true` on Docker Desktop | Skip the reverse proxy |
+| `httpLogs` | `true` | Record visits to your sites, for the dashboard's HTTP Logs view. After `config set httpLogs false`, run `switchyard up` to stop the recording |
 | `localIngress` | `false` | Opt-in demo Traefik (see [Local ingress](#local-ingress-demo-domain-routing)); `up` re-converges it when set |
 | `localIngressHttpPort` | `8080` | Host HTTP port for the demo proxy |
 | `localIngressHttpsPort` | `8443` | Host HTTPS port for the demo proxy |
 | `adminName` / `adminEmail` / `adminPassword` | — | The Dokploy admin the dashboard signs in with |
 | `sessionSecret` | `""` (generated at install) | CSPRNG secret that signs the dashboard's session cookie |
 | `image` | `ghcr.io/sbdeals/switchyard` | Dashboard image repo |
-| `imageTag` | `""` (= CLI version) | Pin a dashboard image tag |
+| `imageTag` | `""` (= CLI version) | Keep the dashboard on this image tag. `latest` is only downloaded again when another setting changes |
 | `dokployUrlInContainer` | `http://dokploy:3000` | How the container reaches Dokploy (service DNS) |
-| `hostIp` | `""` (auto-detected on Linux) | Host public/advertise IP handed to the dashboard as `SWITCHYARD_HOST_IP` so app deploys mint an auto-URL (traefik.me / sslip.io) with no DNS. `""` disables auto-URL (Docker Desktop / dev). Override with `config set hostIp <ip>` |
+| `hostIp` | `""` (auto-detected on Linux) | Host IPv4 handed to the dashboard as `SWITCHYARD_HOST_IP`. `config set hostIp <ip>` pins it; setting it to `""` resumes automatic detection on the next Linux `up`. Unset on Docker Desktop / dev |
+| `hostIpSource` | `auto` | `auto` refreshes the address each Linux `up`, but keeps a public one when only a private one is found; `explicit` preserves a pinned `hostIp` |
 | `store` | `true` | Provision the `switchyard-metrics` Postgres so dashboard metrics persist; `false` turns the store off |
 | `storePassword` | `""` (generated once) | CSPRNG password for the `switchyard-metrics` Postgres |
 
 Change a setting and apply it in one step — `set` recreates the container
-when the value affects it:
+when the value affects it. On Linux, use `sudo switchyard config ...` to
+change the host installation's settings; commands without sudo edit only
+your client config:
 
 ```bash
 switchyard config set dashboardPort 3101
-switchyard config set adminPassword <new-password>   # after changing it in Dokploy
-switchyard config set imageTag latest                # track latest instead of the CLI version
+switchyard config set adminPassword                  # after changing it in Dokploy
+switchyard config set imageTag ""                    # the dashboard has the CLI's version again
 ```
 
 Editing the JSON by hand is fine too — run `switchyard up` afterwards to
@@ -286,12 +460,65 @@ changed). `switchyard config list` and `set` confirmations redact
 `--show-secrets`. `switchyard config get <key>` always returns the raw value,
 including secrets, without requiring `--show-secrets`.
 
+Older configs did not distinguish detected addresses from manual overrides.
+An address with no `hostIpSource` is treated as automatic on upgrade so old
+cached IPs can recover: another public address that `up` finds replaces it, and
+`up` says so. Re-pin an intentional old override once with
+`switchyard config set hostIp <IPv4>`. When editing JSON directly, set
+`hostIpSource` to `explicit` alongside a pinned `hostIp`. To resume detection
+while retaining the last known address until detection succeeds, use
+`switchyard config set hostIpSource auto`.
+
+Up to 0.2.0, `hostIp` could also be a host name or an IPv6 address. Such a value
+is ignored now. Commands say so until `up` finds the address or you set one.
+
 If service DNS doesn't work in your setup, point the container at the host
 instead:
 
 ```bash
 switchyard config set dokployUrlInContainer http://host.docker.internal:3000
 ```
+
+### Ephemeral-IP hosts
+
+Reserve a static public IP to keep generated URLs stable. If the host uses
+an ephemeral address, run `switchyard up --headless --no-claude` after each
+boot, using the same config as the original install. Then open an application's
+**Overview** or **Networking** tab and click **Update N auto URLs** to repair
+stale generated hosts and Dokploy's saved server IP. The dashboard shows the
+current detected address and addresses embedded in existing auto domains.
+Application routing updates immediately; affected Compose stacks need a
+redeploy to apply their new routing labels.
+
+For an already configured Linux host, a systemd unit can refresh the
+dashboard environment at boot:
+
+```ini
+# /etc/systemd/system/switchyard-up.service
+[Unit]
+Description=Refresh Switchyard after boot
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+Environment=SWITCHYARD_CONFIG=/etc/switchyard/config.json
+ExecStart=/usr/local/bin/switchyard up --headless --no-claude
+TimeoutStartSec=10min
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+```
+
+This needs `sudo npm install -g switchyard-cli`. Replace the executable path with
+`command -v switchyard` and ensure Node is
+on the service's `PATH`. If this install already uses `expose=true`, append
+`--yes` to acknowledge that existing exposure setting. Enable the unit with
+`sudo systemctl enable switchyard-up.service`; inspect a boot run with
+`journalctl -u switchyard-up.service -b`. Boot refresh detects the IP and
+converges the dashboard; repairing saved app URLs remains an explicit click.
 
 ## Local ingress (demo domain routing)
 
@@ -328,9 +555,10 @@ switchyard local-ingress down    # stop it
 ## Security: login required, but no TLS
 
 The dashboard requires signing in with a **Dokploy account** at `/login` (the
-first admin the CLI registers works). A signed-in user holds full Dokploy admin
-— database passwords, container logs, service lifecycle — and the dashboard
-itself speaks plain HTTP. Because of that:
+first admin the CLI registers works). What a login can do depends on the role
+that person has in Dokploy. The first account can do everything, including
+reading database passwords and container logs, and the dashboard itself speaks
+plain HTTP. Because of that:
 
 - The container binds **127.0.0.1** by default. On a server, reach it with an
   SSH tunnel:

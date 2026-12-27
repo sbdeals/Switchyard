@@ -2,6 +2,7 @@
 
 import { useActionState, useState } from "react";
 
+import { PASSWORD_HINT, PASSWORD_PATTERN } from "@/lib/password-rule";
 import { loginAction, signupAction, type LoginState } from "./actions";
 
 const initialState: LoginState = {};
@@ -55,7 +56,8 @@ export function LoginForm({ nextPath }: { nextPath: string }) {
           name="password"
           autoComplete={signup ? "new-password" : "current-password"}
           required
-          minLength={signup ? 8 : undefined}
+          pattern={signup ? PASSWORD_PATTERN : undefined}
+          title={signup ? PASSWORD_HINT : undefined}
           className={inputClass}
         />
       </label>

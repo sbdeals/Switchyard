@@ -3,11 +3,11 @@
 import { apiFetch } from "@/lib/api-client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import { ArrowLeft, Loader2 } from "lucide-react";
 import type { ProjectNode } from "@/lib/dokploy";
 import type { DuplicateEvent } from "@/lib/environment-duplicate-server";
 import { preflightDuplicateEnvironmentAction } from "@/app/environment-duplicate-actions";
+import { refreshWorkspace } from "@/lib/workspace-refresh";
 
 type Preflight = Extract<Awaited<ReturnType<typeof preflightDuplicateEnvironmentAction>>, { ok: true }>;
 type ServiceProgress = Extract<DuplicateEvent, { type: "service" }>;
@@ -35,7 +35,6 @@ export function DuplicateEnvironmentForm({
   onBack: () => void;
   onBusyChange: (busy: boolean) => void;
 }) {
-  const router = useRouter();
   const [name, setName] = useState(`${environmentName}-copy`);
   const [copyVariables, setCopyVariables] = useState(true);
   const [deploy, setDeploy] = useState(false);
@@ -110,7 +109,7 @@ export function DuplicateEnvironmentForm({
       setError(e instanceof Error ? e.message : "Duplication failed.");
     } finally {
       working(false);
-      router.refresh();
+      void refreshWorkspace();
     }
   }
 

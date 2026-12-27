@@ -1,5 +1,6 @@
 import { runExec } from "@/lib/docker";
-import { requireAppAccess } from "@/lib/api-auth";
+import { json } from "@/lib/platform/api";
+import { redactOutput, serviceCommand, serviceSecrets } from "../access";
 import { runConsoleCommand } from "@/lib/console-exec";
 
 export const runtime = "nodejs";
@@ -17,31 +18,32 @@ export const dynamic = "force-dynamic";
  * container — and the ConsoleTab renders it as a terminal.
  */
 export async function POST(request: Request) {
-  let body: { app?: unknown; command?: unknown };
+  const access = await serviceCommand(request);
+  if (access instanceof Response) return access;
+  const { app, body, allowed } = access;
+  const command = body.command;
+  if (typeof command !== "string" || !command.trim() || command.includes("\0")) {
+    return json({ error: "Invalid command." }, 400);
+  }
+
   try {
-    body = await request.json();
+    const secrets = serviceSecrets(request, allowed, app);
+    const result = await runConsoleCommand(command, (argv) => runExec(app, argv, {
+      onSecrets: (values) => secrets.push(...values),
+    }));
+    if (!result) return json({ error: "Container is not running." }, 409);
+    const redact = redactOutput(secrets);
+    return json({
+      stdout: redact(result.stdout),
+      stderr: redact(result.stderr),
+      exitCode: result.exitCode,
+      truncated: result.truncated,
+      shellMissing: result.shellMissing,
+      notice: result.notice,
+      // A shell startup failure can contain the daemon's request and environment.
+      details: result.shellMissing ? "This image could not start sh. Tried direct execution where possible." : undefined,
+    });
   } catch {
-    return Response.json({ error: "invalid JSON body" }, { status: 400 });
-  }
-
-  const app = typeof body.app === "string" ? body.app : "";
-  const command = typeof body.command === "string" ? body.command : "";
-  if (!app || !command.trim()) {
-    return Response.json({ error: "missing app or command" }, { status: 400 });
-  }
-
-  const allowed = await requireAppAccess(request, app);
-  if (allowed instanceof Response) return allowed;
-
-  try {
-    const result = await runConsoleCommand(command, (argv) => runExec(app, argv));
-    if (!result) {
-      return Response.json({ error: "container is not running" }, { status: 409 });
-    }
-    return Response.json(result);
-  } catch (e) {
-    // Preserve other Docker errors in the transcript instead of returning a 500.
-    const message = e instanceof Error ? e.message : String(e);
-    return Response.json({ stdout: "", stderr: message, exitCode: null, truncated: false });
+    return json({ error: "Could not run this command. Check the container and try again." }, 503);
   }
 }

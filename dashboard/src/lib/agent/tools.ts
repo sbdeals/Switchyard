@@ -1,11 +1,12 @@
 /**
- * Tool surface exposed to the model. Each tool wraps existing dokploy.ts
- * operations (via ./ops). SAFE tools execute immediately; the four DESTRUCTIVE
- * tools never execute — they append to the per-user staged-changes store and
- * return `{staged}` so the model can tell the user to review the Apply bar.
+ * Tools an assistant can call. Each one wraps existing dokploy.ts operations
+ * (via ./ops). SAFE tools execute immediately; the four DESTRUCTIVE tools never
+ * execute — they append to the per-user staged-changes store and return
+ * `{staged}` so that a person can approve them.
+ *
+ * Nothing in the dashboard calls these since the built-in chat was removed.
  */
 import "server-only";
-import type Anthropic from "@anthropic-ai/sdk";
 import * as ops from "./ops";
 import { addStaged, type StagedChange } from "./store";
 
@@ -24,8 +25,14 @@ export interface ToolOutcome {
 type Input = Record<string, unknown>;
 type Handler = (input: Input, ctx: ToolContext) => Promise<ToolOutcome>;
 
+interface ToolSchema {
+  name: string;
+  description: string;
+  input_schema: { type: "object"; properties: Record<string, unknown>; required?: string[] };
+}
+
 interface ToolDef {
-  schema: Anthropic.Tool;
+  schema: ToolSchema;
   run: Handler;
 }
 
@@ -454,18 +461,16 @@ const TOOLS: Record<string, ToolDef> = {
   },
 };
 
-/** The tool schemas passed to the Anthropic API. */
-export const toolSchemas: Anthropic.Tool[] = Object.values(TOOLS).map((t) => t.schema);
+/** Name, description and input of every tool. */
+export const toolSchemas: ToolSchema[] = Object.values(TOOLS).map((t) => t.schema);
 
 /**
- * Hard ceiling for any single tool call. The turn driver (`run.ts` /
- * `run-openai.ts`) awaits each tool inline, so one slow or wedged tool — a
- * stalled Docker socket, an unresponsive Dokploy API — would otherwise stall the
- * whole SSE turn indefinitely (the reported "hung on a tool call" symptom). On
- * timeout we abandon the wait and hand the model an error it can react to; the
- * underlying op may still complete in the background but no longer blocks the
- * loop. Comfortably above the per-op Docker/Dokploy timeouts so those fire first
- * with a more specific message. Overridable via AGENT_TOOL_TIMEOUT_MS.
+ * Hard ceiling for any single tool call, so that one slow or wedged tool — a
+ * stalled Docker socket, an unresponsive Dokploy API — can't hang its caller. On
+ * timeout we abandon the wait and return an error; the underlying op may still
+ * complete in the background. Comfortably above the per-op Docker/Dokploy
+ * timeouts so those fire first with a more specific message. Overridable via
+ * AGENT_TOOL_TIMEOUT_MS.
  */
 const TOOL_TIMEOUT_MS = Number(process.env.AGENT_TOOL_TIMEOUT_MS) || 60_000;
 

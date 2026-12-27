@@ -2,14 +2,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   request: vi.fn(),
-  revalidatePath: vi.fn(),
   unstable_rethrow: vi.fn(),
 }));
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/docker", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/docker")>()), listVolumeDiskUsage: vi.fn(async () => null) }));
 vi.mock("@/lib/dokploy", () => ({ request: mocks.request }));
-vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("next/navigation", () => ({ unstable_rethrow: mocks.unstable_rethrow }));
 
 import { duplicateServiceAction } from "@/app/actions";
@@ -39,7 +37,6 @@ describe("duplicate service action security", () => {
     expect(mocks.request).toHaveBeenCalledWith("application.saveEnvironment", {
       method: "POST", body: expect.objectContaining({ applicationId: "copy", env: `VALUE=${secret}` }),
     });
-    expect(mocks.revalidatePath).toHaveBeenCalledExactlyOnceWith("/");
   });
 
   it.each(["project.all", "application.create", "application.saveEnvironment"])(
@@ -52,7 +49,6 @@ describe("duplicate service action security", () => {
       expect(await duplicateServiceAction(ref, "copy", "target")).toEqual({
         ok: false, error: "Could not duplicate the service. Please try again.",
       });
-      expect(mocks.revalidatePath).not.toHaveBeenCalled();
     },
   );
 
@@ -81,7 +77,6 @@ describe("duplicate service action security", () => {
         return implementation(path, init);
       });
       await expect(duplicateServiceAction(ref, "copy", "target")).rejects.toBe(redirect);
-      expect(mocks.revalidatePath).not.toHaveBeenCalled();
       if (failurePath === "application.update") {
         expect(mocks.request.mock.calls.some(([path]) => path === "application.delete")).toBe(false);
       }

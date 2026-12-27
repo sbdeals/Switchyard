@@ -1,10 +1,11 @@
-import type { Database } from "./dokploy";
-import { ENGINE_META } from "./engines";
+import { ENGINE_META, type Engine } from "./engines.ts";
 
-type ConnectionDatabase = Pick<
-  Database,
-  "engine" | "appName" | "databaseUser" | "databaseName"
->;
+export interface ConnectionDatabase {
+  engine: Engine;
+  appName: string;
+  databaseUser: string | null;
+  databaseName: string | null;
+}
 
 export interface DatabaseEndpoint {
   host: string;

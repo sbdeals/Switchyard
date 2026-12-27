@@ -8,6 +8,21 @@ export interface OnboardingItem {
   serviceId?: string;
 }
 
+export type OnboardingGoal = "app" | "ai" | "workflow";
+
+/** Recheck the current workspace before offering a launch, even after a poll. */
+export function onboardingDestination(
+  goal: OnboardingGoal,
+  scope: { hasProject: boolean; hasEnvironment: boolean; canAddAi: boolean },
+) {
+  // The automation editor can be opened without a deployment target.
+  if (goal === "workflow") return goal;
+  if (!scope.hasProject) return "project";
+  if (!scope.hasEnvironment) return "environment";
+  if (goal === "ai" && !scope.canAddAi) return "access";
+  return goal;
+}
+
 /** Keep the canvas, empty state and create flows in the same project scope. */
 export function getWorkspaceScope(
   projects: readonly ProjectNode[],

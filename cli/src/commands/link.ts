@@ -21,8 +21,8 @@ export function createLinkCommand(action: (flags: LinkFlags) => Promise<void> = 
 }
 
 export async function linkCommand(flags: LinkFlags): Promise<void> {
-  const { config } = loadConfig();
-  await linkDirectory(process.cwd(), flags, await connectDeployClient(config));
+  const { config, path } = loadConfig();
+  await linkDirectory(process.cwd(), flags, await connectDeployClient(config, path));
 }
 
 export async function linkDirectory(

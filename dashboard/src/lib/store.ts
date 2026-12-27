@@ -17,6 +17,9 @@
  */
 import { Pool } from "pg";
 import type { Sample, LogLine } from "./docker";
+import { closeReplayStore, pruneReplayObservations } from "./replay/storage";
+
+export { writeReplayObservation, queryReplayObservations, type ReplayIdentity } from "./replay/storage";
 
 const STORE_URL = process.env.SWITCHYARD_STORE_URL ?? "";
 const RETRY_MIN_MS = 5000;
@@ -208,7 +211,7 @@ export async function queryLogs(
   });
 }
 
-/** Delete metrics/logs older than the given retention windows. */
+/** Recorded runtime evidence shares the metrics retention window. */
 export async function pruneOld(
   metricsRetentionMs: number,
   logsRetentionMs: number,
@@ -218,6 +221,7 @@ export async function pruneOld(
     await p.query(`DELETE FROM metric_samples WHERE ts < $1`, [now - metricsRetentionMs]);
     await p.query(`DELETE FROM log_lines WHERE ts < $1`, [now - logsRetentionMs]);
   });
+  await pruneReplayObservations(now - metricsRetentionMs);
 }
 
 /** Close the pool and reset health/backoff (used by tests). */
@@ -228,5 +232,6 @@ export async function closeStore(): Promise<void> {
   failure = null;
   retryDelayMs = RETRY_MIN_MS;
   retrying = false;
+  await closeReplayStore();
   if (p) await p.end();
 }
