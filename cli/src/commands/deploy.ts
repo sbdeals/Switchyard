@@ -177,23 +177,33 @@ export async function deployDirectory(
   });
   name = application.name;
   const { applicationId } = application;
-  // Project summaries may be stale or omit build settings. Read the current
-  // application before deciding, so deploy never resets a Build-tab choice.
-  let existing: Application | undefined;
-  if (applications[0]) {
+  const detailPath = `application.one?applicationId=${encodeURIComponent(applicationId)}`;
+  // Check every pre-upload read. Preserving a static builder for a source
+  // project would publish the manifest, Dockerfile and other private files.
+  async function readBuildSettings() {
+    let settings: Application & { applicationStatus?: string };
     try {
-      existing = await client.request<Application>(`application.one?applicationId=${encodeURIComponent(applicationId)}`);
+      settings = await client.request<Application>(detailPath);
     } catch (error) {
       if (error instanceof DokployAuthError) throw error;
       // The response can contain environment values. Do not echo its body.
       throw new UserError("Could not prepare application variables and build settings. Check the dashboard before retrying the upload.");
     }
+    if (flags.builder === undefined) {
+      // Only a packed root index.html and exclusively public assets can
+      // produce a detected static builder. A manifest never qualifies.
+      if (settings?.buildType === "static" && builder !== "static") {
+        throw new UserError(STATIC_WARNING + " Deploy a folder containing only public assets or review every file before using --builder static.");
+      }
+      if (applications[0] && builder === "static" && settings?.buildType !== "static") {
+        throw new UserError("The existing app's build settings do not match this static site. Choose another service or use --builder static to switch it. " + STATIC_WARNING);
+      }
+    }
+    return settings;
   }
+  // Project summaries may be stale or omit the current Build-tab choice.
+  const existing = applications[0] ? await readBuildSettings() : undefined;
   const preserved = flags.builder === undefined && !!existing?.buildType;
-  const needsStatic = !flags.builder && builder === "static" && !!applications[0];
-  if (needsStatic && existing?.buildType !== "static") {
-    throw new UserError("This looks like a static site, but the existing app has a different or unknown builder. Choose another service or use --builder static to switch it. " + STATIC_WARNING);
-  }
   const buildType = flags.builder ?? (existing?.buildType || builder);
   const origin = flags.builder ? "chosen" : preserved ? "preserved" : builder === "nixpacks" ? "auto" : "auto-detected";
   log(`Builder: ${buildType} (${origin}).`);
@@ -214,15 +224,12 @@ export async function deployDirectory(
   }
   const previousIds = new Set(previous.map((d) => d.deploymentId));
   log(`Deploying ${project.name}/${environment.name}/${name} (${applicationId}).`);
-  const detailPath = `application.one?applicationId=${encodeURIComponent(applicationId)}`;
-  let current: Application & { applicationStatus?: string; buildArgs?: string | null; buildSecrets?: string | null };
+  // Recheck before the first write in case the builder changed while we
+  // read deployment history.
+  const current = await readBuildSettings();
   let createDomain: boolean;
   let env: string;
   try {
-    current = await client.request<Application>(detailPath);
-    // Recheck immediately before the first write if another operator
-    // changed the builder while we were reading deployment history.
-    if (needsStatic && current.buildType !== "static") throw new Error("Builder changed.");
     createDomain = !current.domains?.length && (flags.domain ?? (applications.length === 0 && options.autoDomain !== false));
     const before = applicationEnv(current);
     // Other apps may already call an app without an address on its current port.
@@ -243,7 +250,7 @@ export async function deployDirectory(
         // session surfaces as DokployAuthError and stops the deploy (known limit).
         const rejected = error instanceof DokployHttpError && error.status === 401;
         if (!forbidden && !rejected) throw error;
-        if (rejected) await client.request(detailPath);
+        if (rejected) await readBuildSettings();
         log("Dokploy denied permission to update PORT. Uploading with the application's existing environment.");
         env = before;
       }

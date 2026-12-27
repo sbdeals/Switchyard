@@ -250,7 +250,7 @@ for (const marker of ["package.json", "requirements.txt", "pyproject.toml", "Pip
   });
 }
 
-for (const buildType of ["nixpacks", "dockerfile", "railpack", "static", "heroku_buildpacks", "paketo_buildpacks"]) {
+for (const buildType of ["nixpacks", "dockerfile", "railpack", "heroku_buildpacks", "paketo_buildpacks"]) {
   test(`preserves existing ${buildType} choice when the upload contains a root Dockerfile`, async (t) => {
     const path = await fixture(t);
     const client = clientFor([
@@ -259,7 +259,7 @@ for (const buildType of ["nixpacks", "dockerfile", "railpack", "static", "heroku
       { path: detail, value: { ...app, buildType, dockerfile: "custom/Dockerfile", dockerContextPath: "custom", dockerBuildStage: "release" } },
       { path: deployments, value: [] },
       // The app's variables gain PORT, its builder is left alone.
-      ...startSteps([], buildType, app, providedPort(buildType === "static" ? 80 : 3000)).slice(3, 5),
+      ...startSteps([], buildType, app).slice(3, 5),
       { path: "upload" },
       { path: detail, value: app },
     ]);
@@ -418,6 +418,27 @@ test("automatic static hosting preserves a matching builder and refuses to chang
   assert.ok(output.includes("Builder: static (preserved)."));
 });
 
+for (const [marker, buildType] of [["package.json", "nixpacks"], ["Dockerfile", "dockerfile"]]) {
+  for (const changed of [false, true]) {
+    test(`a ${changed ? "refreshed" : "saved"} static builder cannot publish a folder containing ${marker} implicitly`, async t => {
+      const path = await fixture(t, marker);
+      await writeFile(join(path, "index.html"), "<p>Hello</p>");
+      if (changed) await writeFile(join(path, "private.json"), "private-canary");
+      const client = clientFor([
+        { path: "project.all", value: [project] },
+        ...(changed ? [
+          { path: detail, value: { ...app, buildType } },
+          { path: deployments, value: [] },
+        ] : []),
+        { path: detail, value: { ...app, buildType: "static" } },
+      ]);
+      await assert.rejects(deployDirectory(path, { service: "web", detach: true }, client, quiet),
+        /serves every packed file.*--builder static/);
+      client.done(); // No writes, environment changes or upload.
+    });
+  }
+}
+
 test("explicit static permits a reviewed mixed directory and overrides the saved builder", async t => {
   const path = await fixture(t, "index.html");
   await writeFile(join(path, "public.json"), "{}");
@@ -429,6 +450,17 @@ test("explicit static permits a reviewed mixed directory and overrides the saved
   client.done();
   assert.ok(output.includes("Builder: static (chosen)."));
   assert.match(output.join("\n"), /serves every packed file/);
+});
+
+test("explicit static authorizes a reviewed source folder on an existing static app", async t => {
+  const path = await fixture(t, "Dockerfile");
+  await writeFile(join(path, "index.html"), "<p>Hello</p>");
+  const existing = { ...app, buildType: "static" };
+  const steps = startSteps([], "static", existing, providedPort(80));
+  steps[1].value = existing;
+  const client = clientFor([...steps, { path: detail, value: existing }]);
+  await deployDirectory(path, { service: "web", builder: "static", detach: true }, client, quiet);
+  client.done();
 });
 
 test("invalid direct builder input fails before packing or API calls", async () => {
@@ -831,11 +863,11 @@ for (const [label, expected, { dockerfile = "FROM nginx:alpine\n", builder, prev
   ["another builder", undefined, { dockerfile: "FROM nginx:alpine\nEXPOSE 8123\n", builder: "nixpacks" }],
   ["another Dockerfile", undefined, { builder: "dockerfile", saved: { buildType: "dockerfile", dockerfile: "docker/Dockerfile" } }],
   ["a static site, once it's chosen", "static", { dockerfile: "FROM nginx:alpine\nEXPOSE 3000\n", builder: "static", env: providedPort(3000), previous: [done], saved: { buildType: "nixpacks" } }],
-  ["a static site on its own port", undefined, { env: providedPort(3000), port: 80, previous: [done], saved: { buildType: "static" } }],
+  ["a static site on its own port", undefined, { dockerfile: null, env: providedPort(3000), port: 80, previous: [done], saved: { buildType: "static" } }],
 ]) {
   test(`says when a URL's port may be wrong: ${label}`, async (t) => {
-    const path = await fixture(t);
-    await writeFile(join(path, "Dockerfile"), dockerfile);
+    const path = await fixture(t, dockerfile === null ? "index.html" : "Dockerfile");
+    if (dockerfile !== null) await writeFile(join(path, "Dockerfile"), dockerfile);
     const current = { ...app, ...saved, env, domains: [{ ...domains[0], port }] };
     const client = {
       request: async (request) => request === "project.all" ? [project] : request === deployments ? previous : current,
