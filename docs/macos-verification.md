@@ -1,5 +1,11 @@
 # macOS verification checklist
 
+To run the CLI suite when standard Apple silicon runners are unavailable,
+dispatch `server-test.yml` with `intel_mac_only=true`. This uses GitHub’s
+[standard macOS Intel runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#standard-github-hosted-runners-for-public-repositories).
+The normal pull request and daily test matrices stay unchanged. The CLI
+suite does not exercise Docker Desktop on a Mac.
+
 On macOS the CLI and the desktop app run the **same Docker Desktop code path
 as Windows Path B** ([`cli/src/platform/docker-desktop.ts`](../cli/src/platform/docker-desktop.ts)),
 which was hand-tested end-to-end on a real Windows 11 machine — see

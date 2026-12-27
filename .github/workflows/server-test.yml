@@ -21,6 +21,10 @@ on:
     - cron: "23 5 * * *" # New installs get the newest Dokploy, which can break them without a change here.
   workflow_dispatch:
     inputs:
+      intel_mac_only:
+        description: Run only the CLI suite on a standard Intel Mac when the Apple silicon pool is busy
+        type: boolean
+        default: false
       second_try:
         description: Open an issue if this run fails
         type: boolean
@@ -30,11 +34,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: server-test-${{ github.ref }}
+  group: server-test-${{ inputs.intel_mac_only && 'intel-' || '' }}${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   server-test:
+    if: github.event_name != 'workflow_dispatch' || !inputs.intel_mac_only
     name: ${{ matrix.scenario }} on Ubuntu ${{ matrix.ubuntu }}${{ matrix.machine && ' (Arm)' }}
     strategy:
       fail-fast: false
@@ -99,6 +104,7 @@ jobs:
           retention-days: 7
 
   desktop-app:
+    if: github.event_name != 'workflow_dispatch' || !inputs.intel_mac_only
     name: desktop app on windows-latest
     runs-on: windows-latest
     # Some of GitHub's Windows machines freeze when WSL starts, and then only this limit ends
@@ -187,10 +193,10 @@ jobs:
           wsl --distribution Ubuntu-24.04 --user root -- bash -c 'ss -ltn; ip -brief address; free -m; uname -r'
 
   cli-on-mac:
-    name: the CLI's own tests on macos-latest
+    name: the CLI's own tests on ${{ inputs.intel_mac_only && 'macos-15-intel' || 'macos-latest' }}
     # Only once a day: too often, GitHub has no Mac and gives up after 15 minutes.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
+    runs-on: ${{ inputs.intel_mac_only && 'macos-15-intel' || 'macos-latest' }}
     timeout-minutes: 15
     defaults:
       run:
@@ -207,7 +213,7 @@ jobs:
     name: when the daily run fails, try again, then open an issue
     needs: [server-test, desktop-app, cli-on-mac]
     # A job that runs out of time counts as cancelled.
-    if: ${{ !cancelled() && (failure() || contains(needs.*.result, 'cancelled')) && (github.event_name == 'schedule' || inputs.second_try) }}
+    if: ${{ !cancelled() && (failure() || contains(needs.*.result, 'cancelled')) && (github.event_name == 'schedule' || (inputs.second_try && !inputs.intel_mac_only)) }}
     runs-on: ubuntu-24.04
     permissions:
       actions: write
