@@ -1,0 +1,253 @@
+import "server-only";
+import { isIPv4 } from "node:net";
+import { ComputeRouter, type ComputeWorker } from "../compute-router";
+import { event, newId, type Ledger, type Member, type Placement, type Work } from "./ledger";
+import type { Device, Job, Lease, Report, Task } from "./types";
+import { denied, DeviceError } from "./validation";
+
+export const HEARTBEAT_MS = 30_000;
+export const DRAIN_MS = 60_000;
+const START_MS = 5 * 60_000;
+export const AI_MS = 120_000;
+
+function permitted(device: Device, work: Work, backup: boolean): boolean {
+  if (!device.projectIds.includes(work.job.projectId)) return false;
+  if (work.job.kind === "app" && !device.roles.includes("host")) return false;
+  if (backup) {
+    // Neither a team request nor a project AI selection may escape its pool.
+    return device.roles.includes("failover") &&
+      (!(work.workbench || work.actor.startsWith("team:")) || device.roles.includes("pool"));
+  }
+  if (!work.preferredId) return device.roles.includes("pool");
+  return device.id === work.preferredId && (work.job.kind === "app" || device.roles.includes("delegate"));
+}
+
+function compatible(device: Device, task: Task) {
+  return task.kind === "app" ? device.machine.docker : device.machine.models.includes(task.model);
+}
+
+function canRun(device: Device, work: Work) {
+  return device.status === "online" && !!work.task && compatible(device, work.task) &&
+    !work.failedOn.includes(device.id);
+}
+
+export function finish(state: Ledger, work: Work, now: number, status: "failed" | "done" | "cancelled",
+  actor: string, error?: string) {
+  work.job.status = status;
+  if (error) work.job.error = error;
+  delete work.job.url;
+  delete work.task;
+  delete work.lease;
+  delete work.retiring;
+  event(state, now, actor, status, work.job.id);
+}
+
+export function submit(state: Ledger, now: number, actor: string, projectId: string,
+  task: Task, preferredId?: string, workbench = false): Job {
+  const job: Job = {
+    id: newId(), projectId, kind: task.kind, label: task.kind === "app" ? task.image : task.model,
+    status: "queued", createdAt: now,
+  };
+  const work: Work = {
+    job, actor, preferredId, task, workbench, failedOn: [],
+    deadline: now + (task.kind === "app" ? START_MS : AI_MS),
+  };
+  const primary = state.members.filter(({ device }) => permitted(device, work, false));
+  if (preferredId && !primary.length) throw denied();
+  if (!primary.some(({ device }) => canRun(device, work))) {
+    if (!preferredId || !state.members.some(({ device }) => permitted(device, work, true) && canRun(device, work))) {
+      throw new DeviceError("No approved device is online with that capability for this project.", 409);
+    }
+    work.recovering = true;
+  }
+  if (state.jobs.filter(w => w.task).length >= 64) throw new DeviceError("The device queue is full.", 409);
+  event(state, now, actor, "run", job.id);
+  state.jobs.push(work);
+  reconcile(state, now);
+  return job;
+}
+
+function updateMembership(state: Ledger, member: Member, now: number) {
+  const { device } = member;
+  if (device.status === "revoked" || device.status === "expired") return;
+  if (device.expiresAt !== undefined && device.expiresAt <= now) {
+    device.status = "expired";
+    event(state, now, "system", "expired", device.id);
+    return;
+  }
+  if (device.status === "pending") return;
+  if (device.expiresAt && device.expiresAt <= now + DRAIN_MS && member.drainUntil === undefined) {
+    member.drainUntil = device.expiresAt;
+    event(state, now, "system", "drain", device.id);
+  }
+  if (device.lastSeenAt > now || device.lastSeenAt + HEARTBEAT_MS <= now) device.status = "offline";
+  if (device.status !== "offline" && member.drainUntil !== undefined) device.status = "draining";
+}
+
+function until(member: Member, work: Work, now: number): number {
+  return Math.min(now + HEARTBEAT_MS, member.device.lastSeenAt + HEARTBEAT_MS,
+    member.device.expiresAt ?? Infinity, member.drainUntil ?? Infinity, work.deadline ?? Infinity);
+}
+
+function stillValid(member: Member | undefined, work: Work, lease: Placement, now: number): boolean {
+  if (!member || !work.task || lease.expiresAt <= now || until(member, work, now) <= now) return false;
+  const { device } = member;
+  return (device.status === "online" || (device.status === "draining" && !!lease.issued)) &&
+    compatible(device, work.task) &&
+    (permitted(device, work, false) || (!!work.recovering && permitted(device, work, true)));
+}
+
+function queue(work: Work, now: number) {
+  delete work.lease;
+  work.recovering = true;
+  work.deadline ??= now + START_MS;
+  work.job.status = work.retiring ? "ready" : "queued";
+  work.job.deviceId = work.retiring?.deviceId;
+  work.job.url = work.retiring?.url;
+}
+
+/** The ledger is authoritative across restarts. Hydrate router capacity from
+ * its live holds, then persist the router's unique reservation ID as the
+ * fencing credential. Numeric router fences alone reset on process restart. */
+function assign(state: Ledger, work: Work, used: Map<string, number>, now: number) {
+  const rank = (d: Device) => (permitted(d, work, false) ? 0 : 2) + (used.get(d.id) ?? 0) / d.machine.slots;
+  const candidates: ComputeWorker[] = state.members.map(m => m.device)
+    .filter(d => canRun(d, work) && d.id !== work.retiring?.deviceId &&
+      (permitted(d, work, false) || (work.recovering && permitted(d, work, true))))
+    .sort((a, b) => rank(a) - rank(b))
+    .map(d => ({
+      id: d.id, name: d.id, endpoint: "", models: d.machine.models,
+      kind: "tailscale-cluster", locality: "local", status: "online",
+      lastHeartbeatAt: new Date(d.lastSeenAt).toISOString(), heartbeatTtlMs: HEARTBEAT_MS,
+      maxSlots: d.machine.slots, activeSlots: used.get(d.id) ?? 0,
+      costPer1kTokensMicroUsd: 0, supportsDataClasses: ["internal"],
+    }));
+  if (!candidates.length) {
+    if (work.failedOn.length && !work.retiring) {
+      finish(state, work, now, "failed", "system", "The device could not complete this request.");
+    }
+    return;
+  }
+  const router = new ComputeRouter({ workers: candidates, budgetMicroUsd: 0, now: () => now });
+  const route = router.routeEnvelope({ id: work.job.id, dataClass: "internal" }, { estimatedCostMicroUsd: 0 });
+  if (!route.allowed) return;
+  const deviceId = route.worker.id;
+  const member = state.members.find(m => m.device.id === deviceId)!;
+  work.lease = { id: route.reservation.reservationId, deviceId, expiresAt: until(member, work, now) };
+  used.set(deviceId, (used.get(deviceId) ?? 0) + 1);
+  if (!work.retiring) {
+    work.job.deviceId = deviceId;
+    work.job.status = "running";
+  }
+  event(state, now, deviceId, work.recovering ? "reassigned" : "assigned", work.job.id);
+}
+
+/** Run on every read and write, including BEFORE accepting any heartbeat.
+ * Never revive an expired lease by first updating its worker's lastSeenAt. */
+export function reconcile(state: Ledger, now: number) {
+  state.invitations = state.invitations.filter(invite => invite.expiresAt > now);
+  const members = new Map<string, Member>();
+  for (const member of state.members) {
+    updateMembership(state, member, now);
+    members.set(member.device.id, member);
+  }
+  const used = new Map<string, number>();
+  function hold(work: Work, placement: Placement): boolean {
+    const member = members.get(placement.deviceId);
+    const count = used.get(placement.deviceId) ?? 0;
+    if (!member || count >= member.device.machine.slots || !stillValid(member, work, placement, now)) return false;
+    used.set(placement.deviceId, count + 1);
+    return true;
+  }
+  for (const work of state.jobs) {
+    if (!work.task) continue;
+    if (work.deadline && now >= work.deadline) {
+      finish(state, work, now, "failed", "system", "The device request timed out.");
+      continue;
+    }
+    if (work.retiring && !hold(work, work.retiring)) {
+      delete work.retiring;
+      delete work.job.url;
+      work.job.deviceId = work.lease?.deviceId;
+      work.job.status = work.lease ? "running" : "queued";
+    }
+    if (work.lease) {
+      if (!hold(work, work.lease)) {
+        queue(work, now);
+      } else if (work.lease.url && members.get(work.lease.deviceId)?.device.status === "draining") {
+        // Keep an already serving app alive during replacement startup. The
+        // backup's first healthy report or the drain deadline ends this hold.
+        work.retiring = work.lease;
+        queue(work, now);
+      }
+    }
+  }
+  for (const work of state.jobs) {
+    if (work.task && !work.lease) assign(state, work, used, now);
+  }
+  // Keep all active jobs. Private inference results have a much shorter life
+  // and are removed immediately after the originating request consumes them.
+  let history = 0;
+  state.jobs = state.jobs.reverse().filter(w => w.workbench ? (w.deadline ?? 0) > now :
+    !!w.task || ++history <= 50).reverse();
+}
+
+function appUrl(member: Member, port: number, lan?: boolean) {
+  const { ip } = member.device.machine;
+  if (!lan) return `http://127.0.0.1:${port}`;
+  // A worker never supplies a URL, DNS name or navigation path. A LAN
+  // address must be the private IPv4 address seen at explicit approval.
+  if (ip !== member.approvedIp || !isIPv4(ip)) return;
+  const [a, b] = ip.split(".").map(Number);
+  if (a === 10 || (a === 192 && b === 168) || (a === 172 && b >= 16 && b < 32) ||
+      (a === 100 && b >= 64 && b < 128)) return `http://${ip}:${port}`;
+}
+
+export function acceptReports(state: Ledger, member: Member, reports: Report[], now: number) {
+  const id = member.device.id;
+  for (const report of reports) {
+    const work = state.jobs.find(w => w.job.id === report.jobId);
+    const lease = work?.lease;
+    // Discard revoked/stale results, even when this is a retry by the same
+    // machine. Repeated reports after a lost HTTP response are harmless.
+    if (!work?.task || !lease?.issued || lease.deviceId !== id || lease.id !== report.leaseId ||
+        !stillValid(member, work, lease, now)) continue;
+    if (report.status === "failed") {
+      work.failedOn.push(id);
+      event(state, now, id, "attempt failed", work.job.id);
+      queue(work, now);
+    } else if (report.status === "done" && work.task.kind === "ai") {
+      work.job.result = report.result;
+      finish(state, work, now, "done", id);
+    } else if (report.status === "ready" && work.task.kind === "app") {
+      const url = appUrl(member, report.port, report.lan);
+      if (!url) {
+        work.failedOn.push(id);
+        queue(work, now);
+        continue;
+      }
+      if (!lease.url) event(state, now, id, "ready", work.job.id);
+      lease.url = url;
+      work.job.url = url;
+      work.job.deviceId = id;
+      work.job.status = "ready";
+      delete work.retiring;
+      delete work.deadline;
+    }
+  }
+}
+
+export function renew(state: Ledger, member: Member, now: number): Lease[] {
+  const leases: Lease[] = [];
+  for (const work of state.jobs) {
+    if (!work.task) continue;
+    for (const placement of [work.lease, work.retiring]) {
+      if (placement?.deviceId !== member.device.id || !stillValid(member, work, placement, now)) continue;
+      const expiresAt = until(member, work, now);
+      placement.expiresAt = expiresAt;
+      placement.issued = true;
+      leases.push({ jobId: work.job.id, leaseId: placement.id, task: work.task, expiresAt, ttlMs: expiresAt - now });
+    }
+  }
+  return leases;
+}

@@ -1,0 +1,97 @@
+// Public projections only. No enrollment secrets, prompts or lease IDs in dashboard reads.
+export type Role = "host" | "failover" | "pool" | "delegate";
+
+export interface Machine {
+  platform: string;
+  arch: string;
+  cpus: number;
+  ramBytes: number;
+  freeRamBytes: number;
+  diskBytes: number;
+  freeDiskBytes: number;
+  gpu?: string;
+  ip: string;
+  docker: boolean;
+  models: string[];
+  slots: number;
+}
+
+export interface Device {
+  id: string;
+  name: string;
+  status: "pending" | "online" | "offline" | "draining" | "expired" | "revoked";
+  roles: Role[];
+  projectIds: string[];
+  expiresAt?: number;
+  lastSeenAt: number;
+  machine: Machine;
+  fingerprint: string;
+}
+
+export interface Audit {
+  at: number;
+  actor: string;
+  action: string;
+  target: string;
+}
+
+export type Task =
+  | { kind: "app"; image: string; port: number }
+  | { kind: "ai"; model: string; prompt: string };
+
+export interface Job {
+  id: string;
+  projectId: string;
+  deviceId?: string;
+  kind: Task["kind"];
+  label: string;
+  status: "queued" | "running" | "ready" | "failed" | "cancelled" | "done";
+  url?: string;
+  result?: string;
+  error?: string;
+  createdAt: number;
+}
+
+export interface DeviceSnapshot {
+  devices: Device[];
+  jobs: Job[];
+  audit: Audit[];
+  projects: { projectId: string; name: string }[];
+}
+
+export type DeviceAction =
+  | { action: "invite" }
+  | { action: "approve" | "configure"; deviceId: string; roles: Role[]; ttlHours?: number; projectIds: string[] }
+  | { action: "drain" | "revoke"; deviceId: string }
+  | { action: "run"; projectId: string; deviceId?: string; task: Task }
+  | { action: "cancel"; jobId: string };
+
+export interface Lease {
+  jobId: string;
+  leaseId: string;
+  task: Task;
+  expiresAt: number;
+  /** Relative to the start of the poll. Workers needn't trust synchronized clocks. */
+  ttlMs: number;
+}
+
+export type Report = {
+  jobId: string;
+  leaseId: string;
+} & (
+  | { status: "ready"; port: number; lan?: boolean }
+  | { status: "failed" }
+  | { status: "done"; result: string }
+);
+
+export type WorkerAction =
+  | { action: "join"; name: string; machine: Machine }
+  | { action: "poll"; machine: Machine; reports: Report[] }
+  | { action: "leave" };
+
+export interface PollResponse {
+  status: Device["status"];
+  fingerprint: string;
+  leases: Lease[];
+  pollAfterMs: number;
+}

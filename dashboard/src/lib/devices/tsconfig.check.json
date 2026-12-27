@@ -1,0 +1,1 @@
+{"extends":"../../../tsconfig.json","include":["*.ts","../../app/api/devices/**/*.ts"],"exclude":[],"compilerOptions":{"incremental":false}}

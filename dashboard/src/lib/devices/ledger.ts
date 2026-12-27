@@ -1,0 +1,134 @@
+import "server-only";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { mkdir, open, readFile, unlink } from "node:fs/promises";
+import { join } from "node:path";
+import { openAiSecret, sealAiSecret } from "../ai-secret";
+import { exclusive, metadataDirectory, writeMetadata } from "../metadata-file";
+import { isWireId } from "../wire-bus/validation";
+import type { Audit, Device, Job, Task } from "./types";
+import { denied, DeviceError, invalidCredential, scopeId } from "./validation";
+
+export interface Member {
+  device: Device;
+  tokenHash: string;
+  approvedIp?: string;
+  disconnected?: boolean;
+  drainUntil?: number;
+}
+
+export interface Placement {
+  issued?: boolean;
+  id: string;
+  deviceId: string;
+  expiresAt: number;
+  url?: string;
+}
+
+export interface Work {
+  job: Job;
+  actor: string;
+  task?: Task;
+  preferredId?: string;
+  recovering?: boolean;
+  lease?: Placement;
+  retiring?: Placement;
+  failedOn: string[];
+  deadline?: number;
+  workbench?: boolean;
+}
+
+export interface Ledger {
+  organizationId: string;
+  invitations: { hash: string; expiresAt: number }[];
+  members: Member[];
+  jobs: Work[];
+  audit: Audit[];
+}
+
+export function event(state: Ledger, at: number, actor: string, action: string, target: string) {
+  state.audit.unshift({ at, actor, action, target });
+  state.audit.length = Math.min(state.audit.length, 500);
+}
+
+export function newId(): string {
+  // The router rejects even UUIDs with long runs of decimal digits.
+  let id = randomUUID();
+  while (!isWireId(id)) id = randomUUID();
+  return id;
+}
+
+export function digest(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+export function matches(value: string, hash: string): boolean {
+  return timingSafeEqual(Buffer.from(digest(value)), Buffer.from(hash));
+}
+
+// A credential's first ten opaque characters locate one encrypted ledger.
+// This is only an index. Verify the full digest under the write lock.
+function locator(id: string) {
+  return createHash("sha256").update(JSON.stringify([process.env.DOKPLOY_URL ?? "", id]))
+    .digest("base64url").slice(0, 10);
+}
+
+export function credential(state: Ledger, kind: "pair" | "device") {
+  const random = randomBytes(25).toString("base64url").slice(0, kind === "pair" ? 22 : 33);
+  return `sy_${kind}_${locator(state.organizationId)}${random}`;
+}
+
+type Access = { organizationId: string } | { token: string };
+function indexFor(access: Access) {
+  if ("organizationId" in access) {
+    if (!scopeId.safeParse(access.organizationId).success) throw denied();
+    return locator(access.organizationId);
+  }
+  const match = /^(?:sy_pair_([\w-]{10})[\w-]{22}|sy_device_([\w-]{10})[\w-]{33})$/.exec(access.token);
+  if (!match) throw invalidCredential();
+  return match[1] || match[2];
+}
+
+/**
+ * Keep membership, one-use codes, placements and heartbeats in one atomic
+ * record. The metadata lock spans Next bundles. A second process sharing the
+ * volume must also fail closed (the same rule as the agent session store).
+ * Never hold either lock across a model request, worker operation or network IO.
+ */
+export async function transaction<T>(access: Access, fn: (state: Ledger, now: number) => T): Promise<T> {
+  const index = indexFor(access);
+  const directory = metadataDirectory("devices");
+  const file = join(directory, digest(index) + ".json");
+  const context = `devices/v1/${index}`;
+  return exclusive(file, async () => {
+    if ("organizationId" in access) await mkdir(directory, { recursive: true, mode: 0o700 });
+    const handle = await open(file + ".lock", "wx", 0o600).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" && "token" in access) throw invalidCredential();
+      if (error.code === "EEXIST") throw new DeviceError("Device storage is busy. Try again.", 409);
+      throw error;
+    });
+    try {
+      await handle.close();
+      const raw = await readFile(file, "utf8").catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+      });
+      let previous: string;
+      if (raw === undefined) {
+        if ("token" in access) throw invalidCredential();
+        previous = JSON.stringify({
+          organizationId: access.organizationId, invitations: [], members: [], jobs: [], audit: [],
+        } satisfies Ledger);
+      } else {
+        previous = openAiSecret(JSON.parse(raw), context);
+      }
+      const state: Ledger = JSON.parse(previous);
+      if (locator(state.organizationId) !== index ||
+          ("organizationId" in access && access.organizationId !== state.organizationId)) throw denied();
+      const result = fn(state, Date.now());
+      const next = JSON.stringify(state);
+      if (next !== previous) await writeMetadata(file, sealAiSecret(next, context));
+      return result;
+    } finally {
+      await unlink(file + ".lock");
+    }
+  });
+}

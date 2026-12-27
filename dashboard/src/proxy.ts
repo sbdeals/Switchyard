@@ -17,6 +17,7 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { OTHER_PAGE_MESSAGE, SESSION_EXPIRED_MESSAGE } from "@/lib/action-call";
 import { isDashboardMutation } from "@/lib/request-origin";
+import { isDeviceTransport } from "@/lib/device-transport";
 import { isMachineWebhook } from "@/lib/platform/webhook";
 import { requestSessionToken, SESSION_COOKIE } from "@/lib/session-cookie";
 import { safeNextPath } from "@/lib/deeplink";
@@ -52,6 +53,9 @@ export function proxy(request: NextRequest): NextResponse {
   // Detached deliveries have no browser credentials. Only the dedicated POST
   // handler can consume them, after checking the HMAC and reserving replay IDs.
   if (isMachineWebhook(request)) return NextResponse.next({ headers: { "Cache-Control": "no-store" } });
+  // These two exact API routes verify a device or project credential on
+  // every call. No mixed browser authority or Server Actions.
+  if (isDeviceTransport(request)) return NextResponse.next({ headers: { "Cache-Control": "no-store" } });
   const wireApi = pathname.startsWith("/api/wires/") || pathname.startsWith("/api/compute-router/");
   const agentApi = pathname === "/api/agent-sessions" || pathname.startsWith("/api/agent-sessions/");
   const token = requestSessionToken(request.headers);
