@@ -85,9 +85,13 @@ Switch to **Pro** to keep more tools visible.
 
 ### Optional agent access
 
-Open **More tools → Connect AI agent** in Workspace or **Connect AI agent**
-in the desktop tray for setup commands.
-Use a trusted client. The tools can read secrets and remove services.
+For one project or environment, open **More tools → Connect AI agent → Scoped access**
+in the dashboard. Follow the [grant setup](../mcp/README.md#share-one-project)
+to give the agent a separate, expiring token. The default viewer role is read-only.
+
+The desktop tray's **Connect AI agent (MCP, full owner access)** option and
+the commands below give a trusted client full access to your Dokploy account.
+It can read secrets and remove services across projects.
 Install the CLI on the machine where you run the agent, and use your own
 [Switchyard user config](../mcp/README.md#connect-with-the-switchyard-cli) for the Dokploy account.
 
@@ -97,7 +101,7 @@ switchyard mcp --client codex
 switchyard codex
 ```
 
-Use `/mcp` in Codex to check registration, then try `list_projects`.
+Use `/mcp` in Codex to check registration, then try `get_access` and `list_projects`.
 For Claude Code or Cursor, run `switchyard mcp --client claude` or
 `switchyard mcp --client cursor` and restart the client. The server reads
 saved credentials locally, so leave passwords out of the client settings.

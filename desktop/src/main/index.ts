@@ -477,6 +477,10 @@ function runSmoke(): void {
       }
       clearTimeout(timeout);
       const ok = loggedIn && rootStatus === 200;
+      // A packaged Windows GUI process may have no stdout. Record the
+      // authenticated response so CI can distinguish a real launch from
+      // a second instance exiting successfully without running this check.
+      log(`Desktop smoke v${DESKTOP_VERSION} autologin=${loggedIn} rootStatus=${rootStatus}`);
       emit({
         result: ok ? "ready" : "ready-degraded",
         dashboardUrl: info.dashboardUrl,

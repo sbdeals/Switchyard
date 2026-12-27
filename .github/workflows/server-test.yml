@@ -119,23 +119,7 @@ jobs:
       # Docker Desktop runs Docker there too, but somebody has to accept its terms first.
       - name: Start Docker in Windows' virtual machine for Linux (WSL)
         timeout-minutes: 10
-        run: |
-          set -x
-          # With IPv6, Windows would also pass on [::1], where nothing answers.
-          printf '[wsl2]\nkernelCommandLine=ipv6.disable=1\n' > "$USERPROFILE/.wslconfig"
-          wsl --install --distribution Ubuntu-24.04 --no-launch
-          wsl --distribution Ubuntu-24.04 --user root -- bash -s <<'END'
-          set -eux
-          export DEBIAN_FRONTEND=noninteractive
-          apt-get update -qq
-          apt-get install -qq --yes docker.io docker-buildx > /dev/null
-          systemctl disable --now docker.socket docker
-          END
-          wsl --distribution Ubuntu-24.04 --user root -- bash -s > "$RUNNER_TEMP/dockerd.log" 2>&1 <<'END' &
-          exec dockerd --host unix:///var/run/docker.sock --host tcp://127.0.0.1:2375 --tls=false
-          END
-          for i in $(seq 60); do docker info > /dev/null 2>&1 && break; sleep 2; done
-          docker version || { cat "$RUNNER_TEMP/dockerd.log"; exit 1; }
+        run: bash scripts/ci/windows-docker.sh
 
       - name: Build this checkout's dashboard
         timeout-minutes: 10
@@ -148,14 +132,17 @@ jobs:
           npm pack --pack-destination "$RUNNER_TEMP"
           mv "$RUNNER_TEMP"/switchyard-cli-*.tgz "$RUNNER_TEMP/cli.tgz"
 
-      - name: The app installs everything and signs in, then opens again
-        timeout-minutes: 10
+      - name: Build the one-click installer
         working-directory: desktop
         run: |
           echo '{"imageTag": "server-test"}' > "$SWITCHYARD_CONFIG"
           npm ci
-          npm run smoke
-          npm run smoke
+          npm run dist
+
+      - name: Install, sign in twice and test the packed MCP client
+        timeout-minutes: 15
+        shell: pwsh
+        run: ./scripts/ci/windows-install.ps1 -CliPackage "$env:RUNNER_TEMP/cli.tgz"
 
       - name: "`switchyard deploy`, `down` and `up`, in PowerShell"
         timeout-minutes: 10
@@ -167,6 +154,7 @@ jobs:
           'require("node:http").createServer((_, page) => page.end("hello from a folder")).listen(process.env.PORT);' > server.js
           npx --yes --package "$env:RUNNER_TEMP/cli.tgz" switchyard deploy
           while ((docker service ls --filter name=node-app --format '{{.Replicas}}') -ne '1/1') { Start-Sleep 2 }
+          node "$env:GITHUB_WORKSPACE/scripts/ci/windows-mcp.mjs" "$env:RUNNER_TEMP/mcp/node_modules/switchyard-cli/dist/cli.js"
           npx --yes --package "$env:RUNNER_TEMP/cli.tgz" switchyard down --yes
           npx --yes --package "$env:RUNNER_TEMP/cli.tgz" switchyard up --headless
           npx --yes --package "$env:RUNNER_TEMP/cli.tgz" switchyard status

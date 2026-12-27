@@ -355,6 +355,43 @@ jobs:
             "release/$exe" "release/$exe.blockmap" "release/latest.yml"
           echo "signed installer + rebuilt updater feed uploaded"
 
+  # Exercise the exact installer (including any signing changes), published
+  # image and npm package together before moving the desktop update channel.
+  windows-install:
+    needs: [release, desktop, npm]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.npm.result == 'success' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write # Only maintainers can read assets of a draft release.
+    env:
+      DOCKER_HOST: tcp://127.0.0.1:2375
+      SWITCHYARD_CONFIG: ${{ github.workspace }}/../switchyard.json
+      WSL_UTF8: 1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Download the draft installer and update feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart("v")
+          gh release download $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --dir desktop/release --pattern "Switchyard-Setup-$version.exe" --pattern latest.yml
+      - name: Start Docker in WSL
+        timeout-minutes: 10
+        shell: bash
+        run: bash scripts/ci/windows-docker.sh
+      - name: Install, sign in twice and exercise the published MCP client
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart("v")
+          ./scripts/ci/windows-install.ps1 -CliPackage "switchyard-cli@$version"
+
   # Flip the draft live once the assets a Windows user needs are actually on
   # it, and mark it Latest only if it is the newest stable (so /releases/latest
   # and the image's latest tag cannot regress). Runs even if
@@ -372,10 +409,10 @@ jobs:
   #   - prepend a "which file do I download" table to the generated notes so
   #     the first thing a visitor sees answers exactly that
   publish:
-    needs: [release, desktop, image, npm]
+    needs: [release, desktop, image, npm, windows-install]
     outputs:
       is_newest: ${{ steps.latest.outputs.is_newest }}
-    if: ${{ !cancelled() && needs.release.result == 'success' && needs.image.result == 'success' && needs.npm.result == 'success' }}
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.image.result == 'success' && needs.npm.result == 'success' && needs.windows-install.result == 'success' }}
     runs-on: ubuntu-latest
     # Serialize the decision and both promotions across tags. An early check
     # could become stale while a newer release finishes building.
