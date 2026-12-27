@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { STORE_SERVICE, STORE_VOLUME } from "../core/config.js";
 import { downControlPlane } from "../core/control-plane.js";
-import { docker, dockerInherit, dockerOk, usingColima } from "../core/docker.js";
+import { desktopEngineName, docker, dockerInherit, dockerOk } from "../core/docker.js";
 import { UserError } from "../core/errors.js";
 import { ensureLocalIngress, removeLocalIngress } from "../core/local-ingress.js";
 import { inspectPurgeResources } from "../core/purge.js";
@@ -42,11 +42,11 @@ async function ensureSecrets(): Promise<void> {
 
 /**
  * Swarm rejects tasks whose bind source is missing, and /etc/dokploy lives
- * inside Docker Desktop's Linux VM — pre-create it with a throwaway
+ * inside the engine's Linux VM — pre-create it with a throwaway
  * container (the -v flag auto-creates the path).
  */
-async function ensureEtcDokploy(log: (m: string) => void): Promise<void> {
-  log("Preparing /etc/dokploy inside the Docker Desktop VM ...");
+async function ensureEtcDokploy(engine: string, log: (m: string) => void): Promise<void> {
+  log(`Preparing /etc/dokploy inside the ${engine} VM ...`);
   const code = await dockerInherit([
     "run",
     "--rm",
@@ -57,7 +57,7 @@ async function ensureEtcDokploy(log: (m: string) => void): Promise<void> {
     "-c",
     "chmod 777 /mnt/dokploy",
   ]);
-  if (code !== 0) throw new UserError("Could not pre-create /etc/dokploy inside the Docker Desktop VM.");
+  if (code !== 0) throw new UserError(`Could not pre-create /etc/dokploy inside the ${engine} VM.`);
 }
 
 /** Runs in the database's container. Dokploy also leaves out the line end that a secret can have. */
@@ -120,7 +120,7 @@ export async function migrateColimaPort(port: number, log: (m: string) => void) 
   }
 }
 
-async function createServices(dokployPort: number, oldDatabase: boolean, log: (m: string) => void): Promise<void> {
+async function createServices(dokployPort: number, oldDatabase: boolean, colima: boolean, log: (m: string) => void): Promise<void> {
   if (!(await serviceExists("dokploy-postgres"))) {
     log("Creating service dokploy-postgres ...");
     const code = await dockerInherit([
@@ -150,7 +150,7 @@ async function createServices(dokployPort: number, oldDatabase: boolean, log: (m
     if (code !== 0) throw new UserError("Creating dokploy-redis failed.");
   }
 
-  const publishMode = await usingColima() ? "host" : "ingress";
+  const publishMode = colima ? "host" : "ingress";
   if (!(await serviceExists("dokploy"))) {
     const addrRes = await docker(["node", "inspect", "self", "--format", "{{ .Status.Addr }}"]);
     if (addrRes.code !== 0) throw new UserError(`docker node inspect self failed:\n${addrRes.stderr.trim()}`);
@@ -228,9 +228,10 @@ export const dockerDesktopPlatform: PlatformModule = {
       );
     }
 
+    const engine = await desktopEngineName();
     await ensureSecrets();
-    await ensureEtcDokploy(log);
-    await createServices(cfg.dokployPort, oldDatabase, log);
+    await ensureEtcDokploy(engine, log);
+    await createServices(cfg.dokployPort, oldDatabase, engine === "Colima", log);
 
     log("Waiting for services to converge (first image pulls take a while) ...");
     // We create Redis for older releases, but Dokploy v0.32.0+ removes it on startup.
@@ -246,9 +247,11 @@ export const dockerDesktopPlatform: PlatformModule = {
     }
 
     if (!cfg.skipTraefik) {
-      log("Note: Traefik is not managed on Docker Desktop — domains will not route. (skipTraefik=false is ignored here.)");
+      log("The skipTraefik setting for public domains only applies to Linux servers.");
     }
-    log("Auto-URL is off on Docker Desktop (Traefik is unmanaged) — app deploys won't get a public URL; add a domain manually if you need one.");
+    if (!cfg.localIngress) {
+      log("Local app links are off. Run `switchyard local-ingress up` to enable .localhost links over HTTP.");
+    }
 
     if (cfg.store && cfg.storePassword) {
       await ensureMetricsStore(cfg.storePassword, log);
@@ -263,6 +266,7 @@ export const dockerDesktopPlatform: PlatformModule = {
     if (action === "up") {
       const result = await ensureLocalIngress(cfg, log);
       if (result === "unchanged") log("Local ingress already running (unchanged).");
+      log(`Open .localhost app links on this computer over HTTP on port ${cfg.localIngressHttpPort}.`);
     } else {
       await removeLocalIngress(log);
     }

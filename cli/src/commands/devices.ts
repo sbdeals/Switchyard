@@ -1,5 +1,6 @@
 import { Command } from "commander";
 
+import { MAX_APP_INPUT } from "../core/cluster-app.js";
 import { dashboardCall } from "../core/cluster-views.js";
 import { UserError } from "../core/errors.js";
 import { parsePort } from "../core/util.js";
@@ -23,16 +24,21 @@ function hours(value: string, maximum: number) {
   return Number(value);
 }
 
-async function promptInput() {
-  if (process.stdin.isTTY) throw new UserError("Pipe a prompt on standard input.");
+async function readInput(subject: string, limit: number) {
+  if (process.stdin.isTTY) throw new UserError(`Pipe a ${subject} on standard input.`);
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of process.stdin) {
     size += chunk.length;
-    if (size > 128 * 1024) throw new UserError("The prompt is too large.");
+    if (size > limit) throw new UserError(`The ${subject} is too large.`);
     chunks.push(chunk);
   }
-  const prompt = Buffer.concat(chunks).toString("utf8");
+  try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(Buffer.concat(chunks)); }
+  catch { throw new UserError("Standard input must be UTF-8."); }
+}
+
+async function promptInput() {
+  const prompt = await readInput("prompt", 128 * 1024);
   if (!prompt.trim() || prompt.length > 64_000) throw new UserError("Pipe a prompt of 1–64,000 characters.");
   return prompt;
 }
@@ -66,14 +72,26 @@ export function createDevicesCommand() {
   const target = (name: string) => command.command(name)
     .requiredOption("--project <id>", "project ID")
     .option("--device <id>", "target one device with admin access (omit for project pool)");
-  target("run-app <image>").description("Launch a stateless HTTP preview from Docker Hub")
+  target("run-app <image>").description("Launch an HTTP app from Docker Hub. Portable hosts retain /data across moves.")
     .requiredOption("--port <port>", "HTTP port inside the container", parsePort)
     .action((image, { project, device, port }) => send({ action: "run", projectId: project, deviceId: device,
       task: { kind: "app", image, port } }));
   target("run-ai <model>").description("Submit a prompt from standard input to an approved local model")
     .action(async (model, { project, device }) => send({ action: "run", projectId: project, deviceId: device,
       task: { kind: "ai", model, prompt: await promptInput() } }));
-  command.command("cancel <job-id>").description("Cancel a job or stop a preview").action(jobId => send({ action: "cancel", jobId }));
+  command.command("move <job-id>").description("Move a ready portable app with its dashboard link and /data")
+    .option("--device <id>", "choose the host as an admin, removing operator control (omit to stay in the pool)")
+    .action((jobId, { device }) => send({ action: "move", jobId, deviceId: device }));
+  command.command("request <job-id> [path]").description("Send a request to a portable app and show a short, untrusted response")
+    .option("--method <method>", "GET, HEAD, POST, PUT, PATCH or DELETE", "GET")
+    .option("--data-stdin", "read a UTF-8 request body from stdin (up to 64 KiB, no credentials)")
+    .option("--content-type <mime>", "text/plain, application/json or application/x-www-form-urlencoded")
+    .action(async (jobId, path, { method, dataStdin, contentType }) => send({
+      action: "request", jobId, path: path ?? "/", method: method.toUpperCase(), contentType,
+      body: dataStdin ? await readInput("request body", MAX_APP_INPUT) : undefined,
+    }));
+  command.command("cancel <job-id>").description("Cancel a job or stop an app and delete its saved data")
+    .action(jobId => send({ action: "cancel", jobId }));
   return command;
 }
 
@@ -83,7 +101,7 @@ export function createTeamCommand() {
   command.command("invite").description("Print a one-time project token. Store the output privately.")
     .requiredOption("--name <name>", "name of the person or agent")
     .requiredOption("--project <id>", "project ID")
-    .option("--role <role>", "viewer or operator (can run and cancel pool jobs)", "viewer")
+    .option("--role <role>", "viewer or operator (can run and cancel pool jobs, move and use pooled apps)", "viewer")
     .option("--ttl-hours <count>", "1–720 hours", "24")
     .action(({ name, project, role, ttlHours }) => send({ action: "invite", name, projectId: project, role, ttlHours: hours(ttlHours, 720) }));
   command.command("revoke <id>").description("Revoke one team token").action(id => send({ action: "revoke", id }));

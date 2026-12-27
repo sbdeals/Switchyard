@@ -7,6 +7,7 @@ import { openAiSecret, sealAiSecret } from "../ai-secret";
 import { containsSwitchyardCredential } from "../credential-pattern";
 import { reconcileProjects, restoreProject, retireProject } from "../devices/cluster";
 import { isDeviceTransport, secureDashboardRequest } from "../device-transport";
+import { hasSystemCredentials, systemProjectIds } from "../dokploy";
 import { exclusive, metadataDirectory, writeMetadata } from "../metadata-file";
 import { json, platformRoute, readJson } from "../platform/api";
 
@@ -55,7 +56,7 @@ async function load(file: string): Promise<Ledger> {
 
 // Serialize revocation with authorization AND dispatch across route bundles.
 // A second process must fail closed during a write, even after interruption.
-async function transact(handle: (state: Ledger, save: () => Promise<void>) => Promise<Response>) {
+async function transact<T>(handle: (state: Ledger, save: () => Promise<void>) => Promise<T>) {
   const dir = metadataDirectory("team");
   const file = join(dir, hash(process.env.DOKPLOY_URL ?? "").toString("hex") + ".json");
   return exclusive(file, async () => {
@@ -120,8 +121,11 @@ async function changeInventory(organizationId: string, change: Change) {
     if (change.action === "sync") {
       // Date the snapshot before querying Dokploy. A delayed read cannot
       // supersede a newer inventory or undo a deletion in progress.
-      if (change.verifiedAt > now || now - change.verifiedAt > 60_000) return denied();
+      if (!Number.isSafeInteger(change.verifiedAt) || change.verifiedAt > now ||
+          now - change.verifiedAt > 60_000) return denied();
       const visible = new Set(change.projectIds);
+      if (visible.size !== change.projectIds.length ||
+          change.projectIds.some(id => !resource.safeParse(id).success || containsSwitchyardCredential(id))) return denied();
 
       if (change.verifiedAt < record.verifiedAt) {
         // Overlapping tabs often finish in reverse order. A matching older
@@ -195,6 +199,25 @@ export function reconcileTeamProjects(organizationId: string, projectIds: string
   return changeInventory(organizationId, { action: "sync", projectIds, verifiedAt });
 }
 
+const runtime = globalThis as typeof globalThis & { __switchyardInventoryReads?: Map<string, Promise<void>> };
+const reads = runtime.__switchyardInventoryReads ??= new Map<string, Promise<void>>();
+
+/** Only call with an authenticated ledger's scope. Share a single refresh
+ * across team, worker and inference requests without holding either ledger
+ * lock while communicating with Dokploy. A failed check never extends a grant. */
+export async function refreshTeamInventory(organizationId: string, verifiedAt: number) {
+  const now = Date.now();
+  if (verifiedAt <= now && now - verifiedAt < 30_000) return;
+  const key = JSON.stringify([metadataDirectory("team"), process.env.DOKPLOY_URL, organizationId]);
+  const pending = reads.get(key);
+  if (pending) return pending;
+  const refresh = systemProjectIds(organizationId)
+    .then(ids => reconcileTeamProjects(organizationId, ids, now))
+    .finally(() => reads.delete(key));
+  reads.set(key, refresh);
+  return refresh;
+}
+
 function activeProject(state: Ledger, organizationId: string, projectId: string, now: number) {
   const record = state.inventories.find(item => item.organizationId === organizationId);
   return record && now >= record.verifiedAt && now - record.verifiedAt < 86_400_000 && record.projectIds.includes(projectId);
@@ -265,17 +288,39 @@ export async function manageTeam(request: Request) {
 export async function withTeamAccess(
   request: Request, handle: (grant: Grant) => Promise<Response>, input?: unknown,
 ): Promise<Response> {
-  if (!isDeviceTransport(request) || new URL(request.url).pathname !== "/api/devices") return denied();
+  if (!isDeviceTransport(request) || !secureDashboardRequest(request) ||
+      new URL(request.url).pathname !== "/api/devices") return denied();
   const digest = hash(request.headers.get("authorization")!.slice(7));
-  return transact(async (state, save) => {
+  const findGrant = (state: Ledger) => {
     const matches = state.members.filter(m => timingSafeEqual(digest, Buffer.from(m.digest, "hex")));
-    if (matches.length !== 1 || matches[0].revokedAt || matches[0].expiresAt <= Date.now()) return denied();
-    const { organizationId, projectId, role, id, expiresAt } = matches[0];
+    if (matches.length === 1 && !matches[0].revokedAt && matches[0].expiresAt > Date.now()) return matches[0];
+  };
+  if (hasSystemCredentials()) {
+    const scope = await transact(async state => {
+      const grant = findGrant(state);
+      if (!grant) return denied();
+      const record = state.inventories.find(item => item.organizationId === grant.organizationId);
+      if (!record?.projectIds.includes(grant.projectId)) return denied();
+      return { organizationId: record.organizationId, verifiedAt: record.verifiedAt };
+    });
+    if (scope instanceof Response) return scope;
+    try {
+      await refreshTeamInventory(scope.organizationId, scope.verifiedAt);
+    } catch {
+      return unavailable();
+    }
+  }
+  return transact(async (state, save) => {
+    // An admin can revoke or delete, and a grant can expire, during the read.
+    const grant = findGrant(state);
+    if (!grant) return denied();
+    const { organizationId, projectId, role, id, expiresAt } = grant;
     if (!activeProject(state, organizationId, projectId, Date.now())) return denied();
     const actor = "team:" + id;
     const action = input && typeof input === "object" && "action" in input ? input.action : undefined;
     const write = request.method === "POST";
-    const allowed = !write || (role === "operator" && (action === "run" || action === "cancel"));
+    const allowed = !write || (role === "operator" &&
+      (action === "run" || action === "cancel" || action === "move" || action === "request"));
     const operation = write ? (allowed ? String(action) : "write") : "list";
     if (write && allowed) {
       log(state, organizationId, actor, "requested " + operation, projectId);

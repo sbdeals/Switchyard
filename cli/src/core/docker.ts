@@ -165,20 +165,24 @@ export async function localDockerScriptEnv(): Promise<string[]> {
 /** Identify the selected engine, including a named profile or a symlink at
  * /var/run/docker.sock. Merely having Colima installed says nothing about
  * the daemon currently in use. Docker gives DOCKER_CONTEXT precedence. */
-export async function usingColima(): Promise<boolean> {
-  if (process.platform !== "darwin") return false;
+export async function desktopEngineName(): Promise<string> {
+  if (process.platform === "win32") return "Docker Desktop";
+  if (process.platform !== "darwin") return "Docker";
   const env = dockerEnv();
   const host = startupContext.getStore()?.host ?? (env.DOCKER_HOST && !env.DOCKER_CONTEXT
     ? env.DOCKER_HOST : (await inspectDesktopContext())?.host);
-  if (!host?.startsWith("unix:///")) return false;
+  if (!host?.startsWith("unix:///")) return "Docker";
   const socket = host.slice("unix://".length);
-  const colima = /\/\.colima\/(?:[^/]+\/)?docker\.sock$/;
-  if (colima.test(socket)) return true;
+  const paths = [socket];
   try {
-    return colima.test(realpathSync.native(socket));
+    paths.push(realpathSync.native(socket));
   } catch {
-    return false;
+    // A stopped engine may not have created its socket yet.
   }
+  if (paths.some(path => /\/\.colima\/(?:[^/]+\/)?docker\.sock$/.test(path))) return "Colima";
+  if (paths.some(path => /\/\.orbstack\/run\/docker\.sock$/.test(path))) return "OrbStack";
+  if (paths.some(path => /\/\.docker\/run\/docker\.sock$/.test(path))) return "Docker Desktop";
+  return "Docker";
 }
 
 export const docker = (args: string[], opts: RunOptions = {}): Promise<RunResult> =>

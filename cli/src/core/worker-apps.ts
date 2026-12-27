@@ -150,18 +150,21 @@ export async function localEngine(additions: string[] = [], socket?: string) {
       shared.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
     });
   }
-  return { args, env, execute, dispose, allowed, imageId };
+  const launch = (command: string[], options: { timeout?: number; signal?: AbortSignal } = {}) =>
+    spawn("docker", [...args, ...command], { ...options, env, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+  return { args, env, launch, execute, dispose, allowed, imageId };
 }
-type Engine = Awaited<ReturnType<typeof localEngine>>;
+export type Engine = Awaited<ReturnType<typeof localEngine>>;
 
 const sandbox = ["--rm", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
   "--log-driver", "none", "--label", "traefik.enable=false", "--pull", "never"];
 
-export function previewArgs(name: string, relay: string, id: string) {
+export function previewArgs(name: string, relay: string, id: string, portable = false) {
   const scratch = (path: string) => ["--tmpfs", path + ":rw,noexec,nosuid,nodev,size=32m,mode=1777"];
   return ["run", "-d", "--name", name, ...sandbox, "--user", "65532:65532", "--memory", "512m",
     "--memory-swap", "512m", "--cpus", "1", "--pids-limit", "128", ...scratch("/tmp"), ...scratch("/run"),
-    ...scratch("/var/cache/nginx"), "--network", "container:" + relay, "--pid", "container:" + relay, id];
+    ...scratch("/var/cache/nginx"), "--network", "container:" + relay, "--pid", "container:" + relay,
+    ...(portable ? ["--volumes-from", relay] : []), id];
 }
 
 /** Loopback inside an isolated network namespace. Only this worker opens
@@ -226,7 +229,15 @@ export async function healthy(port: number, host: string, signal: AbortSignal) {
   });
 }
 
-export async function hostApp(engine: Engine, app: App, host: string, signal: AbortSignal, ready: (port: number) => void) {
+// An anonymous volume is removed with the two --rm containers even after a
+// worker crash. tmpfs bounds both file contents and inode use. The helper
+// keeps this mount alive from restore until teardown, including app startup.
+const dataVolume = 'type=volume,target=/data,volume-nocopy,volume-driver=local,volume-opt=type=tmpfs,volume-opt=device=tmpfs,' +
+  '"volume-opt=o=size=32m,nr_inodes=4096,uid=65532,gid=65532,mode=0700,noexec,nosuid,nodev"';
+
+export async function withAppSandbox(engine: Engine, app: App, signal: AbortSignal, portable: boolean, serve: (sandbox: {
+  name: string; relay: string; active: AbortSignal; connect: () => Duplex; start: () => Promise<string>;
+}) => Promise<void>) {
   if (!engine.allowed.has(app.image)) throw new Error("Image not approved.");
   const id = await engine.imageId(app.image, signal);
   const relayId = await engine.imageId(helper, signal);
@@ -235,53 +246,66 @@ export async function hostApp(engine: Engine, app: App, host: string, signal: Ab
   const relay = name + "-relay";
   // The helper owns a private PID namespace. Its exit (including lost
   // stdin or a frozen worker) makes the kernel reap the preview as well.
-  const watchdog = spawn("docker", [...engine.args, "run", "--name", relay, "-i", ...sandbox, "--user", "65534:65534",
-    "--memory", "32m", "--cpus", "0.25", "--pids-limit", "32", "--network", "none",
+  const watchdog = engine.launch(["run", "--name", relay, "-i", ...sandbox, "--user", "65534:65534",
+    "--memory", portable ? "128m" : "32m", "--cpus", "0.25", "--pids-limit", "32", "--network", "none",
+    ...(portable ? ["--memory-swap", "128m", "--mount", dataVolume] : []),
     "--sysctl", "net.ipv4.ip_unprivileged_port_start=0", relayId, "sh", "-c",
-    "echo ready; while read -r -t 30 tick; do :; done"],
-  { env: engine.env, stdio: ["pipe", "pipe", "ignore"], windowsHide: true });
+    "echo ready; while read -r -t 30 tick; do :; done"]);
+  watchdog.stderr.resume();
   const lost = new AbortController();
   watchdog.on("error", () => lost.abort());
   watchdog.on("close", () => lost.abort());
   watchdog.stdin.on("error", () => lost.abort());
   const active = AbortSignal.any([signal, lost.signal]);
   const tick = setInterval(() => watchdog.stdin.write("keep\n"), 3000);
-  const server = previewServer(() => {
-    const child = spawn("docker", [...engine.args, "exec", "-i", relay, "nc", "127.0.0.1", String(app.port)],
-      { env: engine.env, stdio: ["pipe", "pipe", "ignore"], windowsHide: true, timeout: 35_000 });
+  const connect = () => {
+    active.throwIfAborted();
+    const child = engine.launch(["exec", "-i", relay, "nc", "127.0.0.1", String(app.port)], { timeout: 35_000 });
+    child.stderr.resume();
     const socket = Duplex.from({ readable: child.stdout, writable: child.stdin });
     child.once("error", () => socket.destroy(new Error("Relay unavailable.")));
     socket.once("close", () => child.kill());
     return socket;
-  });
+  };
   try {
     await once(watchdog.stdout, "data", { signal: AbortSignal.any([active, AbortSignal.timeout(10_000)]) });
-    await engine.execute(previewArgs(name, relay, id), 15_000, active);
-    server.listen(0, host);
-    await once(server, "listening", { signal: active });
-    const address = server.address();
-    if (!address || typeof address === "string") throw new Error();
-    let failures = 0;
-    let started = false;
-    for (;;) {
-      active.throwIfAborted();
-      if (await healthy(address.port, host, active)) {
-        if (!started) ready(address.port);
-        started = true;
-        failures = 0;
-      } else if (++failures >= (started ? 2 : 20)) {
-        throw new Error("Application is unhealthy.");
-      }
-      await delay(started ? 5000 : 750, undefined, { signal: active });
-    }
+    const start = () => engine.execute(previewArgs(name, relay, id, portable), 15_000, active);
+    await serve({ name, relay, active, connect, start });
   } finally {
     clearInterval(tick);
-    server.close();
-    server.closeAllConnections();
     watchdog.stdin.end();
     try {
       await engine.execute(["rm", "-f", "-v", name, relay], 6000);
     } catch { /* --rm and watchdog exit normally race this cleanup. */ }
     watchdog.kill();
   }
+}
+
+export async function hostApp(engine: Engine, app: App, host: string, signal: AbortSignal, ready: (port: number) => void) {
+  await withAppSandbox(engine, app, signal, false, async ({ active, connect, start }) => {
+    await start();
+    const server = previewServer(connect);
+    try {
+      server.listen(0, host);
+      await once(server, "listening", { signal: active });
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error();
+      let failures = 0;
+      let started = false;
+      for (;;) {
+        active.throwIfAborted();
+        if (await healthy(address.port, host, active)) {
+          if (!started) ready(address.port);
+          started = true;
+          failures = 0;
+        } else if (++failures >= (started ? 2 : 20)) {
+          throw new Error("Application is unhealthy.");
+        }
+        await delay(started ? 5000 : 750, undefined, { signal: active });
+      }
+    } finally {
+      server.close();
+      server.closeAllConnections();
+    }
+  });
 }

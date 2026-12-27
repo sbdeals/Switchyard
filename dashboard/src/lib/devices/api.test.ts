@@ -1,3 +1,5 @@
+import { gzipSync } from "node:zlib";
+import { POST as relay } from "@/app/api/devices/relay/route";
 import { mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -822,5 +824,143 @@ describe("workbench inference", () => {
     await expect(result).rejects.toThrow("could not complete");
     expect((await poll(pool, [done(lease, "late")])).leases).toEqual([]);
     expect((await snapshot()).jobs).toEqual([]);
+  });
+});
+
+describe("portable app handoff", () => {
+  const portable = { machine: { portable: true as const } };
+  const saved = (message: string) => gzipSync(message).toString("base64");
+  const original = saved("private file and SQLite WAL");
+  const updated = saved("committed changes");
+  const reply = { status: 200, headers: { "content-type": "text/plain" }, body: Buffer.from("ok").toString("base64") };
+  const request = (jobId: string) => ({ action: "request", jobId, path: "/save", method: "POST", body: "YWJj" });
+  function sendRelay(device: Pair, lease: Lease, data: object, status = 200, headers = {}) {
+    return read(relay(new Request(origin + "/api/devices/relay", {
+      method: "POST", body: JSON.stringify({ ...fence(lease), ...data }),
+      headers: { "content-type": "application/json", authorization: "Bearer " + device.token, ...headers },
+    })), status);
+  }
+  const restore = { action: "restore" };
+  const commit = (revision: number, archive?: string) => ({ action: "commit", revision, archive });
+  async function start(device: Pair, pooled = false) {
+    const { job } = await admin(run(app, pooled ? undefined : device.deviceId));
+    const [lease] = (await poll(device)).leases;
+    expect(lease.task).toEqual({ ...app, portable: true });
+    expect(await sendRelay(device, lease, restore)).toEqual({ revision: 0 });
+    expect(await sendRelay(device, lease, commit(0, original))).toEqual({ revision: 1 });
+    expect(job.url).toBe("/devices/apps/" + job.id);
+    return lease;
+  }
+  it("publishes replies after durable commit, drains to a chosen host, then recovers at the same link after a crash", async () => {
+    const a = await pair(["host", "failover"], portable);
+    const b = await pair(["host"], portable);
+    const lease = await start(a);
+    const { jobId } = lease;
+    const response = admin(request(jobId));
+    const { request: dispatched } = await sendRelay(a, lease, { action: "next", revision: 1 });
+    expect(dispatched).toMatchObject({ path: "/save", method: "POST", body: "YWJj", headers: {} });
+    await sendRelay(a, lease, commit(1), 403);
+    await sendRelay(a, lease, { ...commit(1), requestId: jobId, reply }, 403);
+    const save = { ...commit(1, updated), requestId: dispatched.id, reply };
+    await sendRelay(a, lease, save);
+    expect(await response).toEqual(reply);
+    await sendRelay(a, lease, save, 403);
+    await admin({ action: "move", jobId, deviceId: b.deviceId });
+    expect((await poll(b)).leases).toEqual([]);
+    await admin(request(jobId), 503);
+    expect(await sendRelay(a, lease, { action: "next", revision: 2 })).toEqual({ drain: true });
+    await sendRelay(a, lease, { ...commit(2), drain: true });
+    const [moved] = (await poll(b)).leases;
+    await sendRelay(a, lease, commit(3, original), 403);
+    expect(await sendRelay(b, moved, restore)).toEqual({ revision: 3, archive: updated });
+    expect((await snapshot()).jobs[0]).toMatchObject({ moving: true, status: "running" });
+    await sendRelay(b, moved, commit(3));
+    const link = "/devices/apps/" + jobId;
+    expect((await snapshot()).jobs[0]).toMatchObject({ status: "ready", url: link, deviceId: b.deviceId });
+    const final = saved("new writer on host B");
+    await sendRelay(b, moved, commit(4, final));
+    now += HEARTBEAT_MS;
+    const [backup] = (await poll(a)).leases;
+    await sendRelay(b, moved, commit(5, updated), 403);
+    expect(await sendRelay(a, backup, restore)).toEqual({ revision: 5, archive: final });
+    await sendRelay(a, backup, commit(5));
+    expect((await snapshot()).jobs[0]).toMatchObject({ url: link, status: "ready", deviceId: a.deviceId });
+    const files = join(directory, "device-data");
+    for (const file of await readdir(files)) {
+      expect(await readFile(join(files, file), "utf8")).not.toContain(final);
+    }
+    await admin({ action: "cancel", jobId });
+    expect(await readdir(files)).toEqual([]);
+    await sendRelay(a, backup, commit(6, original), 403);
+  });
+  it("never downgrades after a failed destination or silently restores empty data", async () => {
+    const a = await pair(["host"], portable);
+    const b = await pair(["host"], portable);
+    const direct = await pair(["host", "failover"]);
+    const lease = await start(a);
+    await admin({ action: "move", jobId: lease.jobId, deviceId: direct.deviceId }, 409);
+    await admin({ action: "move", jobId: lease.jobId, deviceId: b.deviceId });
+    await sendRelay(a, lease, { ...commit(1, updated), drain: true });
+    const [replacement] = (await poll(b)).leases;
+    await sendRelay(b, replacement, restore);
+    await poll(b, [{ ...fence(replacement), status: "failed" }]);
+    const [fallback] = (await poll(a)).leases;
+    expect(await sendRelay(a, fallback, restore)).toEqual({ revision: 2, archive: updated });
+    await sendRelay(a, fallback, commit(2));
+    await admin({ action: "drain", deviceId: a.deviceId });
+    await sendRelay(a, fallback, { ...commit(3), drain: true });
+    now += hour;
+    expect((await poll(direct)).leases).toEqual([]);
+    expect((await snapshot()).jobs[0]).toMatchObject({ status: "queued", moving: true });
+    const files = join(directory, "device-data");
+    for (const file of await readdir(files)) await writeFile(join(files, file), '"broken"');
+    await admin({ action: "configure", deviceId: b.deviceId, projectIds: ["a"], roles: ["host", "failover"] });
+    const [attempt] = (await poll(b)).leases;
+    await sendRelay(b, attempt, restore, 503);
+    await sendRelay(b, attempt, commit(4, original), 403);
+  });
+
+  it("requires the issued worker, a restore and initial snapshot, and strict scoped app inputs", async () => {
+    const host = await pair(["host"], portable);
+    const other = await pair(["host"], portable);
+    await admin(run(app, host.deviceId));
+    const [lease] = (await poll(host)).leases;
+    const { jobId } = lease;
+    await sendRelay(other, lease, restore, 403);
+    await sendRelay(host, lease, restore, 401, { cookie: session() });
+    await sendRelay(host, lease, commit(0, original), 403);
+    await sendRelay(host, lease, restore);
+    await sendRelay(host, lease, commit(0), 403);
+    await sendRelay(host, lease, commit(0, "not a snapshot"), 400);
+    await poll(host, [ready(lease)]);
+    expect((await snapshot()).jobs[0].status).toBe("running");
+    await sendRelay(host, lease, commit(0, original));
+    const send = request(jobId);
+    for (const path of ["//other", "https://other", "/a\\b", "/x\r\n", "/#"]) await admin({ ...send, path }, 400);
+    await admin({ ...send, headers: { cookie: "x" } }, 400);
+    await admin({ ...send, body: Buffer.from(host.token).toString("base64") }, 400);
+    await team(await grant("operator"), send, 403);
+    await team(await grant("viewer"), send, 403);
+    await admin({ action: "revoke", deviceId: host.deviceId });
+    await sendRelay(host, lease, commit(1), 403);
+  });
+
+  it("allows project operators to use the pool alone and keeps temporary access bounded", async () => {
+    const a = await pair(["host", "pool"], { ...portable, ttlHours: 1 });
+    const lease = await start(a, true);
+    const b = await pair(["host", "pool"], portable);
+    const operator = await grant("operator");
+    const move = { action: "move", jobId: lease.jobId };
+    await team(operator, { ...move, deviceId: b.deviceId }, 403);
+    const result = team(operator, request(lease.jobId));
+    const { request: dispatched } = await sendRelay(a, lease, { action: "next", revision: 1 });
+    await sendRelay(a, lease, { ...commit(1), requestId: dispatched.id, reply });
+    expect(await result).toEqual(reply);
+    await team(operator, move);
+    now += hour;
+    await team(operator, request(lease.jobId), 403);
+    await sendRelay(a, lease, commit(2, updated), 403);
+    const [standby] = (await poll(b)).leases;
+    expect((await sendRelay(b, standby, restore)).archive).toBe(original);
   });
 });

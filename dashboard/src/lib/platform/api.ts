@@ -20,9 +20,9 @@ export function json(data: unknown, status = 200) {
 }
 
 /** Bound the actual stream, including chunked bodies. Do not normalize signed bytes. */
-export async function readBody(request: Request): Promise<string> {
+export async function readBody(request: Request, limit = maxBody): Promise<string> {
   if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json" ||
-      Number(request.headers.get("content-length")) > maxBody || !request.body) throw new InvalidBody();
+      Number(request.headers.get("content-length")) > limit || !request.body) throw new InvalidBody();
   const reader = request.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   let size = 0;
@@ -32,7 +32,7 @@ export async function readBody(request: Request): Promise<string> {
       const { done, value } = await reader.read();
       if (done) return body + decoder.decode();
       size += value.length;
-      if (size > maxBody) throw new InvalidBody();
+      if (size > limit) throw new InvalidBody();
       body += decoder.decode(value, { stream: true });
     }
   } catch {

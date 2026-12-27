@@ -12,6 +12,7 @@ export interface Machine {
   gpu?: string;
   ip: string;
   docker: boolean;
+  portable?: true;
   models: string[];
   slots: number;
 }
@@ -47,12 +48,18 @@ export interface Job {
   label: string;
   status: "queued" | "running" | "ready" | "failed" | "cancelled" | "done";
   url?: string;
+  portable?: true;
+  moving?: true;
+  pooled?: true;
+  savedAt?: number;
+  savedBytes?: number;
   result?: string;
   error?: string;
   createdAt: number;
 }
 
 export interface DeviceSnapshot {
+  inventory?: { automatic: boolean; checkedAt?: number };
   devices: Device[];
   jobs: Job[];
   audit: Audit[];
@@ -72,13 +79,30 @@ export type DeviceAction =
   | (DeviceGrant & { action: "configure"; keepExpiry?: true })
   | { action: "drain" | "revoke"; deviceId: string }
   | { action: "run"; projectId: string; deviceId?: string; task: Task }
+  | { action: "move"; jobId: string; deviceId?: string }
+  | { action: "request"; jobId: string; method: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
+      path: string; contentType?: string; body?: string }
   | { action: "cancel"; jobId: string };
+
+export interface RelayRequest {
+  id: string;
+  method: string;
+  path: string;
+  headers: Record<string, string>;
+  body: string;
+}
+
+export interface RelayReply {
+  status: number;
+  headers: Record<string, string>;
+  body: string;
+}
 
 export interface Lease {
   jobId: string;
   leaseId: string;
   /** Only an internal connection check can set probe. Public jobs stay strict. */
-  task: AppTask | (AiTask & { probe?: true });
+  task: (AppTask & { portable?: true }) | (AiTask & { probe?: true });
   expiresAt: number;
   /** Relative to the start of the poll. Workers needn't trust synchronized clocks. */
   ttlMs: number;

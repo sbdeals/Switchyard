@@ -24,9 +24,9 @@ const machine: z.ZodType<Machine> = z.strictObject({
   ramBytes: z.int().nonnegative(), freeRamBytes: z.int().nonnegative(),
   diskBytes: z.int().nonnegative(), freeDiskBytes: z.int().nonnegative(),
   ip: z.string().max(45).refine(value => !value.includes("%") && !!isIP(value)),
-  docker: z.boolean(), gpu: label(200).optional(),
+  portable: z.literal(true).optional(), docker: z.boolean(), gpu: label(200).optional(),
   models: z.array(model).max(128), slots: z.int().min(1).max(16),
-}).refine(m => m.freeRamBytes <= m.ramBytes && m.freeDiskBytes <= m.diskBytes);
+}).refine(m => (!m.portable || m.docker) && m.freeRamBytes <= m.ramBytes && m.freeDiskBytes <= m.diskBytes);
 
 // Keep the detached worker protocol narrow. Only a public Hub image name and
 // the container's TCP port cross this boundary. Never accept run options.
@@ -44,6 +44,13 @@ const grant = {
   roles: z.array(z.enum(["host", "pool", "delegate", "failover"])).max(4),
   projectIds: z.array(scopeId).max(256),
 };
+export const appPath = z.string().max(2048).regex(/^\/(?!\/)[!-~]*$/).refine(path => !/[\\#]/.test(path));
+
+export function encodedBytes(limit: number) {
+  return z.string().refine(s => s.length <= Math.ceil(limit / 3) * 4 &&
+    Buffer.byteLength(s, "base64") <= limit && Buffer.from(s, "base64").toString("base64") === s);
+}
+
 export const deviceAction: z.ZodType<DeviceAction> = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("invite") }),
   z.strictObject({ action: z.literal("approve"), ...grant }),
@@ -52,6 +59,12 @@ export const deviceAction: z.ZodType<DeviceAction> = z.discriminatedUnion("actio
   z.strictObject({ action: z.literal("drain"), deviceId: uuid }),
   z.strictObject({ action: z.literal("revoke"), deviceId: uuid }),
   z.strictObject({ action: z.literal("run"), projectId: scopeId, deviceId: uuid.optional(), task: taskSchema }),
+  z.strictObject({ action: z.literal("move"), jobId: uuid, deviceId: uuid.optional() }),
+  z.strictObject({ action: z.literal("request"), jobId: uuid, path: appPath,
+    method: z.enum(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]),
+    contentType: z.string().max(1024).regex(/^[ -~]+$/).optional(),
+    body: encodedBytes(64 * 1024).refine(s => !containsSwitchyardCredential(Buffer.from(s, "base64").toString())).optional(),
+  }).refine(r => !r.body || (r.method !== "GET" && r.method !== "HEAD")),
   z.strictObject({ action: z.literal("cancel"), jobId: uuid }),
 ]);
 

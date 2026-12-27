@@ -9,11 +9,11 @@ import { createRequire } from "node:module";
 // instead of partway through the Electron run.
 const probe = spawnSync("docker", ["version", "--format", "{{.Server.Version}}"], { encoding: "utf8" });
 if (probe.error) {
-  console.error("smoke: docker CLI not found — install Docker Desktop (and make sure `docker` is on PATH), then re-run.");
+  console.error("smoke: Docker CLI missing. Make sure `docker` is on PATH, then re-run.");
   process.exit(1);
 }
 if (probe.status !== 0) {
-  console.error("smoke: Docker engine not reachable — start Docker Desktop and re-run.");
+  console.error("smoke: Docker engine unreachable. Start the selected engine and re-run.");
   process.exit(1);
 }
 

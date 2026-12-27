@@ -2,6 +2,7 @@ import "server-only";
 import { setTimeout as delay } from "node:timers/promises";
 import type { CompletionPurpose } from "../ai-completion";
 import { containsSwitchyardCredential } from "../credential-pattern";
+import { ensureInventory } from "./refresh";
 import { transaction } from "./ledger";
 import { finish, reconcile, submit } from "./scheduler";
 import { scopeId, taskSchema } from "./validation";
@@ -10,6 +11,7 @@ import { scopeId, taskSchema } from "./validation";
  * independently require an explicit, live pool grant for the same project. */
 export async function deviceModels(organizationId: string, projectId: string): Promise<string[]> {
   if (!scopeId.safeParse(projectId).success) return [];
+  await ensureInventory({ organizationId });
   return transaction({ organizationId }, (state, now) => {
     reconcile(state, now);
     if (!state.projectIds.includes(projectId)) return [];
@@ -27,6 +29,7 @@ export async function runDeviceModel(organizationId: string, projectId: string,
       containsSwitchyardCredential(model) || containsSwitchyardCredential(prompt)) throw unavailable();
   const actor = "workbench";
   const access = { organizationId };
+  await ensureInventory(access);
   const id = await transaction(access, (state, now) => {
     if (signal?.aborted) throw unavailable();
     reconcile(state, now);

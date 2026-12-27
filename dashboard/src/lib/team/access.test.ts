@@ -149,4 +149,15 @@ describe("project invitations", () => {
     expect((await withTeamAccess(api(token), use)).status).toBe(403);
     expect(use).toHaveBeenCalledOnce();
   });
+  it.each(["move", "request"])("audits %s and only admits an operator", async action => {
+    const viewer = await (await admin(invite)).json();
+    const operator = await (await admin({ ...invite, role: "operator" })).json();
+    const use = vi.fn(async () => Response.json({ ok: true }));
+    expect((await withTeamAccess(api(viewer.token, true), use, { action })).status).toBe(403);
+    expect((await withTeamAccess(api(operator.token, true), use, { action })).status).toBe(200);
+    expect(use).toHaveBeenCalledOnce();
+    const { audit } = await (await admin()).json();
+    expect(audit.slice(0, 3).map((entry: { action: string }) => entry.action))
+      .toEqual(["allowed " + action, "requested " + action, "refused write"]);
+  });
 });

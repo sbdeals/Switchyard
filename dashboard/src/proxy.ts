@@ -53,7 +53,7 @@ export function proxy(request: NextRequest): NextResponse {
   // Detached deliveries have no browser credentials. Only the dedicated POST
   // handler can consume them, after checking the HMAC and reserving replay IDs.
   if (isMachineWebhook(request)) return NextResponse.next({ headers: { "Cache-Control": "no-store" } });
-  // These two exact API routes verify a device or project credential on
+  // These exact API routes verify a device or project credential on
   // every call. No mixed browser authority or Server Actions.
   if (isDeviceTransport(request)) return NextResponse.next({ headers: { "Cache-Control": "no-store" } });
   const wireApi = pathname.startsWith("/api/wires/") || pathname.startsWith("/api/compute-router/");
@@ -118,6 +118,7 @@ export function proxy(request: NextRequest): NextResponse {
 
 export const config = {
   // Run on everything except Next internals and static assets. API and Server
-  // Action requests are intentionally covered so the gate applies to them too.
-  matcher: ["/((?!_next/static/|_next/image$|favicon\\.ico$).*)"],
+  // Action requests are covered. The relay authenticates its own strict POST
+  // before streaming checkpoints, avoiding Next proxy’s 10 MiB body buffer.
+  matcher: ["/((?!api/devices/relay$|_next/static/|_next/image$|favicon\\.ico$).*)"],
 };

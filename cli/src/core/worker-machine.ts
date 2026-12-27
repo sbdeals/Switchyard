@@ -108,7 +108,7 @@ export function machineIp(lan: boolean): string {
   return address ?? ips.find(isIPv4) ?? ips[0] ?? "127.0.0.1";
 }
 
-export function machineSnapshot(capabilities: Pick<Machine, "ip" | "slots" | "gpu" | "docker" | "models">): Machine {
+export function machineSnapshot(capabilities: Pick<Machine, "ip" | "slots" | "gpu" | "docker" | "portable" | "models">): Machine {
   let diskBytes = 0;
   let freeDiskBytes = 0;
   try {

@@ -1,8 +1,10 @@
 "use client";
 
 import { useRef, useState } from "react";
-import { ArrowUpRight, Box, Send, Sparkles } from "lucide-react";
+import { ArrowUpRight, Box, LoaderCircle, Send, Sparkles } from "lucide-react";
+import { appLink } from "@/lib/devices/app-link";
 import type { DeviceAction, DeviceSnapshot, Job, Task } from "@/lib/devices/types";
+import { PortableApp, SavedData } from "./PortableApp";
 import { CopyValue, Dialog, errorMessage, request } from "./shared";
 
 function PreviewLink({ url, host, job }: { url: string; host: string; job: Job }) {
@@ -90,6 +92,7 @@ export function Work({ data, busy, submit }: {
   const pool = eligible.filter(d => d.roles.includes("pool"));
   const direct = eligible.filter(d => app || d.roles.includes("delegate"));
   const available = target ? direct.filter(d => d.id === target) : pool;
+  const portable = available.some(d => d.machine.portable);
   const models = [...new Set(available.flatMap(d => d.machine.models))];
   const valid = data.projects.some(p => p.projectId === projectId) && available.length > 0 &&
     (app ? !!image.trim() : !!prompt.trim() && models.includes(model));
@@ -124,7 +127,7 @@ export function Work({ data, busy, submit }: {
       {projectId && <label className="block text-sm">Run on
         <select className="sy-field mt-1" value={target} onChange={e => { setTarget(e.target.value); setModel(""); }}>
           <option value="">Shared pool ({pool.length} online)</option>
-          {direct.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+          {direct.map(d => <option key={d.id} value={d.id}>{d.name}{app && (d.machine.portable ? " · Portable" : " · Direct")}</option>)}
           {target && !available.length && <option value={target} disabled>Device unavailable</option>}
         </select>
       </label>}
@@ -139,7 +142,12 @@ export function Work({ data, busy, submit }: {
         <label className="block text-sm">Container HTTP port
           <input type="number" className="sy-field mt-1" min={1} max={65535} value={port} onChange={e => setPort(e.target.value)} required />
         </label>
-        <p className="sy-muted">Try <button type="button" className="text-brand underline" onClick={() => { setImage("nginx:alpine"); setPort("80"); }}>nginx:alpine</button> or use an image allowed by the host. Previews have no volumes or outbound network.</p>
+        <p className="sy-muted">Try <button type="button" className="text-brand underline" onClick={() => { setImage("nginx:alpine"); setPort("80"); }}>nginx:alpine</button> or use an image allowed by the host. Apps have no outbound network.</p>
+        {!!available.length && (portable ? <details className="sy-muted">
+          <summary>One link and saved data across moves</summary>
+          <p className="mt-2">Keep files and SQLite databases in <code>/data</code> (up to 32 MiB, 16 MiB compressed).
+            If a computer goes offline, Switchyard restores the last save on a compatible host. Open the link while signed in.</p>
+        </details> : <p className="sy-muted">Direct preview only. The link changes when the host changes and files won’t move with it.</p>)}
       </> : <>
         <label className="block text-sm">Local model
           <select className="sy-field mt-1" value={model} onChange={e => setModel(e.target.value)} required>
@@ -158,30 +166,44 @@ export function Work({ data, busy, submit }: {
     <section className="min-w-0 space-y-3">
       <h2 className="font-semibold">Recent work</h2>
       {!jobs.length && <div className="sy-card sy-muted">Your app links, progress and AI replies will appear here.</div>}
-      {jobs.map(job => <article className="sy-card sy-enter space-y-2" key={job.id}>
-        <div className="flex flex-wrap items-center gap-2">
-          <h3 className="mr-auto font-medium">{job.label}</h3>
-          <span className={"text-sm capitalize " + (job.status === "failed" ? "text-danger" :
-            ["ready", "done"].includes(job.status) ? "text-ok" : "text-fg-muted")}>{job.status}</span>
-        </div>
-        <p className="text-xs text-fg-muted">{data.projects.find(p => p.projectId === job.projectId)?.name}
-          {job.deviceId && " · " + (data.devices.find(d => d.id === job.deviceId)?.name ?? "Former device")}
-          {" · "}{new Date(job.createdAt).toLocaleString()}</p>
-        {job.result && <p className="max-h-72 overflow-auto rounded-lg bg-surface p-3 text-sm whitespace-pre-wrap">{job.result}</p>}
-        {job.error && <p className="sy-muted">{job.error} {job.kind === "app" ?
-          "Check the port and the host’s allowed images. The app must support an unprivileged, read-only container." :
-          "Check that the model is loaded on an approved device."}</p>}
-        {active(job) && <div className="flex flex-wrap gap-2">
-          {job.url && job.status === "ready" && <PreviewLink key={job.deviceId + "/" + job.url} job={job} url={job.url}
-            host={data.devices.find(d => d.id === job.deviceId)?.name ?? "the host computer"} />}
-          <button className="sy-button ml-auto" onClick={() => setStop(job)} disabled={busy}>
-            {job.status === "ready" ? "Stop preview" : "Cancel"}
-          </button>
-        </div>}
-      </article>)}
+      {jobs.map(job => {
+        const link = appLink(job);
+        return <article className="sy-card sy-enter space-y-2" key={job.id}>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="mr-auto font-medium">{job.label}</h3>
+            <span role="status" className={"flex items-center gap-1.5 text-sm capitalize " + (job.moving ? "text-brand" : job.status === "failed" ? "text-danger" :
+              ["ready", "done"].includes(job.status) ? "text-ok" : "text-fg-muted")}>
+              {job.moving ? <><LoaderCircle size={15} aria-hidden className="motion-safe:animate-spin" />Moving…</> : job.status}
+            </span>
+          </div>
+          <p className="text-xs text-fg-muted">{data.projects.find(p => p.projectId === job.projectId)?.name}
+            {job.deviceId && " · " + (data.devices.find(d => d.id === job.deviceId)?.name ?? "Former device")}
+            {" · "}<time title={new Date(job.createdAt).toLocaleString()}>
+              {new Date(job.createdAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time></p>
+          {job.portable && active(job) && <SavedData job={job} />}
+          {job.moving && <p className="sy-muted">{job.status === "queued"
+            ? "Waiting for a compatible host. Switchyard will restore the latest save at this link."
+            : "Your app will reconnect at the same link."}</p>}
+          {job.result && <p className="max-h-72 overflow-auto rounded-lg bg-surface p-3 text-sm whitespace-pre-wrap">{job.result}</p>}
+          {job.error && <p className="sy-muted">{job.error} {job.kind === "app" ?
+            "Check the port and the host’s allowed images. The app must support an unprivileged, read-only container." :
+            "Check that the model is loaded on an approved device."}</p>}
+          {active(job) && <div className="flex flex-wrap gap-2">
+            {link && job.portable && <PortableApp key={[job.deviceId, job.moving, job.pooled].join("/")}
+              job={job} data={data} path={link} busy={busy} submit={submit} />}
+            {link && !job.portable && job.status === "ready" && <PreviewLink key={job.deviceId + "/" + link} job={job} url={link}
+              host={data.devices.find(d => d.id === job.deviceId)?.name ?? "the host computer"} />}
+            <button className="sy-button ml-auto" onClick={() => setStop(job)} disabled={busy}>
+              {job.portable ? "Stop app" : job.status === "ready" ? "Stop preview" : "Cancel"}
+            </button>
+          </div>}
+        </article>;
+      })}
     </section>
     {stop && <Dialog title={"Stop " + stop.label + "?"} close={() => setStop(undefined)}>
-      <p className="sy-muted mb-4">This cancels the job and closes any preview link.</p>
+      <p className="sy-muted mb-4">{stop.portable
+        ? <>This closes the link and permanently deletes the saved files and databases in <code>/data</code>.</>
+        : "This cancels the job and closes any preview link."}</p>
       <button className="sy-primary" disabled={busy} onClick={() => {
         setStop(undefined); setNotice(""); void submit({ action: "cancel", jobId: stop.id });
       }}>Confirm stop</button>

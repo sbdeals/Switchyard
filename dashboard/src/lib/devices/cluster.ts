@@ -1,14 +1,14 @@
 import "server-only";
 import { credential, digest, event, matches, newId, transaction, type Ledger, type Work } from "./ledger";
-import { acceptReports, currentInventory, DRAIN_MS, finish, HEARTBEAT_MS, reconcile, renew, submit } from "./scheduler";
+import { acceptReports, currentInventory, DRAIN_MS, finish, HEARTBEAT_MS, moveApp, reconcile, renew, submit } from "./scheduler";
 import type { Device, DeviceAction, DeviceSnapshot, Job, PollResponse, WorkerAction } from "./types";
 import { denied, DeviceError, invalidCredential, scopeId } from "./validation";
 
 const PAIR_MS = 10 * 60_000;
 const closed = (d: Device) => d.status === "expired" || d.status === "revoked";
 type Project = DeviceSnapshot["projects"][number];
-type Principal = { actor: string; organizationId: string } & (
-  | { role: "admin"; projects: Project[] }
+export type Principal = { actor: string; organizationId: string } & (
+  | { role: "admin"; projects: Project[]; automatic?: boolean }
   | { role: "operator" | "viewer"; projectId: string; expiresAt: number }
 );
 
@@ -92,6 +92,7 @@ export function manage(caller: Principal, input?: DeviceAction) {
       const jobs = state.jobs.filter(visible).reverse().map(w => publicJob(w.job, w.actor, caller));
       if (!admin) return { jobs, projectId: caller.projectId, role: caller.role };
       return {
+        inventory: { automatic: !!caller.automatic, checkedAt: state.verifiedAt },
         devices: state.members.map(m => m.device), jobs, audit: state.audit,
         projects: caller.projects.filter(project => active.has(project.projectId)),
       } satisfies DeviceSnapshot;
@@ -102,10 +103,20 @@ export function manage(caller: Principal, input?: DeviceAction) {
       const job = submit(state, now, actor, input.projectId, input.task, input.deviceId);
       return { job: publicJob(job, actor, caller) };
     }
+    if (input.action === "request") throw denied(); // handled separately outside the ledger lock
+    if (input.action === "move") {
+      const work = state.jobs.find(w => visible(w) && w.job.id === input.jobId);
+      if (!work || (!admin && (input.deviceId || work.preferredId || work.move?.pooled === false))) throw denied();
+      moveApp(state, work, input.deviceId, actor, now);
+      return { ok: true };
+    }
     if (input.action === "cancel") {
       const work = state.jobs.find(w => visible(w) && w.job.id === input.jobId);
-      if (!work || (!admin && work.preferredId)) throw denied();
+      if (!work || (!admin && (work.preferredId || work.move?.pooled === false))) throw denied();
       if (!work.task) throw new DeviceError("This job is already finished.", 409);
+      delete work.checkpoint;
+      delete work.job.savedAt;
+      delete work.job.savedBytes;
       finish(state, work, now, "cancelled", actor);
       reconcile(state, now);
       return { ok: true };
@@ -187,6 +198,7 @@ export function worker(token: string, input: WorkerAction, supportsProbe: boolea
       // A restarted worker no longer owns its old containers or AI calls.
       // Fence them before the new process advertises current capabilities.
       member.disconnected = true;
+      for (const w of state.jobs) if (w.departing === device.id) delete w.departing;
       if (device.status !== "pending") device.status = "offline";
       event(state, now, device.id, input.action === "leave" ? "left" : "restarted", device.id);
       reconcile(state, now);

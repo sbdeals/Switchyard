@@ -18,9 +18,15 @@ const deviceId = randomUUID();
 const jobId = randomUUID();
 const forbidden = /canary|sy_(?:team|pair|device)_|digest|prompt/i;
 const job = { id: jobId, deviceId, projectId: "p", kind: "ai", label: "test", status: "running", createdAt: 1, prompt: "canary" };
+const app = { ...job, kind: "app", status: "ready", portable: true, pooled: true,
+  url: "/devices/apps/" + jobId, savedAt: 1234, savedBytes: 512, leaseId: "canary", archive: "canary" };
+const reply = (body, type = "text/plain; charset=utf-8") => ({
+  status: 200, headers: { "content-type": type, "set-cookie": "canary", location: "https://canary.invalid" },
+  body: Buffer.from(body).toString("base64"), leaseId: "canary",
+});
 
 async function dashboard(t) {
-  const state = { calls: [], revoked: false, other: false };
+  const state = { calls: [], revoked: false, other: false, job, reply: reply("Hello") };
   const server = createServer(async (req, res) => {
     let raw = "";
     for await (const chunk of req) raw += chunk;
@@ -35,17 +41,19 @@ async function dashboard(t) {
     });
     if (input?.action === "invite") return send(req.url === "/api/devices"
       ? { code, expiresAt: 6, canary: true } : { token: bearer, expiresAt: 5, canary: true });
-    if (input?.action === "run") return send({ job, prompt: "canary" });
+    if (input?.action === "run") return send({ job: state.job, prompt: "canary" });
+    if (input?.action === "request") return send(state.reply);
     if (input) return send({ ok: true, canary: true });
     if (req.url === "/api/team") return send({
       members: [{ name: "Agent", role: "viewer", id: "id", createdAt: 1, expiresAt: 2, projectId: "p", digest: "canary" }],
       audit: [], canary: true,
     });
     if (req.headers.authorization) return send({
-      role: "operator", projectId: "p", jobs: [{ ...job, ...(state.other ? { projectId: "other" } : {}) }],
+      role: "operator", projectId: "p", jobs: [{ ...state.job, ...(state.other ? { projectId: "other" } : {}) }],
       devices: [{ name: "canary" }], audit: [{ actor: "canary" }],
     });
-    return send({ devices: [], jobs: [job], projects: [{ projectId: "p", name: "Project" }], audit: [], canary: true });
+    return send({ devices: [], jobs: [state.job], projects: [{ projectId: "p", name: "Project" }], audit: [], canary: true,
+      inventory: { automatic: true, checkedAt: 1234, secret: "canary" } });
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -131,6 +139,76 @@ test("devices and team CLI issue grants only on request, project responses strip
   verifyRequests(state);
 });
 
+test("portable apps use the trusted origin across moves and reject forged or downgraded links", async t => {
+  const state = await dashboard(t);
+  const devices = ["devices", "--url", state.origin];
+  state.job = app;
+  const listed = await run([...devices, "list"], admin);
+  assert.deepEqual(listed.inventory, { automatic: true, checkedAt: 1234 });
+  assert.equal(listed.jobs[0].url, state.origin + app.url);
+  assert.equal(listed.jobs[0].savedAt, 1234);
+  assert.equal(listed.jobs[0].savedBytes, 512);
+  const result = await run([...devices, "run-app", "nginx:alpine", "--project", "p", "--port", "80"], team);
+  assert.equal(result.job.url, state.origin + app.url);
+  assert.equal(result.job.deviceId, undefined);
+  assert.ok(result.job.pooled && result.job.portable);
+  await run([...devices, "move", jobId, "--device", deviceId], admin);
+  assert.deepEqual(state.calls.at(-1).input, { action: "move", jobId, deviceId });
+  await run([...devices, "move", jobId], team);
+  assert.deepEqual(state.calls.at(-1).input, { action: "move", jobId });
+  const before = state.calls.length;
+  await run([...devices, "move", jobId, "--device", deviceId], team, { denied: true });
+  assert.equal(state.calls.length, before);
+  state.job = { ...app, status: "running", moving: true };
+  const moved = (await run(["devices", "list"], { ...team, SWITCHYARD_DASHBOARD_URL: state.origin })).jobs[0];
+  assert.ok(moved.moving);
+  assert.equal(moved.url, state.origin + app.url);
+  const direct = "http://127.0.0.1:12345";
+  for (const url of [direct, "//other.test", app.url + "?credential=canary", "/devices/apps/" + randomUUID()]) {
+    state.job = { ...app, url };
+    await run([...devices, "list"], team, { denied: true });
+  }
+  state.job = { ...app, portable: undefined, url: direct };
+  assert.equal((await run([...devices, "list"], admin)).jobs[0].url, direct);
+  assert.ok(state.calls.every(call => call.path === "/api/devices"));
+  verifyRequests(state);
+});
+
+test("app requests send only bounded text via the dashboard and omit binary, credentials and terminal controls", async t => {
+  const state = await dashboard(t);
+  const request = ["devices", "--url", state.origin, "request", jobId];
+  const input = JSON.stringify({ note: "雪" });
+  const write = [...request, "/notes?q=1", "--method", "post", "--content-type", "application/json", "--data-stdin"];
+  assert.deepEqual(await run(write, team, { input }), {
+    status: 200, bytes: 5, contentType: "text/plain", untrustedText: "Hello", truncated: false,
+  });
+  assert.deepEqual(state.calls.at(-1).input, { action: "request", jobId, method: "POST", path: "/notes?q=1",
+    contentType: "application/json", body: Buffer.from(input).toString("base64") });
+  state.reply = reply("\x1b[31mHi\x1b[0m\u202e" + "•".repeat(10000));
+  const preview = await run(request, admin);
+  assert.deepEqual(state.calls.at(-1).input, { action: "request", jobId, method: "GET", path: "/" });
+  assert.equal(preview.untrustedText, "Hi" + "•".repeat(8190));
+  assert.ok(preview.truncated);
+  state.reply = reply("canary", "application/octet-stream");
+  assert.equal((await run(request, admin)).omitted, "binary");
+  for (const secret of [cookie, bearer, "Authorization: Bearer canary", '{"password":"canary"}',
+    "x".repeat(8190) + cookie, "switchyard_session=canary", "%73y_%74eam_" + "a".repeat(43)]) {
+    state.reply = reply(secret);
+    assert.equal((await run(request, admin)).omitted, "sensitive");
+  }
+  state.reply = { ...reply("Hello"), body: "%%%canary" };
+  await run(request, team, { denied: true });
+  const before = state.calls.length;
+  for (const value of [cookie, code, bearer, "é".repeat(32769)]) await run(write, admin, { input: value, denied: true });
+  for (const value of ["https://other.test", "//other.test", "/x?token=canary", "/#id"]) {
+    await run([...request, value], team, { denied: true });
+  }
+  await run([...request, "--data-stdin"], team, { input, denied: true });
+  assert.equal(state.calls.length, before);
+  assert.ok(state.calls.every(call => call.path === "/api/devices"));
+  verifyRequests(state);
+});
+
 test("bundled dashboard MCP isolates team and admin sessions, strips keys and enforces live revocation", async t => {
   const state = await dashboard(t);
   async function start(mode, env) {
@@ -156,13 +234,24 @@ test("bundled dashboard MCP isolates team and admin sessions, strips keys and en
     return { call, names: tools.map(tool => tool.name).sort() };
   }
   const operator = await start("team", team);
-  assert.deepEqual(operator.names, ["cancel_job", "get_access", "list_jobs", "run_ai", "run_app"]);
+  assert.deepEqual(operator.names, ["cancel_job", "get_access", "list_jobs", "move_app", "request_app", "run_ai", "run_app"]);
   assert.deepEqual(await operator.call("get_access"), { projectId: "p", role: "operator" });
   await operator.call("list_jobs");
   const input = { model: "test", prompt: "private-canary" };
   await operator.call("run_ai", { ...input, projectId: "other" }, true);
   await operator.call("run_ai", input);
   assert.deepEqual(state.calls.at(-1).input, { action: "run", projectId: "p", task: { kind: "ai", ...input } });
+  state.job = app;
+  assert.equal((await operator.call("list_jobs")).jobs[0].url, state.origin + app.url);
+  await operator.call("move_app", { jobId, deviceId }, true);
+  await operator.call("move_app", { jobId });
+  assert.deepEqual(state.calls.at(-1).input, { action: "move", jobId });
+  const before = state.calls.length;
+  await operator.call("request_app", { jobId, headers: { authorization: "canary" } }, true);
+  await operator.call("request_app", { jobId, method: "PUT", body: code }, true);
+  assert.equal(state.calls.length, before);
+  assert.equal((await operator.call("request_app", { jobId, method: "POST", body: "save" })).untrustedText, "Hello");
+  assert.deepEqual(state.calls.at(-1).input, { action: "request", jobId, method: "POST", path: "/", body: "c2F2ZQ==" });
   assert.ok(state.calls.every(c => c.headers.authorization));
   const owner = await start("admin", { ...admin, SWITCHYARD_DASHBOARD_URL: state.origin });
   assert.ok(owner.names.includes("configure_device"));
@@ -174,6 +263,8 @@ test("bundled dashboard MCP isolates team and admin sessions, strips keys and en
   state.revoked = true;
   await operator.call("list_jobs", {}, true);
   await operator.call("cancel_job", { jobId }, true);
+  await operator.call("move_app", { jobId }, true);
+  await operator.call("request_app", { jobId }, true);
   await owner.call("get_access", {}, true);
   verifyRequests(state);
 });

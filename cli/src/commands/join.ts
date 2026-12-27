@@ -23,6 +23,7 @@ type JoinFlags = {
   allowApps?: boolean;
   dockerSocket?: string;
   allowImage?: string[];
+  directApps?: boolean;
   lan?: boolean;
   slots?: string;
   ollama?: string;
@@ -76,6 +77,7 @@ async function serve(origin: string, path: string, flags: JoinFlags, signal: Abo
   const slots = Number(flags.slots ?? 1);
   if (!Number.isInteger(slots) || slots < 1 || slots > 16) throw new UserError("Use --slots with a number from 1 to 16.");
   if (flags.lan && !flags.allowApps) throw new UserError("--lan requires --allow-apps.");
+  if (flags.directApps && !flags.allowApps) throw new UserError("--direct-apps requires --allow-apps.");
   if (flags.dockerSocket !== undefined && !flags.allowApps) throw new UserError("--docker-socket requires --allow-apps.");
   if (flags.allowImage?.length && !flags.allowApps) throw new UserError("--allow-image requires --allow-apps.");
   const name = (flags.name ?? hostname()).trim();
@@ -92,15 +94,18 @@ async function serve(origin: string, path: string, flags: JoinFlags, signal: Abo
   let session = flags.pair ? undefined : savedSession(path, origin);
   let resuming = !!session;
   const engine = flags.allowApps ? await localEngine(flags.allowImage, flags.dockerSocket) : undefined;
+  const portable = !!engine && !flags.lan && !flags.directApps;
   let leases: WorkerLeases | undefined;
   try {
     const [gpu, available] = await Promise.all([detectGpu(), discoverModels(providers, signal)]);
     let models = available;
     let nextCheck = Date.now() + 30_000;
     if (providers.length && !models.size) console.error("No local models found yet. Discovery will retry every 30 seconds.");
-    if (engine) console.error("Stateless Docker previews enabled" + (flags.lan ? " on the private network." : " on loopback."));
+    if (portable) console.error("Portable Docker apps enabled. The dashboard receives app replies and /data backups.");
+    else if (engine) console.error("Stateless Docker previews enabled" + (flags.lan ? " on the private network." : " on loopback."));
     if (!engine && !providers.length) console.error("Health only. No apps or AI jobs enabled.");
-    const machine = () => machineSnapshot({ slots, gpu, ip: snapshotIp, docker: !!engine, models: [...models.keys()] });
+    const machine = () => machineSnapshot({ slots, gpu, ip: snapshotIp, docker: !!engine,
+      ...(portable && { portable: true }), models: [...models.keys()] });
     if (!session) {
       const result = await send(await pairingCode(signal), { action: "join", name, machine: machine() });
       const parsed = enrollment.safeParse(result);
@@ -109,7 +114,14 @@ async function serve(origin: string, path: string, flags: JoinFlags, signal: Abo
       writePrivateFile(path, JSON.stringify({ origin, session }) + "\n");
     }
     console.error(`Verify fingerprint ${session.fingerprint} in Devices before approving. Press Ctrl+C to leave.`);
-    leases = new WorkerLeases({ slots, engine, fingerprint: session.fingerprint, lanIp: flags.lan ? snapshotIp : undefined });
+    const relayUrl = new URL("/api/devices/relay", origin);
+    const token = session.token;
+    leases = new WorkerLeases({
+      slots, engine, fingerprint: session.fingerprint, lanIp: flags.lan ? snapshotIp : undefined,
+      relay: portable ? (data, active) => requestJson(relayUrl, data, { Authorization: "Bearer " + token },
+        AbortSignal.any([active, AbortSignal.timeout(30_000)]),
+        data.action === "restore" ? 24 * 1024 * 1024 : data.action === "next" ? 2 * 1024 * 1024 : 1024) : undefined,
+    });
     let status = "";
     let failures = 0;
     while (!signal.aborted) {
@@ -154,6 +166,7 @@ async function serve(origin: string, path: string, flags: JoinFlags, signal: Abo
       await delay(current.pollAfterMs, undefined, { signal });
     }
   } finally {
+    if (signal.aborted && session) await leases?.drain();
     await Promise.all([
       leases?.close(),
       session && send(session.token, { action: "leave" }).catch(() => {
@@ -197,11 +210,12 @@ export function createJoinCommand() {
     .argument("<dashboard-origin>", "trusted HTTPS origin or loopback URL")
     .option("--name <name>", "display name when pairing (default hostname)")
     .option("--pair", "replace an existing local enrollment with a new code")
-    .option("--allow-apps", "allow nginx:alpine and traefik/whoami:v1.11.0 previews on local Linux Docker")
+    .option("--allow-apps", "host nginx:alpine and traefik/whoami:v1.11.0 on Linux Docker with dashboard links and /data backups")
     .option("--docker-socket <path>", "use this local socket for --allow-apps, e.g. /Users/me/.colima/default/docker.sock")
     .option("--allow-image <image>", "also trust an exact, preloaded Docker Hub image:tag or digest (repeatable)",
       (image, images: string[] = []) => [...images, image])
-    .option("--lan", "expose previews over HTTP on a private IPv4 interface")
+    .option("--direct-apps", "use stateless previews on loopback without dashboard links or backups")
+    .option("--lan", "expose stateless previews over HTTP on a private IPv4 interface (implies --direct-apps)")
     .option("--ollama <origin>", "share models from local Ollama, e.g. http://127.0.0.1:11434")
     .option("--openai <base-url>", "share a local OpenAI-compatible server, e.g. http://127.0.0.1:1234/v1")
     .option("--slots <count>", "maximum simultaneous jobs, 1–16 (default 1)")

@@ -102,10 +102,10 @@ export function Team({ projects }: { projects: DeviceSnapshot["projects"] }) {
         <label className="block text-sm">Role
           <select className="sy-field mt-1" value={role} onChange={e => setRole(e.target.value === "operator" ? "operator" : "viewer")}>
             <option value="viewer">Viewer · See project jobs</option>
-            <option value="operator">Operator · Run and cancel pooled work</option>
+            <option value="operator">Operator · Manage pooled work</option>
           </select>
         </label>
-        {role === "operator" && <p className="sy-muted">This includes starting Docker previews, sending prompts and stopping shared work in this project.</p>}
+        {role === "operator" && <p className="sy-muted">Operators can send prompts, start and cancel pooled jobs, move portable apps and send requests that read or change their data. Stopping an app deletes its saved data.</p>}
         <label className="block text-sm">Expires in
           <select className="sy-field mt-1" name="hours" defaultValue="24">
             <option value="1">1 hour</option><option value="24">1 day</option>

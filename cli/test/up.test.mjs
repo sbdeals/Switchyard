@@ -513,6 +513,29 @@ test("in a terminal, `up` says whether a running Dokploy has an account", { time
 const working = { ports: [host(3000)], busy: [3000], accepts: "Fixture-1" };
 const network = (args) => args[0] === "network" ? {} : args[0] === "container" && args[2] === "dokploy-traefik" ? { stdout: "running 0" } : undefined;
 
+for (const status of ["enabled", "disabled", "failed"]) {
+  test(`Colima startup reports the selected engine and ${status} local ingress`, macOnly, async t => {
+    desktopEngine(t, "darwin", colima);
+    const { up } = setup(t, {
+      ...working, platform: "docker-desktop",
+      account: { adminEmail: "admin@example.test", adminPassword: "Fixture-1",
+        localIngress: status !== "disabled", localIngressHttpPort: 8866 },
+      docker: args => {
+        if (args[2] === "dokploy-traefik") return { stdout: "exited 0" };
+        if (args[0] === "run" && args.includes("switchyard-traefik") && status === "failed") return { code: 1 };
+        return services(args) ?? network(args);
+      },
+    });
+    const shown = terminal(t, []);
+    await up({ httpLogs: false });
+    assert.match(shown(), /inside the Colima VM/);
+    assert.doesNotMatch(shown(), /Docker Desktop|Auto-URL is off|domains will not route/);
+    assert.equal(shown().includes("Local app links are off"), status === "disabled");
+    assert.equal(shown().includes("Local ingress not started"), status === "failed");
+    assert.equal(shown().includes("Open .localhost app links on this computer over HTTP on port 8866"), status === "enabled");
+  });
+}
+
 test("`up` goes on without HTTP logs when Docker Hub refuses their helper", async (t) => {
   const { up, stored, state } = setup(t, { ...working, docker: (args) => {
     if (args.includes("configure")) return { code: 125, stderr: "docker: Error response from daemon: toomanyrequests: You have reached your pull rate limit.\n" };

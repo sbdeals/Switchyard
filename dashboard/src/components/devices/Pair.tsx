@@ -48,7 +48,7 @@ export function Pair({ code, expiresAt, ready, close }: { code: string; expiresA
 }
 
 export const roles = [
-  { id: "host", label: "Host apps", detail: "Run stateless Docker previews.", Icon: Boxes },
+  { id: "host", label: "Host apps", detail: "Run approved Docker images.", Icon: Boxes },
   { id: "pool", label: "Share capacity", detail: "Take jobs from the project pool.", Icon: Layers },
   { id: "delegate", label: "Receive AI work", detail: "Accept requests sent directly here.", Icon: CircuitBoard },
   { id: "failover", label: "Provide failover", detail: "Take over if another device leaves.", Icon: ShieldCheck },
@@ -105,7 +105,7 @@ export function Membership({ device, projects, busy, submit }: {
           <input type="checkbox" checked={ids.includes(p.projectId)} onChange={() => setIds(toggle(ids, p.projectId))} />{p.name}
         </label>)}
       </div>
-      <p className="sy-muted mt-2">{scoped.length ? "Trust this computer with the selected projects’ prompts and app images." : "Without a project, this device will only report health."}</p>
+      <p className="sy-muted mt-2">{scoped.length ? "Trust this computer with these projects’ prompts, app images and saved data." : "Without a project, this device will only report health."}</p>
     </fieldset>}
     <label className="block">Membership
       <select className="sy-field mt-1" value={hours} onChange={e => setHours(e.target.value)}>

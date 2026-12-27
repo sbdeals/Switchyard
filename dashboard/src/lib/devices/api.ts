@@ -4,6 +4,9 @@ import { containsSwitchyardCredential } from "../credential-pattern";
 import { isDeviceTransport, secureDashboardRequest } from "../device-transport";
 import { json, platformRoute } from "../platform/api";
 import { reconcileTeamProjects, withTeamAccess } from "../team/access";
+import { hasSystemCredentials } from "../dokploy";
+import { ensureInventory } from "./refresh";
+import { admit, dispatch } from "./relay";
 import { manage, worker } from "./cluster";
 import { denied, deviceAction, DeviceError, invalidCredential, parseInput, scopeId, workerAction } from "./validation";
 
@@ -28,7 +31,17 @@ export async function deviceRoute(request: Request) {
     let input;
     try { input = request.method === "POST" ? await parseInput(request, deviceAction) : undefined; }
     catch { return json({ error: "Invalid device request." }, 400); }
-    return withTeamAccess(request, grant => response(() => manage(grant, input)), input);
+    // Admit under the team lock. Wait for the app only after the audit and
+    // permission transaction has completed.
+    let admission: Awaited<ReturnType<typeof admit>> | undefined;
+    const authorized = await withTeamAccess(request, grant => response(async () => {
+      if (input?.action !== "request") return manage(grant, input);
+      admission = await admit(grant, input);
+      return { ok: true };
+    }), input);
+    const allowed = admission;
+    if (!authorized.ok || !allowed) return authorized;
+    return response(() => dispatch(allowed));
   }
   const verifiedAt = Date.now();
   return platformRoute(request, "manage", async (_, organizationId, { userId, tree }) => response(async () => {
@@ -49,7 +62,10 @@ export async function deviceRoute(request: Request) {
     // Revoking compute must remain possible if the independent team ledger
     // is unavailable. It never adds a scope or refreshes the inventory.
     if (input?.action !== "revoke") await reconcileTeamProjects(organizationId, [...ids], verifiedAt);
-    return manage({ actor: "admin:" + userId, role: "admin", organizationId, projects }, input);
+    const admin = { actor: "admin:" + userId, role: "admin" as const, organizationId, projects,
+      automatic: hasSystemCredentials() };
+    if (input?.action === "request") return dispatch(await admit(admin, input));
+    return manage(admin, input);
   }));
 }
 
@@ -57,7 +73,10 @@ export function workerRoute(request: Request) {
   return response(async () => {
     if (!isDeviceTransport(request) || new URL(request.url).pathname !== "/api/devices/worker") throw invalidCredential();
     if (!secureDashboardRequest(request)) throw denied();
-    return worker(request.headers.get("authorization")!.slice(7), await parseInput(request, workerAction),
+    const token = request.headers.get("authorization")!.slice(7);
+    const input = await parseInput(request, workerAction);
+    if (input.action === "poll") await ensureInventory({ token });
+    return worker(token, input,
       request.headers.get(AI_PROBE_HEADER) === "1");
   });
 }

@@ -3,9 +3,10 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypt
 import { mkdir, open, readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { openAiSecret, sealAiSecret } from "../ai-secret";
-import { exclusive, metadataDirectory, writeMetadata } from "../metadata-file";
+import { exclusive, metadataDirectory } from "../metadata-file";
 import { isWireId } from "../wire-bus/validation";
 import type { Audit, Device, Job, Task } from "./types";
+import { durableWrite, discardCheckpoints, type Checkpoint } from "./checkpoint";
 import { denied, DeviceError, invalidCredential, scopeId } from "./validation";
 
 export interface Member {
@@ -18,6 +19,10 @@ export interface Member {
 
 export interface Placement {
   issued?: boolean;
+  restored?: boolean;
+  serving?: boolean;
+  requestId?: string;
+  startingUntil?: number;
   probe?: true;
   id: string;
   deviceId: string;
@@ -30,6 +35,11 @@ export interface Work {
   actor: string;
   task?: Task;
   preferredId?: string;
+  checkpoint?: Checkpoint;
+  revision?: number;
+  move?: { from: string; to: string; pooled: boolean; until: number };
+  retryAt?: number;
+  departing?: string;
   recovering?: boolean;
   lease?: Placement;
   retiring?: Placement;
@@ -102,7 +112,7 @@ function indexFor(access: Access) {
  * volume must also fail closed (the same rule as the agent session store).
  * Never hold either lock across a model request, worker operation or network IO.
  */
-export async function transaction<T>(access: Access, fn: (state: Ledger, now: number) => T): Promise<T> {
+export async function transaction<T>(access: Access, fn: (state: Ledger, now: number) => T | Promise<T>): Promise<T> {
   const index = indexFor(access);
   const directory = metadataDirectory("devices");
   const file = join(directory, digest(index) + ".json");
@@ -134,9 +144,19 @@ export async function transaction<T>(access: Access, fn: (state: Ledger, now: nu
       state.retiredProjectIds ??= [];
       if (locator(state.organizationId) !== index ||
           ("organizationId" in access && access.organizationId !== state.organizationId)) throw denied();
-      const result = fn(state, Date.now());
+      const saved = state.jobs.filter(w => w.checkpoint).map(w => w.job.id);
+      const result = await fn(state, Date.now());
       const next = JSON.stringify(state);
-      if (next !== previous) await writeMetadata(file, sealAiSecret(next, context));
+      if (next !== previous) {
+        await durableWrite(file, sealAiSecret(next, context));
+        // Explicit stop or verified retirement only. Never remove the authoritative
+        // copy when a device disconnects or a replacement fails its health check.
+        for (const jobId of saved) {
+          if (!state.jobs.some(w => w.job.id === jobId && w.checkpoint)) {
+            await discardCheckpoints(state.organizationId, jobId);
+          }
+        }
+      }
       return result;
     } finally {
       await unlink(file + ".lock");

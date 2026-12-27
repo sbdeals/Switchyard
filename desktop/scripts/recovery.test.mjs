@@ -12,7 +12,7 @@ const { outputText } = ts.transpileModule(source, {
 
 // Exercise the real startup flow with an isolated process environment. No
 // Docker client, host configuration, network or filesystem access in the VM.
-async function start(env, failAt) {
+async function start(env, failAt, engine = "Docker Desktop", stopped = false) {
   const calls = [], logs = [];
   const record = (name) => {
     calls.push(name);
@@ -31,7 +31,10 @@ async function start(env, failAt) {
       loadHostConfig: () => ({ config, path: "test.json" }),
       assertLocalDokployEndpoint: () => record("validate"), saveConfig: () => record("save"),
     },
-    "docker.js": { dockerAvailability: () => "ok", dockerOk: () => true, withDesktopDockerContext: (fn) => fn() },
+    "docker.js": {
+      dockerAvailability: () => stopped ? "no-daemon" : "ok", desktopEngineName: () => engine,
+      dockerOk: () => true, withDesktopDockerContext: (fn) => fn(),
+    },
     "desktop-swarm.js": { ensureDesktopSwarm: () => { record("manager"); return "expected"; } },
     "swarm.js": { serviceExists: () => true, servicePublishedPort: () => ({ PublishedPort: 3000 }) },
     "docker-desktop.js": { dockerDesktopPlatform: {
@@ -54,10 +57,31 @@ async function start(env, failAt) {
     },
   };
   const exports = {};
-  runInNewContext(outputText, { exports, process: { env }, require: (id) => modules[id.split("/").at(-1)] ?? {} });
+  runInNewContext(outputText, { exports, process: { env, platform: "darwin" }, require: (id) => modules[id.split("/").at(-1)] ?? {} });
   const orchestrator = new exports.Orchestrator();
+  let wizard;
+  orchestrator.on("state", state => {
+    if (state.phase !== "wizard" || !stopped) return;
+    wizard = state.wizard;
+    stopped = false;
+    queueMicrotask(() => orchestrator.handleAction("recheckDocker"));
+  });
   await orchestrator.run();
-  return { calls, logs, phase: orchestrator.currentPhase() };
+  return { calls, logs, phase: orchestrator.currentPhase(), steps: orchestrator.snapshot().steps, wizard };
+}
+
+for (const engine of ["Colima", "OrbStack"]) {
+  test(`startup identifies ${engine} and waits for its restart without launching Docker Desktop`, async () => {
+    const { wizard, steps, phase } = await start({}, undefined, engine, true);
+    assert.equal(phase, "ready");
+    assert.equal(wizard.kind, "start-failed");
+    assert.ok(wizard.message.includes(engine));
+    assert.doesNotMatch(wizard.message, /Docker Desktop/);
+    const step = steps.find(item => item.id === "engine");
+    assert.equal(step.label, "Container engine");
+    assert.equal(step.note, engine);
+    assert.equal(step.status, "done");
+  });
 }
 
 test("recovery keeps manager, configuration, sign-in and dashboard checks but skips optional work", async () => {

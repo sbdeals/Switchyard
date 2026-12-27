@@ -53,26 +53,40 @@ test("viewers get scoped reads only, operators add pool writes without a project
   const viewer = await session(t, "viewer");
   const operator = await session(t, "operator");
   assert.deepEqual(viewer.names, ["get_access", "list_jobs"]);
-  assert.deepEqual(operator.names, ["cancel_job", "get_access", "list_jobs", "run_ai", "run_app"]);
+  assert.deepEqual(operator.names, ["cancel_job", "get_access", "list_jobs", "move_app", "request_app", "run_ai", "run_app"]);
   assert.deepEqual(await viewer.call("get_access"), { projectId: "one", role: "viewer" });
   assert.deepEqual(await operator.call("list_jobs"), operator.view);
   await viewer.call("run_app", app, true);
   await viewer.call("cancel_job", { jobId }, true);
+  await viewer.call("move_app", { jobId }, true);
+  await viewer.call("request_app", { jobId }, true);
   await operator.call("list_devices", {}, true);
   await operator.call("list_ai", {}, true);
   await operator.call("run_app", { ...app, projectId: "other" }, true);
   await operator.call("run_ai", { ...ai, deviceId }, true);
+  await operator.call("move_app", { jobId, deviceId }, true);
+  await operator.call("move_app", { jobId, projectId: "other" }, true);
+  for (const args of [
+    { deviceId }, { projectId: "other" }, { headers: { cookie: "canary" } }, { url: "https://other.test" },
+    { path: "//other.test" }, { path: "/\\other.test" }, { path: "/#test" }, { path: "/\r\n" },
+    { method: "HEAD", body: "test" }, { method: "PUT", body: "é".repeat(32769) }, { method: "CONNECT" },
+    { contentType: "text/plain\r\nCookie: canary" },
+  ]) await operator.call("request_app", { jobId, ...args }, true);
   await operator.call("run_app", { ...app, "canary secret": "canary" }, true);
   await operator.call("constructor", {}, true);
   assert.equal(viewer.calls.length, 2);
   assert.equal(operator.calls.length, 2);
   await operator.call("run_app", app);
   await operator.call("run_ai", ai);
+  await operator.call("move_app", { jobId });
+  await operator.call("request_app", { jobId });
   await operator.call("cancel_job", { jobId });
   assert.ok(operator.calls.every(c => c.route === "/api/devices"));
   assert.deepEqual(operator.calls.slice(2).map(c => c.body), [
     { action: "run", projectId: "one", task: { kind: "app", ...app } },
     { action: "run", projectId: "one", task: { kind: "ai", ...ai } },
+    { action: "move", jobId },
+    { action: "request", jobId, method: "GET", path: "/" },
     { action: "cancel", jobId },
   ]);
   operator.view.projectId = "other";
@@ -80,14 +94,14 @@ test("viewers get scoped reads only, operators add pool writes without a project
   operator.revoked = true;
   await operator.call("get_access", {}, true);
   await operator.call("run_ai", ai, true);
-  assert.equal(operator.calls.length, 8);
+  assert.equal(operator.calls.length, 10);
 });
 
 test("admin tools check approval fingerprint, protect expiry and never accept keys or issue grants", async t => {
   const { names, calls, call } = await session(t, "admin");
   assert.deepEqual(names, [
     "approve_device", "cancel_job", "configure_device", "connect_ai", "discover_ai", "drain_device", "get_access",
-    "list_ai", "list_devices", "list_team", "remove_ai", "reset_ai", "revoke_device", "revoke_team_member",
+    "list_ai", "list_devices", "list_team", "move_app", "remove_ai", "request_app", "reset_ai", "revoke_device", "revoke_team_member",
     "run_ai", "run_app", "select_ai", "test_ai",
   ]);
   const input = { deviceId, roles: "pool,delegate", projectIds: "one,two" };
@@ -112,6 +126,10 @@ test("admin tools check approval fingerprint, protect expiry and never accept ke
   assert.deepEqual(calls.at(-1), { route: "/api/team", body: { action: "revoke", id: deviceId } });
   await call("run_app", { ...app, deviceId, projectId: "one" });
   assert.deepEqual(calls.at(-1).body, { action: "run", deviceId, projectId: "one", task: { kind: "app", ...app } });
+  await call("move_app", { jobId, deviceId });
+  assert.deepEqual(calls.at(-1), { route: "/api/devices", body: { action: "move", jobId, deviceId } });
+  await call("request_app", { jobId, method: "PATCH", path: "/notes", body: "Hello" });
+  assert.deepEqual(calls.at(-1).body, { action: "request", jobId, method: "PATCH", path: "/notes", body: "Hello" });
   await call("list_ai");
   await call("discover_ai", { projectId: "one" });
   await call("connect_ai", saved);

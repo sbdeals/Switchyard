@@ -12,7 +12,7 @@ import { EventEmitter } from "node:events";
 
 import type { LoadedConfig, SwitchyardConfig } from "../../../cli/src/core/config.js";
 import { assertLocalDokployEndpoint, loadHostConfig, saveConfig } from "../../../cli/src/core/config.js";
-import { dockerAvailability, dockerOk, withDesktopDockerContext } from "../../../cli/src/core/docker.js";
+import { desktopEngineName, dockerAvailability, dockerOk, withDesktopDockerContext } from "../../../cli/src/core/docker.js";
 import { hasNoAdmin, replaceWeakPassword, signInProbe, signUp, waitHttpReady } from "../../../cli/src/core/dokploy-api.js";
 import { clearSession } from "../../../cli/src/core/dokploy-session.js";
 import { repairComposeStacks } from "../../../cli/src/core/repair.js";
@@ -85,7 +85,7 @@ export interface UiState {
 }
 
 const STEP_DEFS: ReadonlyArray<readonly [string, string]> = [
-  ["engine", "Container engine (Docker Desktop)"],
+  ["engine", "Container engine"],
   ["services", "Core services — Dokploy and Postgres"],
   ["dokploy", "Dokploy API"],
   ["admin", "Admin account"],
@@ -193,9 +193,10 @@ export class Orchestrator extends EventEmitter {
       this.cfg = cfg;
       if (cfg.platform === "linux") {
         throw new UserError(
-          "This desktop app drives Docker Desktop (Windows/macOS). On Linux, use `npx switchyard-cli up`.",
+          "The desktop app runs on Windows and macOS. On Linux, use `npx switchyard-cli up`.",
         );
       }
+      this.setStep("engine", "done", await desktopEngineName());
       if (!cfg.sessionSecret) cfg.sessionSecret = randomSecret();
 
       // Adopt an existing install's ports / auto-resolve conflicts (up.ts,
@@ -349,12 +350,24 @@ export class Orchestrator extends EventEmitter {
     prereqs.augmentPath();
     for (;;) {
       const avail = await dockerAvailability();
-      if (avail === "ok") {
-        this.setStep("engine", "done");
-        return;
+      if (avail === "ok") return;
+      if (avail === "no-daemon" && process.platform === "darwin") {
+        const engine = await desktopEngineName();
+        if (engine === "Colima" || engine === "OrbStack") {
+          await this.showWizard({
+            kind: "start-failed",
+            platform: process.platform,
+            licenseUrl: prereqs.DOCKER_LICENSE_URL,
+            message: engine === "Colima"
+              ? "Start the selected Colima profile in Terminal with `colima start` (add the profile name if needed), then try again."
+              : "Open OrbStack and wait for it to start, then try again.",
+          });
+          this.set({ phase: "starting", wizard: undefined });
+          continue;
+        }
       }
 
-      if (avail === "no-daemon" || prereqs.dockerDesktopInstalled()) {
+      if ((avail === "no-daemon" && process.platform === "win32") || prereqs.dockerDesktopInstalled()) {
         // Installed but not running (a fresh install lands here too, once
         // augmentPath makes the new CLI visible).
         this.setStep("engine", "active", "starting Docker Desktop ...");
@@ -362,10 +375,7 @@ export class Orchestrator extends EventEmitter {
         const ok = await prereqs.waitDockerReady(240_000, (elapsed) =>
           this.setStep("engine", "active", `starting Docker Desktop ... ${Math.round(elapsed / 1000)}s`),
         );
-        if (ok) {
-          this.setStep("engine", "done");
-          return;
-        }
+        if (ok) return;
         await this.showWizard({
           kind: "start-failed",
           platform: process.platform,

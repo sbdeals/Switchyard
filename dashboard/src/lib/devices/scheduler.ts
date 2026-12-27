@@ -24,6 +24,8 @@ export function currentInventory(state: Ledger, now: number): boolean {
 function permitted(device: Device, work: Work, backup: boolean): boolean {
   if (!device.projectIds.includes(work.job.projectId)) return false;
   if (work.job.kind === "app" && !device.roles.includes("host")) return false;
+  if (work.job.portable && !device.machine.portable) return false;
+  if (work.move?.to === device.id && !work.move.pooled) return true;
   // Pooled requests stay in their pool, even on retry. Only an explicitly
   // targeted job can fall back to a separately authorized standby.
   if (!work.preferredId) return device.roles.includes("pool");
@@ -45,6 +47,8 @@ export function finish(state: Ledger, work: Work, now: number, status: "failed" 
   work.job.status = status;
   if (error) work.job.error = error;
   delete work.job.url;
+  delete work.job.moving;
+  delete work.move;
   delete work.task;
   delete work.lease;
   delete work.retiring;
@@ -90,6 +94,13 @@ export function submit(state: Ledger, now: number, actor: string, projectId: str
     }
     work.recovering = true;
   }
+  // Never mix direct and checkpointed hosts, even on retry.
+  const eligible = work.recovering ? state.members.filter(({ device }) => permitted(device, work, true)) : primary;
+  if (task.kind === "app" && eligible.some(({ device }) => canRun(device, work) && device.machine.portable)) {
+    job.portable = true;
+    if (!preferredId) job.pooled = true;
+    job.url = "/devices/apps/" + job.id;
+  }
   checkCapacity(state, work);
   event(state, now, actor, "run", job.id);
   state.jobs.push(work);
@@ -129,13 +140,20 @@ function stillValid(member: Member | undefined, work: Work, lease: Placement, no
     (permitted(device, work, false) || (!!work.recovering && permitted(device, work, true)));
 }
 
-function queue(work: Work, now: number) {
+export function queue(work: Work, now: number) {
   delete work.lease;
   work.recovering = true;
+  if (work.checkpoint) {
+    // Preserve the link and all saved data when no standby is available.
+    work.job.moving = true;
+    work.job.status = "queued";
+    delete work.job.deviceId;
+    return;
+  }
   work.deadline ??= now + START_MS;
   work.job.status = work.retiring ? "ready" : "queued";
   work.job.deviceId = work.retiring?.deviceId;
-  work.job.url = work.retiring?.url;
+  if (!work.job.portable) work.job.url = work.retiring?.url;
 }
 
 function releaseRetiring(work: Work) {
@@ -154,9 +172,14 @@ function assign(state: Ledger, work: Work, used: Map<string, number>, now: numbe
       !state.members.some(({ device }) => permitted(device, work, false) && canRun(device, work))) {
     work.recovering = true;
   }
+  if (work.checkpoint && work.retryAt && work.retryAt <= now) {
+    work.failedOn = [];
+    delete work.retryAt;
+  }
   const rank = (d: Device) => (permitted(d, work, false) ? 0 : 2) + (used.get(d.id) ?? 0) / d.machine.slots;
   const candidates: ComputeWorker[] = state.members.map(m => m.device)
-    .filter(d => canRun(d, work) && d.id !== work.retiring?.deviceId &&
+    .filter(d => canRun(d, work) && d.id !== work.retiring?.deviceId && d.id !== work.departing &&
+      (!work.move || d.id === work.move.to) &&
       (permitted(d, work, false) || (work.recovering && permitted(d, work, true))))
     .sort((a, b) => rank(a) - rank(b))
     .map(d => ({
@@ -167,6 +190,10 @@ function assign(state: Ledger, work: Work, used: Map<string, number>, now: numbe
       costPer1kTokensMicroUsd: 0, supportsDataClasses: ["internal"],
     }));
   if (!candidates.length) {
+    if (work.checkpoint) {
+      if (work.failedOn.length) work.retryAt ??= now + HEARTBEAT_MS;
+      return;
+    }
     if (work.failedOn.length && !work.retiring) {
       finish(state, work, now, "failed", "system", "The device could not complete this request.");
     }
@@ -178,6 +205,7 @@ function assign(state: Ledger, work: Work, used: Map<string, number>, now: numbe
   const deviceId = route.worker.id;
   const member = state.members.find(m => m.device.id === deviceId)!;
   work.lease = { id: route.reservation.reservationId, deviceId, expiresAt: until(member, work, now) };
+  if (work.job.portable) work.lease.startingUntil = now + START_MS;
   used.set(deviceId, (used.get(deviceId) ?? 0) + 1);
   if (!work.retiring) {
     work.job.deviceId = deviceId;
@@ -214,6 +242,10 @@ export function reconcile(state: Ledger, now: number) {
   for (const work of state.jobs) {
     if (!work.task) continue;
     if (!projects.has(work.job.projectId)) {
+      if (work.checkpoint && state.pausedProjectIds?.includes(work.job.projectId)) {
+        queue(work, now);
+        continue;
+      }
       finish(state, work, now, "cancelled", "system");
       continue;
     }
@@ -233,9 +265,25 @@ export function reconcile(state: Ledger, now: number) {
         continue;
       }
     }
+    if (work.move) {
+      const target = members.get(work.move.to)?.device;
+      if (!target || !permitted(target, work, false) || !canRun(target, work) || work.move.until <= now) {
+        event(state, now, "system", "move interrupted", work.job.id);
+        if (work.lease?.deviceId === work.move.to) queue(work, now);
+        delete work.move;
+        if (work.lease?.serving) delete work.job.moving;
+      }
+    }
     if (work.lease) {
-      if (!hold(work, work.lease)) {
+      if (work.lease.startingUntil && now >= work.lease.startingUntil) {
+        work.failedOn.push(work.lease.deviceId);
         queue(work, now);
+      } else if (!hold(work, work.lease)) {
+        queue(work, now);
+      } else if (work.lease.serving && members.get(work.lease.deviceId)?.device.status === "draining") {
+        // The next relay poll asks the worker to flush and surrender its
+        // only write lease. A lost worker is fenced by heartbeat expiry.
+        work.job.moving = true;
       } else if (work.lease.url && members.get(work.lease.deviceId)?.device.status === "draining") {
         // Keep an already serving app alive during replacement startup. The
         // backup's first healthy report or the drain deadline ends this hold.
@@ -245,7 +293,7 @@ export function reconcile(state: Ledger, now: number) {
     }
   }
   for (const work of state.jobs) {
-    if (work.task && !work.lease) assign(state, work, used, now);
+    if (work.task && !work.lease && projects.has(work.job.projectId)) assign(state, work, used, now);
   }
   // Keep all active jobs. Private inference results have a much shorter life
   // and are removed immediately after the originating request consumes them.
@@ -291,7 +339,7 @@ export function acceptReports(state: Ledger, member: Member, reports: Report[], 
       // Older workers can send full replies even for a connection check.
       work.job.result = work.probe ? "OK" : report.result;
       finish(state, work, now, "done", id);
-    } else if (report.status === "ready" && work.task.kind === "app") {
+    } else if (report.status === "ready" && work.task.kind === "app" && !work.job.portable) {
       const url = appUrl(member, report.port, report.lan);
       if (!url || (lease.url && lease.url !== url)) {
         work.failedOn.push(id);
@@ -324,9 +372,30 @@ export function renew(state: Ledger, member: Member, now: number, supportsProbe:
       if (!placement.issued && supportsProbe && work.probe) placement.probe = true;
       placement.issued = true;
       const task: Lease["task"] = placement.probe && work.task.kind === "ai"
-        ? { ...work.task, probe: true } : work.task;
+        ? { ...work.task, probe: true } : work.job.portable && work.task.kind === "app"
+          ? { ...work.task, portable: true } : work.task;
       leases.push({ jobId: work.job.id, leaseId: placement.id, task, expiresAt, ttlMs: expiresAt - now });
     }
   }
   return leases;
+}
+
+/** Record an intent without issuing two leases. The old writer remains the
+ * sole owner until its final snapshot, failure or expiry fences it. */
+export function moveApp(state: Ledger, work: Work, deviceId: string | undefined, actor: string, now: number) {
+  const from = work.lease?.deviceId;
+  if (!work.job.portable || !from || !work.lease?.serving || work.job.moving || !work.checkpoint) {
+    throw new DeviceError("Choose a running portable app that is not already moving.", 409);
+  }
+  if (!deviceId && work.preferredId) throw denied();
+  const target = state.members.map(m => m.device).find(d =>
+    d.id !== from && (deviceId ? d.id === deviceId : d.roles.includes("pool")) &&
+    d.roles.includes("host") && d.projectIds.includes(work.job.projectId) &&
+    d.status === "online" && d.machine.docker && d.machine.portable &&
+    state.jobs.filter(w => w.lease?.deviceId === d.id || w.retiring?.deviceId === d.id).length < d.machine.slots);
+  if (!target) throw new DeviceError("No other approved app host has a free slot for this project.", 409);
+  work.failedOn = [];
+  work.move = { from, to: target.id, pooled: !deviceId, until: now + START_MS };
+  work.job.moving = true;
+  event(state, now, actor, "move requested", work.job.id);
 }

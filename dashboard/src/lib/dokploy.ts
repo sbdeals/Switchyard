@@ -9,10 +9,9 @@
  * 401 we clear the Switchyard session and send the user back to /login. Logout
  * also revokes that user's Dokploy session so other sealed copies stop working.
  *
- * The env admin credentials (`DOKPLOY_EMAIL`/`DOKPLOY_PASSWORD`) serve only the
- * system self-probe `ping()` behind /api/health?deep=1 and the background
- * collector's explicit withSystemSession context. That admin session is never
- * used to serve user requests.
+ * The env admin credentials (`DOKPLOY_EMAIL`/`DOKPLOY_PASSWORD`) serve the
+ * system self-probe, the background collector and a fixed, read-only check
+ * of detached project inventory. They never replace a user's session.
  *
  * Dokploy models a database as a service nested under project -> environment.
  * `project.all` returns the tree but trims nested service objects down to their
@@ -46,7 +45,8 @@ import { readReferenceEnvironment, ReferenceVariableError } from "./reference-en
 import { mergeEditorSource } from "./ai-service-key";
 import { exclusive } from "./metadata-file";
 import { rememberFilledInVariables } from "./deployment-log-secrets";
-import { canEditWorkspace } from "./workspace-access";
+import { canAdministerWorkspace, canEditWorkspace } from "./workspace-access";
+import { containsSwitchyardCredential } from "./credential-pattern";
 import { publicRequest } from "./platform/network";
 import { storedLogSecrets } from "./log-secret-policy";
 import { secretFragments, variableSecrets, composeSecrets } from "./context-graph/secret-fragments";
@@ -430,9 +430,10 @@ async function authFetch(
   return res!;
 }
 
-export async function signInToDokploy(email: string, password: string): Promise<string> {
-  let res = await authFetch("/api/auth/sign-in/email", { email, password });
-  if (res.status === 429) {
+export async function signInToDokploy(email: string, password: string, signal?: AbortSignal): Promise<string> {
+  let res = await authFetch("/api/auth/sign-in/email", { email, password }, {}, signal);
+  // A heartbeat has a shorter deadline and will retry on its next poll.
+  if (res.status === 429 && !signal) {
     // Allow one extra second for Dokploy's rate-limit window to expire.
     // Bound the entire wait, even for an invalid or overflowing header.
     const header = res.headers.get("x-retry-after")?.trim();
@@ -736,12 +737,16 @@ async function fetchDokploy<T>(cookie: string, path: string, init: ReqInit = {})
       status: res.status,
     });
   }
+  // Partial authorization reads cannot establish a complete scope. In
+  // particular a truncated project list could incorrectly retire grants.
+  if ((path === "project.all" || path === "user.get") &&
+      (res.status === 206 || res.headers.has("content-range"))) throw new Error("Incomplete Dokploy response.");
   const text = await res.text();
   return (text ? JSON.parse(text) : null) as T;
 }
 
 // --- system probe (admin session) -------------------------------------------
-// Only the health probe and explicit background collector use these credentials.
+// Only the health probe, collector and detached inventory check use these credentials.
 // User-request validation always passes the caller's cookie to fetchDokploy.
 
 let adminCookieCache: string | null = null;
@@ -756,9 +761,65 @@ export async function withSystemSession<T>(fn: () => Promise<T>): Promise<T> {
   return systemSession.run(adminCookieCache ?? (await adminSignIn()), fn);
 }
 
-async function adminSignIn(): Promise<string> {
-  adminCookieCache = await signInToDokploy(EMAIL, PASSWORD);
+async function adminSignIn(signal?: AbortSignal): Promise<string> {
+  adminCookieCache = await signInToDokploy(EMAIL, PASSWORD, signal);
   return adminCookieCache;
+}
+
+/** Only return IDs from a complete admin listing for the requested organization.
+ * Never enter a system context from a request handler. The two fixed RPCs use
+ * the system cookie explicitly, even within a verified user's request. */
+export async function systemProjectIds(organizationId: string): Promise<string[]> {
+  const validId = (id: unknown): id is string =>
+    typeof id === "string" && CONTEXT_ID.test(id) && !containsSwitchyardCredential(id);
+  const unavailable = () => new Error("Cannot verify the project inventory.");
+  if (!hasSystemCredentials() || !validId(organizationId)) throw unavailable();
+  const signal = AbortSignal.timeout(5_000);
+  async function inventory(cookie: string) {
+    // A partial listing from a restricted user could retire valid projects.
+    // Check membership on both sides of the read, including an empty list.
+    async function administrator() {
+      const member = await fetchDokploy<{
+        role?: unknown; userId?: unknown; organizationId?: unknown; activeOrganizationId?: unknown;
+      } | null>(cookie, "user.get", { signal });
+      if (!member || !canAdministerWorkspace(member.role) || !validId(member.userId) ||
+          member.organizationId !== organizationId || !matchesActiveOrganization(member, [])) throw unavailable();
+      return member.userId;
+    }
+    const user = await administrator();
+    const tree = await verifiedProjectTree(cookie, signal);
+    const projects = new Set<string>();
+    const environments = new Set<string>();
+    for (const project of tree) {
+      if (project.organizationId !== organizationId || !validId(project.projectId) ||
+          projects.has(project.projectId)) throw unavailable();
+      projects.add(project.projectId);
+      for (const env of project.environments) {
+        if (!validId(env?.environmentId) || environments.has(env.environmentId) ||
+            (env.projectId !== undefined && env.projectId !== project.projectId)) throw unavailable();
+        environments.add(env.environmentId);
+      }
+    }
+    if (await administrator() !== user) throw unavailable();
+    return [...projects];
+  }
+  try {
+    const cached = adminCookieCache;
+    if (cached) {
+      try {
+        return await inventory(cached);
+      } catch (error) {
+        // A cached session can expire between any two reads. Restart the
+        // entire check with one new login, never combine the two sessions.
+        if (!error || typeof error !== "object" || !("status" in error) ||
+            (error.status !== 401 && error.status !== 403)) throw error;
+        if (adminCookieCache === cached) adminCookieCache = null;
+      }
+    }
+    return await inventory(adminCookieCache ?? await adminSignIn(signal));
+  } catch {
+    throw unavailable();
+  }
 }
 
 /**

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useSyncExternalStore } from "react";
-import { ArrowUpRight, Cpu, Laptop, Network, Plus, Server, Sparkles, Users } from "lucide-react";
+import { ArrowUpRight, Cpu, Laptop, Network, Plus, RefreshCw, Server, Sparkles, Users } from "lucide-react";
 import type { Device, DeviceAction, DeviceSnapshot } from "@/lib/devices/types";
 import { Connections } from "@/components/ai/Connections";
 import { AuditTrail, Dialog, errorMessage, request } from "./shared";
@@ -120,6 +120,14 @@ function Inventory({ tab }: { tab: "work" | "machines" | "members" }) {
         }} />)}
       </div>
     </>}
+    {data.inventory && <p className={"mt-4 flex items-center gap-2 text-xs " +
+      (data.inventory.automatic ? "text-fg-muted" : "text-warn")}>
+      <RefreshCw size={14} className="shrink-0" aria-hidden />
+      <span>{data.inventory.automatic
+        ? "Switchyard checks project access automatically"
+        : "Automatic checks are off. Sign in and open Devices daily to keep project access active"}
+        {data.inventory.checkedAt && " · Last checked " + new Date(data.inventory.checkedAt).toLocaleString()}</span>
+    </p>}
     {data.audit.length > 0 && <AuditTrail rows={data.audit} identify={identify} />}
     {panel && <Dialog close={close} title={panel.type === "pair" ? "Pair a computer" : panel.type === "edit"
       ? panel.device.status === "pending" ? "Review this computer" : "Manage device"
@@ -128,7 +136,7 @@ function Inventory({ tab }: { tab: "work" | "machines" | "members" }) {
         panel.type === "edit" ? <Membership device={panel.device} projects={data.projects} busy={busy} submit={submit} /> :
           <>
             <p className="sy-muted mb-5">{panel.type === "drain"
-              ? "Stop taking new jobs and allow up to a minute to move apps. Without a replacement, previews will stop. You can resume later."
+              ? "Stop taking new jobs and allow up to a minute to move apps. Portable apps keep their links and saved data. Without a replacement, apps may be unavailable. You can resume later."
               : "Block this device immediately. Running work may be interrupted. It will need a new code to join again."}</p>
             <button className="sy-primary" disabled={busy}
               onClick={() => submit({ action: panel.type === "drain" ? "drain" : "revoke", deviceId: panel.device.id })}>
@@ -180,7 +188,7 @@ function MachineCard({ device: d, data, open }: {
           {d.expiresAt && " · Until " + new Date(d.expiresAt).toLocaleString()}</p>
       </div>}
     <details className="text-sm text-fg-muted">
-      <summary>{m.docker ? "Docker · " : ""}{m.models.length} AI models · {m.slots} {m.slots === 1 ? "slot" : "slots"}</summary>
+      <summary>{m.docker ? m.portable ? "Portable apps · " : "Direct previews · " : ""}{m.models.length} AI models · {m.slots} {m.slots === 1 ? "slot" : "slots"}</summary>
       <p className="mt-2">{m.ip} · {m.gpu || "No GPU reported"}</p>
       <p>{m.models.join(", ")}</p>
       <p>Last seen {new Date(d.lastSeenAt).toLocaleString()}</p>

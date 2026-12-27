@@ -87,13 +87,19 @@ export async function requestJson(url: URL, body: unknown, headers: Record<strin
   }
 }
 
+function deviceTimeout(body: unknown) {
+  // Relay requests wait up to 40 seconds for the worker's durable save.
+  // Avoid reporting a timeout while the write is still in progress.
+  return body && typeof body === "object" && "action" in body && body.action === "request" ? 55_000 : 20_000;
+}
+
 export function adminRequest(origin: string | undefined, path: DashboardRoute, body?: unknown, signal?: AbortSignal): Promise<unknown> {
   const base = credentialOrigin(origin);
   const token = process.env.SWITCHYARD_SESSION_COOKIE;
   if (!token || containsSwitchyardCredential(token) || !/^[A-Za-z0-9_-]{40,8192}$/.test(token)) {
     throw new UserError("Set SWITCHYARD_SESSION_COOKIE to the sealed value of your switchyard_session cookie.");
   }
-  const timeout = AbortSignal.timeout(path === "/api/ai/connections" ? 150_000 : 20_000);
+  const timeout = AbortSignal.timeout(path === "/api/ai/connections" ? 150_000 : deviceTimeout(body));
   return requestJson(new URL(path, base), body, { Cookie: `switchyard_session=${token}`, Origin: base },
     signal ? AbortSignal.any([timeout, signal]) : timeout);
 }
@@ -101,7 +107,7 @@ export function adminRequest(origin: string | undefined, path: DashboardRoute, b
 export function teamRequest(origin: string | undefined, body?: unknown, signal?: AbortSignal): Promise<unknown> {
   const token = process.env.SWITCHYARD_TEAM_TOKEN;
   if (!token || !teamToken.test(token)) throw new UserError("Set SWITCHYARD_TEAM_TOKEN to your project token.");
-  const timeout = AbortSignal.timeout(20_000);
+  const timeout = AbortSignal.timeout(deviceTimeout(body));
   return requestJson(new URL("/api/devices", credentialOrigin(origin)), body,
     { Authorization: `Bearer ${token}` }, signal ? AbortSignal.any([timeout, signal]) : timeout);
 }

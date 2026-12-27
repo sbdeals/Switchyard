@@ -13,6 +13,9 @@ export function isDeviceTransport(request: Request): boolean {
   if (method === "POST" && headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") {
     return false;
   }
+  if (pathname === "/api/devices/relay") {
+    return method === "POST" && /^Bearer sy_device_[A-Za-z0-9_-]{43}$/.test(bearer);
+  }
   if (pathname === "/api/devices/worker") {
     return method === "POST" && /^Bearer [A-Za-z0-9_-]{16,160}$/.test(bearer);
   }

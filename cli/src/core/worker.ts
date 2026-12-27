@@ -1,8 +1,10 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 
 import type { Lease, PollResponse, Report } from "../../../dashboard/src/lib/devices/types.js";
-import { hostApp, hubImage, type localEngine } from "./worker-apps.js";
+import { hostApp, hubImage, type Engine } from "./worker-apps.js";
 import { inferenceText, inferLocal, modelName, type Provider } from "./worker-machine.js";
+import { hostPortable, type Relay } from "./worker-portable.js";
 import { UserError } from "./errors.js";
 
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
@@ -17,7 +19,7 @@ const poll: z.ZodType<PollResponse> = z.object({
     task: z.discriminatedUnion("kind", [
       z.object({ kind: z.literal("app"), image: z.string().refine(value => {
         try { hubImage(value); return true; } catch { return false; }
-      }), port: z.number().int().min(1).max(65535) }).strict(),
+      }), port: z.number().int().min(1).max(65535), portable: z.literal(true).optional() }).strict(),
       z.object({ kind: z.literal("ai"), model: modelName, prompt: inferenceText, probe: z.literal(true).optional() }).strict(),
     ]),
   }).strict()).max(16),
@@ -28,10 +30,10 @@ type Slot = {
   stop: AbortController;
   deadline?: NodeJS.Timeout;
   report?: Report;
+  drain?: () => Promise<void>;
   finished?: Promise<void>;
 };
 
-type Engine = Awaited<ReturnType<typeof localEngine>>;
 export class WorkerLeases {
   private active = new Map<string, Slot>();
   private stopping = new Set<Promise<void>>();
@@ -41,6 +43,7 @@ export class WorkerLeases {
     slots: number;
     engine?: Engine;
     lanIp?: string;
+    relay?: Relay;
   }) {}
 
   /** Acknowledgements stay queued until the controller removes the lease.
@@ -72,6 +75,14 @@ export class WorkerLeases {
   async close() {
     for (const slot of this.active.values()) this.release(slot);
     await Promise.all(this.stopping);
+  }
+
+  /** A voluntary departure lets an in-flight request and final checkpoint
+   * finish before leave fences the worker. Revocation and TTL still win. */
+  async drain() {
+    const drains = [...this.active.values()].filter(slot => slot.drain)
+      .map(slot => Promise.race([slot.drain!(), slot.finished!]));
+    if (drains.length) await Promise.race([Promise.all(drains), delay(8000, undefined, { ref: false })]);
   }
 
   accept(value: unknown, started: number, models: Map<string, Provider>): PollResponse {
@@ -111,10 +122,15 @@ export class WorkerLeases {
   private async start(slot: Slot, models: Map<string, Provider>) {
     const { jobId, leaseId, task } = slot.lease;
     const fence = { jobId, leaseId };
-    const { engine, lanIp } = this.options;
+    const { engine, lanIp, relay } = this.options;
     const signal = slot.stop.signal;
     try {
-      if (task.kind === "app" && engine) {
+      if (task.kind === "app" && engine && task.portable) {
+        if (relay && !lanIp) {
+          await hostPortable(engine, task, signal, fence, relay, drain => { slot.drain = drain; });
+          return;
+        }
+      } else if (task.kind === "app" && engine) {
         await hostApp(engine, task, lanIp ?? "127.0.0.1", signal, port => {
           slot.report = { ...fence, status: "ready", port, lan: !!lanIp };
         });
