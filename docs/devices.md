@@ -3,6 +3,8 @@
 Open **Devices** as a workspace owner or admin. Use the dashboard and CLI
 from the same build. A computer can contribute capacity without a dashboard
 account. A person or agent needs a separate invitation to manage work.
+The published 1.2.0 dashboard predates Devices. When testing a checkout,
+build its [matching dashboard image](macos-verification.md#check-this-branch).
 
 ## Start with a model
 
@@ -36,6 +38,22 @@ Claude Code or Gemini CLI on the dashboard host. Sign in with the supported
 CLI in its own account. Only enabled, available drivers appear as choices.
 Keep subscription credentials, dashboard sessions and app secrets separate.
 
+### What a successful test means
+
+**Test** and `switchyard ai test <id>` check whether the selected model
+generates text. For a project pool, use
+`switchyard ai test <id> --project <project-id>` with the `id` under
+`pool` from `switchyard ai discover --project <project-id>`. These commands need
+the dashboard URL and an owner or admin session as described in the
+[CLI guide](../cli/README.md#manage-devices-and-ai).
+
+HTTP model tests request up to 64 output tokens. Valid text at the limit
+counts as success, including a llama.cpp reply ending in `length`. The
+test returns status and latency without the generated text. Empty replies,
+refusals, tool calls and provider errors fail the check. Normal AI jobs,
+Workbench replies and workflow drafts still require complete answers.
+Update older workers to use the shorter test on shared models.
+
 ## Pair a computer
 
 1. Select **Computers → Pair a computer**. Choose any local AI server and
@@ -60,10 +78,33 @@ reported by the worker. Only approve computers you trust with project inputs.
 
 | Role | What it does |
 | --- | --- |
-| Host apps | Runs an allowed stateless HTTP image in local Linux Docker. Use Linux containers in Docker Desktop on Windows or macOS. |
+| Host apps | Runs an allowed stateless HTTP image in a local Linux Docker engine. On Windows use Docker Desktop with Linux containers. On macOS you can also use Colima or OrbStack. |
 | Share capacity | Accepts untargeted requests for a compatible model or, with Host apps, previews. |
 | Receive AI work | Accepts requests addressed to this computer and a model it serves. |
 | Provide failover | Takes over compatible targeted work when another machine drops out. App replacements also need Host apps. |
+
+### Use a separate worker home
+
+A different `HOME` can hide the Docker context that points to Colima.
+From your usual account, check the selected socket first. For the default
+Colima profile, capture its absolute path before changing `HOME`.
+
+```bash
+docker context inspect --format '{{.Endpoints.docker.Host}}'
+socket="$HOME/.colima/default/docker.sock"
+worker_home="$HOME/.switchyard-worker"
+mkdir -p -m 700 "$worker_home"
+HOME="$worker_home" SWITCHYARD_CONFIG="$worker_home/config.json" \
+  switchyard join https://dashboard.example \
+  --allow-apps --docker-socket "$socket"
+```
+
+Replace the dashboard address and socket with your own. Reuse this home,
+config path and flags each time you resume. Keep the worker home private
+because it holds the enrollment. `--docker-socket` requires `--allow-apps`.
+It selects one local Unix socket or Windows named pipe, bypassing context
+lookup. If that engine is unavailable the worker stops. Remote Docker
+connections over SSH or TCP are rejected. AI-only workers can omit both flags.
 
 ## Open a preview or send a prompt
 

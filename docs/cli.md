@@ -16,16 +16,27 @@ Fresh Linux server (installs Docker and Node.js if missing, then runs `up`):
 curl -fsSL https://raw.githubusercontent.com/sbdeals/switchyard/main/install.sh | bash
 ```
 
-Anywhere with Node 20+ and Docker (including Windows 11 with Docker Desktop
-and macOS). The real requirement is a Docker engine with **Swarm support**,
-not Docker Desktop specifically — on macOS, [OrbStack](https://orbstack.dev)
-and [Colima](https://github.com/abiosoft/colima) both qualify and are detected
-automatically: if `docker` isn't on PATH or its daemon doesn't answer, the CLI
-probes the well-known OrbStack (`~/.orbstack/run/docker.sock`) and Colima
-(`~/.colima/default/docker.sock`) sockets and adopts whichever answers (via
-`DOCKER_HOST`, using OrbStack's bundled docker CLI if needed):
+On Windows 11 or macOS, start a Docker engine with **Swarm support**.
+Run this command with Node 20 or newer.
 
 ```bash
+npx switchyard-cli up
+```
+
+On macOS, `up` can use Docker Desktop, [OrbStack](https://orbstack.dev)
+or [Colima](https://github.com/abiosoft/colima). Colima needs a Docker CLI
+on your PATH. When the default engine is unavailable, Switchyard can try
+OrbStack's socket and bundled CLI, then Colima's default socket.
+
+To choose a specific engine, set `DOCKER_CONTEXT` or `DOCKER_HOST` in
+your shell. An explicit selection prevents fallback to another daemon.
+Docker gives `DOCKER_CONTEXT` precedence if both are set. For example,
+use the following for Colima's default profile, keeping the same shell
+for later commands.
+
+```bash
+export DOCKER_CONTEXT=colima
+docker context inspect --format '{{.Name}} {{.Endpoints.docker.Host}}'
 npx switchyard-cli up
 ```
 
@@ -53,12 +64,12 @@ curl -fsSL .../install.sh | bash -s -- --headless --email you@example.com
    - *Linux*: runs the repo's `scripts/dokploy-up.sh` under sudo — same code
      path as `make up`, including the no-systemd, registry-mirror, and dnsrr
      workarounds.
-   - *Windows/macOS (Docker Desktop)*: replays the manual procedure
-     from [getting-started.md](getting-started.md#path-b-windows-11-with-docker-desktop)
-     programmatically — Swarm init, overlay network, secrets, `/etc/dokploy`
-     pre-creation inside the VM, and service creation (ingress publish).
-     Tested end-to-end on Windows 11; macOS shares this code path but is not
-     yet verified end-to-end.
+   - *Windows and macOS* use Swarm, an overlay network, secrets and a
+     pre-created `/etc/dokploy` in the VM. Dokploy publishes in ingress
+     mode on Windows, Docker Desktop for Mac and OrbStack. With a Colima
+     socket, `up` uses host mode and can migrate a single matching ingress
+     binding in place, preserving the port. It leaves a closed port closed
+     and stops on ambiguous bindings. See [macOS verification](macos-verification.md).
 4. **Creates the Dokploy admin from the terminal** — prompts for email and
    password (or generates one). Dokploy wants at least 8 characters, including
    a capital letter, a small letter, a number and a special character. Registers via
@@ -87,10 +98,8 @@ curl -fsSL .../install.sh | bash -s -- --headless --email you@example.com
    before declaring success.
 7. **Offers Claude Code** — installs `@anthropic-ai/claude-code` globally if
    missing; `switchyard claude` launches it (its own first run signs you in).
-8. **Checks that Traefik runs** — it serves all your sites. If it's down, `up`
-   ends with an error that says how to find the reason, not with "Ready". On
-   Linux, `up` starts it if it's stopped or missing, for example after an install
-   that was cut off.
+8. **Checks managed Traefik on Linux** when enabled. On desktop systems
+   use [local ingress](#local-ingress-demo-domain-routing) for HTTP app links.
 
 Re-running `up` converges: same config → no-op; changed config or a newer CLI
 version → the container is recreated (that's also the upgrade path:
@@ -267,8 +276,8 @@ switchyard deploy . --service web --project demos --detach
 | `--service <name>` | Reuse or create an application with this exact name in the linked or selected environment (default: linked service or directory name) |
 | `--project <name>` | Reuse or create a project with this exact name |
 | `--detach` | Return once the deployment is queued, without waiting for the result |
-| `--domain` | Request a generated public URL, including for an existing private application |
-| `--no-domain` | Skip automatic public URL creation for a new application |
+| `--domain` | Request a local HTTP route on desktop or a public domain on a server, including for an existing private application |
+| `--no-domain` | Skip route creation and keep any existing domains |
 | `--include-env` | Allow `.env` and `.env.*` files through the env-file guard; ignore rules still apply |
 | `--builder <builder>` | Build with `nixpacks`, `dockerfile`, `railpack`, `static`, `heroku_buildpacks`, or `paketo_buildpacks` (default: an existing application keeps its builder; a new one uses the root `Dockerfile` if there is one, otherwise Nixpacks) |
 
@@ -321,13 +330,15 @@ in the Dockerfile (for example, `RUN chmod +x ./start.sh`).
 
 Deploy uses the configured Dokploy URL (or the local Dokploy port) and the
 current user's credentials/session. By default it streams the new deployment's
-build log while polling for up to 15 minutes, then prints its URL. Failure or
-timeout exits with an error; `--detach` returns after queueing the upload.
+build log while polling for up to 15 minutes. Failure or timeout exits with
+an error. `--detach` returns after queueing the upload.
 The CLI masks recognizable credentials and configured secret values in build
 output and omits individual lines longer than 16,384 characters. Build scripts
 should keep sensitive data out of their logs.
-Existing domains are preserved. For a newly created application on a remote
-endpoint or a local installation with Traefik enabled, deploy requests a public
+Existing domains are preserved. For a local desktop install, follow
+[Local ingress](#local-ingress-demo-domain-routing) below.
+For a newly created application on a remote endpoint or a Linux installation
+with managed Traefik enabled, deploy requests a public
 URL before the upload, so the application keeps it if its first deployment
 fails. The run that creates the URL shows it right away and says that it's
 public. The URL and the injected `PORT` use your own `PORT` variable if you set
@@ -539,35 +550,49 @@ converges the dashboard; repairing saved app URLs remains an explicit click.
 
 ## Local ingress (demo domain routing)
 
-On Docker Desktop `switchyard up` sets `skipTraefik` — there is no reverse
-proxy, so attaching a domain to an app has no effect (it does not route). On a
-Linux/VPS install the stack instead runs a real Traefik on **80/443** with
-Let's Encrypt, and that is where real HTTPS custom domains belong.
-
-For a **local demo** of domain routing, `local-ingress` runs a *second* Traefik
-on alternate host ports (default **8080/8443**) that reuses the config Dokploy
-already generates:
+Windows and macOS installations use an optional local Traefik proxy.
+On a fresh install, deploy once to let Dokploy write its routing config.
+Run all three commands from the same app directory with the same project
+and service selection.
 
 ```bash
-switchyard local-ingress up      # start it (persists the choice)
-switchyard local-ingress down    # stop it
+switchyard deploy --no-domain
+switchyard local-ingress up
+switchyard deploy --domain
 ```
 
-- **HTTP only — this is NOT real TLS.** Let's Encrypt needs a public host
-  answering on 80/443; the demo proxy cannot issue certificates. On these
-  domains choose certificate **"None"** and untick **HTTPS** in the dashboard.
-- Deploy an app first (that makes Dokploy write the Traefik config), then start
-  it. Point the domain at `127.0.0.1` (your hosts file) and open
-  `http://<host>:8080`.
-- Off by default; it does not change `skipTraefik` or any default behavior.
-  Once enabled, `switchyard up` re-converges it (so it survives a reboot), and
-  `switchyard down` removes it. It honors the same exposure model — bound to
-  127.0.0.1 unless the stack is exposed. Change the ports with
-  `config set localIngressHttpPort <n>` / `localIngressHttpsPort <n>`.
-- On Windows/macOS the demo proxy is driven with `docker` directly; on Linux it
-  runs `scripts/local-ingress.sh`. For a real public HTTPS domain, use a
-  Linux/VPS install (Traefik + Let's Encrypt on 80/443) or a tunnel such as
-  `cloudflared`.
+Open the printed link on the **computer running Switchyard**, for example
+`http://web-ab12cd.localhost:8080`. The domain stored in Dokploy is just
+`web-ab12cd.localhost`. Its target port is the app's internal port. The
+browser uses the proxy's host HTTP port, set by `localIngressHttpPort`.
+The proxy reserves ports 8080, 8443 and 8081 by default. If llama.cpp
+already uses 8080, run `switchyard config set localIngressHttpPort 9090`
+before starting the proxy.
+
+On desktop, `--domain` checks the local proxy before uploading. It reuses
+an enabled HTTP root route under `.localhost` or adds one for a confirmed
+local app. Before printing a ready link, the CLI checks that an unknown
+host gets a 404 and the app's `/` returns a 2xx response. Both checks go
+to loopback without credentials or redirects. With `--detach` the CLI
+reports a queued route and skips the app check. Other configured addresses
+remain unverified.
+
+To use a custom name, point it at `127.0.0.1`, choose **None** for the
+certificate in Networking and leave **HTTPS** off. Open it with the same
+HTTP port. Remote dashboard viewers see public HTTPS links first, then
+public HTTP links, then loopback links. On a loopback dashboard with a
+configured desktop route, custom HTTPS and HTTP domains come first,
+followed by the desktop route and then automatic domains. Disabled routes
+remain editable without links. Use a public HTTPS proxy or managed Traefik
+on Linux for public sites.
+
+`local-ingress` requires a local Docker engine. It keeps the selected
+endpoint through the operation and verifies the engine again in the Linux
+script. The proxy binds to loopback unless the stack is exposed. With
+`--expose`, anyone who reaches the proxy can request the app.
+`switchyard up` restores the proxy when enabled. Run
+`switchyard local-ingress down` to disable it. Proxy changes refresh a
+running managed dashboard and leave stopped or separately managed ones alone.
 
 ## Security: login required, but no TLS
 
@@ -624,6 +649,9 @@ cp .env.example .env.local   # DOKPLOY_URL / DOKPLOY_EMAIL / DOKPLOY_PASSWORD
 npm install
 npm run dev                  # http://localhost:3001
 ```
+
+The development server also accepts `127.0.0.1` and `[::1]` for Next.js
+assets. Use a free port if the managed dashboard is already running.
 
 Dev mode and the managed container read the same four env vars; the container
 just gets them injected by the CLI instead of from `.env.local`. Building the

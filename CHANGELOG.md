@@ -17,6 +17,21 @@ where older versions are described too.
 - Invite a viewer or operator to one project's jobs. Review activity and
   revoke access independently of compute membership. Use the same permissions
   through the CLI and scoped MCP tools.
+- On macOS, `switchyard up` publishes Dokploy in host mode on Colima and
+  keeps the existing port during upgrades. Windows keeps Swarm ingress.
+  Explicit Docker engine choices take precedence over automatic discovery.
+  Workers with a separate home can use `join --allow-apps --docker-socket`.
+- Get a [local HTTP link](docs/cli.md#local-ingress-demo-domain-routing)
+  on desktop. After the first deploy, start `switchyard local-ingress up`
+  and use `deploy --domain`. The CLI checks the app before printing a
+  ready link. The dashboard skips disabled links and shows public HTTPS
+  routes first for remote viewers.
+- AI connection tests accept valid text that hits the short token limit.
+  Regular jobs, Workbench and workflow drafts still require complete replies.
+- Cancelled refreshes and denied role lookups no longer trigger a false
+  session expiry notice. Next.js development assets load on numeric loopback.
+  Wire Bus accepts macOS system aliases for temporary directories while
+  continuing to reject symlinks within storage paths.
 
 ## 1.2.0
 
