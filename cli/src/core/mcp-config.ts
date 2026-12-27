@@ -14,18 +14,32 @@ function conflict(): never {
   throw new UserError("The existing Switchyard MCP entry conflicts with a stdio server. Review it before retrying. No file changed.");
 }
 
-// The installer writes an unrestricted owner command. Check every launch
-// argument, including nested node/npx invocations. Shell scripts can construct
-// a restricted command at runtime, so leave those for manual review.
-function protectLimitedAccess(value: unknown): void {
-  if (typeof value !== "string") conflict();
-  if (/(?:^|[\s'"])(?:connect|--read-only)(?=$|[\s'";|&])/i.test(value) ||
-      /(?:^|[\s'"\\/])(?:mcp-connect\.cjs|connect\.js)(?=$|[\s'";|&])/i.test(value)) {
-    throw new UserError("The existing Switchyard entry limits access. Review it manually before enabling owner access. No file changed.");
+function reviewAccess(): never {
+  throw new UserError("The existing Switchyard entry limits access or uses an unknown launcher. Review it manually before enabling owner access. No file changed.");
+}
+
+// A partial profile can still identify a restricted connection. Inspect only
+// variable names, never the user's credentials.
+const accessVariables = new Set([
+  "SWITCHYARD_TEAM_TOKEN", "SWITCHYARD_SESSION_COOKIE", "SWITCHYARD_MCP_TOKEN",
+  "SWITCHYARD_MCP_READ_ONLY", "SWITCHYARD_MCP_URL",
+]);
+function checkVariable(name: unknown): void {
+  if (typeof name !== "string" || accessVariables.has(name.toUpperCase())) reviewAccess();
+}
+
+// Owner setup may fill an empty entry or migrate a known owner invocation.
+// Never infer access from individual words in a wrapper or a partial command.
+function ownerInstalled(command: unknown, args: unknown[] = []): boolean {
+  if (command === undefined && !args.length) return false;
+  const ownerArgs = (argv: unknown[]) => argv.length === server.args.length &&
+    server.args.every((arg, i) => argv[i] === arg);
+  if (command === server.command && ownerArgs(args)) return true;
+  if (command === "npx") {
+    const start = args[0] === "-y" || args[0] === "--yes" ? 1 : 0;
+    if (args[start] === "switchyard-cli" && ownerArgs(args.slice(start + 1))) return false;
   }
-  if (/(?:^|[\\/])(?:sh|bash|dash|ash|zsh|fish|ksh|cmd|powershell|pwsh)(?:\.exe)?$/i.test(value.trim())) {
-    throw new UserError("Cannot verify access through a shell wrapper. Review the Switchyard entry manually. No file changed.");
-  }
+  reviewAccess();
 }
 
 function parse(text: string) {
@@ -35,13 +49,6 @@ function parse(text: string) {
     // Parse diagnostics can contain credentials from unrelated fields.
     throw new UserError("Cannot safely update Codex config.toml. Check for invalid TOML or duplicate keys or tables. No file changed.");
   }
-}
-
-// Keep the user's original quoting, line breaks and comments for a matching entry.
-function matches(node: AST.TOMLContentNode, value: string | string[]): boolean {
-  if (typeof value === "string") return node.type === "TOMLValue" && node.value === value;
-  return node.type === "TOMLArray" && node.elements.length === value.length &&
-    node.elements.every((element, index) => element.type === "TOMLValue" && element.value === value[index]);
 }
 
 /** Edit source ranges, never reserialize user TOML or infer tables from lines. */
@@ -76,6 +83,18 @@ export function mergeCodexConfig(source: string): string {
     for (const item of container.body) {
       const keys = [...path, ...getStaticTOMLValue(item.key)];
       if (keys[0] !== table[0] || (keys.length > 1 && keys[1] !== table[1])) continue;
+      const field = keys[2];
+      if (field === "url" || field === "bearer_token_env_var") conflict();
+      if (field && ["command", "args", "type", "env_vars"].includes(field) &&
+          (keys.length !== 3 || item.type === "TOMLTable")) conflict();
+      if (field === "env") {
+        if (keys.length > 3) checkVariable(keys[3]);
+        else {
+          const env = item.type === "TOMLTable" ? item : item.value;
+          if (env.type !== "TOMLTable" && env.type !== "TOMLInlineTable") conflict();
+          for (const prop of env.body) checkVariable(getStaticTOMLValue(prop.key)[0]);
+        }
+      }
       if (item.type === "TOMLTable") {
         if (keys.length > 2) continue;
         if (item.kind === "array") conflict();
@@ -84,13 +103,21 @@ export function mergeCodexConfig(source: string): string {
         if (item.value.type !== "TOMLInlineTable") conflict();
         visit(item.value, keys);
       } else {
-        if (keys[2] === "url") conflict();
+        if (field === "type" && (item.value.type !== "TOMLValue" || item.value.value !== "stdio")) conflict();
         if (keys.length === 3) existing.set(keys[2]!, item.value);
         if (!insert) insert = (lines) => appendAfter(item.range[1], lines.map((line) => dotted + line));
       }
     }
   }
   visit(ast.body[0], []);
+
+  const command = existing.get("command");
+  const args = existing.get("args");
+  const envVars = existing.get("env_vars");
+  if (envVars && envVars.type !== "TOMLArray") conflict();
+  for (const name of envVars?.elements ?? []) checkVariable(name.type === "TOMLValue" ? name.value : conflict());
+  if ((command && command.type !== "TOMLValue") || (args && args.type !== "TOMLArray")) conflict();
+  if (ownerInstalled(command?.value, args?.elements.map(arg => arg.type === "TOMLValue" ? arg.value : conflict()))) return source;
 
   const missing: string[] = [];
   for (const [key, value] of fields) {
@@ -102,15 +129,6 @@ export function mergeCodexConfig(source: string): string {
       missing.push(`${key} = ${literal}`);
       continue;
     }
-    if (node.type === "TOMLArray" && Array.isArray(value)) {
-      for (const arg of node.elements) {
-        if (arg.type !== "TOMLValue") conflict();
-        protectLimitedAccess(arg.value);
-      }
-    } else if (node.type === "TOMLValue" && typeof value === "string") {
-      protectLimitedAccess(node.value);
-    } else conflict();
-    if (matches(node, value)) continue;
     const [start, end] = node.range;
     // Preserve even comments between the elements of a legacy args array.
     const comments = ast.comments.filter((c) => c.range[0] > start && c.range[1] <= end);
@@ -151,24 +169,26 @@ export function mergeJsonConfig(source: string): string {
   // The JSON editor locates the first occurrence, while clients may use the
   // last. Refuse ambiguous launch settings instead of reporting false success.
   for (const [node, keys] of [[root, ["mcpServers"]], [servers, ["switchyard"]],
-    [entry, ["command", "args", "url", "type"]]] as const) {
+    [entry, ["command", "args", "url", "type", "env", "env_vars"]]] as const) {
     for (const key of keys) {
       if ((node?.children?.filter((prop) => prop.children?.[0]?.value === key).length ?? 0) > 1) conflict();
     }
   }
   const type = findNodeAtLocation(root, [...path, "type"]);
   if ((type && type.value !== "stdio") || (servers && servers.type !== "object") || (entry && entry.type !== "object") ||
-      findNodeAtLocation(root, [...path, "url"])) conflict();
+      findNodeAtLocation(root, [...path, "url"]) || findNodeAtLocation(root, [...path, "bearer_token_env_var"])) conflict();
   const opts = { formattingOptions: { insertSpaces: true, tabSize: 2, eol } };
   if (!entry) return applyEdits(source, modify(source, path, server, opts));
+  const command = findNodeAtLocation(root, [...path, "command"]);
+  const args = findNodeAtLocation(root, [...path, "args"]);
+  const env = findNodeAtLocation(root, [...path, "env"]);
+  const envVars = findNodeAtLocation(root, [...path, "env_vars"]);
+  if ((env && env.type !== "object") || (envVars && envVars.type !== "array")) conflict();
+  for (const prop of env?.children ?? []) checkVariable(prop.children?.[0]?.value);
+  for (const name of envVars?.children ?? []) checkVariable(name.value);
+  if ((command && command.type !== "string") || (args && args.type !== "array")) conflict();
+  if (ownerInstalled(command?.value, args?.children?.map(arg => arg.value))) return source;
   for (const [key, value] of fields) {
-    const node = findNodeAtLocation(root, [...path, key]);
-    if (node) {
-      if (Array.isArray(value)) {
-        if (node.type !== "array") conflict();
-        for (const arg of node.children ?? []) protectLimitedAccess(arg.value);
-      } else protectLimitedAccess(node.value);
-    }
     source = applyEdits(source, modify(source, [...path, key], value, opts));
   }
   return source;
