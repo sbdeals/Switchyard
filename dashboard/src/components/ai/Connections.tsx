@@ -5,13 +5,23 @@ import {
   Activity, ArrowUpRight, Bot, Check, CheckCircle2, ChevronDown, CircleAlert, Cpu,
   FileBox, KeyRound, Loader2, Monitor, Network, Plus, RefreshCw, Server, Terminal, Trash2,
 } from "lucide-react";
+import { CopyValue } from "@/components/devices/shared";
 import { ApiError, apiFetch } from "@/lib/api-client";
+import { containsSwitchyardCredential } from "@/lib/credential-pattern";
+import { secureDashboardOrigin } from "@/lib/device-transport";
 import type { ConnectionsView, Discovery, Endpoint, Protocol, SavedModel } from "@/lib/ai-connections/types";
 
 async function request<T>(signal: AbortSignal, input?: object): Promise<T> {
+  if (!secureDashboardOrigin(window.location.origin)) {
+    throw new ApiError("Use HTTPS or a loopback dashboard to manage AI.", 403, "insecure_origin");
+  }
+  const body = input && JSON.stringify(input);
+  if (body && containsSwitchyardCredential(body)) {
+    throw new ApiError("Keep Switchyard credentials out of AI settings.", 400);
+  }
   const response = await apiFetch("/api/ai/connections", {
     signal, redirect: "error", mode: "same-origin", cache: "no-store",
-    ...(input && { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) }),
+    ...(body && { method: "POST", headers: { "Content-Type": "application/json" }, body }),
   });
   const result = await response.json();
   signal.throwIfAborted();
@@ -20,6 +30,7 @@ async function request<T>(signal: AbortSignal, input?: object): Promise<T> {
 
 function message(cause: unknown) {
   if (cause instanceof ApiError) {
+    if (cause.code === "insecure_origin") return "Open Switchyard over HTTPS or a loopback tunnel to manage AI.";
     if (cause.status === 403) return "You need owner or admin access to manage AI. Refresh to check your permissions.";
     if (cause.status === 502) return "No complete reply. Check the loaded model, credentials and network access, then retry.";
     if ([400, 401, 409].includes(cause.status)) return cause.message;
@@ -96,7 +107,7 @@ function Guides() {
         <summary className={summary}><FileBox aria-hidden className={icon} />Load a GGUF file<ChevronDown aria-hidden className={chevron} /></summary>
         <div className="space-y-2 pb-3 text-fg-muted">
           <p>Install llama.cpp on the computer with your model. Open a terminal there and run this with a trusted file.</p>
-          <code className="block rounded-lg bg-code-bg p-3 text-xs text-fg">switchyard ai load &quot;my-model.gguf&quot;</code>
+          <CopyValue label="GGUF command" value={'switchyard ai load "my-model.gguf"'} />
           <p>Leave the terminal open, then refresh here. The model listens on loopback at port 8080. For a remote or containerized dashboard, share it through a paired device.</p>
         </div>
       </details>
@@ -111,7 +122,7 @@ function Guides() {
       </details>
       <details className="group">
         <summary className={summary}><Network aria-hidden className={icon} />Use another computer<ChevronDown aria-hidden className={chevron} /></summary>
-        <p className="pb-3 text-fg-muted">Pair a device with local AI enabled. Approve it for pooled compute in a project, then choose that project above to see its models.</p>
+        <p className="pb-3 text-fg-muted"><a href="#machines" className="underline underline-offset-2">Pair a computer</a> with local AI enabled. Choose Share capacity for a project, then choose that project above to see its models.</p>
       </details>
     </div>
   );
@@ -247,7 +258,7 @@ export function Connections() {
           </select>
         </label>
         <p className="sy-muted">{project ? "Overrides the default for new Agent Workbench sessions in this project."
-          : "Used for new Agent Workbench sessions and workflow drafts. Projects can choose their own model."}</p>
+          : "Used for new Agent Workbench sessions. Connected models can also draft workflows. Each project can choose its own model."}</p>
         {project && data && (selection?.id
           ? <button className="sy-button" disabled={busy} onClick={() => choose(null)}>Use Switchyard default</button>
           : <p className="text-sm text-brand">Following the Switchyard default</p>)}
@@ -259,7 +270,8 @@ export function Connections() {
         {data && <>
           <div className="space-y-2">
             {rows.map(({ id, title, detail, icon: Icon, saved, unavailable }) => (
-              <div key={id} className={`rounded-xl border px-3 py-3 transition-colors ${id === current ? "border-brand bg-brand-soft" : "border-border-strong"}`}>
+              <div key={id} aria-current={id === current || undefined}
+                className={`rounded-xl border px-3 py-3 transition-colors ${id === current ? "border-brand bg-brand-soft" : "border-border-strong"}`}>
                 <div className="flex flex-wrap items-center gap-3">
                   <div className="flex min-w-0 flex-[1_1_12rem] items-center gap-3">
                     <Icon aria-hidden className="size-5 shrink-0 text-fg-muted" />

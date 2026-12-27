@@ -120,6 +120,20 @@ async function createNode(query = scope): Promise<AiNode> {
 }
 
 describe("AI node authorization", () => {
+  it("refuses provider keys over plain remote HTTP and blocks Switchyard credentials on secure requests", async () => {
+    vi.stubEnv("SWITCHYARD_ASSUME_HTTPS", "");
+    const response = await create(new Request("http://dashboard.test/api/ai-nodes" + scope, {
+      method: "POST", headers: { origin: "http://dashboard.test", cookie: SESSION_COOKIE + "=" + session.token },
+      body: JSON.stringify(config),
+    }));
+    expect(response.status).toBe(403);
+    expect(await response.text()).not.toMatch(privateData);
+    for (const field of ["name", "apiKey", "defaultModel", "fallbackModel"]) {
+      await call("create", { body: { ...config, [field]: "sy_device_" + "a_b-".repeat(10) } }, 400);
+    }
+    expect((await call("list")).nodes).toEqual([]);
+  });
+
   it.each(allRoutes)("validates the caller's sealed session on %s before backend access", async (route) => {
     const expired = sealSession({ ...identity, iat: Date.now() - (SESSION_MAX_AGE + 1) * 1000 });
     for (const cookie of ["", "forged", expired]) {

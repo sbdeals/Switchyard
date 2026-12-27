@@ -61,7 +61,18 @@ test("AI commands use the dashboard session, project scope and write-only key", 
   }
   const denied = await invoke([...remote, "use", id], "", { SWITCHYARD_TEAM_TOKEN: "sy_team_" + "b".repeat(43) });
   assert.notEqual(denied.status, 0);
+  const missing = await invoke(["use", id]);
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /SWITCHYARD_DASHBOARD_URL/);
+  const conflict = await invoke([...remote, "use", id], "", { SWITCHYARD_DASHBOARD_URL: "https://elsewhere.test" });
+  assert.notEqual(conflict.status, 0);
+  const pasted = await invoke([...remote, "connect", url, "--model", "chat", "--key-stdin"], "sy_mcp_" + "a".repeat(43));
+  assert.notEqual(pasted.status, 0);
+  assert.doesNotMatch(pasted.stdout + pasted.stderr, /sy_mcp_/);
   assert.equal(requests.length, 2);
+  const configured = await invoke(["use", id], "", { SWITCHYARD_DASHBOARD_URL: origin });
+  assert.equal(configured.status, 0, configured.stderr);
+  assert.equal(requests.length, 3);
 });
 
 test("GGUF loading rejects other files before starting any process", async t => {

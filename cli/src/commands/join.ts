@@ -3,7 +3,9 @@ import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { Command } from "commander";
+import { z } from "zod";
 
+import { containsSwitchyardCredential } from "../../../dashboard/src/lib/credential-pattern.js";
 import type { WorkerAction } from "../../../dashboard/src/lib/devices/types.js";
 import { dashboardOrigin, HttpError, requestJson } from "../core/cluster-api.js";
 import { configPath, writePrivateFile } from "../core/config.js";
@@ -18,6 +20,7 @@ import { detectGpu, discoverModels, localProvider, machineIp, machineSnapshot, t
 type JoinFlags = {
   name?: string;
   allowApps?: boolean;
+  allowImage?: string[];
   lan?: boolean;
   slots?: string;
   ollama?: string;
@@ -25,13 +28,20 @@ type JoinFlags = {
   pair?: boolean;
 };
 
-async function pairingCode() {
+async function pairingCode(signal: AbortSignal) {
+  signal.throwIfAborted();
   let code = "";
   if (process.stdin.isTTY) code = await askPassword({ message: "Enter the one-time pairing code from Devices" });
   else {
-    for await (const chunk of process.stdin) {
-      code += chunk;
-      if (code.length > 256) break;
+    const stop = () => process.stdin.destroy();
+    signal.addEventListener("abort", stop, { once: true });
+    try {
+      for await (const chunk of process.stdin) {
+        code += chunk;
+        if (code.length > 256 || code.includes("\n")) break;
+      }
+    } finally {
+      signal.removeEventListener("abort", stop);
     }
   }
   if (!/^sy_pair_[\w-]{32}$/.test(code.trim())) {
@@ -64,7 +74,9 @@ async function serve(origin: string, path: string, flags: JoinFlags, signal: Abo
   const slots = Number(flags.slots ?? 1);
   if (!Number.isInteger(slots) || slots < 1 || slots > 16) throw new UserError("Use --slots with a number from 1 to 16.");
   if (flags.lan && !flags.allowApps) throw new UserError("--lan requires --allow-apps.");
+  if (flags.allowImage?.length && !flags.allowApps) throw new UserError("--allow-image requires --allow-apps.");
   const name = (flags.name ?? hostname()).trim();
+  if (containsSwitchyardCredential(name)) throw new UserError("Choose a device name without credentials.");
   if (!name || name.length > 100 || /[\p{Cc}\p{Cf}\p{Cs}]/u.test(name)) throw new UserError("Choose a name of 1–100 printable characters.");
   const providers: Provider[] = [];
   if (flags.ollama !== undefined) providers.push(localProvider("ollama", flags.ollama));
@@ -74,7 +86,8 @@ async function serve(origin: string, path: string, flags: JoinFlags, signal: Abo
   const send = (token: string, body: WorkerAction) => requestJson(url, body, { Authorization: "Bearer " + token },
     body.action === "leave" ? AbortSignal.timeout(3500) : AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
   let session = flags.pair ? undefined : savedSession(path, origin);
-  const engine = flags.allowApps ? await localEngine() : undefined;
+  let resuming = !!session;
+  const engine = flags.allowApps ? await localEngine(flags.allowImage) : undefined;
   let leases: WorkerLeases | undefined;
   try {
     const [gpu, available] = await Promise.all([detectGpu(), discoverModels(providers, signal)]);
@@ -85,7 +98,7 @@ async function serve(origin: string, path: string, flags: JoinFlags, signal: Abo
     if (!engine && !providers.length) console.error("Health only. No apps or AI jobs enabled.");
     const machine = () => machineSnapshot({ slots, gpu, ip: snapshotIp, docker: !!engine, models: [...models.keys()] });
     if (!session) {
-      const result = await send(await pairingCode(), { action: "join", name, machine: machine() });
+      const result = await send(await pairingCode(signal), { action: "join", name, machine: machine() });
       const parsed = enrollment.safeParse(result);
       if (!parsed.success) throw new UserError("Invalid enrollment response.");
       session = parsed.data;
@@ -103,7 +116,10 @@ async function serve(origin: string, path: string, flags: JoinFlags, signal: Abo
       const started = Date.now();
       let response: unknown;
       try {
-        response = await send(session.token, { action: "poll", machine: machine(), reports: leases.reports() });
+        // The previous process may have died with unexpired assignments.
+        // Retire its leases before this process receives any work.
+        response = await send(session.token, resuming ? { action: "resume" }
+          : { action: "poll", machine: machine(), reports: leases.reports() });
       } catch (error) {
         if (signal.aborted) break;
         if (error instanceof HttpError && (error.status === 401 || error.status === 403)) {
@@ -117,6 +133,11 @@ async function serve(origin: string, path: string, flags: JoinFlags, signal: Abo
         continue;
       }
       if (signal.aborted) break;
+      if (resuming) {
+        if (!z.object({ ok: z.literal(true) }).strict().safeParse(response).success) throw new UserError("Invalid resume response.");
+        resuming = false;
+        continue;
+      }
       const current = leases.accept(response, started, models);
       if (current.status !== status || failures) console.error(`Device ${current.status}.`);
       status = current.status;
@@ -172,7 +193,9 @@ export function createJoinCommand() {
     .argument("<dashboard-origin>", "trusted HTTPS origin or loopback URL")
     .option("--name <name>", "display name when pairing (default hostname)")
     .option("--pair", "replace an existing local enrollment with a new code")
-    .option("--allow-apps", "allow stateless public Docker Hub previews with a local Linux engine")
+    .option("--allow-apps", "allow nginx:alpine and traefik/whoami:v1.11.0 previews on local Linux Docker")
+    .option("--allow-image <image>", "also trust an exact, preloaded Docker Hub image:tag or digest (repeatable)",
+      (image, images: string[] = []) => [...images, image])
     .option("--lan", "expose previews over HTTP on a private IPv4 interface")
     .option("--ollama <origin>", "share models from local Ollama, e.g. http://127.0.0.1:11434")
     .option("--openai <base-url>", "share a local OpenAI-compatible server, e.g. http://127.0.0.1:1234/v1")

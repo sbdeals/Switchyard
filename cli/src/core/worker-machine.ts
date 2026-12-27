@@ -3,15 +3,17 @@ import { availableParallelism, freemem, homedir, networkInterfaces, totalmem } f
 import { isIPv4 } from "node:net";
 import { z } from "zod";
 
+import { containsSwitchyardCredential } from "../../../dashboard/src/lib/credential-pattern.js";
 import type { Machine, Task } from "../../../dashboard/src/lib/devices/types.js";
 import { dashboardOrigin, requestJson } from "./cluster-api.js";
 import { run } from "./docker.js";
 import { UserError } from "./errors.js";
 
 export type Provider = { kind: "ollama" | "openai"; base: string };
-const secret = /sy_(?:pair|team|device)_[\w-]{32}/;
 export const modelName = z.string().min(1).max(200)
-  .refine(value => value.trim() === value && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(value) && !secret.test(value));
+  .refine(value => value.trim() === value && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(value) && !containsSwitchyardCredential(value));
+export const inferenceText = z.string().max(64_000).refine(text =>
+  !!text.trim() && !/[\p{Cc}\p{Cs}]/u.test(text.replace(/[\r\n\t]/g, "")) && !containsSwitchyardCredential(text));
 
 export function localProvider(kind: Provider["kind"], raw: string): Provider {
   const base = dashboardOrigin(kind === "openai" ? raw.replace(/\/v1\/?$/, "") : raw);
@@ -47,19 +49,30 @@ export async function discoverModels(providers: Provider[], signal: AbortSignal)
   return models;
 }
 
+// Only accept an unambiguous text completion. A partial answer must never
+// be mistaken for the complete result of a job or a Workbench action.
+const noTools = {
+  tool_calls: z.array(z.never()).max(0).nullish(), function_call: z.null().optional(),
+  refusal: z.null().optional(), error: z.null().optional(),
+};
+const message = z.object({ ...noTools, role: z.literal("assistant").optional(), content: inferenceText });
+const ollamaReply = z.object({ ...noTools, done: z.literal(true), done_reason: z.literal("stop"), message });
+const compatibleReply = z.object({
+  ...noTools, choices: z.tuple([z.object({ ...noTools, finish_reason: z.literal("stop"), message })]),
+});
+
 export async function inferLocal(provider: Provider, task: Extract<Task, { kind: "ai" }>, signal: AbortSignal) {
+  if (!modelName.safeParse(task.model).success || !inferenceText.safeParse(task.prompt).success) throw new Error("Invalid request.");
   const ollama = provider.kind === "ollama";
-  const request = { model: task.model, stream: false, messages: [{ role: "user", content: task.prompt }] };
+  const request = { model: task.model, stream: false, messages: [{ role: "user", content: task.prompt }],
+    ...(ollama ? { options: { num_predict: 2048 } } : { max_tokens: 2048 }) };
   const data = await requestJson(new URL(provider.base + (ollama ? "/api/chat" : "/chat/completions")), request, {},
-    AbortSignal.any([signal, AbortSignal.timeout(120_000)]), 2 * 1024 * 1024);
-  const message = z.object({ message: z.object({ content: z.string() }) });
-  const value = ollama ? message.parse(data) : z.object({ choices: z.array(message) }).parse(data).choices[0];
-  const text = value?.message.content;
-  if (!text?.trim()) throw new Error("Empty inference.");
-  // Leave room for machine health and the report envelope on every poll.
-  let end = Math.min(text.length, 64_000);
-  while (Buffer.byteLength(JSON.stringify(text.slice(0, end))) > 90 * 1024) end = Math.floor(end * 0.9);
-  return text.slice(0, end).replace(/[\ud800-\udbff]$/, "");
+    AbortSignal.any([signal, AbortSignal.timeout(120_000)]), 128 * 1024);
+  const text = ollama ? ollamaReply.safeParse(data).data?.message.content
+    : compatibleReply.safeParse(data).data?.choices[0].message.content;
+  // Leave space in the poll for health, model names and the report envelope.
+  if (!text || Buffer.byteLength(JSON.stringify(text)) > 90 * 1024) throw new Error("Invalid completion.");
+  return text;
 }
 
 /** Do not pass the dashboard session, pairing or team secrets to probes or Docker. */
@@ -73,7 +86,7 @@ export function probeEnvironment(): NodeJS.ProcessEnv {
 
 export async function detectGpu(): Promise<string | undefined> {
   const options = { env: probeEnvironment(), timeout: 3000 };
-  const name = (raw: string) => secret.test(raw) ? undefined :
+  const name = (raw: string) => containsSwitchyardCredential(raw) ? undefined :
     raw.replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, " ").slice(0, 200).replace(/[\ud800-\udbff]$/, "").trim() || undefined;
   if (process.platform === "darwin") {
     const info = await run("system_profiler", ["SPDisplaysDataType", "-json"], options);

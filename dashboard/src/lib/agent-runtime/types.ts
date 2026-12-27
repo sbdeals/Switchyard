@@ -29,6 +29,16 @@ export interface DriverAvailability {
   detail: string;
 }
 
+export const builtinDriver: AgentDriverSpec & DriverAvailability = {
+  id: "builtin",
+  name: "Built-in analyzer",
+  authMode: "local",
+  authDescription: "Runs on the dashboard",
+  available: true,
+  detail: "No external requests.",
+  capabilities: ["context.read", "diagnosis.run", "plan.propose"],
+};
+
 export interface DriverInput {
   kind: TurnKind;
   prompt: string;

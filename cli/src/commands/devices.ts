@@ -7,13 +7,12 @@ import { parsePort } from "../core/util.js";
 function group(name: "devices" | "team", description: string) {
   const command = new Command(name)
     .description(description)
-    .option("--url <origin>", "trusted HTTPS origin or loopback (default SWITCHYARD_DASHBOARD_URL or http://127.0.0.1:3001)")
+    .option("--url <origin>", "trusted HTTPS origin or loopback (required unless SWITCHYARD_DASHBOARD_URL is set)")
     .addHelpText("after", "\nSet SWITCHYARD_SESSION_COOKIE privately for owner or admin access." +
       (name === "devices" ? "\nSWITCHYARD_TEAM_TOKEN selects project access. It never falls back to an admin session." : ""));
   const send = async (body?: { action: string; [key: string]: unknown }) => {
     const scoped = name === "devices" && process.env.SWITCHYARD_TEAM_TOKEN !== undefined;
-    const url = command.opts().url ?? process.env.SWITCHYARD_DASHBOARD_URL ?? "http://127.0.0.1:3001";
-    const result = await dashboardCall(url, scoped, name === "devices" ? "/api/devices" : "/api/team", body);
+    const result = await dashboardCall(command.opts().url, scoped, name === "devices" ? "/api/devices" : "/api/team", body);
     console.log(JSON.stringify(result, null, 2));
   };
   return { command, send };

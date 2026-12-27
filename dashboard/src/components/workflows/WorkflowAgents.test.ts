@@ -66,7 +66,7 @@ function panel() {
     html: renderToStaticMarkup(element),
     select: (value: string) => controls(element, "select")[0].onChange!({ target: { value } }),
     describe: (value: string) => controls(element, "textarea")[0].onChange!({ target: { value } }),
-    button: (label: string) => controls(element, "button").find(button => button.children === label)!,
+    button: (label: string) => controls(element, "button").find(button => Children.toArray(button.children).includes(label))!,
   };
 }
 
@@ -93,6 +93,22 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
 
 describe("Workflow Studio agents", () => {
+  it("shows the workspace default before drafting and requires a new choice after refresh", async () => {
+    const id = "ai-" + "a".repeat(32);
+    const preference = { ...drivers[0], id, detail: "provider.example.test", name: "Shared AI", authMode: "custom" };
+    for (const first of [true, false]) {
+      ui.fetch.mockResolvedValueOnce(Response.json({ drivers, preference }))
+        .mockResolvedValueOnce(Response.json({ nodes: [] }));
+      panel();
+      ui.effects[0]();
+      await settle();
+      const view = panel();
+      expect(view.html).toContain("Shared AI");
+      expect(view.html.includes("provider.example.test")).toBe(first);
+      if (first) view.button("Refresh").onClick!();
+    }
+  });
+
   it.each(["agents", "builder", "unknown"])("uses the linkable tab for %s and keeps keyboard focus on the selected tab", tab => {
     ui.query.set("tab", tab);
     const html = renderToStaticMarkup(createElement(WorkflowStudio));

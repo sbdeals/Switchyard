@@ -24,6 +24,12 @@ http://127.0.0.1:3001.
 | `switchyard variables` | Lists, sets and removes an app's variables |
 | `switchyard logs` | Shows the dashboard's logs, or Dokploy's with `switchyard logs dokploy` |
 | `switchyard doctor` | Checks that your computer has what it needs |
+| `switchyard join <origin>` | Pairs a machine or resumes its compute membership |
+| `switchyard devices list` | Shows your available devices and jobs, or project jobs with a team token |
+| `switchyard team list` | Shows team access and audit history |
+| `switchyard ai discover` | Finds model servers and available CLI drivers on the dashboard host |
+| `switchyard ai load <file.gguf>` | Runs an installed llama-server on this machine's loopback interface |
+| `switchyard mcp team --url <origin>` | Serves project job tools over stdio |
 | `switchyard codex` or `switchyard claude` | Launches OpenAI Codex or Claude Code here |
 | `switchyard mcp serve --read-only` | Inspect the configured account over stdio |
 | `switchyard mcp gateway` | Start the loopback gateway for [scoped grants](https://github.com/sbdeals/Switchyard/blob/main/mcp/README.md#share-one-project) |
@@ -35,6 +41,71 @@ For `backup` and its alias `dr`, set `SWITCHYARD_DASHBOARD_URL` to your trusted
 public HTTPS dashboard origin. Supply the sealed `switchyard_session` value
 through `SWITCHYARD_SESSION_COOKIE` in the environment of that command only.
 Keep the cookie out of command arguments, shell history and manifest files.
+
+## Connect a computer
+
+In **Devices**, generate a pairing code. On the trusted Linux, macOS or
+Windows machine, run the following command with your dashboard origin.
+
+```sh
+switchyard join https://dashboard.example --name "Studio"
+```
+
+Enter the one-time code at the masked prompt or supply it on standard input.
+Compare the fingerprint with the one in **Devices** before approving the
+machine. Choose the projects, roles and optional expiry. Keep the command
+running. Press Ctrl+C to leave, then run the same command to rejoin. The
+private enrollment file lives under `devices/` beside your Switchyard config.
+Revoke a lost machine in **Devices**. Use `--pair` to replace an enrollment.
+Use HTTPS remotely. HTTP is accepted only on loopback.
+
+Joining shares health, capacity, IP and the names of enabled models. It
+grants no dashboard access. Add only the capabilities you want on each run.
+
+- `--ollama http://127.0.0.1:11434` or `--openai http://127.0.0.1:1234/v1`
+  shares local models. Work runs on the machine that joined. Only send
+  prompts to machines you trust.
+- `--allow-apps` lets the worker run stateless HTTP previews using a local
+  Linux Docker engine. It can pull only `nginx:alpine`, `traefik/whoami:v1.11.0`
+  and the `busybox:1.37` relay. To trust another Docker Hub image, pull it
+  locally first and add `--allow-image studio/web:1` to the join command.
+  Repeat the flag for each exact tag or digest. The worker pins the local
+  image ID at startup. Monitor Docker disk space. Previews use a read-only filesystem,
+  limited temporary storage and an isolated network. Links open on this
+  machine by default. Adding `--lan` exposes the HTTP preview without
+  authentication on a private IPv4 interface. Use it only on trusted networks.
+  The root path must return a 2xx HTTP response. Probes never follow redirects.
+- `--slots 2` allows two simultaneous jobs. The default is one.
+
+## Manage devices and AI
+
+For dashboard management, supply the raw `switchyard_session` cookie value
+privately through `SWITCHYARD_SESSION_COOKIE` for that command. Use a
+workspace owner or admin session. Specify the trusted origin with `--url`
+or `SWITCHYARD_DASHBOARD_URL`. If both are set they must agree. Replace
+the examples' IDs and origin.
+
+```sh
+switchyard devices --url https://dashboard.example list
+switchyard devices --url https://dashboard.example approve DEVICE_ID --projects PROJECT_ID --roles host,pool --ttl-hours 8
+switchyard devices --url https://dashboard.example run-app nginx:alpine --project PROJECT_ID --port 80
+switchyard devices --url https://dashboard.example drain DEVICE_ID
+switchyard ai --url https://dashboard.example discover --project PROJECT_ID
+switchyard ai --url https://dashboard.example use MODEL_ID --project PROJECT_ID
+```
+
+`devices configure` replaces roles and projects, preserving expiry unless
+you supply `--ttl-hours` or `--permanent`. Use `devices revoke` to end access.
+Use `ai connect --help` for custom endpoints. Pass keys only with
+`--key-stdin` through a private pipe. Model tests can consume provider credits.
+
+For a person or agent, issue a separate team token under **Devices** or with
+`switchyard team --url https://dashboard.example invite --name Sam --project PROJECT_ID`. Protect the one-time
+output. Supply it as `SWITCHYARD_TEAM_TOKEN` to `devices` or
+`mcp team` on a separate account. Viewers can read project jobs. Operators
+can also run and cancel pool jobs. A team token disables admin access for
+these dashboard commands. See the [MCP guide](https://github.com/sbdeals/Switchyard/blob/main/mcp/README.md#dashboard-jobs-and-ai)
+for agent setup.
 
 These work after `npm install -g switchyard-cli`. Without installing, put `npx
 switchyard-cli` where it says `switchyard`. For [MCP](https://github.com/sbdeals/switchyard/blob/main/mcp/README.md),

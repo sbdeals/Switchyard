@@ -1,6 +1,8 @@
 import { discover, resolveChoice, testConnection } from "@/lib/ai-connections/runtime";
 import { ConnectionError, connect, parseModel, remove, select, view } from "@/lib/ai-connections/store";
 import { CONTEXT_ID } from "@/lib/context-graph/project";
+import { containsSwitchyardCredential } from "@/lib/credential-pattern";
+import { secureDashboardRequest } from "@/lib/device-transport";
 import { json, platformRoute, readJson } from "@/lib/platform/api";
 
 export const runtime = "nodejs";
@@ -21,8 +23,11 @@ async function connections(request: Request) {
     try {
       if (new URL(request.url).search) invalid();
       if (request.method === "GET" || request.method === "HEAD") return json(await view(org, tree));
+      if (!secureDashboardRequest(request)) {
+        return json({ error: "Use HTTPS or a loopback dashboard to manage AI.", code: "insecure_origin" }, 403);
+      }
       const body = await readJson(request);
-      if (!body || typeof body !== "object" || Array.isArray(body)) invalid();
+      if (!body || typeof body !== "object" || Array.isArray(body) || containsSwitchyardCredential(JSON.stringify(body))) invalid();
       const input = body as Record<string, unknown>;
       const { action, id, projectId } = input;
       function only(...keys: string[]) {

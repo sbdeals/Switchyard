@@ -2,7 +2,7 @@ import { z } from "zod";
 
 import type { Lease, PollResponse, Report } from "../../../dashboard/src/lib/devices/types.js";
 import { hostApp, hubImage, type localEngine } from "./worker-apps.js";
-import { inferLocal, modelName, type Provider } from "./worker-machine.js";
+import { inferenceText, inferLocal, modelName, type Provider } from "./worker-machine.js";
 import { UserError } from "./errors.js";
 
 const uuid = z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i);
@@ -18,7 +18,7 @@ const poll: z.ZodType<PollResponse> = z.object({
       z.object({ kind: z.literal("app"), image: z.string().refine(value => {
         try { hubImage(value); return true; } catch { return false; }
       }), port: z.number().int().min(1).max(65535) }).strict(),
-      z.object({ kind: z.literal("ai"), model: modelName, prompt: z.string().min(1).max(64_000) }).strict(),
+      z.object({ kind: z.literal("ai"), model: modelName, prompt: inferenceText }).strict(),
     ]),
   }).strict()).max(16),
 }).strict();
@@ -122,11 +122,8 @@ export class WorkerLeases {
         const source = models.get(task.model);
         if (source) {
           const result = await inferLocal(source, task, signal);
-          if (!/[\p{Cc}\p{Cs}]/u.test(result.replace(/[\r\n\t]/g, "")) &&
-              !/sy_(?:pair|team|device)_[\w-]{32}/.test(result)) {
-            slot.report = { ...fence, status: "done", result };
-            return;
-          }
+          slot.report = { ...fence, status: "done", result };
+          return;
         }
       }
     } catch { /* No runtime error or upstream body belongs in the report. */ }

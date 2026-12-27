@@ -107,7 +107,7 @@ const posts = () => ui.fetch.mock.calls.filter(([, init]) => init.method === "PO
   .map(([url, init]) => [url, JSON.parse(init.body)]);
 let cleanup: void | (() => void);
 
-async function mount(sessions: AgentSession[] = [session], snapshot = graph, environmentId?: string) {
+async function mount(sessions: AgentSession[] = [session], snapshot = graph, environmentId?: string, preference?: unknown) {
   if (environmentId) {
     render();
     control("Agent environment").onChange!({ target: { value: environmentId } });
@@ -116,7 +116,7 @@ async function mount(sessions: AgentSession[] = [session], snapshot = graph, env
     { id: "codex-cli", name: "Codex CLI", authMode: "subscription" },
     { id: "claude-code", name: "Claude Code", authMode: "subscription" },
     { id: "local-ollama", name: "Local Ollama", authMode: "local" },
-  ] })).mockImplementationOnce(async () => Response.json({ sessions }))
+  ] })).mockImplementationOnce(async () => Response.json({ sessions, preference }))
     .mockImplementationOnce(async () => Response.json(snapshot));
   expect(render()).toContain("Loading workbench");
   cleanup = ui.effects[0]();
@@ -140,6 +140,21 @@ afterEach(() => {
 });
 
 describe("Agent Workbench", () => {
+  it("pins a new session to the displayed project model and keeps the local analyzer available", async () => {
+    const id = "ai-" + "a".repeat(32);
+    const html = await mount([], graph, undefined, { id, name: "My workstation", authMode: "custom" });
+    expect(html).toContain("My workstation");
+    expect(html).toContain("Built-in analyzer");
+    const result = { session: { ...session, activeDriver: id, approvals: [] }, snapshot: graph };
+    ui.fetch.mockResolvedValueOnce(Response.json(result)).mockResolvedValueOnce(Response.json(result));
+    control("Diagnose Issues").onClick!();
+    await settle();
+    expect(posts()).toEqual([
+      ["/api/agent-sessions", { projectId: "p", driverId: id }],
+      ["/api/agent-sessions/s/turns", { kind: "diagnose", expectedDriverId: id }],
+    ]);
+  });
+
   it("waits for an explicit project in a multi-project workspace", () => {
     const html = render(createElement(AgentWorkbench, {
       projects: [project, { ...project, projectId: "other" }], selectedProjectId: null, onClose,

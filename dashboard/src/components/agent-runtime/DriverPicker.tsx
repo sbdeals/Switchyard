@@ -52,7 +52,8 @@ export function DriverPicker({ drivers, driverId, session, disabled, onChange, o
         </p>
       )}
       <p id={notice} className="text-[var(--color-fg-muted)]">
-        Each turn may send your redacted question, project metadata and session summaries to the active driver.{" "}
+        {driverId === "builtin" ? "The built-in analyzer checks this project without a model."
+          : "Each turn may send your redacted question, project metadata and session summaries to the active driver."}{" "}
         <a href="/devices#ai" className="underline underline-offset-2">AI settings</a>
       </p>
       {session && driverId !== session.activeDriver && (

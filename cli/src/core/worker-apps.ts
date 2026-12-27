@@ -1,31 +1,60 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import http from "node:http";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { Duplex } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 
+import { containsSwitchyardCredential } from "../../../dashboard/src/lib/credential-pattern.js";
 import type { Task } from "../../../dashboard/src/lib/devices/types.js";
 import { run } from "./docker.js";
 import { UserError } from "./errors.js";
 import { probeEnvironment } from "./worker-machine.js";
 
 type App = Extract<Task, { kind: "app" }>;
-const helper = "docker.io/library/busybox:1.37";
+const helper = "busybox:1.37";
+const builtins = ["nginx:alpine", "traefik/whoami:v1.11.0"];
 const imagePattern = /^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)?(?::[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}|@sha256:[a-f0-9]{64})?$/;
 
 export function hubImage(name: string): string {
   const namespace = name.split("/")[0]!;
-  if (name.length > 255 || !imagePattern.test(name) ||
+  if (name.length > 255 || containsSwitchyardCredential(name) || !imagePattern.test(name) ||
     (name.includes("/") && (namespace.includes(".") || namespace === "localhost"))) throw new Error("Invalid image.");
   return "docker.io/" + (name.includes("/") ? "" : "library/") + name;
 }
 
+export function previewImages(additions: string[]) {
+  const allowed = new Set(builtins);
+  for (const image of additions) {
+    try {
+      hubImage(image);
+      if (!image.includes(":")) throw new Error();
+    } catch {
+      throw new UserError("Use --allow-image with an exact Docker Hub image and tag or digest.");
+    }
+    allowed.add(image);
+  }
+  return allowed;
+}
+
+function hasPullSpace(dockerRoot: string) {
+  // Docker Desktop can report a path inside its VM. In that case check the
+  // filesystem holding the user's Docker Desktop data instead.
+  for (const path of [dockerRoot, homedir()]) {
+    try {
+      const { bavail, bsize } = statfsSync(path);
+      return bavail * bsize >= 512 * 1024 * 1024;
+    } catch { /* The engine path may be private to Docker. */ }
+  }
+  return false;
+}
+
 // No ambient SSH/TCP engine, registry or proxy credentials.
-export async function localEngine() {
+export async function localEngine(additions: string[] = []) {
+  const allowed = previewImages(additions);
   const env = probeEnvironment();
   let host = process.env.DOCKER_HOST;
   if (!host || process.env.DOCKER_CONTEXT) {
@@ -51,6 +80,16 @@ export async function localEngine() {
     return output.trim();
   };
   const dispose = () => rmSync(config, { force: true, recursive: true });
+  // Only the three small fixed images can trigger a registry download.
+  // Pin user-approved images from the local cache before accepting work.
+  const pinned = new Map<string, Promise<string>>();
+  const inspect = async (image: string, signal?: AbortSignal) => {
+    // Image-declared anonymous volumes evade the read-only root policy.
+    const id = await execute(["image", "inspect", "--format",
+      '{{if not (index .Config "Volumes")}}{{.Id}}{{end}}', hubImage(image)], 5000, signal);
+    if (!/^sha256:[a-f0-9]{64}$/.test(id)) throw new Error("Unsupported image.");
+    return id;
+  };
   try {
     // A totally empty config can make Docker auto-discover an OS keychain.
     // A nonempty auths map with no matching registry disables that fallback.
@@ -60,19 +99,36 @@ export async function localEngine() {
     dispose();
     throw new UserError("Start Docker with Linux containers, then retry --allow-apps.");
   }
-  return { args, env, execute, dispose };
+  try {
+    for (const image of allowed) {
+      if (!builtins.includes(image) && image !== helper) pinned.set(image, Promise.resolve(await inspect(image)));
+    }
+  } catch {
+    dispose();
+    throw new UserError("Pull each additional --allow-image locally first. Images declaring volumes are unsupported.");
+  }
+  async function imageId(image: string, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const existing = pinned.get(image);
+    if (existing) return existing;
+    if (image !== helper && !builtins.includes(image)) throw new Error("Image not approved.");
+    const pull = async () => {
+      const root = await execute(["info", "--format", "{{.DockerRootDir}}"], 5000, signal);
+      if (!hasPullSpace(root)) throw new Error("Insufficient space.");
+      await execute(["pull", "--quiet", hubImage(image)], 120_000, signal);
+      return inspect(image, signal);
+    };
+    const pending = pull();
+    pinned.set(image, pending);
+    try { return await pending; }
+    catch (error) {
+      pinned.delete(image);
+      throw error;
+    }
+  }
+  return { args, env, execute, dispose, allowed, imageId };
 }
 type Engine = Awaited<ReturnType<typeof localEngine>>;
-
-async function pull(engine: Engine, image: string, signal: AbortSignal): Promise<string> {
-  await engine.execute(["pull", "--quiet", image], 120_000, signal);
-  // Pin the validated image. Reject image-declared anonymous volumes,
-  // which otherwise provide unlimited writable storage on a read-only root.
-  const id = await engine.execute(["image", "inspect", "--format",
-    "{{if not .Config.Volumes}}{{.Id}}{{end}}", image], 5000, signal);
-  if (!/^sha256:[a-f0-9]{64}$/.test(id)) throw new Error("Unsupported image.");
-  return id;
-}
 
 const sandbox = ["--rm", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
   "--log-driver", "none", "--label", "traefik.enable=false", "--pull", "never"];
@@ -107,6 +163,12 @@ export function previewServer(connect: () => Duplex) {
         method: incoming.method, path: incoming.url, headers, createConnection: connect, signal: AbortSignal.timeout(30_000),
       }, response => {
         response.on("error", fail);
+        if (!response.statusCode || response.statusCode < 200 || response.statusCode > 599 ||
+            (response.statusCode >= 300 && response.statusCode < 400 && response.statusCode !== 304)) {
+          response.destroy();
+          fail();
+          return;
+        }
         for (const key of ["content-type", "content-encoding", "content-length", "content-range", "etag"]) {
           if (response.headers[key]) outgoing.setHeader(key, response.headers[key]);
         }
@@ -130,10 +192,10 @@ export function previewServer(connect: () => Duplex) {
   return server;
 }
 
-async function healthy(port: number, host: string, signal: AbortSignal) {
+export async function healthy(port: number, host: string, signal: AbortSignal) {
   return new Promise<boolean>(resolve => {
     const request = http.get({ host, port, agent: false, signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]) }, response => {
-      resolve(!!response.statusCode && response.statusCode < 500);
+      resolve(!!response.statusCode && response.statusCode >= 200 && response.statusCode < 300);
       response.destroy();
     });
     request.on("error", () => resolve(false));
@@ -141,8 +203,9 @@ async function healthy(port: number, host: string, signal: AbortSignal) {
 }
 
 export async function hostApp(engine: Engine, app: App, host: string, signal: AbortSignal, ready: (port: number) => void) {
-  const id = await pull(engine, hubImage(app.image), signal);
-  const relayId = await pull(engine, helper, signal);
+  if (!engine.allowed.has(app.image)) throw new Error("Image not approved.");
+  const id = await engine.imageId(app.image, signal);
+  const relayId = await engine.imageId(helper, signal);
   signal.throwIfAborted();
   const name = "sy-preview-" + randomUUID();
   const relay = name + "-relay";

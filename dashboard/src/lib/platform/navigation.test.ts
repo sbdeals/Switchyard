@@ -23,7 +23,7 @@ describe("platform navigation", () => {
       expect(html.match(/<main\b/g)).toHaveLength(1);
       expect(html.match(/<h1\b/g)).toHaveLength(1);
       expect(html).toContain('href="#platform-main"');
-      expect(html).toContain(destinations[path].title);
+      expect(html).toContain(destinations[path].title.replaceAll("&", "&amp;"));
       expect(html).toContain("Session recovery");
       expect(html).toContain("Tool contents");
       expect(html.match(/aria-current="page"/g)).toHaveLength(1);

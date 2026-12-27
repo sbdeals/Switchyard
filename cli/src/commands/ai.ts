@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { Command } from "commander";
 import { z } from "zod";
+import { containsSwitchyardCredential } from "../../../dashboard/src/lib/credential-pattern.js";
 import { adminRequest } from "../core/cluster-api.js";
 import { UserError } from "../core/errors.js";
 import { parsePort } from "../core/util.js";
@@ -46,6 +47,7 @@ async function readKey() {
  * llama.cpp process. No downloads, extra flags, login or dashboard secrets. */
 async function loadGguf(input: string, { port }: { port: number }) {
   const file = resolve(input);
+  if (containsSwitchyardCredential(file)) throw new UserError("Keep credentials out of model file names.");
   const alias = basename(file).slice(0, -5).replace(/[^a-z0-9_.-]/gi, "-").replace(/^[.-]+/, "").slice(0, 100) || "local-gguf";
   try {
     if (!/\.gguf$/i.test(file) || !(await lstat(file)).isFile()) throw new Error();
@@ -73,7 +75,7 @@ async function loadGguf(input: string, { port }: { port: number }) {
       process.once("SIGTERM", stop);
       child.once("spawn", () => {
         console.log(`Loading ${alias} on http://127.0.0.1:${port}/v1. Keep this terminal open.`);
-        console.log(port === 8080 ? "Once loaded, run switchyard ai discover or share this endpoint with switchyard join."
+        console.log(port === 8080 ? "Once loaded, run switchyard ai --url <dashboard> discover or share this endpoint with switchyard join."
           : "Once loaded, add the address with switchyard ai connect or share it with switchyard join.");
       });
       child.once("error", () => reject(new UserError("Install llama.cpp with llama-server on PATH, then try again.")));
@@ -93,14 +95,17 @@ export function createAiCommand(): Command {
   const command = new Command("ai")
     .configureOutput({ outputError: (_, write) => write("Invalid AI command. See switchyard ai --help.\n") })
     .description("Discover, test and select AI for Switchyard and individual projects")
-    .option("--url <origin>", "trusted HTTPS dashboard origin or loopback", "http://127.0.0.1:3001")
+    .option("--url <origin>", "trusted HTTPS or loopback dashboard (or set SWITCHYARD_DASHBOARD_URL)")
     .addHelpText("after", "\nManagement requires an owner or admin SWITCHYARD_SESSION_COOKIE. Local GGUF loading works offline.");
   async function send(schema: z.ZodTypeAny, body?: { action: string; key?: string; [key: string]: unknown }) {
+    if (body && containsSwitchyardCredential(JSON.stringify(body))) throw new UserError("Keep Switchyard credentials out of AI settings.");
     const value = await adminRequest(command.optsWithGlobals().url, "/api/ai/connections", body);
     const parsed = schema.safeParse(value);
     if (!parsed.success) throw new UserError("Unexpected dashboard response.");
     const text = JSON.stringify(parsed.data, null, 2);
-    if (body?.key && text.includes(JSON.stringify(body.key).slice(1, -1))) throw new UserError("Unsafe dashboard response.");
+    if (containsSwitchyardCredential(text) || (body?.key && text.includes(JSON.stringify(body.key).slice(1, -1)))) {
+      throw new UserError("Unsafe dashboard response.");
+    }
     console.log(text);
   }
   command.command("list").description("Show saved models and defaults as JSON").action(() => send(view));

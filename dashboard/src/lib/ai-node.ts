@@ -1,4 +1,5 @@
 import type { AiPlan } from "./ai-nodes/catalog";
+import { containsSwitchyardCredential } from "./credential-pattern";
 
 // Shared API types. Only the write payload ever contains a plaintext key.
 export const aiProviderLabels = {
@@ -53,5 +54,5 @@ export function aiNodesUrl(scope: AiScope, id?: string, action?: "probe" | "wire
 
 // Values are written literally to dotenv and may come from provider discovery.
 export function isAiModel(value: unknown): value is string {
-  return typeof value === "string" && /^[\w.@:+/-]{1,256}$/.test(value);
+  return typeof value === "string" && /^[\w.@:+/-]{1,256}$/.test(value) && !containsSwitchyardCredential(value);
 }

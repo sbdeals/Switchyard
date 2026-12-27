@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { invokeCli } from "../agent-runtime/driver-cli";
 import { runModel } from "../agent-runtime/driver-http";
 import { listDrivers } from "../agent-runtime/drivers";
-import { isRegistryDriver, type AgentDriverSpec, type ConnectedDriverId,
+import { builtinDriver, isRegistryDriver, type AgentDriverSpec, type ConnectedDriverId,
   type DriverAvailability, type RegistryDriverId } from "../agent-runtime/types";
 import { isAiModel } from "../ai-node";
 import { chatWithNode } from "../ai-nodes/chat";
@@ -113,18 +113,18 @@ export async function testConnection(org: string, actor: string, id: unknown, pr
 export async function preference(org: string, projectId?: string): Promise<Option | RegistryDriverId | undefined> {
   const { choice, model, override } = await selected(org, projectId);
   if (!choice && !projectId) return;
-  if (choice && isRegistryDriver(choice.id)) return choice.id;
-  const pool = choice && "model" in choice;
-  const builtin = !choice || choice.id === "builtin";
-  return {
-    id: choice?.id ?? "builtin",
-    name: builtin ? "Built-in analyzer" : pool ? `Device pool · ${choice.model}` : `${model?.name} · ${model?.model}`,
-    authMode: builtin || pool ? "local" : "custom",
+  if (!choice || choice.id === "builtin") return builtinDriver;
+  if (isRegistryDriver(choice.id)) return choice.id;
+  const spec = {
+    ...builtinDriver,
+    id: choice.id,
     authDescription: override ? "Project AI" : "Switchyard AI",
-    available: true,
-    detail: builtin ? "No external requests." : pool ? "Uses an approved device in this project." : new URL(model!.url).host,
-    capabilities: ["context.read", "diagnosis.run", "plan.propose"],
   };
+  if ("model" in choice) {
+    return { ...spec, name: `Device pool · ${choice.model}`, detail: "Uses an approved device in this project." };
+  }
+  if (!model) return builtinDriver;
+  return { ...spec, name: `${model.name} · ${model.model}`, authMode: "custom", detail: new URL(model.url).host };
 }
 
 /** Session IDs pin the exact immutable model. Re-read the verified project's

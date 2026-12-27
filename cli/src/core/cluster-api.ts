@@ -1,6 +1,7 @@
 import http from "node:http";
 import https from "node:https";
 
+import { containsSwitchyardCredential } from "../../../dashboard/src/lib/credential-pattern.js";
 import { UserError } from "./errors.js";
 
 export type DashboardRoute = "/api/devices" | "/api/team" | "/api/ai/connections";
@@ -8,13 +9,27 @@ export const teamToken = /^sy_team_[A-Za-z0-9_-]{43}$/;
 
 export function dashboardOrigin(raw: string): string {
   try {
-    if (!/^https?:\/\/(?:[A-Za-z0-9.-]+|\[[\da-f:]+\])(?::\d{1,5})?\/?$/i.test(raw)) throw new Error();
+    if (containsSwitchyardCredential(raw) || !/^https?:\/\/(?:[A-Za-z0-9.-]+|\[[\da-f:]+\])(?::\d{1,5})?\/?$/i.test(raw)) throw new Error();
     const url = new URL(raw);
     if (url.port === "0" || (url.protocol === "http:" && !loopback(url))) throw new Error();
     return url.origin;
   } catch {
     throw new UserError("Use a trusted HTTPS dashboard origin without a path, credentials, query or fragment. HTTP works on loopback only.");
   }
+}
+
+/** Bind a credential to one explicitly trusted destination. An ambient
+ * credential must never be sent to a default port or redirected by a flag. */
+export function credentialOrigin(raw?: string) {
+  const configured = process.env.SWITCHYARD_DASHBOARD_URL;
+  if (configured === undefined && raw === undefined) {
+    throw new UserError("Set a trusted dashboard origin with --url or SWITCHYARD_DASHBOARD_URL.");
+  }
+  const origin = dashboardOrigin(configured ?? raw!);
+  if (raw !== undefined && origin !== dashboardOrigin(raw)) {
+    throw new UserError("The supplied --url conflicts with SWITCHYARD_DASHBOARD_URL.");
+  }
+  return origin;
 }
 
 function loopback(url: URL) {
@@ -72,10 +87,10 @@ export async function requestJson(url: URL, body: unknown, headers: Record<strin
   }
 }
 
-export function adminRequest(origin: string, path: DashboardRoute, body?: unknown, signal?: AbortSignal): Promise<unknown> {
-  const base = dashboardOrigin(origin);
+export function adminRequest(origin: string | undefined, path: DashboardRoute, body?: unknown, signal?: AbortSignal): Promise<unknown> {
+  const base = credentialOrigin(origin);
   const token = process.env.SWITCHYARD_SESSION_COOKIE;
-  if (!token || !/^[A-Za-z0-9_-]{40,8192}$/.test(token)) {
+  if (!token || containsSwitchyardCredential(token) || !/^[A-Za-z0-9_-]{40,8192}$/.test(token)) {
     throw new UserError("Set SWITCHYARD_SESSION_COOKIE to the sealed value of your switchyard_session cookie.");
   }
   const timeout = AbortSignal.timeout(path === "/api/ai/connections" ? 150_000 : 20_000);
@@ -83,10 +98,10 @@ export function adminRequest(origin: string, path: DashboardRoute, body?: unknow
     signal ? AbortSignal.any([timeout, signal]) : timeout);
 }
 
-export function teamRequest(origin: string, body?: unknown, signal?: AbortSignal): Promise<unknown> {
+export function teamRequest(origin: string | undefined, body?: unknown, signal?: AbortSignal): Promise<unknown> {
   const token = process.env.SWITCHYARD_TEAM_TOKEN;
   if (!token || !teamToken.test(token)) throw new UserError("Set SWITCHYARD_TEAM_TOKEN to your project token.");
   const timeout = AbortSignal.timeout(20_000);
-  return requestJson(new URL("/api/devices", dashboardOrigin(origin)), body,
+  return requestJson(new URL("/api/devices", credentialOrigin(origin)), body,
     { Authorization: `Bearer ${token}` }, signal ? AbortSignal.any([timeout, signal]) : timeout);
 }

@@ -1,12 +1,13 @@
 import "server-only";
 import { createHash, randomBytes } from "node:crypto";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, open, readFile, unlink } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { validateDriverEndpoint } from "../agent-runtime/driver-http";
 import { isAgentDriver, type AgentDriverId } from "../agent-runtime/types";
 import { normalizeAiEndpoint } from "../ai-endpoint";
 import { isAiModel } from "../ai-node";
 import { openAiSecret, sealAiSecret } from "../ai-secret";
+import { containsSwitchyardCredential } from "../credential-pattern";
 import { exclusive, metadataDirectory, writeMetadata } from "../metadata-file";
 import type { ConnectionsView, Endpoint, PoolModel, SavedModel } from "./types";
 
@@ -38,7 +39,7 @@ export function asAiNode({ model, url, kind }: Endpoint) {
 
 // Labels and discovered IDs are visible outside the connection form.
 export function containsCredential(value: string) {
-  return /(?:sy_(?:pair|device|team|mcp)_|sk-(?:proj-|ant-)?|gh[pousr]_|github_pat_)[\w-]{20,}/i.test(value);
+  return containsSwitchyardCredential(value) || /\b(?:sk-|gh[pousr]_|github_pat_)[\w-]{20,}/i.test(value);
 }
 
 // Seal the full record so swapping a destination, key, model or choice between
@@ -63,10 +64,24 @@ async function read(org: string): Promise<State> {
 function change<T>(org: string, edit: (state: State) => T): Promise<T> {
   const file = fileFor(org);
   return exclusive(file, async () => {
-    const state = await read(org);
-    const result = edit(state);
-    await writeMetadata(file, sealAiSecret(JSON.stringify(state), context(org)));
-    return result;
+    // Next processes sharing a volume must agree on one writer before
+    // reading the snapshot. Otherwise a stale selection can restore a key
+    // that another writer has already removed. Never steal an orphaned lock.
+    await mkdir(dirname(file), { recursive: true, mode: 0o700 });
+    const lock = file + ".lock";
+    const handle = await open(lock, "wx", 0o600).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "EEXIST") throw new ConnectionError("AI settings are busy. Refresh and try again.", 409);
+      throw error;
+    });
+    try {
+      await handle.close();
+      const state = await read(org);
+      const result = edit(state);
+      await writeMetadata(file, sealAiSecret(JSON.stringify(state), context(org)));
+      return result;
+    } finally {
+      await unlink(lock);
+    }
   });
 }
 
@@ -92,8 +107,8 @@ export function parseModel(input: Record<string, unknown>): RecordWithKey {
   if (typeof name !== "string" || !name.trim() || name.length > 80 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(name)) {
     throw new ConnectionError("Choose a display name up to 80 characters.");
   }
-  if (key !== undefined && (typeof key !== "string" || !/^[!-~]{1,4096}$/.test(key))) {
-    throw new ConnectionError("Check the key for extra spaces or line breaks.");
+  if (key !== undefined && (typeof key !== "string" || !/^[!-~]{1,4096}$/.test(key) || containsSwitchyardCredential(key))) {
+    throw new ConnectionError("Enter a provider key without spaces or line breaks.");
   }
   const url = endpoint(input.url, key);
   if ([name, model, url].some(text => containsCredential(text) || (key && text.includes(key)))) {

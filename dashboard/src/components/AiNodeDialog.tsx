@@ -9,6 +9,8 @@ import { plannedConnection, type AiConnection } from "@/lib/ai-nodes/connection"
 import { cloudProviders, connectionMode, localRuntimes, type ConnectionMode, type ConnectionPreset } from "@/lib/ai-nodes/connection-presets";
 import { glide, reveal } from "@/lib/motion";
 import { ApiError, apiFetch } from "@/lib/api-client";
+import { containsSwitchyardCredential } from "@/lib/credential-pattern";
+import { secureDashboardOrigin } from "@/lib/device-transport";
 import type { ProjectNode, Service } from "@/lib/dokploy";
 import { hasDirtyFields } from "@/lib/dirty-guard";
 import { useDialogFocus } from "./use-focus-trap";
@@ -119,7 +121,7 @@ function ModePicker({ mode, choose }: { mode?: ConnectionMode; choose: (mode: Co
 
 async function mutate<T>(url: string, method = "POST", body?: unknown): Promise<T> {
   const response = await apiFetch(url, {
-    method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    method, mode: "same-origin", redirect: "error", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   });
   return response.json();
 }
@@ -250,6 +252,12 @@ export function AiNodeDialog({ projects, services, node, position, initialEnviro
 
   async function save() {
     if (!ready || !scope || needsKeyChoice || planning) return;
+    if (key && !secureDashboardOrigin(location.origin)) {
+      return setError("Use HTTPS or a loopback dashboard to save a provider key.");
+    }
+    if (containsSwitchyardCredential(JSON.stringify([draft, key]))) {
+      return setError("Keep Switchyard credentials out of AI settings.");
+    }
     // Collapsed inputs aren't part of native form validation. Bring them
     // back into view before asking the user to fix a value.
     if (!draft.name.trim() || !/^https?:\/\//i.test(draft.endpointUrl.trim()) || !URL.canParse(draft.endpointUrl)) {

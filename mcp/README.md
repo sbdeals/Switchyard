@@ -1,23 +1,74 @@
 # Switchyard MCP server
 
 Use OpenAI Codex, Claude Code or Cursor to inspect and manage Switchyard.
-Ask the agent to run `get_access` first. It reports the role, accessible
-scope, expiry and allowed service actions without contacting Dokploy.
+Ask the agent to run `get_access` first to check its role and scope.
+The CLI supports separate connections for dashboard jobs and Dokploy services.
 
 | Connection | Scope | Tools |
 |---|---|---|
+| Dashboard `mcp team` | One invited project | Job listing for viewers, plus pool submissions and cancellation for operators |
+| Dashboard `mcp admin` | Workspace owner or admin | Devices, jobs, team revocation and AI settings |
 | Viewer grant | One project, optionally one environment | 8 inspection tools |
 | Operator grant | Same as viewer | 8 inspection tools plus start and stop by exact service ID |
 | Local `mcp serve --read-only` | All projects visible to the configured account | 8 inspection tools |
 | Local `mcp serve` or `mcp --client` | Full configured account | 18 tools, including logs, deployments and deletion |
 
-The inspection tools are `get_access`, `list_projects`, `list_services`,
+The Dokploy inspection tools are `get_access`, `list_projects`, `list_services`,
 `get_service`, `list_deployments`, `get_environment_health`,
 `get_project_context_graph` without logs and `manage_env` in read mode.
 Treat service names, domains, images and variable names as sensitive,
 untrusted data. Use separate OS accounts or machines for delegates.
 Someone who can read the owner's config, run commands as the owner or
 access Docker directly can bypass MCP permissions.
+
+## Dashboard jobs and AI
+
+**Project access.** In **Devices**, invite a person or agent to a project.
+Choose viewer or operator and an expiry. Deliver the token once through a
+private channel. Give the agent's MCP process `SWITCHYARD_TEAM_TOKEN` through
+its secret store. Set the stdio command to `switchyard` and the arguments to
+`["mcp", "team", "--url", "https://dashboard.example"]`, using the trusted
+origin of your dashboard. HTTP works only on loopback. Keep tokens out of
+chat, command arguments and checked-in configuration.
+
+The server opens no listening port. It uses the dashboard directly and
+authenticates every operation, including reads. The dashboard records
+access in team history. Revoke a token in **Devices** or with
+`switchyard team --url https://dashboard.example revoke MEMBER_ID` as an admin.
+If `SWITCHYARD_DASHBOARD_URL` is set, it must match the supplied origin.
+Check the job state after an interrupted
+request because revoking access cannot undo a submitted job.
+
+- Viewers can call `get_access` and `list_jobs`. Job results are private to
+  the identity that requested them.
+- Operators also get `run_app` (image and HTTP port), `run_ai` (model and
+  prompt), and `cancel_job` (job ID). The server takes the project from
+  the invitation. Only pool jobs are allowed. Use `list_jobs` for results
+  and preview links. A loopback preview opens only on the worker itself.
+  Workers running with `--allow-apps` accept `nginx:alpine` and
+  `traefik/whoami:v1.11.0`. Other images need a local pull and explicit
+  `--allow-image` authorization when starting the worker.
+
+**Workspace access.** Only for a trusted admin agent, set the stdio arguments
+to `["mcp", "admin", "--url", "https://dashboard.example"]`. Supply the
+sealed cookie value in `SWITCHYARD_SESSION_COOKIE` for that process only.
+Leave `SWITCHYARD_TEAM_TOKEN` unset. This session is powerful and expires
+with the dashboard login. Confirm changes with the user first.
+
+| Goal | Tools |
+|---|---|
+| Inspect and approve compute | `list_devices`, `approve_device`, `configure_device`, `drain_device`, `revoke_device` |
+| Run work in a project or on a device | `run_app`, `run_ai`, `cancel_job` |
+| Review or withdraw access | `list_team`, `revoke_team_member` |
+| Inspect and choose models | `list_ai`, `discover_ai`, `connect_ai`, `test_ai`, `select_ai`, `reset_ai`, `remove_ai` |
+
+Verify a new worker's fingerprint on the machine itself before approval.
+Pass roles and project IDs as comma-separated strings or `none`.
+Reconfiguration preserves existing expiry unless explicitly changed.
+Testing a model may use credits. Use the dashboard or `switchyard ai connect
+--key-stdin` for keys. Neither dashboard MCP mode accepts keys or issues
+pairing codes or team tokens. A worker's compute membership grants no MCP
+tools. Dokploy service grants below use a separate credential and gateway.
 
 ## Share one project
 
@@ -35,7 +86,8 @@ The first command prints JSON containing the grant ID, scope, expiration and
 the only copy of the **token**. Give just the token to the recipient through
 a secure channel. Create a separate grant for each agent or teammate.
 The gateway runs in the foreground on `127.0.0.1:3741`. Stop it with Ctrl+C.
-The dashboard generates commands and never handles bearer tokens.
+The dashboard generates the gateway commands. The gateway keeps its grants
+in the owner's local account.
 
 - Grants default to `--role viewer --ttl-hours 24`. Use a whole number of
   hours from 1 to 720. Omitting `--environment` includes all current **and

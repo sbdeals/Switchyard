@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, apiFetch } from "@/lib/api-client";
-import { isAgentDriver } from "@/lib/agent-runtime/types";
+import { builtinDriver, isAgentDriver } from "@/lib/agent-runtime/types";
 import type { AgentDriverId, AgentScope, AgentSession, ApprovalDecision, ApprovalRecord, TurnRequest } from "@/lib/agent-runtime/types";
 import type { UnifiedContextSnapshot } from "@/lib/context-graph/types";
 import { refreshWorkspace } from "@/lib/workspace-refresh";
@@ -89,7 +89,8 @@ export function useAgentSession({ projectId, environmentId }: AgentScope) {
       if (signal.aborted) return;
       for (const session of sessions) checkSession(session, { projectId, environmentId });
       const defaultId = typeof preference === "string" ? preference : preference?.id;
-      const choices = typeof preference === "object" ? [preference, ...drivers] : drivers;
+      const choices = typeof preference === "object" && preference.id !== "builtin"
+        ? [preference, builtinDriver, ...drivers] : [builtinDriver, ...drivers];
       setData({ drivers: choices, defaultId, sessions, graph: checked(graph, { projectId, environmentId }) });
       setSessionId((current) => current === undefined ? sessions[0]?.id ?? ""
         : sessions.some((item) => item.id === current) ? current : "");

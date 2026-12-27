@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -10,7 +11,7 @@ import { POST as handoff } from "@/app/api/agent-sessions/[id]/handoff/route";
 import { POST as turn } from "@/app/api/agent-sessions/[id]/turns/route";
 import { POST as draft } from "@/app/api/workflows/agents/draft/route";
 import { sealSession, SESSION_COOKIE } from "../session";
-import { endpoint } from "./store";
+import { endpoint, saved } from "./store";
 
 const mocks = vi.hoisted(() => ({ probe: vi.fn(), deviceModels: vi.fn(), runDeviceModel: vi.fn() }));
 vi.mock("server-only", () => ({}));
@@ -34,6 +35,7 @@ beforeEach(async () => {
   vi.stubEnv("SWITCHYARD_AGENT_KEY_FILE", join(root, "key"));
   vi.stubEnv("SWITCHYARD_AGENT_SESSIONS_DIR", join(root, "sessions"));
   vi.stubEnv("SWITCHYARD_SESSION_SECRET", "secret-canary");
+  vi.stubEnv("SWITCHYARD_ASSUME_HTTPS", "");
   vi.stubEnv("SWITCHYARD_AGENT_CLI_DIR", "");
   vi.stubEnv("SWITCHYARD_OPENAI_BASE_URL", "");
   vi.stubEnv("SWITCHYARD_OLLAMA_URL", "");
@@ -81,6 +83,30 @@ const choose = (id: string | null, projectId?: string, status?: number) => api({
 const sessions = (projectId = "demo") => list(request(undefined, {}, "/api/agent-sessions?projectId=" + projectId)).then(res => read(res));
 
 describe("AI connections", () => {
+  it("checks the public dashboard transport before accepting a connection or using a saved key", async () => {
+    async function submit(base: string, body: object, status: number) {
+      return read(await POST(new Request(base + "/api/ai/connections", {
+        method: "POST", headers: { cookie, origin: base, "content-type": "application/json" }, body: JSON.stringify(body),
+      })), status);
+    }
+    const insecure = "http://dashboard.test";
+    await submit(insecure, input, 403);
+    expect((await api()).models).toEqual([]);
+    const { id } = await submit("http://127.0.0.1:3001", input, 201);
+    for (const action of ["test", "select", "remove"]) await submit(insecure, { action, id }, 403);
+    expect((await api()).models).toHaveLength(1);
+  });
+
+  it("rejects Switchyard credentials in all connection fields", async () => {
+    for (const type of ["pair", "team", "device", "mcp"]) {
+      const token = "sy_" + type + "_" + "a_b-".repeat(8);
+      for (const field of ["name", "model", "key", "url"]) {
+        await api({ ...input, [field]: field === "url" ? "https://model.test/" + token : token }, 400);
+      }
+    }
+    expect((await api()).models).toEqual([]);
+  });
+
   it("requires a single same-origin owner or admin session and a verified workspace before discovery", async () => {
     const query = { action: "discover" };
     await api(query, 403, { origin: "https://other.test" });
@@ -109,7 +135,7 @@ describe("AI connections", () => {
     for (const fields of [
       { url: "http://192.168.1.2" }, { url: "http://host.docker.internal" }, { url: "https://user:pass@example.test" },
       { url: "https://host.test/?api_key=canary" }, { model: key }, { name: "sy_pair_" + "x".repeat(32) },
-      { key: "a\ncanary" }, { extra: "canary" }, { kind: "shell" }, { name: "A\u202eB" },
+      { key: "a\ncanary" }, { key: "sy_team_" + "x".repeat(43) }, { extra: "canary" }, { kind: "shell" }, { name: "A\u202eB" },
     ]) await api({ ...input, ...fields }, 400);
     for (const url of ["http://8.8.8.8", "http://example.test", "http://127.1", "https://169.254.169.254",
       "http://[::ffff:7f00:1]", "https://metadata.google.internal", "http://100.100.100.200"]) {
@@ -143,6 +169,39 @@ describe("AI connections", () => {
     await choose(a.id, "demo", 409);
     await api({ action: "test", id: a.id }, 409);
   });
+
+  it("cannot acknowledge deletion while a second process could still restore a stale key", async () => {
+    const { id } = await api(input, 201);
+    const directory = join(root, "ai-connections");
+    const [file] = await readdir(directory);
+    // A second writer has read the old encrypted snapshot but has not yet
+    // persisted it. Keep the process alive until every competing write fails.
+    const writer = spawn(process.execPath, ["-e", `
+      const fs = require("node:fs");
+      const file = process.argv[1];
+      fs.closeSync(fs.openSync(file + ".lock", "wx", 0o600));
+      const old = fs.readFileSync(file);
+      process.stdout.write("locked");
+      process.stdin.once("data", () => {
+        fs.writeFileSync(file, old);
+        fs.unlinkSync(file + ".lock");
+      });
+    `, join(directory, file)], { env: { SystemRoot: process.env.SystemRoot }, timeout: 15_000 });
+    const closed = once(writer, "close");
+    try {
+      await Promise.race([once(writer.stdout, "data"), closed.then(() => { throw new Error("Lock failed"); })]);
+      await api({ action: "remove", id }, 409);
+      await choose("builtin", undefined, 409);
+      await api({ ...input, name: "Another" }, 409);
+    } finally {
+      writer.stdin.end("finish");
+      expect((await closed)[0]).toBe(0);
+    }
+    await api({ action: "remove", id });
+    await choose(id, "demo", 409);
+    await expect(saved("org", id)).rejects.toMatchObject({ status: 409 });
+    expect(await readdir(directory)).toEqual([file]);
+  }, 20_000);
 
   it("discovers local servers without credentials and rechecks the project scope before dispatching to pooled devices", async () => {
     const data = await api({ action: "discover", ...scope });

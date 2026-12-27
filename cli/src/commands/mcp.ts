@@ -3,7 +3,7 @@ import { lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { dashboardOrigin, type DashboardRoute } from "../core/cluster-api.js";
+import { credentialOrigin, type DashboardRoute } from "../core/cluster-api.js";
 import { dashboardCall } from "../core/cluster-views.js";
 import { dokployBaseUrl, isLocalDokployEndpoint, loadConfig, writePrivateFile } from "../core/config.js";
 import { UserError } from "../core/errors.js";
@@ -74,7 +74,7 @@ export async function mcpCommand(action: string | undefined, flags: McpFlags): P
   const only = (...keys: (keyof McpFlags)[]) => Object.keys(flags).every((key) => keys.includes(key as keyof McpFlags));
   if ((action === "team" || action === "admin") && only("url")) {
     if (!flags.url) throw new UserError("Specify a trusted dashboard origin with --url.");
-    const origin = dashboardOrigin(flags.url);
+    const origin = credentialOrigin(flags.url);
     const delegated = action === "team";
     const call = (route: DashboardRoute, body?: { action: string; [key: string]: unknown }, signal?: AbortSignal) => {
       if (body?.action === "invite" || body?.key !== undefined) throw new UserError("Use the dashboard to manage secrets.");

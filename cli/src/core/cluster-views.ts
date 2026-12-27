@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { containsSwitchyardCredential } from "../../../dashboard/src/lib/credential-pattern.js";
 import { adminRequest, teamRequest, teamToken, type DashboardRoute } from "./cluster-api.js";
 import { UserError } from "./errors.js";
 
@@ -65,8 +66,9 @@ function projection(path: DashboardRoute, action: string | undefined, delegated:
   throw new UserError("Unsupported dashboard operation.");
 }
 
-export async function dashboardCall(origin: string, delegated: boolean, path: DashboardRoute,
+export async function dashboardCall(origin: string | undefined, delegated: boolean, path: DashboardRoute,
   body?: { action: string; [key: string]: unknown }, signal?: AbortSignal): Promise<unknown> {
+  if (body && containsSwitchyardCredential(JSON.stringify(body))) throw new UserError("Keep credentials out of dashboard inputs.");
   if (delegated && (path !== "/api/devices" || (body && (!["run", "cancel"].includes(body.action) || body.deviceId !== undefined)))) {
     throw new UserError("This action requires dashboard owner or admin access.");
   }
@@ -74,7 +76,7 @@ export async function dashboardCall(origin: string, delegated: boolean, path: Da
   const result = delegated ? await teamRequest(origin, body, signal) : await adminRequest(origin, path, body, signal);
   const parsed = schema.safeParse(result);
   if (!parsed.success || (body?.action === "run" && (!("job" in parsed.data) || parsed.data.job.projectId !== body.projectId)) ||
-      (body?.action !== "invite" && /sy_(?:pair|team|device)_[\w-]{32}/.test(JSON.stringify(parsed.data)))) {
+      (body?.action !== "invite" && containsSwitchyardCredential(JSON.stringify(parsed.data)))) {
     throw new UserError("Unexpected dashboard response.");
   }
   return parsed.data;
