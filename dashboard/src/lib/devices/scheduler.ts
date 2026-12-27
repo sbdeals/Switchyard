@@ -40,8 +40,27 @@ export function finish(state: Ledger, work: Work, now: number, status: "failed" 
   event(state, now, actor, status, work.job.id);
 }
 
+// Count queued, running and ready jobs together. A preview can keep a slot
+// indefinitely, so reserve room for short-lived inference separately.
+function checkCapacity(state: Ledger, work: Work) {
+  const active = state.jobs.filter(w => w.task);
+  if (active.length >= 64) throw new DeviceError("The device queue is full.", 409);
+  const project = active.filter(w => w.job.projectId === work.job.projectId);
+  // Workbench is an internal caller shared by all projects. Charge each
+  // project's workbench independently, without treating it as an admin.
+  const actor = (work.workbench ? project : active).filter(w => w.actor === work.actor);
+  const previews = (jobs: Work[]) => jobs.filter(w => w.task?.kind === "app").length;
+  if (work.task?.kind === "app" && (previews(actor) >= 2 || previews(project) >= 4)) {
+    throw new DeviceError("Preview limit reached. Stop an existing preview first.", 429);
+  }
+  if (actor.length >= 8 || project.length >= 16) {
+    throw new DeviceError("Job limit reached. Wait for a job to finish or cancel one.", 429);
+  }
+}
+
 export function submit(state: Ledger, now: number, actor: string, projectId: string,
   task: Task, preferredId?: string, workbench = false): Job {
+  if (!state.projectIds.includes(projectId)) throw denied();
   const job: Job = {
     id: newId(), projectId, kind: task.kind, label: task.kind === "app" ? task.image : task.model,
     status: "queued", createdAt: now,
@@ -59,7 +78,7 @@ export function submit(state: Ledger, now: number, actor: string, projectId: str
     }
     work.recovering = true;
   }
-  if (state.jobs.filter(w => w.task).length >= 64) throw new DeviceError("The device queue is full.", 409);
+  checkCapacity(state, work);
   event(state, now, actor, "run", job.id);
   state.jobs.push(work);
   reconcile(state, now);
@@ -159,6 +178,7 @@ function assign(state: Ledger, work: Work, used: Map<string, number>, now: numbe
  * Never revive an expired lease by first updating its worker's lastSeenAt. */
 export function reconcile(state: Ledger, now: number) {
   state.invitations = state.invitations.filter(invite => invite.expiresAt > now);
+  const projects = new Set(state.projectIds);
   const members = new Map<string, Member>();
   for (const member of state.members) {
     updateMembership(state, member, now);
@@ -174,6 +194,10 @@ export function reconcile(state: Ledger, now: number) {
   }
   for (const work of state.jobs) {
     if (!work.task) continue;
+    if (!projects.has(work.job.projectId)) {
+      finish(state, work, now, "cancelled", "system");
+      continue;
+    }
     if (work.deadline && now >= work.deadline) {
       finish(state, work, now, "failed", "system", "The device request timed out.");
       continue;

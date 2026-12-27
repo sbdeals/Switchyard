@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isDeviceTransport } from "./device-transport";
+import { isDeviceTransport, secureDashboardOrigin, secureDashboardRequest } from "./device-transport";
 
 const worker = "/api/devices/worker";
 const devices = "/api/devices";
@@ -34,5 +34,25 @@ describe("detached compute and team transport", () => {
     expect(isDeviceTransport(request(devices, teamKey + ", Bearer " + teamKey))).toBe(false);
     expect(isDeviceTransport(request(worker, "short"))).toBe(false);
     expect(isDeviceTransport(request(devices, teamKey, "GET", { authorization: "Basic " + teamKey }))).toBe(false);
+  });
+});
+
+describe("credential transport", () => {
+  it.each(["https://example.test", "http://localhost", "http://127.0.0.1:3212", "http://[::1]:3001"])(
+    "permits %s", origin => {
+      expect(secureDashboardOrigin(origin)).toBe(true);
+      expect(secureDashboardRequest(new Request(origin, { headers: { origin } }))).toBe(true);
+    });
+  it.each(["http://example.test", "http://localhost.example", "http://127.1", "http://127.0.0.1@evil.test", "file://", "null"])(
+    "refuses an unsafe public origin %s even at a loopback proxy", origin => {
+      expect(secureDashboardOrigin(origin)).toBe(false);
+      expect(secureDashboardRequest(new Request("http://127.0.0.1", { headers: { origin } }))).toBe(false);
+    });
+  it("uses the public host and first scheme at a reverse proxy", () => {
+    const remote = (proto: string) => secureDashboardRequest(new Request("http://127.0.0.1", {
+      headers: { "x-forwarded-proto": proto, "x-forwarded-host": "dashboard.test" },
+    }));
+    expect(remote("http, https")).toBe(false);
+    expect(remote("https, http")).toBe(true);
   });
 });

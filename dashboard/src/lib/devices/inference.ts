@@ -1,5 +1,6 @@
 import "server-only";
 import { setTimeout as delay } from "node:timers/promises";
+import { containsSwitchyardCredential } from "../credential-pattern";
 import { transaction } from "./ledger";
 import { finish, reconcile, submit } from "./scheduler";
 import { scopeId, taskSchema } from "./validation";
@@ -10,6 +11,7 @@ export async function deviceModels(organizationId: string, projectId: string): P
   if (!scopeId.safeParse(projectId).success) return [];
   return transaction({ organizationId }, (state, now) => {
     reconcile(state, now);
+    if (!state.projectIds.includes(projectId)) return [];
     return [...new Set(state.members.flatMap(({ device }) =>
       device.status === "online" && device.roles.includes("pool") && device.projectIds.includes(projectId)
         ? device.machine.models : []))].sort();
@@ -21,10 +23,11 @@ export async function runDeviceModel(organizationId: string, projectId: string,
   const task = taskSchema.safeParse({ kind: "ai", model, prompt });
   const unavailable = () => new Error("The selected device pool could not complete this request.");
   if (!scopeId.safeParse(projectId).success || !task.success || signal?.aborted ||
-      /sy_(?:pair|team|device)_[a-zA-Z0-9_-]{32}/.test(prompt)) throw unavailable();
+      containsSwitchyardCredential(model) || containsSwitchyardCredential(prompt)) throw unavailable();
   const actor = "workbench";
   const access = { organizationId };
   const id = await transaction(access, (state, now) => {
+    if (signal?.aborted) throw unavailable();
     reconcile(state, now);
     return submit(state, now, actor, projectId, task.data, undefined, true).id;
   });
@@ -34,7 +37,7 @@ export async function runDeviceModel(organizationId: string, projectId: string,
       const result = await transaction(access, (state, now) => {
         reconcile(state, now);
         const work = state.jobs.find(w => w.job.id === id && w.workbench && w.job.projectId === projectId);
-        if (!work || work.job.status === "failed") throw unavailable();
+        if (!work || work.job.status === "failed" || work.job.status === "cancelled") throw unavailable();
         if (work.job.status !== "done") return;
         state.jobs = state.jobs.filter(w => w !== work);
         return work.job.result;

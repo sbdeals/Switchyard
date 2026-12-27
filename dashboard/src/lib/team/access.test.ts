@@ -5,7 +5,7 @@ import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { proxy } from "@/proxy";
 import { sealSession } from "../session";
-import { manageTeam, withTeamAccess } from "./access";
+import { manageTeam, retireTeamProject, withTeamAccess } from "./access";
 
 vi.mock("server-only", () => ({}));
 vi.mock("../docker", () => ({}));
@@ -61,7 +61,7 @@ describe("project invitations", () => {
     expect((await withTeamAccess(api(token), use)).status).toBe(200);
     const snapshot = await (await admin()).json();
     const id = snapshot.members[0].id;
-    expect(use).toHaveBeenCalledExactlyOnceWith({ actor: "team:" + id, organizationId: "one", projectId: "project", role: "viewer" });
+    expect(use).toHaveBeenCalledExactlyOnceWith({ actor: "team:" + id, organizationId: "one", projectId: "project", role: "viewer", expiresAt: snapshot.members[0].expiresAt });
     expect(JSON.stringify(snapshot)).not.toContain(token);
     expect(snapshot.members[0]).not.toHaveProperty("digest");
     expect(snapshot.audit.map((row: { action: string }) => row.action)).toEqual(["allowed list", "refused write", "invited viewer"]);
@@ -73,6 +73,30 @@ describe("project invitations", () => {
     expect((await withTeamAccess(api(token), use)).status).toBe(403);
     const file = join(dir, "team", (await readdir(join(dir, "team")))[0]);
     expect(await readFile(file, "utf8")).not.toMatch(/sy_team_|Builder/);
+  });
+  it("revokes an operator on deletion and on a later complete admin inventory", async () => {
+    const issue = async () => (await (await admin({ ...invite, role: "operator" })).json()).token;
+    const first = await issue();
+    await retireTeamProject("one", "project");
+    const use = vi.fn(async () => Response.json({ ok: true }));
+    expect((await withTeamAccess(api(first, true), use, { action: "run" })).status).toBe(403);
+    const second = await issue();
+    vi.stubGlobal("fetch", async (url: string) => Response.json(url.endsWith("project.all") ? [] : account));
+    expect((await admin()).status).toBe(200);
+    expect((await withTeamAccess(api(second, true), use, { action: "run" })).status).toBe(403);
+    expect(use).not.toHaveBeenCalled();
+  });
+  it("rejects remote HTTP before creating storage or returning a grant", async () => {
+    const response = await manageTeam(new Request("http://dashboard.test/api/team", {
+      method: "POST", headers: { origin: "http://dashboard.test", cookie, "content-type": "application/json" },
+      body: JSON.stringify(invite),
+    }));
+    expect(response.status).toBe(403);
+    expect(await readdir(dir)).toEqual([]);
+  });
+  it.each(["team", "pair", "device", "mcp"])("rejects a %s credential in an invite label", async family => {
+    const name = "Builder sy_" + family + "_" + "a_-b".repeat(8);
+    expect((await admin({ ...invite, name })).status).toBe(400);
   });
   it("even operators cannot administer, use a dashboard cookie or outlive expiry", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });

@@ -1,6 +1,7 @@
 import "server-only";
 import { isIP } from "node:net";
 import { z } from "zod";
+import { containsSwitchyardCredential } from "../credential-pattern";
 import { readJson } from "../platform/api";
 import type { DeviceAction, Machine, Report, Task, WorkerAction } from "./types";
 
@@ -10,7 +11,7 @@ export class DeviceError extends Error {
 
 export const invalidCredential = () => new DeviceError("Invalid or expired credentials.", 401);
 export const denied = () => new DeviceError("Access denied.", 403);
-export const scopeId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+export const scopeId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/).refine(value => !containsSwitchyardCredential(value));
 const uuid = z.uuidv4();
 const noControl = (value: string) => !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(value);
 const label = (max: number) => z.string().min(1).max(max).refine(noControl)
@@ -63,6 +64,7 @@ const report: z.ZodType<Report> = z.discriminatedUnion("status", [
 export const workerAction: z.ZodType<WorkerAction> = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("join"), name: label(100), machine }),
   z.strictObject({ action: z.literal("poll"), machine, reports: z.array(report).max(16) }),
+  z.strictObject({ action: z.literal("resume") }),
   z.strictObject({ action: z.literal("leave") }),
 ]);
 
@@ -71,7 +73,7 @@ export async function parseInput<T>(request: Request, schema: z.ZodType<T>): Pro
     const value = await readJson(request);
     // Never allow a pasted membership credential to become a model, display
     // name, prompt or result in another user's view of a device.
-    if (/sy_(?:pair|team|device)_[a-zA-Z0-9_-]{32}/.test(JSON.stringify(value))) throw new Error();
+    if (containsSwitchyardCredential(JSON.stringify(value))) throw new Error();
     return schema.parse(value);
   } catch {
     // Validation and JSON errors can contain verbatim inputs.

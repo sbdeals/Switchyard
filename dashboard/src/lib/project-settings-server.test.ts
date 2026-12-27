@@ -13,6 +13,8 @@ const { request, listRuntimeStates } = vi.hoisted(() => ({
   listRuntimeStates: vi.fn<() => Promise<{ swarm: Map<string, string[]>; compose: Map<string, string[]> }>>(),
 }));
 
+const retireTeamProject = vi.hoisted(() => vi.fn());
+vi.mock("./team/access", () => ({ retireTeamProject }));
 vi.mock("server-only", () => ({}));
 vi.mock("./dokploy", () => ({ request }));
 vi.mock("./docker", () => ({ listRuntimeStates }));
@@ -83,7 +85,7 @@ function mockApi({
     if (path.startsWith("project.one?projectId=")) {
       return inventories[Math.min(inventoryRead++, inventories.length - 1)];
     }
-    if (path === "user.get") return { role };
+    if (path === "user.get") return { role, organizationId: "organization" };
     return {};
   });
 }
@@ -414,6 +416,8 @@ describe("project deletion", () => {
       ["libsql.remove", { method: "POST", body: { libsqlId: "libsql-1" } }],
       ["project.remove", { method: "POST", body: { projectId: "project-1" } }],
     ]);
+    expect(retireTeamProject).toHaveBeenCalledExactlyOnceWith("organization", "project-1");
+    expect(retireTeamProject.mock.invocationCallOrder[0]).toBeLessThan(request.mock.invocationCallOrder.at(-1)!);
     expect(request.mock.calls.slice(-4)).toEqual([
       ["project.all"], ["project.one?projectId=project-1"], ["user.get"],
       ["project.remove", { method: "POST", body: { projectId: "project-1" } }],

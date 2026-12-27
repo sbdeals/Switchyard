@@ -3,7 +3,25 @@
 import { useState } from "react";
 import { ArrowUpRight, Box, Send, Sparkles } from "lucide-react";
 import type { DeviceAction, DeviceSnapshot, Job, Task } from "@/lib/devices/types";
-import { Dialog } from "./shared";
+import { CopyValue, Dialog } from "./shared";
+
+function PreviewLink({ url, host }: { url: string; host: string }) {
+  const [confirm, setConfirm] = useState(false);
+  const link = <a href={url} target="_blank" rel="noopener noreferrer" className="sy-primary"
+    onClick={() => setConfirm(false)}>Open preview <ArrowUpRight size={16} /></a>;
+  if (new URL(url).hostname !== "127.0.0.1") return <>{link}<code className="self-center text-xs">{url}</code></>;
+  return <>
+    <button className="sy-primary" onClick={() => setConfirm(true)}>Preview on {host}</button>
+    {confirm && <Dialog title={"Open on " + host} close={() => setConfirm(false)}>
+      <p className="sy-muted mb-3">This link only works on {host}. Copy it to that computer or open it here if you’re already there.</p>
+      <CopyValue value={url} label="preview link" />
+      <div className="mt-4 flex flex-wrap justify-end gap-2">
+        <button className="sy-button" onClick={() => setConfirm(false)}>Close</button>
+        {link}
+      </div>
+    </Dialog>}
+  </>;
+}
 
 export function Work({ data, busy, submit }: {
   data: DeviceSnapshot; busy: boolean; submit: (input: DeviceAction) => Promise<boolean>;
@@ -67,12 +85,12 @@ export function Work({ data, busy, submit }: {
       </p>}
       {app ? <>
         <label className="block text-sm">Docker Hub image
-          <input className="sy-field mt-1" value={image} onChange={e => setImage(e.target.value)} placeholder="traefik/whoami" required />
+          <input className="sy-field mt-1" value={image} onChange={e => setImage(e.target.value)} placeholder="nginx:alpine" required />
         </label>
         <label className="block text-sm">Container HTTP port
           <input type="number" className="sy-field mt-1" min={1} max={65535} value={port} onChange={e => setPort(e.target.value)} required />
         </label>
-        <p className="sy-muted">For trusted, stateless HTTP images. No volumes or outbound network. The link opens on the host computer unless private LAN access is enabled.</p>
+        <p className="sy-muted">Try <button type="button" className="text-brand underline" onClick={() => { setImage("nginx:alpine"); setPort("80"); }}>nginx:alpine</button> or use an image allowed by the host. Previews have no volumes or outbound network.</p>
       </> : <>
         <label className="block text-sm">Local model
           <select className="sy-field mt-1" value={model} onChange={e => setModel(e.target.value)} required>
@@ -102,13 +120,11 @@ export function Work({ data, busy, submit }: {
           {" · "}{new Date(job.createdAt).toLocaleString()}</p>
         {job.result && <p className="max-h-72 overflow-auto rounded-lg bg-surface p-3 text-sm whitespace-pre-wrap">{job.result}</p>}
         {job.error && <p className="sy-muted">{job.error} {job.kind === "app" ?
-          "Check the listening port and whether the image supports an unprivileged, read-only container." :
+          "Check the port and the host’s allowed images. The app must support an unprivileged, read-only container." :
           "Check that the model is loaded on an approved device."}</p>}
         {active(job) && <div className="flex flex-wrap gap-2">
-          {job.url && job.status === "ready" && <>
-            <a href={job.url} target="_blank" rel="noopener noreferrer" className="sy-primary">Open preview <ArrowUpRight size={16} /></a>
-            <code className="self-center text-xs">{job.url}</code>
-          </>}
+          {job.url && job.status === "ready" && <PreviewLink key={job.url} url={job.url}
+            host={data.devices.find(d => d.id === job.deviceId)?.name ?? "the host computer"} />}
           <button className="sy-button ml-auto" onClick={() => setStop(job)} disabled={busy}>
             {job.status === "ready" ? "Stop preview" : "Cancel"}
           </button>

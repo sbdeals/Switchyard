@@ -1,5 +1,6 @@
 import "server-only";
 
+import { retireTeamProject } from "./team/access";
 import { request } from "./dokploy";
 import { listRuntimeStates } from "./docker";
 import {
@@ -46,10 +47,14 @@ async function ownedProject(projectId: string) {
 }
 
 export async function getProjectSettings(projectId: string): Promise<ProjectSettings> {
+  return (await projectSnapshot(projectId)).settings;
+}
+
+async function projectSnapshot(projectId: string) {
   await ownedProject(projectId);
   const [project, member] = await Promise.all([
     request<ProjectSummary>(`project.one?projectId=${encodeURIComponent(projectId)}`),
-    request<{ role: string }>("user.get"),
+    request<{ role: string; organizationId?: string; activeOrganizationId?: string }>("user.get"),
   ]);
   const result: ProjectSettings = {
     projectId: project.projectId,
@@ -89,7 +94,8 @@ export async function getProjectSettings(projectId: string): Promise<ProjectSett
   } catch {
     // Without the Docker socket the confirmation uses Dokploy's deploy status.
   }
-  return result;
+  const organizationId = member.activeOrganizationId ?? member.organizationId;
+  return { settings: result, organizationId: member.organizationId && member.organizationId !== organizationId ? undefined : organizationId };
 }
 
 export async function updateProjectSettings(projectId: string, name: string, description: string): Promise<void> {
@@ -161,11 +167,13 @@ export async function deleteProjectSettings(
 
   await removeServices(projectResources(project));
   // If another user added a service while cleanup ran, preserve the project.
-  const remaining = await getProjectSettings(projectId);
+  const { settings: remaining, organizationId } = await projectSnapshot(projectId);
   const confirmationError = validateProjectDeletion(remaining, typedName, selectedProjectId, acknowledged);
   if (confirmationError) throw new Error(confirmationError);
   if (projectResources(remaining).length) {
     throw new Error("Project services changed during deletion. Review the remaining services and try again.");
   }
+  if (!organizationId) throw new Error("Cannot verify the project organization.");
+  await retireTeamProject(organizationId, projectId);
   await request("project.remove", { method: "POST", body: { projectId } });
 }

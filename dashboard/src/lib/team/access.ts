@@ -4,14 +4,16 @@ import { mkdir, open, readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { openAiSecret, sealAiSecret } from "../ai-secret";
-import { isDeviceTransport } from "../device-transport";
+import { containsSwitchyardCredential } from "../credential-pattern";
+import { reconcileProjects, retireProject } from "../devices/cluster";
+import { isDeviceTransport, secureDashboardRequest } from "../device-transport";
 import { exclusive, metadataDirectory, writeMetadata } from "../metadata-file";
 import { json, platformRoute, readJson } from "../platform/api";
 
 const resource = z.string().regex(/^[\w-]{1,128}$/);
 const invite = z.strictObject({
   action: z.literal("invite"),
-  name: z.string().trim().min(1).max(80).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u),
+  name: z.string().trim().min(1).max(80).regex(/^[^\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+$/u).refine(value => !containsSwitchyardCredential(value)),
   role: z.enum(["viewer", "operator"]), projectId: resource, ttlHours: z.number().int().min(1).max(720),
 });
 const command = z.discriminatedUnion("action", [invite, z.strictObject({ action: z.literal("revoke"), id: z.uuid() })]);
@@ -24,7 +26,7 @@ const audit = z.strictObject({
 });
 const schema = z.strictObject({ version: z.literal(1), members: z.array(member), audit: z.array(audit) });
 type Ledger = z.infer<typeof schema>;
-type Grant = Pick<z.infer<typeof member>, "organizationId" | "projectId" | "role"> & { actor: string };
+type Grant = Pick<z.infer<typeof member>, "organizationId" | "projectId" | "role" | "expiresAt"> & { actor: string };
 export interface TeamSnapshot {
   members: Omit<z.infer<typeof member>, "digest" | "organizationId">[];
   audit: Omit<z.infer<typeof audit>, "organizationId">[];
@@ -69,10 +71,44 @@ function log(state: Ledger, organizationId: string, actor: string, action: strin
   state.audit = state.audit.filter(row => row.organizationId !== organizationId || ++count <= 500);
 }
 
+// Acquire locks in the same order as a team request. Fence work even when
+// there are no team grants, and fail closed if either ledger is unavailable.
+async function invalidateProjects(organizationId: string, removed: (id: string) => boolean, fence: () => Promise<void>) {
+  if (!resource.safeParse(organizationId).success) throw new Error("Cannot verify the project organization.");
+  const result = await transact(async (state, save) => {
+    const now = Date.now();
+    let changed = false;
+    for (const grant of state.members) {
+      if (grant.organizationId !== organizationId || grant.revokedAt || !removed(grant.projectId)) continue;
+      grant.revokedAt = now;
+      log(state, organizationId, "system", "project removed", grant.id);
+      changed = true;
+    }
+    if (changed) await save();
+    await fence();
+    return json({ ok: true });
+  });
+  if (!result.ok) throw new Error("Could not close project access. Retry when device storage is available.");
+}
+
+export function retireTeamProject(organizationId: string, projectId: string) {
+  return invalidateProjects(organizationId, id => id === projectId, () => retireProject(organizationId, projectId));
+}
+
+/** Only pass a complete inventory from a verified owner or admin. */
+export function reconcileTeamProjects(organizationId: string, projectIds: string[]) {
+  const current = new Set(projectIds);
+  return invalidateProjects(organizationId, id => !current.has(id), () => reconcileProjects(organizationId, projectIds));
+}
+
 export async function manageTeam(request: Request) {
+  if (request.method !== "GET" && !secureDashboardRequest(request)) return denied();
   if (request.headers.has("authorization")) return denied();
   return platformRoute(request, "manage", async (_, organizationId, { userId, tree }) => {
     if (!resource.safeParse(organizationId).success) return denied();
+    const ids = tree.map(project => project.projectId);
+    if (ids.some(id => !resource.safeParse(id).success) || new Set(ids).size !== ids.length) return denied();
+    await reconcileTeamProjects(organizationId, ids);
     const admin = "admin:" + userId;
     if (request.method === "GET") {
       return transact(async state => {
@@ -141,7 +177,7 @@ export async function withTeamAccess(
       await save();
     }
     const response = allowed && expiresAt > Date.now()
-      ? await handle({ actor, organizationId, projectId, role }).catch(unavailable)
+      ? await handle({ actor, organizationId, projectId, role, expiresAt }).catch(unavailable)
       : denied();
     log(state, organizationId, actor, (response.ok ? "allowed " : "refused ") + operation, projectId);
     await save();

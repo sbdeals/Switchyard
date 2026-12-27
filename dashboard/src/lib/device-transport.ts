@@ -19,3 +19,26 @@ export function isDeviceTransport(request: Request): boolean {
   return pathname === "/api/devices" && (method === "POST" || method === "GET") &&
     /^Bearer sy_team_[A-Za-z0-9_-]{43}$/.test(bearer);
 }
+
+/** Sensitive setup is allowed over TLS and on a literal loopback origin. */
+export function secureDashboardOrigin(origin: string): boolean {
+  if (!URL.canParse(origin)) return false;
+  const url = new URL(origin);
+  return origin === url.origin && (url.protocol === "https:" ||
+    (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)));
+}
+
+/** Pair with the usual session and matching-Origin checks for browser writes.
+ * Use the public address preserved by the same proxy as session issuance. */
+export function secureDashboardRequest(request: Request): boolean {
+  const { headers } = request;
+  const origin = headers.get("origin");
+  if (origin !== null && !secureDashboardOrigin(origin)) return false;
+  const target = new URL(request.url);
+  const proto = headers.get("x-forwarded-proto")?.split(",")[0].trim().toLowerCase();
+  const host = headers.get("x-forwarded-host")?.split(",")[0].trim() ?? headers.get("host") ?? target.host;
+  const tls = proto === "https" || target.protocol === "https:" ||
+    /^(1|true)$/i.test(process.env.SWITCHYARD_ASSUME_HTTPS?.trim() ?? "");
+  if (tls) return true;
+  return (!proto || proto === "http") && secureDashboardOrigin("http://" + host.toLowerCase());
+}

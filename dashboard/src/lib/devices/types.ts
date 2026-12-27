@@ -95,6 +95,7 @@ export type Report = {
 export type WorkerAction =
   | { action: "join"; name: string; machine: Machine }
   | { action: "poll"; machine: Machine; reports: Report[] }
+  | { action: "resume" }
   | { action: "leave" };
 
 export interface PollResponse {

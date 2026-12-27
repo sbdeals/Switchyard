@@ -3,12 +3,16 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Check, Copy, Eye, EyeOff, X } from "lucide-react";
 import { apiFetch, ApiError } from "@/lib/api-client";
+import { secureDashboardOrigin } from "@/lib/device-transport";
 import type { DeviceAction } from "@/lib/devices/types";
 
 type TeamAction = { action: "invite"; name: string; role: "operator" | "viewer"; projectId: string; ttlHours: number }
   | { action: "revoke"; id: string };
 
 export async function request<T>(path: "/api/devices" | "/api/team", input?: DeviceAction | TeamAction, signal?: AbortSignal): Promise<T> {
+  if (input && !secureDashboardOrigin(window.location.origin)) {
+    throw new ApiError("Use HTTPS or a localhost tunnel to manage devices and team access.", 403);
+  }
   const res = await apiFetch(path, { method: input ? "POST" : "GET", redirect: "error", cache: "no-store",
     headers: { "Content-Type": "application/json" }, body: input && JSON.stringify(input),
     signal: signal ?? AbortSignal.timeout(15_000) });
