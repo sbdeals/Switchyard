@@ -21,7 +21,7 @@
 import "server-only";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect, unstable_rethrow } from "next/navigation";
 
 import { normalizeDeploymentMetadata, type DeploymentMetadata } from "./deployment-metadata";
@@ -216,8 +216,12 @@ export type BuildType = (typeof BUILD_TYPES)[number];
 export type CertificateType = "none" | "letsencrypt" | "custom";
 
 export interface AppDomain {
+  /** Older Dokploy versions omit this flag for active routes. */
+  enabled?: boolean;
   /** External HTTP listener for this machine's .localhost routes. Zero means off. */
   localHttpPort?: number;
+  /** A presentation hint for a dashboard opened over loopback. */
+  preferLocalHttp?: boolean;
   uniqueConfigKey?: number;
   customEntrypoint?: string | null;
   domainId: string;
@@ -1442,6 +1446,7 @@ function mapDomains(domains: RawDomain[] | undefined, serverId?: string | null):
   const localPort = process.env.SWITCHYARD_LOCAL_HTTP_PORT;
   return (domains ?? []).map((dm) => ({
     domainId: dm.domainId,
+    enabled: dm.enabled,
     ...(localPort !== undefined && /\.localhost$/i.test(dm.host) && !dm.https
       ? { localHttpPort: serverId === null ? Number(localPort) : 0 } : {}),
     uniqueConfigKey: dm.uniqueConfigKey,
@@ -1453,6 +1458,26 @@ function mapDomains(domains: RawDomain[] | undefined, serverId?: string | null):
     certificateType: dm.certificateType ?? "none",
     serviceName: dm.serviceName ?? null,
   }));
+}
+
+/** Only prefer the desktop listener if this viewer opened the dashboard
+ * locally. Carry the hint in the snapshot so SSR and hydration agree. */
+async function markLocalRoutes(services: Service[]) {
+  if (!process.env.SWITCHYARD_LOCAL_HTTP_PORT || systemSession.getStore()) return;
+  const local = services.flatMap(s => s.kind === "database" ? [] : s.domains)
+    .filter(domain => domain.localHttpPort && domain.enabled !== false);
+  if (!local.length) return;
+  let request: Headers;
+  try { request = await headers(); }
+  catch (error) {
+    // Detached work may have no browser request. Keep public routes first.
+    unstable_rethrow(error);
+    return;
+  }
+  const host = request.get("x-forwarded-host")?.split(",")[0].trim() ?? request.get("host");
+  if (host && /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host)) {
+    for (const domain of local) domain.preferLocalHttp = true;
+  }
 }
 
 /** Normalize a nested deployments array (shared by applications and compose). */
@@ -3540,6 +3565,7 @@ export async function loadWorkspace({ includeRuntime = true, serviceIds, scope }
   const services = [...databases, ...applications, ...compose].sort((a, b) =>
     a.name.localeCompare(b.name)
   );
+  await markLocalRoutes(services);
   // Compose uses local containers; Swarm uses manager-wide replica summaries.
   // Runtime lookup is best-effort and never substitutes for user authorization.
   if (!includeRuntime || services.length === 0) return { services, projects: projectsFromTree(tree) };

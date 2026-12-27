@@ -2,7 +2,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 vi.mock("next/server", () => ({ after: vi.fn() }));
-vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => ({ value: "session" }) }) }));
+const viewer = vi.hoisted(() => new Headers());
+vi.mock("next/headers", () => ({
+  cookies: async () => ({ get: () => ({ value: "session" }) }), headers: async () => viewer,
+}));
 vi.mock("./session", () => ({
   SESSION_COOKIE: "session", openSession: () => ({ dokployCookie: "test-user-session" }),
 }));
@@ -20,6 +23,7 @@ import {
   saveApplicationEnvironment, updateApplication, updateDomain, getApplicationSource, setAppDockerSource,
 } from "./dokploy";
 import { redactServiceForClient } from "./service-redaction";
+import { getServicePublicUrls } from "./service-public-url";
 import { runTool } from "./agent/tools";
 import { deployOptionsAction } from "../app/deploy-actions";
 import { quickDeployGithubAction, quickDeployImageAction, quickDeployRepoAction, saveApplicationEnvAction } from "../app/actions";
@@ -92,6 +96,28 @@ const domains = () => writes.filter(({ procedure }) => procedure === "domain.cre
 const domain = (port: number): Domain => ({ domainId: "domain-1", applicationId: "app-1", host, port, https: true, certificateType: "none", path: "/" });
 
 describe("new domain port defaults", () => {
+  it.each([
+    ["127.0.0.1:3001", null, true],
+    ["localhost:3001", "dashboard.example", false],
+    ["dashboard.example", null, false],
+    ["localhost.example", null, false],
+  ] as const)("preserves route state for dashboard host %s via %s", async (host, forwarded, local) => {
+    viewer.set("host", host);
+    if (forwarded) viewer.set("x-forwarded-host", forwarded);
+    else viewer.delete("x-forwarded-host");
+    vi.stubEnv("SWITCHYARD_LOCAL_HTTP_PORT", "9090");
+    detail.domains = [
+      { ...domain(3000), host: "disabled.example", enabled: false },
+      { ...domain(3000), domainId: "auto", host: "web-abcdef-203-0-113-50.sslip.io" },
+      { ...domain(3000), domainId: "local", host: "web.localhost", enabled: true, https: false },
+    ];
+    const { services } = await loadWorkspace({ includeRuntime: false });
+    const app = redactServiceForClient(services[0]);
+    expect(app).toMatchObject({ domains: [{ enabled: false }, { domainId: "auto" }, { enabled: true, localHttpPort: 9090 }] });
+    const urls = ["http://web.localhost:9090/", "https://web-abcdef-203-0-113-50.sslip.io/"];
+    expect(getServicePublicUrls(app)).toEqual(local ? urls : urls.reverse());
+  });
+
   it.each([
     ["drop", withManagedAppPort("TOKEN=do-not-leak", 3000), 3000],
     ["git", "TOKEN=do-not-leak\nPORT='5006'", 5006],

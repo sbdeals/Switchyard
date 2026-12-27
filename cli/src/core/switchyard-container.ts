@@ -64,7 +64,7 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
   // containers) unchanged; a changed IP recreates the container.
   if (cfg.hostIp) env.SWITCHYARD_HOST_IP = cfg.hostIp;
   // A zero marks a desktop installation with local routing turned off.
-  if (cfg.localIngress === true || (cfg.platform === "docker-desktop" && cfg.skipTraefik)) {
+  if (cfg.localIngress === true || cfg.platform === "docker-desktop") {
     env.SWITCHYARD_LOCAL_HTTP_PORT = cfg.localIngress === true ? String(cfg.localIngressHttpPort) : "0";
   }
   // Only add the TLS opt-in when enabled, preserving existing default hashes.
@@ -126,11 +126,23 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
 
 export type EnsureResult = "unchanged" | "created" | "recreated";
 
+/** Leave stopped and independently managed dashboards alone on proxy changes. */
+async function runningDashboardId(): Promise<string | undefined> {
+  const result = await docker([
+    "container", "inspect", CONTAINER_NAME, "--format",
+    '{{.Id}}|{{.State.Running}}|{{index .Config.Labels "switchyard.managed"}}',
+  ]);
+  if (result.code === 0) return /^([a-f0-9]{64})\|true\|true$/.exec(result.stdout.trim())?.[1];
+}
+
 export async function ensureSwitchyard(
   cfg: SwitchyardConfig,
   cliVersion: string,
   log: (msg: string) => void,
+  options: { refreshRunningOnly?: boolean } = {},
 ): Promise<EnsureResult> {
+  const runningId = options.refreshRunningOnly ? await runningDashboardId() : undefined;
+  if (options.refreshRunningOnly && !runningId) return "unchanged";
   validateConfigPorts(cfg);
   const plan = renderContainer(cfg, cliVersion);
 
@@ -167,8 +179,11 @@ export async function ensureSwitchyard(
     }
   }
 
+  // Recheck after the pull and remove by ID so a replacement that took the
+  // same name cannot be deleted by this refresh.
+  if (runningId && (!exists || await runningDashboardId() !== runningId)) return "unchanged";
   if (exists) {
-    const removed = await docker(["rm", "-f", CONTAINER_NAME]);
+    const removed = await docker(["rm", "-f", runningId ?? CONTAINER_NAME]);
     if (removed.code !== 0) {
       throw new UserError("Could not remove the existing Switchyard container; replacement aborted. Check `docker ps -a` before retrying.");
     }

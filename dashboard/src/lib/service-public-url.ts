@@ -1,11 +1,12 @@
 import type { AppDomain, Service } from "./dokploy";
+import { parseAutoDomainHost } from "./auto-domains";
 import { NODE_ROLES, inferNodeRole } from "./canvas-node-roles";
 import { isValidDomainHost } from "./domain-status";
 import { parseServiceDescription } from "./service-notes";
 
 /** Dokploy stores a bare host and route. Its port is the container's private port. */
-export function publicDomainUrl({ host, https, path, localHttpPort }: AppDomain): string | null {
-  if (typeof host !== "string" || !isValidDomainHost(host)) return null;
+export function publicDomainUrl({ host, https, path, localHttpPort, enabled }: AppDomain): string | null {
+  if (enabled === false || typeof host !== "string" || !isValidDomainHost(host)) return null;
   const route = path || "/";
   // Reject scheme-relative and malformed routes before the URL parser normalizes them.
   if (typeof route !== "string" || !route.startsWith("/") || route.startsWith("//") ||
@@ -27,17 +28,28 @@ export function publicDomainUrl({ host, https, path, localHttpPort }: AppDomain)
   }
 }
 
-/** Auto URLs arrive as regular domains. Keep their configured order within each protocol. */
+/** Keep HTTPS first. On loopback a desktop listener can supersede automatically
+ * generated routes only when the viewer opened this dashboard locally. */
 export function getServicePublicUrls(service: Service): string[] {
   if (service.kind === "database") return [];
-  const local = new Set<string>();
-  const secure = new Set<string>();
-  const plain = new Set<string>();
+  const secure: string[] = [];
+  const plain: string[] = [];
+  const desktop: string[] = [];
+  const local: string[] = [];
   for (const domain of service.domains ?? []) {
     const url = publicDomainUrl(domain);
-    if (url) (domain.https ? secure : domain.localHttpPort && /\.localhost$/i.test(domain.host) ? local : plain).add(url);
+    if (!url) continue;
+    const host = new URL(url).hostname;
+    if (/(^|\.)localhost\.?$/.test(host) || /^127\.\d+\.\d+\.\d+$/.test(host) || host === "[::1]") {
+      (domain.preferLocalHttp && domain.localHttpPort && !domain.https ? desktop : local).push(url);
+    } else {
+      (domain.https ? secure : plain).push(url);
+    }
   }
-  return [...local, ...secure, ...plain];
+  const publicUrls = [...secure, ...plain];
+  if (!desktop.length) return [...new Set([...publicUrls, ...local])];
+  const automatic = new Set(publicUrls.filter(url => parseAutoDomainHost(new URL(url).hostname, service.appName)));
+  return [...new Set([...publicUrls.filter(url => !automatic.has(url)), ...desktop, ...automatic, ...local])];
 }
 
 /** Respect the owner's choice. The inferred dashboard role also covers sites and APIs. */

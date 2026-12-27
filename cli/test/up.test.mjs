@@ -659,3 +659,26 @@ test("a port that only root may open isn't in use", { skip: process.platform !==
   }));
   assert.equal(await portFree(80), true);
 });
+
+for (const situation of ["absent", "unmanaged", "stopped", "changed during pull", "running"]) {
+  test("local proxy refresh respects dashboard ownership and state when " + situation, async t => {
+    const id = "a".repeat(64);
+    const changes = [];
+    setup(t, { docker(args) {
+      if (args[0] === "container" && args[1] === "inspect") {
+        assert.match(args.at(-1), /switchyard\.managed/);
+        if (situation === "absent") return { code: 1 };
+        if (situation === "changed during pull" && changes.length) return { stdout: "b".repeat(64) + "|true|true" };
+        return { stdout: id + "|" + (situation !== "stopped") + "|" + (situation !== "unmanaged") };
+      }
+      if (args[0] === "network") return { stdout: "net" };
+      if (args[0] === "inspect") return { stdout: "old|true|net" };
+      changes.push(args[0]);
+      if (args[0] === "rm") assert.deepEqual(args, ["rm", "-f", id]);
+      return { stdout: "" };
+    } });
+    const result = await ensureSwitchyard(defaultConfig("docker-desktop"), "1", () => {}, { refreshRunningOnly: true });
+    assert.equal(result, situation === "running" ? "recreated" : "unchanged");
+    assert.deepEqual(changes, situation === "running" ? ["pull", "rm", "run"] : situation === "changed during pull" ? ["pull"] : []);
+  });
+}

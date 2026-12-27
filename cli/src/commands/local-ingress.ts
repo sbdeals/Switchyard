@@ -1,8 +1,8 @@
 import { assertHostConfigWritable, hostConfigPath, loadHostConfig, saveConfig } from "../core/config.js";
-import { dockerOk, probeDocker, withDesktopDockerContext } from "../core/docker.js";
+import { probeDocker, withDesktopDockerContext } from "../core/docker.js";
 import { UserError } from "../core/errors.js";
 import { ensureHttpLogs } from "../core/http-logs.js";
-import { CONTAINER_NAME, ensureSwitchyard } from "../core/switchyard-container.js";
+import { ensureSwitchyard } from "../core/switchyard-container.js";
 import { p, pc } from "../core/prompts.js";
 import { platformFor } from "../platform/index.js";
 import { CLI_VERSION } from "../version.js";
@@ -49,9 +49,9 @@ async function changeProxy(action: "up" | "down", { config: cfg, path }: ReturnT
   if (action === "up") {
     await ensureHttpLogs(cfg, (m) => p.log.step(m)).catch((e) => p.log.warn(e instanceof Error ? e.message : String(e)));
     saveConfig(cfg, path);
-    if (await dockerOk(["container", "inspect", CONTAINER_NAME])) {
-      await ensureSwitchyard(cfg, CLI_VERSION, (m) => p.log.step(m));
-    }
+  }
+  await ensureSwitchyard(cfg, CLI_VERSION, (m) => p.log.step(m), { refreshRunningOnly: true });
+  if (action === "up") {
     p.log.warn(
       "HTTP only — this is NOT real TLS. Real HTTPS custom domains need a Linux host on 80/443 or a tunnel (cloudflared).",
     );
@@ -68,9 +68,6 @@ async function changeProxy(action: "up" | "down", { config: cfg, path }: ReturnT
     );
     p.outro("Local ingress running. Stop it with `switchyard local-ingress down`.");
   } else {
-    if (await dockerOk(["container", "inspect", CONTAINER_NAME])) {
-      await ensureSwitchyard(cfg, CLI_VERSION, (m) => p.log.step(m));
-    }
     p.outro("Local ingress stopped.");
   }
 }

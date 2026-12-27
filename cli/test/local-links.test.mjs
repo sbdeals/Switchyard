@@ -29,7 +29,9 @@ async function listen(t, handler) {
 }
 
 test("only local routing affects desktop links, even with a stale skipTraefik flag", () => {
-  assert.equal(deployRouting({ ...desktop, skipTraefik: false }).localOnly, true);
+  const stale = { ...desktop, skipTraefik: false };
+  assert.equal(deployRouting(stale).localOnly, true);
+  assert.ok(renderContainer(stale, "1").runArgs.includes("SWITCHYARD_LOCAL_HTTP_PORT=0"));
   assert.deepEqual(deployRouting({ ...desktop, dokployUrl: "https://remote.example.test" }), { autoDomain: true });
   assert.deepEqual(deployRouting(defaultConfig("linux")), { autoDomain: true });
   const cfg = { ...desktop, localIngress: true, localIngressHttpPort: 9085 };
