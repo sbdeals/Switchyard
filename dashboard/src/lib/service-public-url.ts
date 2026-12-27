@@ -4,7 +4,7 @@ import { isValidDomainHost } from "./domain-status";
 import { parseServiceDescription } from "./service-notes";
 
 /** Dokploy stores a bare host and route. Its port is the container's private port. */
-export function publicDomainUrl({ host, https, path }: AppDomain): string | null {
+export function publicDomainUrl({ host, https, path, localHttpPort }: AppDomain): string | null {
   if (typeof host !== "string" || !isValidDomainHost(host)) return null;
   const route = path || "/";
   // Reject scheme-relative and malformed routes before the URL parser normalizes them.
@@ -16,6 +16,10 @@ export function publicDomainUrl({ host, https, path }: AppDomain): string | null
     const url = new URL(`${https ? "https" : "http"}://${ipv6 ? `[${host}]` : host}`);
     // The URL parser can reinterpret numeric-looking names as IPv4 literals.
     if (!ipv6 && url.hostname !== host.toLowerCase()) return null;
+    if (localHttpPort !== undefined && !https && /\.localhost$/i.test(host)) {
+      if (!Number.isInteger(localHttpPort) || localHttpPort < 1 || localHttpPort > 65535) return null;
+      url.port = String(localHttpPort);
+    }
     url.pathname = route;
     return url.href;
   } catch {
@@ -26,13 +30,14 @@ export function publicDomainUrl({ host, https, path }: AppDomain): string | null
 /** Auto URLs arrive as regular domains. Keep their configured order within each protocol. */
 export function getServicePublicUrls(service: Service): string[] {
   if (service.kind === "database") return [];
+  const local = new Set<string>();
   const secure = new Set<string>();
   const plain = new Set<string>();
   for (const domain of service.domains ?? []) {
     const url = publicDomainUrl(domain);
-    if (url) (domain.https ? secure : plain).add(url);
+    if (url) (domain.https ? secure : domain.localHttpPort && /\.localhost$/i.test(domain.host) ? local : plain).add(url);
   }
-  return [...secure, ...plain];
+  return [...local, ...secure, ...plain];
 }
 
 /** Respect the owner's choice. The inferred dashboard role also covers sites and APIs. */

@@ -105,6 +105,17 @@ describe("automatic URL generation after host IP changes", () => {
     });
   });
 
+  it("requires a configured local router on a managed desktop and keeps its port out of the host", async () => {
+    vi.stubEnv("SWITCHYARD_HOST_IP", "");
+    vi.stubEnv("SWITCHYARD_LOCAL_HTTP_PORT", "0");
+    await expect(generateHostFor("web")).rejects.toThrow("local-ingress up");
+    vi.stubEnv("SWITCHYARD_LOCAL_HTTP_PORT", "8080");
+    expect(await generateHostFor("web".repeat(80))).toMatchObject({
+      host: expect.stringMatching(/^[a-z0-9-]{1,63}\.localhost$/), https: false, certificateType: "none",
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("retains local desktop generation without consulting Dokploy", async () => {
     vi.stubEnv("SWITCHYARD_HOST_IP", "");
     await expect(ensureAutoDomain("web", 80)).resolves.toBeNull();

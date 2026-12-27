@@ -63,6 +63,10 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
   // when non-empty so an unset value leaves the hash (and Docker Desktop
   // containers) unchanged; a changed IP recreates the container.
   if (cfg.hostIp) env.SWITCHYARD_HOST_IP = cfg.hostIp;
+  // A zero marks a desktop installation with local routing turned off.
+  if (cfg.localIngress === true || (cfg.platform === "docker-desktop" && cfg.skipTraefik)) {
+    env.SWITCHYARD_LOCAL_HTTP_PORT = cfg.localIngress === true ? String(cfg.localIngressHttpPort) : "0";
+  }
   // Only add the TLS opt-in when enabled, preserving existing default hashes.
   if (cfg.assumeHttps) env.SWITCHYARD_ASSUME_HTTPS = "1";
   // --mount fails if the provisioned source is missing, avoiding Docker's -v

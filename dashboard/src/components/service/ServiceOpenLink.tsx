@@ -37,7 +37,7 @@ export function PublicUrlBar({ service, onAddDomain }: {
   const [primary, ...others] = getServicePublicUrls(service);
   const status = <StatusBadge status={service.status} runtime={service.runtime} service={service} />;
   const card = "rounded-xl border border-border bg-surface p-3";
-  const label = <span className="text-xs font-medium text-fg-muted">Public URL</span>;
+  const label = <span className="text-xs font-medium text-fg-muted">{primary && new URL(primary).hostname.endsWith(".localhost") ? "Local URL" : "Public URL"}</span>;
 
   if (!primary) {
     return (
@@ -98,7 +98,7 @@ export function ServiceDomainLink({ domain, className }: { domain: AppDomain; cl
   const content = (
     <>
       <Globe aria-hidden="true" className="size-3.5 shrink-0 text-brand" />
-      <span className="min-w-0 truncate">{domain.host}{href && domain.path !== "/" && domain.path}</span>
+      <span className="min-w-0 truncate">{href ? new URL(href).host : domain.host}{href && domain.path !== "/" && domain.path}</span>
       {domain.serviceName && (
         <span className="ml-auto max-w-24 truncate text-xs text-fg-subtle" title={domain.serviceName}>→ {domain.serviceName}</span>
       )}

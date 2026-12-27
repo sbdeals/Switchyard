@@ -163,6 +163,15 @@ jobs:
           npx --yes --package "$env:RUNNER_TEMP/cli.tgz" switchyard deploy
           while ((docker service ls --filter name=node-app --format '{{.Replicas}}') -ne '1/1') { Start-Sleep 2 }
           node "$env:GITHUB_WORKSPACE/scripts/ci/windows-mcp.mjs" "$env:RUNNER_TEMP/mcp/node_modules/switchyard-cli/dist/cli.js"
+          $cli = "$env:RUNNER_TEMP/mcp/node_modules/switchyard-cli/dist/cli.js"
+          node $cli local-ingress up
+          $output = node $cli deploy --domain
+          $link = $output | Where-Object { $_ -match '^URL: http://[a-z0-9-]+\.localhost:8080$' }
+          if (-not $link) { throw "Missing verified local app URL" }
+          $url = $link.Substring(5)
+          $page = curl.exe --fail --silent --show-error --max-time 10 --noproxy "*" $url
+          if ($page -ne "hello from a folder") { throw "Local link did not open this app" }
+          node $cli local-ingress down
           npx --yes --package "$env:RUNNER_TEMP/cli.tgz" switchyard down --yes
           npx --yes --package "$env:RUNNER_TEMP/cli.tgz" switchyard up --headless
           npx --yes --package "$env:RUNNER_TEMP/cli.tgz" switchyard status

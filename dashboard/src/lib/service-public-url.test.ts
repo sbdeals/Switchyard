@@ -33,6 +33,17 @@ describe("public service destinations", () => {
     expect(app.domains).toEqual(original);
   });
 
+  it("opens the desktop HTTP listener and keeps the container port out of the link", () => {
+    const local = { ...domain("app.localhost", false), port: 3000, localHttpPort: 9090 };
+    const service = { ...dashboard, domains: [domain("old.example"), local] };
+    expect(getServicePublicUrls(service)).toEqual(["http://app.localhost:9090/", "https://old.example/"]);
+    expect(renderToStaticMarkup(createElement(ServiceOpenLink, { service }))).toContain('href="http://app.localhost:9090/"');
+    for (const localHttpPort of [0, -1, 65536, 1.2, NaN]) {
+      expect(publicDomainUrl({ ...local, localHttpPort })).toBeNull();
+    }
+    expect(publicDomainUrl({ ...local, host: "app.localhost.example" })).toBe("http://app.localhost.example/");
+  });
+
   it("supports auto URLs, valid IP hosts and non-root routes", () => {
     expect(publicDomainUrl(domain("workshop-abcd-192-168-0-2.sslip.io", false))).toBe("http://workshop-abcd-192-168-0-2.sslip.io/");
     expect(publicDomainUrl(domain("192.168.0.2", false, "/api/v1"))).toBe("http://192.168.0.2/api/v1");

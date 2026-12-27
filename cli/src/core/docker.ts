@@ -92,16 +92,27 @@ async function inspectDesktopContext() {
 
 /** Keep one startup on the selected context. Never change Docker's global
  * selection, override a socket (including OrbStack/Colima), or pin a retry. */
-export async function withDesktopDockerContext<T>(start: () => Promise<T>): Promise<T> {
-  if (dockerExtraEnv.DOCKER_HOST || process.env.DOCKER_HOST || process.env.DOCKER_CONTEXT) return start();
+export async function withDesktopDockerContext<T>(start: () => Promise<T>, requireLocal = false): Promise<T> {
+  if (dockerExtraEnv.DOCKER_HOST) return start();
+  if (process.env.DOCKER_CONTEXT || process.env.DOCKER_HOST) {
+    if (!requireLocal) return start();
+    if (!process.env.DOCKER_CONTEXT) {
+      assertLocalEngine(process.env.DOCKER_HOST!);
+      return start();
+    }
+  }
   const context = await inspectDesktopContext();
   if (!context) {
     throw new UserError("Could not identify the Docker context. Wait for Docker to finish switching, check `docker context show`, then try again.");
   }
-  if (!/^(?:unix:\/\/\/|npipe:\/\/\/\/\.\/pipe\/|tcp:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):\d+$)/i.test(context.host)) {
+  assertLocalEngine(context.host);
+  return startupContext.run(context, start);
+}
+
+function assertLocalEngine(host: string) {
+  if (!/^(?:unix:\/\/\/|npipe:\/\/\/\/\.\/pipe\/|tcp:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):\d+$)/i.test(host)) {
     throw new UserError("The selected Docker context is not local. Check `docker context show`, select your local engine, then try again.");
   }
-  return startupContext.run(context, start);
 }
 
 function dockerEnv(env = process.env): NodeJS.ProcessEnv {

@@ -216,6 +216,8 @@ export type BuildType = (typeof BUILD_TYPES)[number];
 export type CertificateType = "none" | "letsencrypt" | "custom";
 
 export interface AppDomain {
+  /** External HTTP listener for this machine's .localhost routes. Zero means off. */
+  localHttpPort?: number;
   uniqueConfigKey?: number;
   customEntrypoint?: string | null;
   domainId: string;
@@ -1436,9 +1438,12 @@ interface RawDeployment extends DeploymentCommitFields {
 }
 
 /** Normalize a nested domains array (shared by applications and compose). */
-function mapDomains(domains: RawDomain[] | undefined): AppDomain[] {
+function mapDomains(domains: RawDomain[] | undefined, serverId?: string | null): AppDomain[] {
+  const localPort = process.env.SWITCHYARD_LOCAL_HTTP_PORT;
   return (domains ?? []).map((dm) => ({
     domainId: dm.domainId,
+    ...(localPort !== undefined && /\.localhost$/i.test(dm.host) && !dm.https
+      ? { localHttpPort: serverId === null ? Number(localPort) : 0 } : {}),
     uniqueConfigKey: dm.uniqueConfigKey,
     customEntrypoint: dm.customEntrypoint ?? null,
     host: dm.host,
@@ -1524,7 +1529,7 @@ async function listApplications(tree: RawProject[], serviceIds?: ReadonlySet<str
         replicas: d.replicas ?? null,
         healthCheckSwarm: d.healthCheckSwarm ?? null,
         restartPolicySwarm: d.restartPolicySwarm ?? null,
-        domains: mapDomains(d.domains),
+        domains: mapDomains(d.domains, d.serverId),
         suggestedDomainPort,
         redirects: (d.redirects ?? []).map((r) => ({
           redirectId: r.redirectId,
@@ -2669,8 +2674,10 @@ export async function generateHostFor(name: string): Promise<GeneratedHost> {
   const slug = domainSlug(name);
   const hostIp = process.env.SWITCHYARD_HOST_IP?.trim();
   if (!hostIp) {
-    // randomServiceName(slug) → "<slug>-<4 chars>"; append the routable suffix.
-    return { host: `${randomServiceName(slug)}.localhost`, https: false, certificateType: "none" };
+    if (process.env.SWITCHYARD_LOCAL_HTTP_PORT === "0") {
+      throw new Error("Local routing is off. Run `switchyard local-ingress up` on this computer, then try again.");
+    }
+    return { host: `${randomServiceName(slug.slice(0, 56))}.localhost`, https: false, certificateType: "none" };
   }
   if (!isHostIpv4(hostIp)) throw new Error("Host IP must be a valid IPv4 address.");
   const generated = await generateDokployHost(slug, hostIp);
@@ -2980,7 +2987,7 @@ async function listCompose(tree: RawProject[], serviceIds?: ReadonlySet<string>)
         replicas: null,
         composeFile: d.composeFile ?? null,
         composeType: d.composeType ?? null,
-        domains: mapDomains(d.domains),
+        domains: mapDomains(d.domains, d.serverId),
         deployments: mapDeployments(d.deployments, d),
         mounts: mapMountTypes(d.mounts),
       } satisfies ComposeService, d);

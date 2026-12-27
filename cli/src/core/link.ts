@@ -5,6 +5,7 @@ import { UserError } from "./errors.js";
 
 export interface Application {
   applicationId: string;
+  serverId?: string | null;
   name: string;
   buildType?: string | null;
   dockerfile?: string | null;
