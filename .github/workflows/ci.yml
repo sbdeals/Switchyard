@@ -55,6 +55,9 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: cli/package-lock.json
+      - name: Test the verification harness
+        working-directory: .
+        run: node --test scripts/test-matrix/test-matrix.test.mjs
       - run: npm ci
       - run: npm run typecheck
       - run: npm test

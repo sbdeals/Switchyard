@@ -1,0 +1,66 @@
+name: Test matrix
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Checks to run
+        type: choice
+        options: [all, unit, ubuntu-docker, windows-cli]
+        default: all
+        required: true
+      dry_run:
+        description: Plan the Ubuntu Docker smoke without starting containers
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  harness-unit:
+    if: inputs.target != 'ubuntu-docker'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.target == 'windows-cli' && '["windows-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: node --test scripts/test-matrix/test-matrix.test.mjs
+      - run: node scripts/test-matrix/run.mjs --target all --dry-run --out-dir test-matrix-artifacts
+      - name: Check the Windows PowerShell wrapper
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: .\scripts\test-matrix\run-windows.ps1 -DryRun -Port 3100 -OutDir "$env:RUNNER_TEMP\wrapper"
+      - name: Upload dry-run reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-matrix-harness-${{ matrix.os }}
+          path: test-matrix-artifacts/
+          if-no-files-found: error
+          retention-days: 7
+
+  ubuntu-docker-smoke:
+    if: inputs.target == 'all' || inputs.target == 'ubuntu-docker'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - run: node scripts/test-matrix/run.mjs --target windows-docker --out-dir test-matrix-artifacts ${{ inputs.dry_run && '--dry-run' || '' }}
+      - name: Upload Docker reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-matrix-ubuntu-docker
+          path: test-matrix-artifacts/
+          if-no-files-found: error
+          retention-days: 7
