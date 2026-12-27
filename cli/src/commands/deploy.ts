@@ -66,7 +66,7 @@ export function createDeployCommand(
     .option("--project <name>", "project to reuse or create (default: linked project or the only project)")
     .option("--detach", "return once the upload has queued a deployment")
     .option("--domain", "attach a route using desktop HTTP or a public server domain")
-    .option("--no-domain", "skip automatic public domain creation for a new application")
+    .option("--no-domain", "skip route creation and keep existing domains")
     .option("--include-env", "allow .env and .env.* files in the upload (ignore rules still apply)")
     .addOption(new Option("--builder <builder>", "choose a builder (default: keep the existing builder or detect Dockerfile, Nixpacks or static)").choices(BUILDERS))
     .action(action);

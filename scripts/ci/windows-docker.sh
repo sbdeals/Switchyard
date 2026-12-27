@@ -10,7 +10,7 @@ wsl --distribution Ubuntu-24.04 --user root -- bash -s <<'END'
 set -eux
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -qq --yes docker.io docker-buildx > /dev/null
+apt-get install -qq --yes docker.io docker-buildx curl > /dev/null
 systemctl disable --now docker.socket docker
 END
 wsl --distribution Ubuntu-24.04 --user root -- bash -s > "$RUNNER_TEMP/dockerd.log" 2>&1 <<'END' &

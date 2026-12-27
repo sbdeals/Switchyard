@@ -171,6 +171,7 @@ jobs:
           $url = $link.Substring(5)
           $page = curl.exe --fail --silent --show-error --max-time 10 --noproxy "*" $url
           if ($page -ne "hello from a folder") { throw "Local link did not open this app" }
+          Write-Host "Verified $url returned the deployed folder"
           node $cli local-ingress down
           npx --yes --package "$env:RUNNER_TEMP/cli.tgz" switchyard down --yes
           npx --yes --package "$env:RUNNER_TEMP/cli.tgz" switchyard up --headless
@@ -186,6 +187,32 @@ jobs:
           node --eval 'require("http").createServer((request, answer) => answer.end("Not Dokploy")).listen(3000)' &
           npm run smoke
           jq --exit-status '[.dokployPort, .dashboardPort] == [3002, 3001] and .adminPassword != "Old1password"' "$SWITCHYARD_CONFIG"
+
+      # The Windows smoke test is finished. Reuse only its disposable WSL
+      # daemon to exercise the actual Docker API used for a Colima upgrade.
+      # Host mode is checked inside Linux, never through Windows forwarding.
+      - name: Verify Windows ingress and exercise Colima migration on the disposable Swarm
+        timeout-minutes: 4
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import { execFileSync } from "node:child_process";
+          import { migrateColimaPort } from "./cli/dist/lib.js";
+          assert.equal(process.env.DOCKER_HOST, "tcp://127.0.0.1:2375");
+          function verify(mode) {
+            const ports = JSON.parse(execFileSync("docker", ["service", "inspect", "dokploy",
+              "--format", "{{json .Spec.EndpointSpec.Ports}}"], { encoding: "utf8" }));
+            assert.equal(ports.length, 1);
+            const [{ Protocol, TargetPort, PublishedPort, PublishMode }] = ports;
+            assert.deepEqual([Protocol, TargetPort, PublishedPort, PublishMode], ["tcp", 3000, 3002, mode]);
+            console.log("Verified Dokploy on port 3002 in " + mode + " mode");
+          }
+          verify("ingress");
+          await migrateColimaPort(3002, console.log);
+          verify("host");
+          await migrateColimaPort(3002, () => assert.fail("Repeated migration"));
+          NODE
+          wsl --distribution Ubuntu-24.04 --user root -- curl --silent --show-error --fail --retry 30 --retry-all-errors --retry-delay 2 --max-time 4 http://127.0.0.1:3002/ > /dev/null
 
       - name: State of the machine
         if: failure()

@@ -98,7 +98,7 @@ async function configuredDokployPorts() {
   throw new UserError("Could not verify Dokploy's published ports on Colima. Check the Docker context and try again.");
 }
 
-async function migrateColimaPort(port: number, log: (m: string) => void) {
+export async function migrateColimaPort(port: number, log: (m: string) => void) {
   const bindings = await configuredDokployPorts();
   if (!bindings.some(p => p.PublishMode === "ingress")) return; // Already host mode or intentionally closed.
   // --publish-rm matches by target, protocol and mode, not published port.
