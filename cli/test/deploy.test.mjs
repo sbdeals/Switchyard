@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 import { connectDeployClient, createDeployCommand, defaultConfig, deployDirectory, DokployAuthError } from "../dist/lib.js";
 
@@ -299,9 +302,12 @@ test("reselecting Dockerfile preserves its saved custom paths and stage", async 
   client.done();
 });
 
-test("a static site needs no Nixpacks manifest and gets nginx's port 80", async (t) => {
+test("a plain website gets the static builder and nginx's port 80 automatically", async (t) => {
   const path = await fixture(t, "index.html");
-  await assert.rejects(deployDirectory(path, { service: "web" }, clientFor([]), quiet), /For a plain website, add --builder static to every deploy\./);
+  await mkdir(join(path, "assets"));
+  for (const file of ["site.css", "script.js", "helpers.mjs", "logo.SVG", "photo.jpeg", "font.woff2", "intro.webm"]) {
+    await writeFile(join(path, "assets", file), "asset");
+  }
   const [generated, created] = domainSteps();
   const client = clientFor([
     { path: "project.all", value: [{ ...project, environments: [{ ...environment, applications: [] }] }] },
@@ -312,9 +318,117 @@ test("a static site needs no Nixpacks manifest and gets nginx's port 80", async 
     { path: detail, value: { ...app, domains } },
   ]);
   const output = [];
-  await deployDirectory(path, { service: "web", detach: true, builder: "static" }, client, { ...quiet, log: (line) => output.push(line) });
+  await deployDirectory(path, { service: "web", detach: true }, client, { ...quiet, log: (line) => output.push(line) });
   client.done();
+  assert.ok(output.includes("Builder: static (auto-detected)."));
+  assert.match(output.join("\n"), /serves every packed file.*public/);
   assert.ok(output.every((line) => !/ port \d/.test(line)));
+});
+
+test("--check runs without a valid login, config or link and reports only local archive metadata", async t => {
+  const path = await fixture(t, "index.html");
+  const config = join(path, "config.json");
+  await mkdir(join(path, ".switchyard"));
+  for (const file of [config, config + ".session.json", config + ".mcp-grants.json",
+    join(path, ".switchyard", "link.json"), join(path, ".env.canary")]) {
+    await writeFile(file, "malformed-private-canary");
+  }
+  await mkdir(join(path, "devices"), { mode: 0o700 });
+  await writeFile(join(path, "devices", "a".repeat(64) + ".json"), "private-canary");
+  const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+  const { stdout, stderr } = await promisify(execFile)(process.execPath, [cli, "deploy", ".", "--check", "--domain"], {
+    cwd: path, timeout: 30_000, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, SWITCHYARD_CONFIG: config },
+  });
+  assert.doesNotMatch(stdout + stderr, /canary/);
+  assert.match(stdout, /Packed 1 files? \(\d+ bytes\)/);
+  assert.match(stdout, /3 source bytes.*Excluded 1 env files?.*skipped 0 symbolic links/);
+  assert.match(stdout, /static.*port: 80/);
+  assert.match(stdout, /Existing apps keep their builder/);
+  assert.match(stdout, /serves every packed file/);
+  assert.match(stdout, /Nothing uploaded/);
+});
+
+test("local checks use the packed builder precedence, Dockerfile port and explicit choices without API calls", async t => {
+  const path = await fixture(t, "index.html");
+  const client = clientFor([]);
+  const check = async (flags = {}) => {
+    const output = [];
+    await deployDirectory(path, { check: true, ...flags }, client, { ...quiet, log: line => output.push(line) });
+    return output.join("\n");
+  };
+  await writeFile(join(path, "package.json"), "{}");
+  assert.match(await check(), /nixpacks.*port: 3000/);
+  await writeFile(join(path, "Dockerfile"), "FROM scratch\nEXPOSE 8091\n");
+  assert.match(await check(), /dockerfile.*port: 8091/);
+  assert.match(await check({ builder: "static" }), /static.*port: 80/);
+  assert.match(await check({ builder: "railpack" }), /railpack.*port: 3000/);
+  await writeFile(join(path, ".gitignore"), ".gitignore\nDockerfile\npackage.json\n");
+  assert.match(await check(), /static.*port: 80/);
+  await writeFile(join(path, ".env"), "CANARY=private");
+  assert.match(await check(), /static.*port: 80/);
+  await assert.rejects(check({ includeEnv: true }), /--builder static/);
+  client.done();
+});
+
+test("static detection requires a packed root index and rejects hidden paths, settings and mixed folders", async t => {
+  const path = await fixture(t, "index.html");
+  const client = clientFor([]);
+  for (const name of [".env.example", ".hidden.js", "data.json", "settings.json.js", "vite.config.js", "config.mjs",
+    "ENV.js", "secrets.js", "config (copy).js", "db.sqlite", "notes.md", "app.js.map", "keys.pem", "app.py"]) {
+    const file = join(path, name);
+    await writeFile(file, "private-canary");
+    await assert.rejects(deployDirectory(path, { service: "web" }, client, quiet), /--builder static/, name);
+    await rm(file);
+  }
+  await mkdir(join(path, ".internal"));
+  await writeFile(join(path, ".internal", "public.css"), "private");
+  await assert.rejects(deployDirectory(path, { check: true }, client, quiet), /--builder static/);
+  const nested = await fixture(t, "style.css");
+  await mkdir(join(nested, "site"));
+  await writeFile(join(nested, "site", "index.html"), "<p>Hello</p>");
+  await assert.rejects(deployDirectory(nested, { check: true }, client, quiet), /root index.html/);
+  client.done();
+});
+
+test("automatic static hosting preserves a matching builder and refuses to change another without consent", async t => {
+  const path = await fixture(t, "index.html");
+  for (const buildType of ["nixpacks", "dockerfile", undefined]) {
+    const client = clientFor([
+      { path: "project.all", value: [project] },
+      { path: detail, value: { ...app, buildType } },
+    ]);
+    await assert.rejects(deployDirectory(path, { service: "web", detach: true }, client, quiet), /--builder static/);
+    client.done();
+  }
+  const existing = { ...app, buildType: "static" };
+  const changed = clientFor([
+    { path: "project.all", value: [project] },
+    { path: detail, value: existing },
+    { path: deployments, value: [] },
+    { path: detail, value: { ...app, buildType: "dockerfile" } },
+  ]);
+  await assert.rejects(deployDirectory(path, { service: "web", detach: true }, changed, quiet), /build settings/);
+  changed.done();
+  const steps = startSteps([], "static", existing, providedPort(80)).filter(step => step.path !== "application.update");
+  steps[1].value = existing;
+  const client = clientFor([...steps, { path: detail, value: existing }]);
+  const output = [];
+  await deployDirectory(path, { service: "web", detach: true }, client, { ...quiet, log: line => output.push(line) });
+  client.done();
+  assert.ok(output.includes("Builder: static (preserved)."));
+});
+
+test("explicit static permits a reviewed mixed directory and overrides the saved builder", async t => {
+  const path = await fixture(t, "index.html");
+  await writeFile(join(path, "public.json"), "{}");
+  const steps = startSteps([], "static", app, providedPort(80));
+  steps[1].value = { ...app, buildType: "nixpacks" };
+  const client = clientFor([...steps, { path: detail, value: app }]);
+  const output = [];
+  await deployDirectory(path, { service: "web", builder: "static", detach: true }, client, { ...quiet, log: line => output.push(line) });
+  client.done();
+  assert.ok(output.includes("Builder: static (chosen)."));
+  assert.match(output.join("\n"), /serves every packed file/);
 });
 
 test("invalid direct builder input fails before packing or API calls", async () => {

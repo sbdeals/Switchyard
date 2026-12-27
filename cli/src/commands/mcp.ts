@@ -73,7 +73,6 @@ export async function mcpCommand(action: string | undefined, flags: McpFlags): P
   // misplaced scope or preview flag.
   const only = (...keys: (keyof McpFlags)[]) => Object.keys(flags).every((key) => keys.includes(key as keyof McpFlags));
   if ((action === "team" || action === "admin") && only("url")) {
-    if (!flags.url) throw new UserError("Specify a trusted dashboard origin with --url.");
     const origin = credentialOrigin(flags.url);
     const delegated = action === "team";
     const call = (route: DashboardRoute, body?: { action: string; [key: string]: unknown }, signal?: AbortSignal) => {

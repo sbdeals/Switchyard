@@ -135,7 +135,7 @@ test("bundled dashboard MCP isolates team and admin sessions, strips keys and en
   const state = await dashboard(t);
   async function start(mode, env) {
     const transport = new StdioClientTransport({
-      command: process.execPath, args: [cli, "mcp", mode, "--url", state.origin],
+      command: process.execPath, args: [cli, "mcp", mode, ...(env.SWITCHYARD_DASHBOARD_URL ? [] : ["--url", state.origin])],
       env: { ...env, SWITCHYARD_CONFIG: "/never-open-this-owner-config" }, stderr: "pipe",
     });
     let diagnostic = "";
@@ -164,7 +164,7 @@ test("bundled dashboard MCP isolates team and admin sessions, strips keys and en
   await operator.call("run_ai", input);
   assert.deepEqual(state.calls.at(-1).input, { action: "run", projectId: "p", task: { kind: "ai", ...input } });
   assert.ok(state.calls.every(c => c.headers.authorization));
-  const owner = await start("admin", admin);
+  const owner = await start("admin", { ...admin, SWITCHYARD_DASHBOARD_URL: state.origin });
   assert.ok(owner.names.includes("configure_device"));
   assert.ok(!owner.names.some(name => /invite|grant|deploy/.test(name)));
   assert.equal((await owner.call("list_ai")).models[0].hasKey, true);

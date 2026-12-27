@@ -172,14 +172,17 @@ test("origins reject insecure connections, userinfo and paths, and workers never
   assert.deepEqual(paths, ["/api/devices/worker"]);
 });
 
-test("the OpenAI-compatible worker advertises safe names and expires withdrawn or unrenewed work", async t => {
+test("the OpenAI-compatible worker advertises safe names and expires withdrawn or unrenewed work", { timeout: 30_000 }, async t => {
   const requests = [];
+  let received;
+  const held = new Promise(resolve => { received = resolve; });
   const origin = await listen(t, createServer(async (req, res) => {
     requests.push({ path: req.url, data: await body(req) });
     if (req.url === "/v1/models") {
       return json(res, { data: ["normal", "normal", "\nunsafe", device, mcp, "bad\u202e", "hold"].map(id => ({ id })) });
     }
-    if (requests.at(-1).data.model !== "hold") json(res, { choices: [{ finish_reason: "stop", message: { content: "Hello" } }] });
+    if (requests.at(-1).data.model === "hold") received();
+    else json(res, { choices: [{ finish_reason: "stop", message: { content: "Hello" } }] });
   }));
   const provider = localProvider("openai", origin + "/v1/");
   const models = await discoverModels([provider], AbortSignal.timeout(4000));
@@ -194,7 +197,7 @@ test("the OpenAI-compatible worker advertises safe names and expires withdrawn o
   accept(waiting);
   accept(waiting);
   assert.throws(() => accept({ ...waiting, task }), /invalid assignment/);
-  await delay(100);
+  await held;
   leases.accept({ ...poll, leases: [] }, Date.now(), models);
   await leases.close();
   assert.deepEqual(leases.reports(), []);
@@ -306,7 +309,7 @@ test("only 2xx responses are healthy and preview probes never follow redirects",
   assert.ok(paths.every(path => path === "/"));
 });
 
-test("only fixed preview images trigger pulls and a user-approved local image is pinned before work", {
+test("only approved images run and cancelling one preview leaves a concurrent helper pull alive", {
   skip: process.platform === "win32",
 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), "switchyard-engine-"));
@@ -334,14 +337,22 @@ else if (args[0] !== "pull") process.exitCode = 1;
   delete process.env.DOCKER_CONTEXT;
   const engine = await localEngine(["studio/web:1"]);
   t.after(engine.dispose);
-  const signal = AbortSignal.timeout(10_000);
+  const signal = AbortSignal.timeout(30_000);
   assert.equal(await engine.imageId("studio/web:1", signal), id);
   await assert.rejects(engine.imageId("studio/web:2", signal), /not approved/);
   assert.equal(await engine.imageId("nginx:alpine", signal), id);
   assert.equal(await engine.imageId("nginx:alpine", signal), id);
+  const firstLease = new AbortController();
+  const first = engine.imageId("busybox:1.37", firstLease.signal);
+  const second = engine.imageId("busybox:1.37", signal);
+  firstLease.abort();
+  await assert.rejects(first, { name: "AbortError" });
+  assert.equal(await second, id);
   const calls = (await readFile(log, "utf8")).trim().split("\n").map(row => JSON.parse(row));
-  assert.deepEqual(calls.filter(args => args[0] === "pull"), [["pull", "--quiet", "docker.io/library/nginx:alpine"]]);
+  assert.deepEqual(calls.filter(args => args[0] === "pull"), [
+    ["pull", "--quiet", "docker.io/library/nginx:alpine"], ["pull", "--quiet", "docker.io/library/busybox:1.37"],
+  ]);
   assert.deepEqual(calls.filter(args => args[0] === "image").map(args => args.at(-1)),
-    ["docker.io/studio/web:1", "docker.io/library/nginx:alpine"]);
+    ["docker.io/studio/web:1", "docker.io/library/nginx:alpine", "docker.io/library/busybox:1.37"]);
   assert.ok(!JSON.stringify(calls).includes("prune"));
 });

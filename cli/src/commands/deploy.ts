@@ -1,8 +1,9 @@
-import { basename, resolve } from "node:path";
+import { readdir } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import { Command, Option } from "commander";
 
 import { configPath, dokployBaseUrl, isLocalDokployEndpoint, loadConfig, type SwitchyardConfig } from "../core/config.js";
-import { packDirectory } from "../core/deploy-pack.js";
+import { packDirectory, type PackedDirectory } from "../core/deploy-pack.js";
 import { createDeploymentLogStream, deployLogRedactor, ensureDeployDomain, publicDomainUrl, type DeployDomain } from "../core/deploy-output.js";
 import { managedAppPort, uploadPortEnvironment } from "../core/app-port-env.js";
 import { applicationEnv, connectDokployClient, DokployAuthError, DokployHttpError, environmentPayload } from "../core/dokploy-api.js";
@@ -12,6 +13,7 @@ import { defaultEnvironment, linkedApplication, linkedEnvironment, readLink, typ
 import { sleep } from "../core/util.js";
 
 export interface DeployFlags {
+  check?: boolean;
   service?: string;
   project?: string;
   detach?: boolean;
@@ -21,6 +23,25 @@ export interface DeployFlags {
 }
 
 const BUILDERS = ["nixpacks", "dockerfile", "railpack", "static", "heroku_buildpacks", "paketo_buildpacks"] as const;
+const MANIFESTS = ["package.json", "requirements.txt", "pyproject.toml", "Pipfile", "go.mod"];
+const STATIC_WARNING = "Static hosting serves every packed file. Only deploy assets you intend to make public.";
+
+// Inspect only packed paths. An ignored Dockerfile or an index.html behind
+// a symlink cannot be used by the builder.
+function detectBuilder(packed: PackedDirectory) {
+  if (packed.hasDockerfile) return "dockerfile";
+  if (MANIFESTS.some(file => packed.files.includes(file))) return "nixpacks";
+  const asset = /\.(?:html|css|m?js|png|jpe?g|ico|gif|svg|webp|mp3|mp4|m4a|ogg|ogv|wav|webm|woff2?)$/i;
+  const privateName = /(?:^|[^a-z0-9])(?:config|configuration|env|json|credentials?|secrets?)(?:$|[^a-z0-9])/i;
+  if (packed.files.includes("index.html") && packed.files.every(file =>
+    asset.test(file) && file.split("/").every(part =>
+      !part.startsWith(".") && !privateName.test(part) && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(part)))) return "static";
+}
+
+function imagePortFor(builder: string, packed: PackedDirectory, rootDockerfile: boolean) {
+  // Dokploy serves a static build with nginx on port 80, whatever PORT says.
+  return builder === "static" ? 80 : builder === "dockerfile" && rootDockerfile ? packed.dockerfilePort : undefined;
+}
 
 export interface DeployClient {
   request<T>(path: string, init?: { method?: "GET" | "POST"; body?: unknown }): Promise<T>;
@@ -39,13 +60,14 @@ export function createDeployCommand(
   return new Command("deploy")
     .description("Deploy a directory to Dokploy (the Railway up equivalent)")
     .argument("[path]", "directory to deploy", ".")
+    .option("--check", "pack locally and predict the new app's builder and port without signing in or uploading")
     .option("--service <name>", "application name (default: linked service or directory name)")
     .option("--project <name>", "project to reuse or create (default: linked project or the only project)")
     .option("--detach", "return once the upload has queued a deployment")
     .option("--domain", "create a generated public domain, including for an existing private application")
     .option("--no-domain", "skip automatic public domain creation for a new application")
     .option("--include-env", "allow .env and .env.* files in the upload (ignore rules still apply)")
-    .addOption(new Option("--builder <builder>", "choose a builder (default: preserve the app's builder, otherwise detect Dockerfile)").choices(BUILDERS))
+    .addOption(new Option("--builder <builder>", "choose a builder (default: keep the existing builder or detect Dockerfile, Nixpacks or static)").choices(BUILDERS))
     .action(action);
 }
 
@@ -56,10 +78,60 @@ export async function connectDeployClient(cfg: SwitchyardConfig, configPath?: st
 }
 
 export async function deployCommand(path: string, flags: DeployFlags): Promise<void> {
+  if (flags.check) {
+    await prepareDirectory(path, flags, console.log);
+    return;
+  }
   const loaded = loadConfig();
   const { config } = loaded;
   const autoDomain = !isLocalDokployEndpoint(config) || !config.skipTraefik;
   await deployDirectory(path, flags, await connectDeployClient(config, loaded.path), { hostIp: config.hostIp, autoDomain, configFilePath: loaded.path });
+}
+
+async function prepareDirectory(path: string, flags: DeployFlags, log: (line: string) => void, configFile = configPath()) {
+  const name = flags.service ?? basename(resolve(path));
+  if (!name.trim() || (flags.project !== undefined && !flags.project.trim())) {
+    throw new UserError("Service and project names must not be empty.");
+  }
+  if (flags.builder !== undefined && !BUILDERS.some((builder) => builder === flags.builder)) {
+    throw new UserError(`Unknown builder. Choose one of: ${BUILDERS.join(", ")}.`);
+  }
+  // Exclude enrolled workers (including hard links) without reading any
+  // credential contents or dropping a legitimate source folder named devices.
+  const devices = join(dirname(configFile), "devices");
+  const entries = await readdir(devices).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return [];
+    throw new UserError("Cannot check the worker credential directory. Check its permissions.");
+  });
+  const enrollments = entries.flatMap(file => {
+    const match = /^\.?([a-f0-9]{64}\.json)(?:\..+\.tmp)?$/.exec(file);
+    return match ? [join(devices, match[1]!)] : [];
+  });
+  const packed = await packDirectory(path, {
+    includeEnv: flags.includeEnv,
+    excludeFiles: [configFile, sessionPath(configFile), resolve(configFile) + ".mcp-grants.json", ...enrollments],
+  });
+  if (!flags.check && packed.excludedEnvFiles.length > 0) {
+    log(`Excluded env files: ${packed.excludedEnvFiles.join(", ")}. Use --include-env to opt in (ignore rules still apply).`);
+  }
+  const count = (n: number, noun: string) => `${n} ${noun}${n === 1 ? "" : "s"}`;
+  log(`Packed ${count(packed.files.length, "file")} (${packed.archive.length} bytes).`);
+  if (flags.check) {
+    log(`${packed.totalBytes} source bytes. Excluded ${count(packed.excludedEnvFiles.length, "env file")} and skipped ${count(packed.skippedSymlinks.length, "symbolic link")}.`);
+  } else if (packed.skippedSymlinks.length > 0) {
+    log(`Skipped ${packed.skippedSymlinks.length} symbolic link(s); include real files if the build needs them.`);
+  }
+  const builder = flags.builder ?? detectBuilder(packed);
+  if (!builder) {
+    throw new UserError("No Dockerfile or supported buildpack manifest in the packed directory. Check your ignore rules. For automatic static hosting, include a root index.html and only public web assets. For a mixed directory, review all files before choosing --builder static.");
+  }
+  if (flags.check) {
+    const port = imagePortFor(builder, packed, packed.hasDockerfile);
+    log(`New app builder: ${builder}, port: ${port ?? 3000}${port ? "" : " (default)"}.`);
+    log("Local check only. Nothing uploaded. Existing apps keep their builder unless you specify --builder.");
+    if (builder === "static") log(STATIC_WARNING);
+  }
+  return { name, packed, builder };
 }
 
 /** Kept separate from auth/argument parsing so the full API sequence is testable. */
@@ -70,27 +142,10 @@ export async function deployDirectory(
   options: { log?: (message: string) => void; pollIntervalMs?: number; timeoutMs?: number; directory?: string; hostIp?: string; autoDomain?: boolean; configFilePath?: string } = {},
 ): Promise<void> {
   const log = options.log ?? console.log;
-  let name = flags.service ?? basename(resolve(path));
-  if (!name.trim() || (flags.project !== undefined && !flags.project.trim())) {
-    throw new UserError("Service and project names must not be empty.");
-  }
-  if (flags.builder !== undefined && !BUILDERS.some((builder) => builder === flags.builder)) {
-    throw new UserError(`Unknown builder. Choose one of: ${BUILDERS.join(", ")}.`);
-  }
+  const { name: suggestedName, packed, builder } = await prepareDirectory(path, flags, log, options.configFilePath);
+  if (flags.check) return;
+  let name = suggestedName;
   const link = flags.project === undefined ? await readLink(options.directory) : undefined;
-  const configFile = options.configFilePath ?? configPath();
-  const packed = await packDirectory(path, { includeEnv: flags.includeEnv, excludeFiles: [configFile, sessionPath(configFile)] });
-  if (packed.excludedEnvFiles.length > 0) {
-    log(`Excluded env files: ${packed.excludedEnvFiles.join(", ")}. Use --include-env to opt in (ignore rules still apply).`);
-  }
-  const nixpacksFiles = ["package.json", "requirements.txt", "pyproject.toml", "Pipfile", "go.mod"];
-  if (flags.builder === undefined && !packed.hasDockerfile && !nixpacksFiles.some((file) => packed.files.includes(file))) {
-    throw new UserError("No Dockerfile or supported buildpack manifest in the packed directory. Add a root Dockerfile, or a Node.js, Python, or Go manifest for Nixpacks; check your ignore rules. For a plain website, add --builder static to every deploy.");
-  }
-  log(`Packed ${packed.files.length} files (${packed.archive.length} bytes).`);
-  if (packed.skippedSymlinks.length > 0) {
-    log(`Skipped ${packed.skippedSymlinks.length} symbolic link(s); include real files if the build needs them.`);
-  }
 
   let projects = await client.request<Project[]>("project.all");
   const linked = link ? linkedEnvironment(projects, link) : undefined;
@@ -135,9 +190,14 @@ export async function deployDirectory(
     }
   }
   const preserved = flags.builder === undefined && !!existing?.buildType;
-  const buildType = flags.builder ?? (existing?.buildType || (packed.hasDockerfile ? "dockerfile" : "nixpacks"));
-  const origin = flags.builder ? "chosen" : preserved ? "preserved" : packed.hasDockerfile ? "auto-detected" : "auto";
+  const needsStatic = !flags.builder && builder === "static" && !!applications[0];
+  if (needsStatic && existing?.buildType !== "static") {
+    throw new UserError("This looks like a static site, but the existing app has a different or unknown builder. Choose another service or use --builder static to switch it. " + STATIC_WARNING);
+  }
+  const buildType = flags.builder ?? (existing?.buildType || builder);
+  const origin = flags.builder ? "chosen" : preserved ? "preserved" : builder === "nixpacks" ? "auto" : "auto-detected";
   log(`Builder: ${buildType} (${origin}).`);
+  if (buildType === "static") log(STATIC_WARNING);
   if (preserved && packed.hasDockerfile && buildType !== "dockerfile") {
     log(`Found a Dockerfile, but this app builds with ${buildType}. To use the Dockerfile, run this again with --builder dockerfile.`);
   }
@@ -145,8 +205,7 @@ export async function deployDirectory(
   // when this app builds from another file or stops at another stage.
   const rootDockerfile = packed.hasDockerfile && buildType === "dockerfile" && (existing?.buildType !== "dockerfile" ||
     ((existing.dockerfile || "Dockerfile").replace(/^(?:\.?\/)+/, "") === "Dockerfile" && !existing.dockerBuildStage));
-  // Dokploy serves a static build with nginx on port 80, whatever PORT says.
-  const imagePort = buildType === "static" ? 80 : rootDockerfile ? packed.dockerfilePort : undefined;
+  const imagePort = imagePortFor(buildType, packed, rootDockerfile);
   const deploymentPath = `deployment.all?applicationId=${encodeURIComponent(applicationId)}`;
   const previous = await client.request<Deployment[]>(deploymentPath);
   const active = previous.find((d) => d.status === "running" || d.status === "queued");
@@ -161,6 +220,9 @@ export async function deployDirectory(
   let env: string;
   try {
     current = await client.request<Application>(detailPath);
+    // Recheck immediately before the first write if another operator
+    // changed the builder while we were reading deployment history.
+    if (needsStatic && current.buildType !== "static") throw new Error("Builder changed.");
     createDomain = !current.domains?.length && (flags.domain ?? (applications.length === 0 && options.autoDomain !== false));
     const before = applicationEnv(current);
     // Other apps may already call an app without an address on its current port.

@@ -79,7 +79,11 @@ export async function localEngine(additions: string[] = []) {
     if (status !== 0) throw new Error("Docker command failed.");
     return output.trim();
   };
-  const dispose = () => rmSync(config, { force: true, recursive: true });
+  const lifetime = new AbortController();
+  const dispose = () => {
+    lifetime.abort();
+    rmSync(config, { force: true, recursive: true });
+  };
   // Only the three small fixed images can trigger a registry download.
   // Pin user-approved images from the local cache before accepting work.
   const pinned = new Map<string, Promise<string>>();
@@ -107,24 +111,33 @@ export async function localEngine(additions: string[] = []) {
     dispose();
     throw new UserError("Pull each additional --allow-image locally first. Images declaring volumes are unsupported.");
   }
+  async function pull(image: string) {
+    const { signal } = lifetime;
+    const root = await execute(["info", "--format", "{{.DockerRootDir}}"], 5000, signal);
+    if (!hasPullSpace(root)) throw new Error("Insufficient space.");
+    await execute(["pull", "--quiet", hubImage(image)], 120_000, signal);
+    return inspect(image, signal);
+  }
   async function imageId(image: string, signal: AbortSignal) {
+    lifetime.signal.throwIfAborted();
     signal.throwIfAborted();
-    const existing = pinned.get(image);
-    if (existing) return existing;
-    if (image !== helper && !builtins.includes(image)) throw new Error("Image not approved.");
-    const pull = async () => {
-      const root = await execute(["info", "--format", "{{.DockerRootDir}}"], 5000, signal);
-      if (!hasPullSpace(root)) throw new Error("Insufficient space.");
-      await execute(["pull", "--quiet", hubImage(image)], 120_000, signal);
-      return inspect(image, signal);
-    };
-    const pending = pull();
-    pinned.set(image, pending);
-    try { return await pending; }
-    catch (error) {
-      pinned.delete(image);
-      throw error;
+    let pending = pinned.get(image);
+    if (!pending) {
+      if (image !== helper && !builtins.includes(image)) throw new Error("Image not approved.");
+      pending = pull(image).catch(error => {
+        pinned.delete(image);
+        throw error;
+      });
+      pinned.set(image, pending);
     }
+    // A stopped lease withdraws only its own wait. Other previews using
+    // the same helper or image can still start when the shared pull ends.
+    const shared = pending;
+    return new Promise<string>((resolve, reject) => {
+      const abort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+      shared.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+    });
   }
   return { args, env, execute, dispose, allowed, imageId };
 }
