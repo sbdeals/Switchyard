@@ -15,7 +15,7 @@ macOS GUI run and a full Docker Desktop for Mac install remain unverified.**
 
 The [server-test workflow](../.github/workflows/server-test.yml) schedules
 Mac checks daily and accepts manual runs. Pull requests alone skip the Mac
-job. The default is `macos-latest`. Dispatch with `intel_mac_only=true` for
+job. Dispatch with `mac_only=true` to run only `macos-latest`, or `intel_mac_only=true` for
 just the standard Intel job on `macos-15-intel` if Apple silicon runners
 are unavailable. The job runs CLI tests, desktop type checks, build and
 tests, Next.js loopback checks and Wire Bus tests with the native temporary
