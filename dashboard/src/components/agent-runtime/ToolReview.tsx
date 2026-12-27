@@ -106,7 +106,7 @@ function ToolInput({ call, services }: Pick<ReviewProps, "call" | "services">) {
         App · <bdi className="font-medium text-fg">{name || app}</bdi>
         {name && name !== app && <> · <bdi>{app}</bdi></>}
       </div>
-      <pre tabIndex={0} aria-label="Shell command" dir="ltr" className={code}>{command}</pre>
+      <pre tabIndex={0} aria-label="Command preview" dir="ltr" className={code}>{command}</pre>
       <details className="px-3 pb-2 text-xs text-fg-muted">
         <summary className="cursor-pointer hover:text-fg">Request data</summary>
         {raw}

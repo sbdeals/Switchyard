@@ -86,7 +86,7 @@ describe("Tool requests in chat", () => {
       getTool(shell.name).description, "High risk", "Approve once", "Reject", "overflow-auto", "whitespace-pre-wrap",
       renderToStaticMarkup(shell.preview)]) expect(html).toContain(text);
     expect(html).not.toContain("Fallback");
-    expect(html).toContain('aria-label="Shell command"');
+    expect(html).toContain('aria-label="Command preview"');
     expect(html).toContain(renderToStaticMarkup(JSON.parse(shell.preview).command));
     expect(html).not.toContain("<script>");
     expect(ui.buttons.map(item => item.disabled)).toEqual([false, false]);
