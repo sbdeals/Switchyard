@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import test from "node:test";
 import Docker from "dockerode";
 
@@ -18,7 +18,9 @@ test("standalone MCP disables Docker for a remote endpoint even without an expli
 
 test("local logs require exact ownership, mask runtime and stored secrets, and cap bytes", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "switchyard-logs-"));
-  const socket = join(dir, "docker.sock");
+  const socket = process.platform === "win32" ? "//./pipe/" + basename(dir) : join(dir, "docker.sock");
+  // docker-modem gives an inherited TCP host priority over an explicit socket.
+  delete process.env.DOCKER_HOST;
   Object.assign(process.env, {
     DOKPLOY_EMAIL: "test@example.com", DOKPLOY_PASSWORD: "dokploy-private",
     DOKPLOY_URL: "http://localhost:3000", DOCKER_SOCKET: socket,
@@ -55,7 +57,7 @@ test("local logs require exact ownership, mask runtime and stored secrets, and c
     server.closeAllConnections();
     rmSync(dir, { recursive: true, force: true });
   });
-  await new Promise((resolve) => server.listen(socket, resolve));
+  await new Promise((resolve, reject) => server.once("error", reject).listen(socket, resolve));
   const { readLogs } = await import("../dist/docker.js");
   assert.equal((await readLogs("web")).running, false);
   assert.deepEqual(hits, ["/containers/json"]);

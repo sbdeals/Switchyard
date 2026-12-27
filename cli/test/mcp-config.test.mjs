@@ -99,3 +99,44 @@ test("JSON setup refuses duplicate launch fields or incompatible transport witho
     '{"mcpServers":{"switchyard":{"type":"http", "headers":{"token":"private"}}}}',
   ]) assert.throws(() => mergeJsonConfig(source), (error) => error instanceof UserError && !error.message.includes("private"));
 });
+
+test("owner setup preserves read-only and delegated connections in both client formats", () => {
+  for (const args of [
+    ["mcp", "serve", "--read-only"], ["mcp", "connect", "--url", "private"],
+    ["switchyard-cli", "mcp", "connect"], ["C:\\Tools\\mcp-connect.cjs"], ["mcp/dist/connect.js"],
+    ["-c", "switchyard mcp serve '--read-only'"], ["-c", "switchyard mcp 'connect'"],
+    ["-c", 'node "/opt/switchyard/mcp/dist/connect.js"'],
+  ]) {
+    const limited = { command: "switchyard", args };
+    const refuse = (error) => error instanceof UserError && /limits access/.test(error.message) && !error.message.includes("private");
+    assert.throws(() => mergeCodexConfig(`mcp_servers.switchyard = { args = ${JSON.stringify(args)} }`), refuse);
+    assert.throws(() => mergeJsonConfig(JSON.stringify({ mcpServers: { switchyard: limited } })), refuse);
+  }
+  const other = 'mcp_servers.switchyard_team.args = ["mcp","connect"]\n';
+  assert.ok(mergeCodexConfig(other).startsWith(other));
+});
+
+test("owner setup refuses shell wrappers and ambiguous launch fields without disclosing arguments", () => {
+  for (const [command, args] of [
+    ["sh", ["-c", "switchyard mcp serve '--read-only'"]],
+    ["/bin/bash", ["-lc", "switchyard mcp 'connect'"]],
+    ["C:\\Windows\\System32\\cmd.exe", ["/c", "private.cmd"]],
+    ["pwsh.exe", ["-File", "private.ps1"]],
+    ["env", ["sh", "-c", "switchyard mcp $MODE"]],
+    ["node", "private"], ["node", [["private"]]], [42, ["private"]],
+  ]) {
+    const toml = '[mcp_servers.switchyard]\ncommand = ' + JSON.stringify(command) + '\nargs = ' + JSON.stringify(args);
+    const json = JSON.stringify({ mcpServers: { switchyard: { command, args } } });
+    const refuse = (error) => error instanceof UserError && /No file changed/.test(error.message) && !error.message.includes("private");
+    assert.throws(() => mergeCodexConfig(toml), refuse);
+    assert.throws(() => mergeJsonConfig(json), refuse);
+  }
+});
+
+test("owner setup can still migrate a direct owner launch in either format", () => {
+  const owner = { command: "npx", args: ["switchyard-cli", "mcp", "serve"] };
+  const toml = 'mcp_servers.switchyard = { command = "npx", args = ' + JSON.stringify(owner.args) + ' }';
+  const json = JSON.stringify({ mcpServers: { switchyard: owner } });
+  assert.deepEqual(read(mergeCodexConfig(toml)), entry);
+  assert.deepEqual(JSON.parse(mergeJsonConfig(json)).mcpServers.switchyard, entry);
+});

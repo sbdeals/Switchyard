@@ -221,8 +221,8 @@ test("mcp serve discovers tools and authenticates only against the saved endpoin
   });
   await client.connect(transport);
   const listing = await client.listTools();
-  assert.equal(listing.tools.length, 14);
-  assert.equal(new Set(listing.tools.map(({ name }) => name)).size, 14);
+  assert.equal(listing.tools.length, 18);
+  assert.equal(new Set(listing.tools.map(({ name }) => name)).size, 18);
   assert.ok(listing.tools.every(({ inputSchema }) => inputSchema.additionalProperties === false));
   assert.ok(listing.tools.some(({ name }) => name === "apply_blueprint"));
   const graphTool = listing.tools.find(({ name }) => name === "get_project_context_graph");
@@ -255,6 +255,36 @@ test("mcp serve discovers tools and authenticates only against the saved endpoin
   assert.equal(requests[2].url, "/dokploy/api/project.all");
   assert.equal(requests[2].cookie, "session=private-fixture-cookie");
   assert.doesNotMatch(diagnostics + JSON.stringify([listing, response, invalid, graph]), canary);
+});
+
+test("mcp serve --read-only exposes only inspection tools and blocks mixed-mode operations", async (t) => {
+  const { home, config, cleanup } = fixture(t, { deferCleanup: true });
+  // Nothing here should reach the user's local control plane, even on failure.
+  writeFileSync(config, JSON.stringify({
+    adminEmail: "user@example.test", adminPassword: "private-fixture-password", dokployUrl: "http://127.0.0.1:1",
+  }));
+  const transport = new StdioClientTransport({
+    command: process.execPath, args: [cli, "mcp", "serve", "--read-only"],
+    cwd: home, env: { SWITCHYARD_CONFIG: config }, stderr: "pipe",
+  });
+  const client = new Client({ name: "viewer-test", version: "1" });
+  t.after(async () => { try { await client.close(); } finally { cleanup(); } });
+  await client.connect(transport);
+  const { tools } = await client.listTools();
+  assert.equal(tools.length, 8);
+  assert.ok(tools.every(t => t.annotations.readOnlyHint));
+  assert.deepEqual(JSON.parse((await client.callTool({ name: "get_access", arguments: {} })).content[0].text),
+    { role: "viewer", scope: "configured-account", expiresAt: null, serviceActions: [] });
+  for (const [name, args] of [
+    ["manage_env", { service: "web", mode: "replace", env: "KEY=private-fixture-input" }],
+    ["get_project_context_graph", { projectId: "p", includeLogs: true }],
+    ["service_action", { service: "app", action: "start" }],
+    ["get_logs", { service: "web" }],
+  ]) {
+    const result = await client.callTool({ name, arguments: args });
+    assert.equal(result.isError, true);
+    assert.doesNotMatch(JSON.stringify(result), /private-fixture|Cannot reach Dokploy/);
+  }
 });
 
 test("mcp serve rejects malformed credentials without logging the values", (t) => {

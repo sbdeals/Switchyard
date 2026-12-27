@@ -80,7 +80,12 @@ jobs:
       - run: npm run build
 
   mcp:
-    runs-on: ubuntu-latest
+    name: ${{ matrix.machine == 'ubuntu-latest' && 'mcp' || format('mcp on {0}', matrix.machine) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.machine }}
     defaults:
       run:
         working-directory: mcp

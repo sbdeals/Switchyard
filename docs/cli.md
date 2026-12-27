@@ -145,8 +145,12 @@ Starting the dashboard leaves any key saved by the former built-in chat untouche
 | `switchyard open` | Open the dashboard in a browser |
 | `switchyard claude [args...]` | Launch Claude Code (installs it first if needed) |
 | `switchyard codex [args...]` | Launch OpenAI Codex in the current directory |
-| `switchyard mcp --client codex\|claude\|cursor [--dry-run]` | Register the bundled MCP server with one client |
-| `switchyard mcp serve` | Run the stdio server for an MCP client |
+| `switchyard mcp --client codex\|claude\|cursor [--dry-run]` | Register full account access with one client |
+| `switchyard mcp serve [--read-only]` | Local stdio with the configured account. Use `--read-only` to exclude writes, logs and Docker |
+| `switchyard mcp grant --name NAME --project ID [--environment ID] [--role viewer\|operator] [--ttl-hours N]` | Print a new token once. Defaults to viewer for 24 hours |
+| `switchyard mcp grants` / `switchyard mcp revoke --id ID` | Review grants or invalidate a token |
+| `switchyard mcp gateway [--port 3741]` | Run the owner’s loopback MCP gateway |
+| `switchyard mcp connect [--url http://127.0.0.1:3741/mcp]` | Connect a stdio client using only its `SWITCHYARD_MCP_TOKEN` |
 
 `down --purge` verifies that `switchyard-data` was removed and reports a failure
 if Docker cannot remove it (for example, another container still uses it).
@@ -154,6 +158,12 @@ Plain `down` preserves the volume for the next `up`.
 
 ### Connect an MCP client
 
+For collaborators or agents on separate accounts, follow the
+[scoped setup](../mcp/README.md#share-one-project). For read-only access to
+your own projects in Codex, run
+`codex mcp add switchyard -- switchyard mcp serve --read-only`.
+
+The following setup gives an agent full access to the configured account.
 Install `switchyard-cli` globally so the client can find `switchyard` on its
 `PATH`. Use your own account, without `sudo`. The server reads the
 [Switchyard user config](#configuration) at startup. On Linux the host's
