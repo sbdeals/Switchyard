@@ -187,6 +187,7 @@ export class Orchestrator extends EventEmitter {
   async run(opts: { force?: boolean } = {}): Promise<void> {
     if (this.busy) return;
     this.busy = true;
+    const recovery = process.env.SWITCHYARD_RECOVERY === "1";
     const start = async (loaded: LoadedConfig) => {
       const cfg = loaded.config;
       this.cfg = cfg;
@@ -260,22 +261,26 @@ export class Orchestrator extends EventEmitter {
       saveConfig(cfg, loaded.path);
       this.setStep("admin", "done", cfg.adminEmail);
 
-      // Self-heal stacks wedged by a Docker Desktop VM reset (mirrors
-      // up.ts — keep the two flows in sync). Never fatal; a no-op when
-      // everything is running.
-      try {
-        const repair = await repairComposeStacks(cfg, (m) => log(m));
-        if (repair.repaired.length > 0) {
-          log(`Re-deployed ${repair.repaired.length} stack(s) broken by an engine reset: ${repair.repaired.join(", ")}.`);
+      if (recovery) {
+        log("Recovery mode skips automatic Compose repairs, HTTP log setup and local ingress setup. Dokploy and the dashboard still start.");
+      } else {
+        // Self-heal stacks wedged by a Docker Desktop VM reset, as in up.ts.
+        try {
+          const repair = await repairComposeStacks(cfg, (m) => log(m));
+          if (repair.repaired.length > 0) {
+            log(`Re-deployed ${repair.repaired.length} stack(s) broken by an engine reset: ${repair.repaired.join(", ")}.`);
+          }
+          for (const failure of repair.failures) log(`Stack repair: ${failure}`);
+        } catch (e) {
+          log(`Stack repair skipped: ${e instanceof Error ? e.message : e}`);
         }
-        for (const failure of repair.failures) log(`Stack repair: ${failure}`);
-      } catch (e) {
-        log(`Stack repair skipped: ${e instanceof Error ? e.message : e}`);
       }
 
       this.setStep("dashboard", "active");
-      await ensureHttpLogs(cfg, (m) => log(m)).catch((e) => log(e instanceof Error ? e.message : String(e)));
-      saveConfig(cfg, loaded.path);
+      if (!recovery) {
+        await ensureHttpLogs(cfg, (m) => log(m)).catch((e) => log(e instanceof Error ? e.message : String(e)));
+        saveConfig(cfg, loaded.path);
+      }
       const result = await ensureSwitchyard(cfg, CLI_VERSION, (m) => log(m));
       log(
         result === "unchanged"
@@ -304,7 +309,7 @@ export class Orchestrator extends EventEmitter {
       this.setStep("dashboard", "done");
 
       // Opt-in local ingress parity with `up` — never fatal.
-      if (cfg.localIngress) {
+      if (cfg.localIngress && !recovery) {
         try {
           await dockerDesktopPlatform.localIngress("up", cfg, (m) => log(m));
         } catch (e) {

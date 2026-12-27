@@ -74,6 +74,15 @@ with Docker fully stopped. Preserve bind mounts, Switchyard configuration,
 [Swarm state and keys](https://docs.docker.com/engine/swarm/admin_guide/#back-up-the-swarm).
 Test recovery on an isolated copy first.
 
+### Start without automatic app repairs
+
+After restoring the Swarm, quit Switchyard from the tray. For one launch,
+set `SWITCHYARD_RECOVERY=1` in the environment of the Desktop process.
+Switchyard skips automatic Compose repairs, HTTP log setup and local ingress
+setup. It still checks the manager, saves configuration and can create or
+update Dokploy services and the dashboard. Review your apps before you
+quit and launch normally to resume automatic repairs.
+
 ## Desktop updates
 
 Packaged builds check [GitHub Releases](https://github.com/sbdeals/Switchyard/releases)
