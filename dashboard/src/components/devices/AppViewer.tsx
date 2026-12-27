@@ -35,7 +35,8 @@ export function AppViewer({ jobId }: { jobId: string }) {
             signal, redirect: "error", cache: "no-store",
           });
           if (!response.ok) {
-            if (method === "GET" && [503, 429].includes(response.status)) {
+            if (method === "GET" && [503, 429].includes(response.status) &&
+                (await response.json()).code === "not_dispatched") {
               setMessage("Waiting for your app to reconnect…");
               await new Promise(resolve => setTimeout(resolve, 2000));
               continue;
@@ -93,7 +94,7 @@ export function AppViewer({ jobId }: { jobId: string }) {
       <span role="status" className="ml-auto text-fg-muted">{message}</span>
       <button type="button" className="sy-button" onClick={() => location.reload()} aria-label="Reload app"><RefreshCw size={16} /></button>
     </header>
-    {page && <iframe key={page.key} ref={frame} title="Device app" sandbox="allow-scripts"
+    {page && <iframe key={page.key} ref={frame} title="Device app" sandbox="allow-scripts allow-forms"
       referrerPolicy="no-referrer" className="w-full flex-1 border-none bg-white" srcDoc={page.html} />}
   </main>;
 }

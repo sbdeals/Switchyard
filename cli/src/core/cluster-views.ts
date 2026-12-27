@@ -15,6 +15,7 @@ const job = z.object({
   status: z.enum(["queued", "running", "ready", "failed", "cancelled", "done"]), createdAt: z.number(),
   url: z.string().optional(), result: z.string().optional(), error: z.string().optional(),
   portable: z.literal(true).optional(), moving: z.literal(true).optional(), pooled: z.literal(true).optional(),
+  paused: z.literal(true).optional(),
   savedAt: z.number().int().nonnegative().optional(), savedBytes: z.number().int().nonnegative().optional(),
 });
 const adminJob = job.extend({ deviceId: z.string().optional() });
@@ -68,7 +69,7 @@ function projection(path: DashboardRoute, action: string | undefined, delegated:
     if (action === "invite") return z.object({ code: z.string().regex(/^sy_pair_[\w-]{32}$/), expiresAt: z.number() });
     if (action === "run") return z.object({ job: delegated ? job : adminJob });
     if (action === "request") return appReply;
-    if (["move", "cancel", "approve", "configure", "drain", "revoke"].includes(action)) return ok;
+    if (["move", "resume", "cancel", "approve", "configure", "drain", "revoke"].includes(action)) return ok;
   }
   throw new UserError("Unsupported dashboard operation.");
 }
@@ -77,7 +78,7 @@ export async function dashboardCall(origin: string | undefined, delegated: boole
   body?: { action: string; [key: string]: unknown }, signal?: AbortSignal): Promise<unknown> {
   if (body && containsSwitchyardCredential(JSON.stringify(body))) throw new UserError("Keep credentials out of dashboard inputs.");
   if (delegated && (path !== "/api/devices" ||
-      (body && (!["run", "cancel", "move", "request"].includes(body.action) || body.deviceId !== undefined)))) {
+      (body && (!["run", "cancel", "move", "resume", "request"].includes(body.action) || body.deviceId !== undefined)))) {
     throw new UserError("This action requires dashboard owner or admin access.");
   }
   const schema = projection(path, body?.action, delegated);
@@ -90,6 +91,10 @@ export async function dashboardCall(origin: string | undefined, delegated: boole
     throw new UserError("Unexpected dashboard response.");
   }
   const view = parsed.data;
+  if (body?.action === "run" && body.portable === true &&
+      (!("job" in view) || view.job.kind !== "app" || !view.job.portable)) {
+    throw new UserError("The dashboard did not confirm portable hosting. Check the job before retrying.");
+  }
   const jobs = "jobs" in view ? view.jobs : "job" in view ? [view.job] : [];
   for (const entry of jobs) {
     if (entry.url === undefined) continue;

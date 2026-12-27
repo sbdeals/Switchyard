@@ -42,6 +42,7 @@ export class WorkerLeases {
     fingerprint: string;
     slots: number;
     engine?: Engine;
+    directApps?: boolean;
     lanIp?: string;
     relay?: Relay;
   }) {}
@@ -122,18 +123,21 @@ export class WorkerLeases {
   private async start(slot: Slot, models: Map<string, Provider>) {
     const { jobId, leaseId, task } = slot.lease;
     const fence = { jobId, leaseId };
-    const { engine, lanIp, relay } = this.options;
+    const { engine, directApps, lanIp, relay } = this.options;
     const signal = slot.stop.signal;
     try {
-      if (task.kind === "app" && engine && task.portable) {
-        if (relay && !lanIp) {
+      if (task.kind === "app" && engine) {
+        // Only local flags can authorize a listener. In particular, an older
+        // controller omitting portable cannot change this process's mode.
+        if (task.portable && relay && !directApps && !lanIp) {
           await hostPortable(engine, task, signal, fence, relay, drain => { slot.drain = drain; });
           return;
         }
-      } else if (task.kind === "app" && engine) {
-        await hostApp(engine, task, lanIp ?? "127.0.0.1", signal, port => {
-          slot.report = { ...fence, status: "ready", port, lan: !!lanIp };
-        });
+        if (!task.portable && directApps && !relay) {
+          await hostApp(engine, task, lanIp ?? "127.0.0.1", signal, port => {
+            slot.report = { ...fence, status: "ready", port, lan: !!lanIp };
+          });
+        }
       } else if (task.kind === "ai") {
         const source = models.get(task.model);
         if (source) {

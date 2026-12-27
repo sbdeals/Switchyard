@@ -30,8 +30,9 @@ https://github.com/user-attachments/assets/60ac31d6-b5f5-452b-a597-b0219133c061
 | A model, spare computer or VM | Open [Devices](docs/devices.md) to connect AI, pair a worker or delegate one project. |
 
 These commands and Devices use the matching CLI and dashboard from this
-branch. For a quick test, open **Devices → Work** and run a stateless preview
-on an approved Docker host. Use a regular deployment for a durable app link.
+branch. For a quick test, open **Devices → Work** and run an app on an
+approved Docker host. [Portable apps](docs/devices.md#move-an-app-and-keep-its-address)
+keep the same private dashboard link and saved `/data` when they move.
 
 ## What to expect
 

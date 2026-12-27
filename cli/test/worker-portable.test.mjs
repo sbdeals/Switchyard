@@ -16,6 +16,7 @@ import { WorkerLeases } from "../dist/lib.js";
 
 const fingerprint = "AAAA-BBBB-CCCC-DDDD";
 const task = { kind: "app", image: "studio/web:1", port: 8080, portable: true };
+const directTask = { kind: "app", image: task.image, port: task.port };
 const encode = value => Buffer.from(value).toString("base64");
 const archive = tar => encode(gzipSync(tar));
 
@@ -52,8 +53,9 @@ function fixture(t, send, options = {}) {
   const calls = [];
   const requests = [];
   const messages = [];
-  const lease = { task, jobId: randomUUID(), leaseId: randomUUID(), ttlMs: 15_000, expiresAt: Date.now() + 15_000 };
+  const lease = { task: options.task ?? task, jobId: randomUUID(), leaseId: randomUUID(), ttlMs: 15_000, expiresAt: Date.now() + 15_000 };
   let state = original;
+  let watchdog;
   const engine = {
     allowed: new Set([task.image]),
     imageId: async () => "sha256:" + "a".repeat(64),
@@ -63,8 +65,10 @@ function fixture(t, send, options = {}) {
       const child = Object.assign(new EventEmitter(), {
         stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: () => true,
       });
-      if (args[0] === "run") queueMicrotask(() => child.stdout.write("ready\n"));
-      else if (args.includes("nc")) {
+      if (args[0] === "run") {
+        watchdog = child;
+        queueMicrotask(() => child.stdout.write("ready\n"));
+      } else if (args.includes("nc")) {
         let input = Buffer.alloc(0);
         child.stdin.on("data", chunk => {
           input = Buffer.concat([input, chunk]);
@@ -103,8 +107,47 @@ function fixture(t, send, options = {}) {
   const accept = (item = lease) => worker.accept({ fingerprint, status: "online", leases: [item], pollAfterMs: 1000 },
     Date.now(), new Map());
   accept();
-  return { worker, accept, lease, calls, requests, messages, setData: bytes => { state = bytes; } };
+  return { worker, accept, lease, calls, requests, messages,
+    setData: bytes => { state = bytes; }, loseWatchdog: () => watchdog.emit("close", 1) };
 }
+
+test("a direct preview needs explicit local permission and can never use a portable worker", async t => {
+  for (const worker of [{}, { relay: undefined }, { directApps: true }]) {
+    const f = fixture(t, () => ({}), { task: directTask, worker });
+    await until(() => f.worker.reports().length);
+    assert.deepEqual(f.worker.reports(), [{ jobId: f.lease.jobId, leaseId: f.lease.leaseId, status: "failed" }]);
+    assert.deepEqual(f.calls, []);
+    assert.deepEqual(f.messages, []);
+    await f.worker.close();
+  }
+  const direct = fixture(t, () => ({}), { task: directTask, worker: { directApps: true, relay: undefined } });
+  await until(() => direct.worker.reports().length);
+  const [report] = direct.worker.reports();
+  assert.equal(report.status, "ready");
+  assert.equal(report.lan, false);
+  assert.ok(report.port > 0);
+  assert.ok(direct.calls.every(args => !args.includes("--mount") && !args.includes("--volumes-from")));
+  await direct.worker.close();
+});
+
+test("losing the watchdog while paused aborts the commit and tears down the app and volume without thawing", async t => {
+  const f = fixture(t, (data, signal) => {
+    if (data.action === "restore") return { revision: 0 };
+    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+  });
+  await until(() => f.messages.at(-1)?.action === "commit");
+  const [watchdog, app] = f.calls.filter(args => args[0] === "run");
+  const relayName = watchdog[watchdog.indexOf("--name") + 1];
+  const appName = app[app.indexOf("--name") + 1];
+  assert.ok(watchdog.includes("--rm") && app.includes("--rm"));
+  assert.equal(app[app.indexOf("--pid") + 1], "container:" + relayName);
+  assert.deepEqual(f.calls.find(args => args[0] === "pause"), ["pause", appName]);
+  f.loseWatchdog();
+  await until(() => f.worker.reports().length);
+  assert.equal(f.worker.reports()[0].status, "failed");
+  assert.ok(f.calls.every(args => args[0] !== "unpause"));
+  assert.deepEqual(f.calls.at(-1), ["rm", "-f", "-v", appName, relayName]);
+});
 
 test("portable apps commit each reply with its frozen files and never publish a port", async t => {
   const requests = [
@@ -277,8 +320,10 @@ test("join advertises portable Docker by default, binds relay auth to the dashbo
       });
       queueMicrotask(() => {
         const action = command === "docker" ? args[4] : "gpu";
+        if (action === "run" && !args.includes("--mount")) process.exit(12);
         if (action === "run") return child.stdout.write("ready");
-        child.stdout.end(({ version: "linux", info: process.env.HOME, image: "sha256:" + "a".repeat(64) })[action]);
+        const info = args.includes("{{.CgroupVersion}}") ? process.env.TEST_CGROUP : process.env.HOME;
+        child.stdout.end(({ version: "linux", info, image: "sha256:" + "a".repeat(64) })[action]);
         child.emit("close", 0);
       });
       return child;
@@ -286,6 +331,7 @@ test("join advertises portable Docker by default, binds relay auth to the dashbo
     syncBuiltinESMExports();
   `;
   const events = [];
+  let assignment = lease;
   const server = createServer(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
@@ -298,8 +344,13 @@ test("join advertises portable Docker by default, binds relay auth to the dashbo
       return end({ error: "canary rejection" });
     }
     if (data.action === "poll") {
-      const active = data.machine.portable && !data.reports.length;
-      return end({ fingerprint, status: active ? "online" : "revoked", leases: active ? [lease] : [], pollAfterMs: 100 });
+      if (!data.machine.portable) {
+        // End this process without revoking the saved direct enrollment.
+        res.writeHead(400);
+        return end({ error: "canary rejection" });
+      }
+      const active = !data.reports.length;
+      return end({ fingerprint, status: active ? "online" : "revoked", leases: active ? [assignment] : [], pollAfterMs: 100 });
     }
     end({ ok: true });
   });
@@ -307,11 +358,11 @@ test("join advertises portable Docker by default, binds relay auth to the dashbo
   await once(server, "listening");
   t.after(() => server.close());
   const url = "http://127.0.0.1:" + server.address().port;
-  const run = async args => {
+  const run = async (args, cgroup = "2") => {
     const child = spawn(process.execPath, ["--import", "data:text/javascript;base64," + encode(shim),
-      cli, "join", url, "--pair", ...args], {
+      cli, "join", url, ...args], {
       env: { HOME: dir, USERPROFILE: dir, PATH: dir, SystemRoot: process.env.SystemRoot, TMP: dir, TEMP: dir, TMPDIR: dir,
-        SWITCHYARD_CONFIG: join(dir, "config.json"), SWITCHYARD_SESSION_COOKIE: "canary", SWITCHYARD_TEAM_TOKEN: "canary" },
+        TEST_CGROUP: cgroup, SWITCHYARD_CONFIG: join(dir, "config.json"), SWITCHYARD_SESSION_COOKIE: "canary", SWITCHYARD_TEAM_TOKEN: "canary" },
       timeout: 12_000, windowsHide: true,
     });
     let output = "";
@@ -325,7 +376,9 @@ test("join advertises portable Docker by default, binds relay auth to the dashbo
   };
   assert.match((await run(["--direct-apps"])).output, /requires --allow-apps/);
   const flags = ["--allow-apps", "--docker-socket", "/fake.sock"];
-  const portable = await run(flags);
+  assert.match((await run(flags, "1")).output, /cgroup v2.*--direct-apps/);
+  assert.equal(events.length, 0);
+  const portable = await run([...flags, "--pair"]);
   assert.equal(portable.status, 0, portable.output);
   assert.ok(events.filter(e => e.data.machine).every(e => e.data.machine.portable && e.data.machine.docker));
   assert.deepEqual(events.at(-1).data.reports, [{ jobId: lease.jobId, leaseId: lease.leaseId, status: "failed" }]);
@@ -335,8 +388,15 @@ test("join advertises portable Docker by default, binds relay auth to the dashbo
   assert.equal(relay[0].headers.authorization, "Bearer " + token);
   assert.equal(relay[0].headers.cookie, undefined);
   events.length = 0;
-  const direct = await run([...flags, "--direct-apps"]);
-  assert.equal(direct.status, 0, direct.output);
-  assert.deepEqual(events.map(e => e.data.action), ["join", "poll"]);
-  assert.ok(events.every(e => e.data.machine.docker && !("portable" in e.data.machine)));
+  const direct = await run([...flags, "--direct-apps", "--pair"], "1");
+  assert.equal(direct.status, 1, direct.output);
+  assert.deepEqual(events.map(e => e.data.action), ["join", "poll", "leave"]);
+  assert.ok(events.filter(e => e.data.machine).every(e => e.data.machine.docker && !("portable" in e.data.machine)));
+  events.length = 0;
+  assignment = { ...lease, leaseId: randomUUID(), task: { kind: "app", image: "nginx:alpine", port: 80 } };
+  const resumed = await run(flags);
+  assert.equal(resumed.status, 0, resumed.output);
+  assert.deepEqual(events.map(e => e.data.action), ["resume", "poll", "poll"]);
+  assert.ok(events[1].data.machine.portable);
+  assert.deepEqual(events.at(-1).data.reports, [{ jobId: lease.jobId, leaseId: assignment.leaseId, status: "failed" }]);
 });

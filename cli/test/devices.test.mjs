@@ -148,7 +148,10 @@ test("portable apps use the trusted origin across moves and reject forged or dow
   assert.equal(listed.jobs[0].url, state.origin + app.url);
   assert.equal(listed.jobs[0].savedAt, 1234);
   assert.equal(listed.jobs[0].savedBytes, 512);
-  const result = await run([...devices, "run-app", "nginx:alpine", "--project", "p", "--port", "80"], team);
+  const launch = [...devices, "run-app", "nginx:alpine", "--project", "p", "--port", "80"];
+  const result = await run([...launch, "--portable"], team);
+  assert.deepEqual(state.calls.at(-1).input, { action: "run", projectId: "p", portable: true,
+    task: { kind: "app", image: "nginx:alpine", port: 80 } });
   assert.equal(result.job.url, state.origin + app.url);
   assert.equal(result.job.deviceId, undefined);
   assert.ok(result.job.pooled && result.job.portable);
@@ -163,6 +166,12 @@ test("portable apps use the trusted origin across moves and reject forged or dow
   const moved = (await run(["devices", "list"], { ...team, SWITCHYARD_DASHBOARD_URL: state.origin })).jobs[0];
   assert.ok(moved.moving);
   assert.equal(moved.url, state.origin + app.url);
+  state.job = { ...app, status: "queued", paused: true };
+  const paused = (await run([...devices, "list"], team)).jobs[0];
+  assert.ok(paused.paused);
+  assert.equal(paused.url, moved.url);
+  await run([...devices, "resume", jobId], team);
+  assert.deepEqual(state.calls.at(-1).input, { action: "resume", jobId });
   const direct = "http://127.0.0.1:12345";
   for (const url of [direct, "//other.test", app.url + "?credential=canary", "/devices/apps/" + randomUUID()]) {
     state.job = { ...app, url };
@@ -170,6 +179,9 @@ test("portable apps use the trusted origin across moves and reject forged or dow
   }
   state.job = { ...app, portable: undefined, url: direct };
   assert.equal((await run([...devices, "list"], admin)).jobs[0].url, direct);
+  await run([...launch, "--portable"], admin, { denied: true });
+  assert.equal((await run(launch, admin)).job.url, direct);
+  assert.ok(!("portable" in state.calls.at(-1).input));
   assert.ok(state.calls.every(call => call.path === "/api/devices"));
   verifyRequests(state);
 });
@@ -234,7 +246,7 @@ test("bundled dashboard MCP isolates team and admin sessions, strips keys and en
     return { call, names: tools.map(tool => tool.name).sort() };
   }
   const operator = await start("team", team);
-  assert.deepEqual(operator.names, ["cancel_job", "get_access", "list_jobs", "move_app", "request_app", "run_ai", "run_app"]);
+  assert.deepEqual(operator.names, ["cancel_job", "get_access", "list_jobs", "move_app", "request_app", "resume_app", "run_ai", "run_app"]);
   assert.deepEqual(await operator.call("get_access"), { projectId: "p", role: "operator" });
   await operator.call("list_jobs");
   const input = { model: "test", prompt: "private-canary" };
@@ -243,6 +255,11 @@ test("bundled dashboard MCP isolates team and admin sessions, strips keys and en
   assert.deepEqual(state.calls.at(-1).input, { action: "run", projectId: "p", task: { kind: "ai", ...input } });
   state.job = app;
   assert.equal((await operator.call("list_jobs")).jobs[0].url, state.origin + app.url);
+  await operator.call("run_app", { image: "nginx:alpine", port: 80, portable: true });
+  assert.deepEqual(state.calls.at(-1).input, { action: "run", projectId: "p", portable: true,
+    task: { kind: "app", image: "nginx:alpine", port: 80 } });
+  await operator.call("resume_app", { jobId });
+  assert.deepEqual(state.calls.at(-1).input, { action: "resume", jobId });
   await operator.call("move_app", { jobId, deviceId }, true);
   await operator.call("move_app", { jobId });
   assert.deepEqual(state.calls.at(-1).input, { action: "move", jobId });
@@ -264,6 +281,7 @@ test("bundled dashboard MCP isolates team and admin sessions, strips keys and en
   await operator.call("list_jobs", {}, true);
   await operator.call("cancel_job", { jobId }, true);
   await operator.call("move_app", { jobId }, true);
+  await operator.call("resume_app", { jobId }, true);
   await operator.call("request_app", { jobId }, true);
   await owner.call("get_access", {}, true);
   verifyRequests(state);

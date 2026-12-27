@@ -94,9 +94,17 @@ async function serve(origin: string, path: string, flags: JoinFlags, signal: Abo
   let session = flags.pair ? undefined : savedSession(path, origin);
   let resuming = !!session;
   const engine = flags.allowApps ? await localEngine(flags.allowImage, flags.dockerSocket) : undefined;
-  const portable = !!engine && !flags.lan && !flags.directApps;
+  const directApps = !!(flags.lan || flags.directApps);
+  const portable = !!engine && !directApps;
   let leases: WorkerLeases | undefined;
   try {
+    // The PID namespace watchdog must be able to kill frozen tasks even if
+    // the worker itself dies mid-checkpoint. The v1 freezer can defer SIGKILL
+    // until thaw, pinning both containers and their anonymous volume.
+    if (engine && portable && await engine.execute(["info", "--format", "{{.CgroupVersion}}"], 5000, signal)
+      .catch(() => "") !== "2") {
+      throw new UserError("Portable apps require a Linux Docker engine with cgroup v2. Use --direct-apps for stateless previews.");
+    }
     const [gpu, available] = await Promise.all([detectGpu(), discoverModels(providers, signal)]);
     let models = available;
     let nextCheck = Date.now() + 30_000;
@@ -117,7 +125,7 @@ async function serve(origin: string, path: string, flags: JoinFlags, signal: Abo
     const relayUrl = new URL("/api/devices/relay", origin);
     const token = session.token;
     leases = new WorkerLeases({
-      slots, engine, fingerprint: session.fingerprint, lanIp: flags.lan ? snapshotIp : undefined,
+      slots, engine, directApps, fingerprint: session.fingerprint, lanIp: flags.lan ? snapshotIp : undefined,
       relay: portable ? (data, active) => requestJson(relayUrl, data, { Authorization: "Bearer " + token },
         AbortSignal.any([active, AbortSignal.timeout(30_000)]),
         data.action === "restore" ? 24 * 1024 * 1024 : data.action === "next" ? 2 * 1024 * 1024 : 1024) : undefined,
@@ -210,7 +218,7 @@ export function createJoinCommand() {
     .argument("<dashboard-origin>", "trusted HTTPS origin or loopback URL")
     .option("--name <name>", "display name when pairing (default hostname)")
     .option("--pair", "replace an existing local enrollment with a new code")
-    .option("--allow-apps", "host nginx:alpine and traefik/whoami:v1.11.0 on Linux Docker with dashboard links and /data backups")
+    .option("--allow-apps", "host nginx:alpine and traefik/whoami:v1.11.0 on Linux Docker with dashboard links and /data backups (cgroup v2)")
     .option("--docker-socket <path>", "use this local socket for --allow-apps, e.g. /Users/me/.colima/default/docker.sock")
     .option("--allow-image <image>", "also trust an exact, preloaded Docker Hub image:tag or digest (repeatable)",
       (image, images: string[] = []) => [...images, image])

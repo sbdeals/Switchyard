@@ -34,7 +34,7 @@ export async function durableWrite(file: string, sealed: string) {
 export type Checkpoint = { slot: 0 | 1; generation: number };
 function address(organizationId: string, jobId: string, slot: number) {
   const id = createHash("sha256").update(JSON.stringify([process.env.DOKPLOY_URL, organizationId, jobId])).digest("hex");
-  return join(metadataDirectory("device-data"), id + "." + slot);
+  return join(/* turbopackIgnore: true */ metadataDirectory("device-data"), id + "." + slot);
 }
 
 function purpose(org: string, work: Work, checkpoint: Checkpoint) {
@@ -44,7 +44,7 @@ function purpose(org: string, work: Work, checkpoint: Checkpoint) {
 /** The controller never interprets or extracts a worker's archive. */
 export async function readCheckpoint(org: string, work: Work): Promise<string | undefined> {
   if (!work.checkpoint) return;
-  const sealed = await readFile(address(org, work.job.id, work.checkpoint.slot), "utf8");
+  const sealed = await readFile(/* turbopackIgnore: true */ address(org, work.job.id, work.checkpoint.slot), "utf8");
   return openAiSecret(JSON.parse(sealed), purpose(org, work, work.checkpoint));
 }
 
@@ -57,5 +57,7 @@ export async function saveCheckpoint(org: string, work: Work, archive: string, n
 }
 
 export async function discardCheckpoints(org: string, jobId: string) {
-  await Promise.all([0, 1].map(slot => unlink(address(org, jobId, slot)).catch(() => {})));
+  const results = await Promise.all([0, 1].map(slot => unlink(address(org, jobId, slot))
+    .then(() => true, (error: NodeJS.ErrnoException) => error.code === "ENOENT")));
+  return results.every(Boolean);
 }

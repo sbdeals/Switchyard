@@ -7,7 +7,7 @@ import { readJson } from "../platform/api";
 import type { DeviceAction, Machine, Report, Task, WorkerAction } from "./types";
 
 export class DeviceError extends Error {
-  constructor(message: string, readonly status = 400) { super(message); }
+  constructor(message: string, readonly status = 400, readonly code?: "not_dispatched") { super(message); }
 }
 
 export const invalidCredential = () => new DeviceError("Invalid or expired credentials.", 401);
@@ -58,7 +58,9 @@ export const deviceAction: z.ZodType<DeviceAction> = z.discriminatedUnion("actio
     .refine(input => !input.keepExpiry || input.ttlHours === undefined),
   z.strictObject({ action: z.literal("drain"), deviceId: uuid }),
   z.strictObject({ action: z.literal("revoke"), deviceId: uuid }),
-  z.strictObject({ action: z.literal("run"), projectId: scopeId, deviceId: uuid.optional(), task: taskSchema }),
+  z.strictObject({ action: z.literal("run"), projectId: scopeId, deviceId: uuid.optional(), task: taskSchema,
+    portable: z.literal(true).optional() }).refine(r => !r.portable || r.task.kind === "app"),
+  z.strictObject({ action: z.literal("resume"), jobId: uuid }),
   z.strictObject({ action: z.literal("move"), jobId: uuid, deviceId: uuid.optional() }),
   z.strictObject({ action: z.literal("request"), jobId: uuid, path: appPath,
     method: z.enum(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]),

@@ -118,7 +118,6 @@ export function proxy(request: NextRequest): NextResponse {
 
 export const config = {
   // Run on everything except Next internals and static assets. API and Server
-  // Action requests are covered. The relay authenticates its own strict POST
-  // before streaming checkpoints, avoiding Next proxy’s 10 MiB body buffer.
-  matcher: ["/((?!api/devices/relay$|_next/static/|_next/image$|favicon\\.ico$).*)"],
+  // Action requests are intentionally covered so the gate applies to them too.
+  matcher: ["/((?!_next/static/|_next/image$|favicon\\.ico$).*)"],
 };

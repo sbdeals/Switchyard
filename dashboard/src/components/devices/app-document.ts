@@ -37,6 +37,29 @@ async function relay(input, options, navigate) {
   return new Response(body ? Uint8Array.from(atob(body), c => c.charCodeAt(0)) : null, {status, headers});
 }
 window.fetch = (input, options) => relay(input, options, false);
+// Browser requests from srcdoc would resolve against the dashboard. CSP
+// blocks them. Resolve the app's own resources through its private channel.
+document.addEventListener("DOMContentLoaded", async () => {
+  const assets = document.querySelectorAll('link[rel="stylesheet"][href], img[src], script[src]');
+  for (const element of assets) {
+    const attr = element.tagName === "LINK" ? "href" : "src";
+    const value = element.getAttribute(attr);
+    if (!value || /^(?:blob|data):/i.test(value)) continue;
+    try {
+      const response = await relay(value, {}, false);
+      if (!response.ok) continue;
+      const objectURL = URL.createObjectURL(await response.blob());
+      if (element.tagName === "SCRIPT") {
+        const script = document.createElement("script");
+        script.async = false;
+        script.type = element.type;
+        script.integrity = element.integrity;
+        script.src = objectURL;
+        element.replaceWith(script);
+      } else element.setAttribute(attr, objectURL);
+    } catch { /* An unavailable resource must not prevent other assets loading. */ }
+  }
+});
 document.addEventListener("click", event => {
   const link = event.target.closest("a[href]");
   if (!link || event.defaultPrevented || link.getAttribute("href").startsWith("#")) return;
@@ -57,7 +80,7 @@ document.addEventListener("submit", event => {
 });
 `;
 
-const policy = "default-src 'none'; script-src 'unsafe-inline' data: blob:; style-src 'unsafe-inline' data:; " +
+const policy = "default-src 'none'; script-src 'unsafe-inline' data: blob:; style-src 'unsafe-inline' data: blob:; " +
   "img-src data: blob:; font-src data:; media-src data: blob:; base-uri 'none'; form-action 'none'";
 
 export function appDocument(path: string, reply: RelayReply) {

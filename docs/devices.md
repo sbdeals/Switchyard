@@ -78,7 +78,7 @@ reported by the worker. Only approve computers you trust with project inputs.
 
 | Role | What it does |
 | --- | --- |
-| Host apps | Runs an allowed stateless HTTP image in a local Linux Docker engine. On Windows use Docker Desktop with Linux containers. On macOS you can also use Colima or OrbStack. |
+| Host apps | Runs an approved HTTP image in a local Linux Docker engine. On Windows use Docker Desktop with Linux containers. On macOS you can also use Colima or OrbStack. |
 | Share capacity | Accepts untargeted requests for a compatible model or, with Host apps, previews. |
 | Receive AI work | Accepts requests addressed to this computer and a model it serves. |
 | Provide failover | Takes over compatible targeted work when another machine drops out. App replacements also need Host apps. |
@@ -106,25 +106,65 @@ It selects one local Unix socket or Windows named pipe, bypassing context
 lookup. If that engine is unavailable the worker stops. Remote Docker
 connections over SSH or TCP are rejected. AI-only workers can omit both flags.
 
-## Open a preview or send a prompt
+## Move an app and keep its address
 
-For a first preview, pair two computers with `--allow-apps`. Approve both
-for the same project and **Host apps**. Give the second **Provide failover**.
-Under **Work**, select the project and first computer, choose **App preview**,
-and try `nginx:alpine` on port 80. Open the ready link on the host computer.
-Drain the first machine and watch the replacement appear in **Recent work**.
-The standby gets a new link. Save anything you need outside the preview.
-For a stable domain, databases, volumes or outbound networking, use a
-[regular deployment](dashboard-guide.md).
+1. Join two computers with `--allow-apps`. Approve **Host apps** on both for
+   the same project. Give the standby **Provide failover**. For a shared pool,
+   select **Share capacity** on each host instead.
+2. In **Devices → Work**, select the project and first computer. Try
+   `nginx:alpine` on port 80 or an approved app that writes to `/data`.
+   Choose **Open app** and bookmark the link. It uses the dashboard address
+   and job ID. Sign in as a workspace admin to open it from another computer.
+3. Choose **Move** and a destination. Switchyard reserves a slot, pauses
+   requests, saves the source and restores the app on the other computer.
+   The link stays the same. **Drain** moves all eligible work off a device.
+   If no standby is available, saved apps wait for a compatible host.
+4. Check **Recent work** for the host and last save. Keep using the same
+   link after the switch. Stopping a portable app deletes its saved data.
 
-The other built-in image is `traefik/whoami:v1.11.0`. To allow a custom
-Docker Hub image, pull it locally, then pass its exact tag or digest with
-`--allow-image` alongside `--allow-apps`. Images must accept a non-root user,
-a read-only root, no volumes, no external network and a 2xx response at
-`/`. The relay uses BusyBox, strips browser credentials and sandboxes the
-response. Previews bind to loopback by default. The optional `--lan` flag
-permits unauthenticated HTTP on a private IPv4 network. Keep sensitive
-content out of previews. Worker cleanup leaves the Docker image cache intact.
+The dashboard is the only route to a portable app. Each worker makes outbound
+connections and runs the app on a private Docker network with no published
+port. Only the current lease can receive a request or commit a checkpoint.
+Each response waits for a consistent, encrypted save of `/data` on the
+dashboard volume. This includes files and embedded databases such as SQLite
+with their journals. Use a disk-backed volume for the dashboard. Back up
+`device-data/` with the device ledger, the matching session secret and
+the original Dokploy URL. Run one dashboard writer for this volume.
+
+During a planned move the outgoing app stays frozen through its final save.
+The dashboard retains the source checkpoint through restore verification and
+the new host's HTTP health check. On a failed move it can retry on the
+original host. If a computer disappears, its lease lapses within 30 seconds.
+A standby restores the last committed copy. Background writes between
+snapshots (normally about 10 seconds apart) can be lost on a crash. If the
+connection drops while a request is in progress, check its result before
+resubmitting. The controller does not replay an uncertain write.
+
+### Choosing a compatible image
+
+Use a Linux Docker engine with cgroup v2. The worker accepts `nginx:alpine`
+and `traefik/whoami:v1.11.0`. For another Docker Hub image, pull it on each
+host, then add `--allow-image studio/web:1` with the exact tag or digest to
+each join command. Use the same image version on all hosts. Only approve
+hosts you trust with the project's app and data.
+
+- The app must run as UID 65532 with a read-only root, no image-declared
+  volumes, no external networking and a healthy 2xx response to `GET /`.
+- Store persistent files and database journals in `/data`. Its private,
+  bounded scratch volume allows 32 MiB, 4,096 entries and a 16 MiB compressed
+  checkpoint. Use ordinary files and directories. Links, special files and
+  unsupported archives fail closed. Files in `/tmp` and memory are temporary.
+- The isolated viewer supports text, images, HTML, local forms and relative
+  fetch calls. Requests are limited to 64 KiB and replies to 4 MiB. Cookies,
+  authorization, redirects, upgrades and access to the dashboard DOM are
+  blocked. Use a [regular deployment](dashboard-guide.md) for a public
+  domain, external databases, large volumes, or an unrestricted web app.
+- Older workers and the explicit `--direct-apps` option run stateless
+  previews with worker-local links. `--lan` opts into unauthenticated HTTP
+  on a private IPv4 interface. Keep sensitive content out of those previews.
+  Portable apps never fall back to direct mode.
+
+## Send a prompt
 
 For AI, share a loopback model with `--ollama http://127.0.0.1:11434` or
 `--openai http://127.0.0.1:8080/v1`. Under **Work**, choose **AI request**
@@ -140,14 +180,16 @@ Closing a tab does not stop a preview. Use **Stop preview** to release it.
 **Drain** stops new assignments. For expiring devices, draining starts one
 minute before expiry. A lost heartbeat invalidates placements after 30 seconds.
 A replacement requires a compatible online device with spare capacity.
-Work may restart, and unsaved app state cannot migrate. **Revoke** invalidates
+In-flight AI work may restart. **Revoke** invalidates
 the worker credential. A disconnected worker stops when its lease expires.
 
 ## Give a teammate access
 
 Open **Team** to invite a named person, agent or automation account to one
 project for up to 30 days. Share the one-time token privately. A viewer can
-read project job status. An operator can also submit and cancel shared work.
+read project job status. An operator can submit and cancel shared work,
+send app requests, move between pool hosts and resume a paused pool app.
+Choosing a specific host as an admin removes the job from the pool.
 Neither can manage computers, choose a specific host, change AI settings,
 invite people, read other users' replies or administer the dashboard.
 
@@ -159,10 +201,19 @@ start or stop a deployed service, use a separate
 [service grant](../mcp/README.md#share-one-project).
 
 Switchyard fences work and revokes grants before deleting project services.
-Failed cleanup may require issuing fresh grants. Changes made directly in
-Dokploy are reconciled when an admin opens Devices or Team. Detached work
-requires a verified inventory within the last 24 hours. Reopen Devices to
-refresh it. This does not change the membership expiry.
+Failed cleanup may require issuing fresh grants. Standard installs automatically
+recheck projects and admin authority while workers, model requests or team
+clients are active. They use the dashboard's configured Dokploy collector
+account. Changes in Dokploy are checked on the next request after 30 seconds.
+Device revocation, grant expiry and project removal still fence access at
+the controller. Refreshing the inventory never renews a membership.
+
+For manual installations, configure the dashboard's existing `DOKPLOY_EMAIL`
+and `DOKPLOY_PASSWORD` for an admin of the same workspace. Keep them on the
+dashboard server. Without this account, Devices indicates manual verification
+and an admin inventory is valid for at most 24 hours. Failed automatic checks
+block detached work. After a full 24-hour lapse the next verified inventory
+requires **Resume** for each saved app. Removed projects cannot be resumed.
 
 ## Recover an interrupted metadata write
 

@@ -13,7 +13,10 @@ const nextConfig: NextConfig = {
   },
   // Use the installed TypeScript compiler API. This keeps type checking active
   // in offline builders where child-process stdio cannot carry tsc --showConfig.
-  experimental: { useTypeScriptCli: false },
+  // A device commit can include 16 MiB of compressed data and a 4 MiB
+  // reply, both base64 encoded. Keep the normal login gate on this route.
+  // Handlers still enforce their own stream limits (128 KiB for device actions).
+  experimental: { useTypeScriptCli: false, proxyClientMaxBodySize: "27mb" },
   // dockerode pulls in docker-modem -> ssh2, which ships a native asset that
   // Turbopack can't bundle. We only use the local Docker socket, so keep these
   // as runtime-external Node modules instead of bundling them. `pg` similarly

@@ -53,6 +53,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/state":
             self.respond(json.dumps(self.server.state()), "application/json")
+        elif self.path == "/notebook.js":
+            self.respond('document.body.dataset.assets = "ready"', "text/javascript")
         elif self.path == "/":
             self.page()
         else:
@@ -117,6 +119,7 @@ output { overflow-wrap:anywhere }
 <form method="post" action="/save">
 <input id="note" name="note" placeholder="Remember this…" maxlength="180" required>
 <button type="submit">Save</button></form>
+<script src="/notebook.js"></script>
 <article>
 <section><b>File</b><output id="file">$file</output></section>
 <section><b>SQLite</b><output id="sqlite">$sqlite</output></section>

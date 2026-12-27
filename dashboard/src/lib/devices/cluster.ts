@@ -100,7 +100,7 @@ export function manage(caller: Principal, input?: DeviceAction) {
     if (caller.role === "viewer") throw denied();
     if (input.action === "run") {
       if (!active.has(input.projectId) || (!admin && input.deviceId)) throw denied();
-      const job = submit(state, now, actor, input.projectId, input.task, input.deviceId);
+      const job = submit(state, now, actor, input.projectId, input.task, input.deviceId, undefined, input.portable);
       return { job: publicJob(job, actor, caller) };
     }
     if (input.action === "request") throw denied(); // handled separately outside the ledger lock
@@ -108,6 +108,16 @@ export function manage(caller: Principal, input?: DeviceAction) {
       const work = state.jobs.find(w => visible(w) && w.job.id === input.jobId);
       if (!work || (!admin && (input.deviceId || work.preferredId || work.move?.pooled === false))) throw denied();
       moveApp(state, work, input.deviceId, actor, now);
+      return { ok: true };
+    }
+    if (input.action === "resume") {
+      const work = state.jobs.find(w => visible(w) && w.job.id === input.jobId);
+      if (!work || (!admin && work.preferredId)) throw denied();
+      if (!work.job.paused || !work.task || !work.checkpoint) throw new DeviceError("This app is not paused.", 409);
+      delete work.job.paused;
+      work.job.moving = true;
+      event(state, now, actor, "resumed", work.job.id);
+      reconcile(state, now);
       return { ok: true };
     }
     if (input.action === "cancel") {

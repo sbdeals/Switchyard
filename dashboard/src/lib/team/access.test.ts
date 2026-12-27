@@ -5,7 +5,7 @@ import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { proxy } from "@/proxy";
 import { sealSession } from "../session";
-import { manageTeam, reconcileTeamProjects, restoreTeamProject, retireTeamProject, withTeamAccess } from "./access";
+import { manageTeam, reconcileTeamProjects, restoreTeamProject, retireTeamProject, withCurrentOperator, withTeamAccess } from "./access";
 
 vi.mock("server-only", () => ({}));
 vi.mock("../docker", () => ({}));
@@ -149,7 +149,41 @@ describe("project invitations", () => {
     expect((await withTeamAccess(api(token), use)).status).toBe(403);
     expect(use).toHaveBeenCalledOnce();
   });
-  it.each(["move", "request"])("audits %s and only admits an operator", async action => {
+  it("rechecks the exact operator at pickup and rejects a grant revoked after admission", async () => {
+    const { token } = await (await admin({ ...invite, role: "operator" })).json();
+    const response = await withTeamAccess(api(token, true), async grant => Response.json(grant), { action: "request" });
+    const scope = await response.json();
+    const check = async (authorized: boolean) => authorized;
+    expect(await withCurrentOperator(scope, async authorized => {
+      const files = await readdir(join(dir, "team"));
+      expect(files.some(file => file.endsWith(".json.lock"))).toBe(true);
+      return authorized;
+    })).toBe(true);
+    for (const change of [{ organizationId: "two" }, { projectId: "other" }, { actor: "admin:admin" },
+      { expiresAt: scope.expiresAt + 1 }]) {
+      expect(await withCurrentOperator({ ...scope, ...change }, check)).toBe(false);
+    }
+    const viewer = await (await admin(invite)).json();
+    const read = await withTeamAccess(api(viewer.token), async grant => Response.json(grant));
+    expect(await withCurrentOperator(await read.json(), check)).toBe(false);
+    await expect(withCurrentOperator(scope, async () => { throw new Error("Lost lease"); })).rejects.toThrow("Lost lease");
+    expect((await admin({ action: "revoke", id: scope.actor.slice("team:".length) })).status).toBe(200);
+    expect(await withCurrentOperator(scope, check)).toBe(false);
+  });
+  it("rejects pickup if the inventory lapses or a temporary operator expires", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { token, expiresAt } = await (await admin({ ...invite, role: "operator", ttlHours: 48 })).json();
+    const response = await withTeamAccess(api(token, true), async grant => Response.json(grant), { action: "request" });
+    const scope = await response.json();
+    const check = () => withCurrentOperator(scope, async authorized => authorized);
+    vi.setSystemTime(expiresAt - 1);
+    expect(await check()).toBe(false);
+    expect((await admin()).status).toBe(200);
+    expect(await check()).toBe(true);
+    vi.setSystemTime(expiresAt);
+    expect(await check()).toBe(false);
+  });
+  it.each(["move", "request", "resume"])("audits %s and only admits an operator", async action => {
     const viewer = await (await admin(invite)).json();
     const operator = await (await admin({ ...invite, role: "operator" })).json();
     const use = vi.fn(async () => Response.json({ ok: true }));

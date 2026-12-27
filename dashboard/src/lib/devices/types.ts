@@ -50,6 +50,7 @@ export interface Job {
   url?: string;
   portable?: true;
   moving?: true;
+  paused?: true;
   pooled?: true;
   savedAt?: number;
   savedBytes?: number;
@@ -78,10 +79,11 @@ export type DeviceAction =
   | (DeviceGrant & { action: "approve" })
   | (DeviceGrant & { action: "configure"; keepExpiry?: true })
   | { action: "drain" | "revoke"; deviceId: string }
-  | { action: "run"; projectId: string; deviceId?: string; task: Task }
+  | { action: "run"; projectId: string; deviceId?: string; task: Task; portable?: true }
   | { action: "move"; jobId: string; deviceId?: string }
   | { action: "request"; jobId: string; method: "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
       path: string; contentType?: string; body?: string }
+  | { action: "resume"; jobId: string }
   | { action: "cancel"; jobId: string };
 
 export interface RelayRequest {

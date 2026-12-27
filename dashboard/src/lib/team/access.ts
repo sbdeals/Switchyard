@@ -56,7 +56,8 @@ async function load(file: string): Promise<Ledger> {
 
 // Serialize revocation with authorization AND dispatch across route bundles.
 // A second process must fail closed during a write, even after interruption.
-async function transact<T>(handle: (state: Ledger, save: () => Promise<void>) => Promise<T>) {
+type Operation<T> = (state: Ledger, save: () => Promise<void>) => Promise<T>;
+async function locked<T>(handle: Operation<T>): Promise<T> {
   const dir = metadataDirectory("team");
   const file = join(dir, hash(process.env.DOKPLOY_URL ?? "").toString("hex") + ".json");
   return exclusive(file, async () => {
@@ -69,7 +70,11 @@ async function transact<T>(handle: (state: Ledger, save: () => Promise<void>) =>
     } finally {
       await unlink(file + ".lock");
     }
-  }).catch(unavailable);
+  });
+}
+
+function transact<T>(handle: Operation<T>) {
+  return locked(handle).catch(unavailable);
 }
 
 function log(state: Ledger, organizationId: string, actor: string, action: string, target: string) {
@@ -223,6 +228,23 @@ function activeProject(state: Ledger, organizationId: string, projectId: string,
   return record && now >= record.verifiedAt && now - record.verifiedAt < 86_400_000 && record.projectIds.includes(projectId);
 }
 
+/** Recheck an admitted request immediately before worker pickup. Keep the
+ * team lock through the device transaction, never through a network wait.
+ * Storage and callback errors propagate to the relay's error boundary. */
+export async function withCurrentOperator<T>(
+  scope: Omit<Grant, "role">, fn: (authorized: boolean) => Promise<T>,
+): Promise<T> {
+  return locked(state => {
+    const now = Date.now();
+    const matches = state.members.filter(member => "team:" + member.id === scope.actor);
+    const grant = matches[0];
+    return fn(matches.length === 1 && grant.role === "operator" && grant.revokedAt === undefined &&
+      grant.createdAt <= now && now < grant.expiresAt && grant.expiresAt === scope.expiresAt &&
+      grant.organizationId === scope.organizationId && grant.projectId === scope.projectId &&
+      !!activeProject(state, grant.organizationId, grant.projectId, now));
+  });
+}
+
 export async function manageTeam(request: Request) {
   if (request.method !== "GET" && !secureDashboardRequest(request)) return denied();
   if (request.headers.has("authorization")) return denied();
@@ -320,7 +342,7 @@ export async function withTeamAccess(
     const action = input && typeof input === "object" && "action" in input ? input.action : undefined;
     const write = request.method === "POST";
     const allowed = !write || (role === "operator" &&
-      (action === "run" || action === "cancel" || action === "move" || action === "request"));
+      (action === "run" || action === "cancel" || action === "move" || action === "request" || action === "resume"));
     const operation = write ? (allowed ? String(action) : "write") : "list";
     if (write && allowed) {
       log(state, organizationId, actor, "requested " + operation, projectId);

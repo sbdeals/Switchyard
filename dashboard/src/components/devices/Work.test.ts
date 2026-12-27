@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Device, DeviceSnapshot, Job } from "@/lib/devices/types";
 import { appLink } from "@/lib/devices/app-link";
 import { MoveDialog } from "./PortableApp";
-import { Work } from "./Work";
+import { Work, workPlacement } from "./Work";
 
 const id = "c335bc3d-75a5-4605-bd83-d86a868ce1b9";
 const host: Device = {
@@ -25,6 +25,32 @@ const render = (job = app, devices = [host]) => renderToStaticMarkup(createEleme
 }));
 
 describe("portable app controls", () => {
+  it("pins portable mode to the approved pool even when only direct workers are online", () => {
+    const direct = { ...host, id: "direct", machine: { ...host.machine, portable: undefined } };
+    const offline = { ...host, status: "offline" as const };
+    const mixed = [direct, offline];
+    expect(workPlacement(mixed, "p", "app", "")).toMatchObject({ portable: true, available: [] });
+    expect(render(app, mixed)).toContain("No portable host in the pool is online");
+    expect(workPlacement([direct, host], "p", "app", "")).toMatchObject({ portable: true, available: [host] });
+    expect(workPlacement([host], "p", "app", host.id).portable).toBe(true);
+    expect(workPlacement(mixed, "p", "app", direct.id)).toMatchObject({ portable: false, available: [direct] });
+    expect(workPlacement([host], "p", "ai", "").portable).toBe(false);
+    const unrelated: Device[] = [direct, { ...host, status: "revoked" }, { ...host, status: "expired" },
+      { ...host, projectIds: ["elsewhere"] }, { ...host, roles: ["host"] }, { ...host, roles: ["pool"] }];
+    expect(workPlacement(unrelated, "p", "app", "")).toMatchObject({ portable: false, available: [direct] });
+  });
+
+  it("shows an explicit resume instead of opening an app paused after verification lapsed", () => {
+    const paused = render({ ...app, status: "queued", paused: true });
+    expect(paused).toContain("Paused");
+    expect(paused).toContain("Project verification expired");
+    expect(paused).toContain("1 KiB");
+    expect(paused).toContain(">Resume<");
+    expect(paused).not.toContain("Open app");
+    expect(paused).not.toContain(">Move<");
+    expect(render()).not.toContain(">Resume<");
+  });
+
   it("keeps one private link through handoff and shows the latest saved data", () => {
     const ready = render();
     expect(ready).toContain("SQLite");

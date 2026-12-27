@@ -1,6 +1,7 @@
 import "server-only";
 import { z } from "zod";
 import { isDeviceTransport, secureDashboardRequest } from "../device-transport";
+import { withCurrentOperator } from "../team/access";
 import { json, readBody } from "../platform/api";
 import { readCheckpoint, saveCheckpoint } from "./checkpoint";
 import type { Principal } from "./cluster";
@@ -34,12 +35,16 @@ type RequestAction = Extract<DeviceAction, { action: "request" }>;
 /** Only requests and connections are transient. The active lease, outstanding
  * request ID, increasing revision and snapshot survive restart.
  * A lost response is never automatically resubmitted to another writer. */
-type Admission = { lease: string; request: RelayRequest; expiresAt: number; pooled: boolean };
-type Pending = Admission & { finish(value?: RelayReply): void };
+type Operator = Extract<Principal, { projectId: string }>;
+type Admission = { lease: string; request: RelayRequest; expiresAt: number; operator?: Operator };
+type Pending = Admission & { claimed?: true; finish(value?: RelayReply, error?: DeviceError): void };
 const runtime = globalThis as typeof globalThis & {
   __switchyardRelay?: { pending: Map<string, Pending>; waiting: Map<string, () => void> };
 };
 const { pending, waiting } = runtime.__switchyardRelay ??= { pending: new Map(), waiting: new Map() };
+
+const unavailable = () => new DeviceError("Waiting for an app host.", 503, "not_dispatched");
+const busy = () => new DeviceError("App is handling another request.", 429, "not_dispatched");
 
 export function admit(caller: Principal, input: RequestAction): Promise<Admission> {
   return transaction({ organizationId: caller.organizationId }, (state, now) => {
@@ -50,12 +55,13 @@ export function admit(caller: Principal, input: RequestAction): Promise<Admissio
       if (!caller.projects.some(p => p.projectId === work.job.projectId)) throw denied();
     } else if (caller.role !== "operator" || caller.projectId !== work.job.projectId ||
         !(caller.expiresAt > now) || work.preferredId || work.move?.pooled === false) throw denied();
-    if (!work.lease?.serving || work.job.moving) throw new DeviceError("Waiting for an app host.", 503);
-    if (work.lease.requestId) throw new DeviceError("App is handling another request.", 429);
+    if (work.job.paused) throw new DeviceError("Resume this app in Devices first.", 409);
+    if (!work.lease?.serving || work.job.moving) throw unavailable();
+    if (work.lease.requestId) throw busy();
     const headers: Record<string, string> = {};
     if (input.contentType) headers["content-type"] = input.contentType;
     return {
-      lease: work.lease.id, pooled: caller.role !== "admin",
+      lease: work.lease.id, operator: caller.role === "admin" ? undefined : caller,
       expiresAt: Math.min(now + 10_000, caller.role === "admin" ? Infinity : caller.expiresAt),
       request: { id: newId(), method: input.method, path: input.path, headers, body: input.body ?? "" },
     };
@@ -64,14 +70,18 @@ export function admit(caller: Principal, input: RequestAction): Promise<Admissio
 
 export async function dispatch(admission: Admission): Promise<RelayReply> {
   const { lease } = admission;
-  if (pending.has(lease)) throw new DeviceError("App is handling another request.", 429);
+  if (pending.has(lease)) throw busy();
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => finish(), 40_000);
-    function finish(value?: RelayReply) {
+    const pickup = setTimeout(() => {
+      if (!pending.get(lease)?.claimed) finish(undefined, unavailable());
+    }, Math.max(0, admission.expiresAt - Date.now()));
+    function finish(value?: RelayReply, error?: DeviceError) {
       clearTimeout(timer);
+      clearTimeout(pickup);
       pending.delete(lease);
       if (value) resolve(value);
-      else reject(new DeviceError("No confirmed response. Check the app before submitting again.", 504));
+      else reject(error ?? new DeviceError("No confirmed response. Check the app before submitting again.", 504));
     }
     pending.set(lease, { ...admission, finish });
     waiting.get(lease)?.();
@@ -88,6 +98,14 @@ function host(state: Ledger, token: string, now: number) {
 }
 
 async function exchangeOnce(token: string, input: Exchange) {
+  // An operator can be revoked after submitting a request but before a
+  // worker claims it. Revalidate this exact admission in team → device order.
+  const candidate = input.action === "next" ? pending.get(input.leaseId) : undefined;
+  const run = (authorized: boolean) => claim(token, input, candidate, authorized);
+  return candidate?.operator ? withCurrentOperator(candidate.operator, run) : run(true);
+}
+
+async function claim(token: string, input: Exchange, candidate: Pending | undefined, authorized: boolean) {
   return transaction({ token }, async (state, now) => {
     reconcile(state, now);
     const device = host(state, token, now);
@@ -108,11 +126,12 @@ async function exchangeOnce(token: string, input: Exchange) {
       if (!lease.serving || lease.requestId) throw denied();
       if (work.job.moving) return { drain: true };
       const entry = pending.get(lease.id);
-      if (!entry) return;
-      if (entry.expiresAt <= now || (entry.pooled && work.preferredId)) {
-        entry.finish();
+      if (!entry || entry !== candidate) return;
+      if (!authorized || entry.expiresAt <= now || (entry.operator && work.preferredId)) {
+        entry.finish(undefined, !authorized ? denied() : unavailable());
         return;
       }
+      entry.claimed = true;
       lease.requestId = entry.request.id;
       return { request: entry.request };
     }

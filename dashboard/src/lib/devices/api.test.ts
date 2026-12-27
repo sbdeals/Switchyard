@@ -1,6 +1,6 @@
 import { gzipSync } from "node:zlib";
 import { POST as relay } from "@/app/api/devices/relay/route";
-import { mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +12,8 @@ import { retireTeamProject } from "../team/access";
 import { sealSession } from "../session";
 import { manage, reconcileProjects, restoreProject, retireProject } from "./cluster";
 import { deviceModels, runDeviceModel } from "./inference";
+import { saveCheckpoint } from "./checkpoint";
+import { transaction } from "./ledger";
 import { AI_MS, DRAIN_MS, HEARTBEAT_MS } from "./scheduler";
 import type { DeviceSnapshot, Lease, Machine, PollResponse, Report, Role } from "./types";
 
@@ -962,5 +964,93 @@ describe("portable app handoff", () => {
     await sendRelay(a, lease, commit(2, updated), 403);
     const [standby] = (await poll(b)).leases;
     expect((await sendRelay(b, standby, restore)).archive).toBe(original);
+  });
+
+  it("revokes a queued operator write before worker pickup", async () => {
+    const device = await pair(["pool", "host"], portable);
+    const lease = await start(device, true);
+    const token = await grant("operator");
+    const result = team(token, request(lease.jobId), 403);
+    await vi.waitFor(async () => {
+      const history = (await read(send("team"))).audit;
+      expect(history.some((item: { action: string }) => item.action === "allowed request")).toBe(true);
+    });
+    const { members } = await read(send("team"));
+    await read(send("team", { action: "revoke", id: members[0].id }));
+    expect(await sendRelay(device, lease, { action: "next", revision: 1 })).toEqual({});
+    await result;
+    await sendRelay(device, lease, commit(1));
+  });
+
+  it.each([true, false])("requires explicit resume after a full verification lapse (worker first %s)", async workerFirst => {
+    const device = await pair(["host", "pool"], portable);
+    const lease = await start(device, true);
+    now += 24 * hour;
+    if (workerFirst) expect((await poll(device)).leases).toEqual([]);
+    expect((await snapshot()).jobs[0]).toMatchObject({ paused: true, status: "queued" });
+    expect((await poll(device)).leases).toEqual([]);
+    await sendRelay(device, lease, commit(1), 403);
+    await admin({ action: "resume", jobId: lease.jobId });
+    const [fresh] = (await poll(device)).leases;
+    expect(fresh.leaseId).not.toBe(lease.leaseId);
+    expect(await sendRelay(device, fresh, restore)).toEqual({ archive: original, revision: 1 });
+  });
+
+  it("never downgrades on launch and never assigns a direct listener to a portable worker", async () => {
+    const direct = await pair(["host", "pool", "failover"]);
+    const primary = await pair(["host", "pool", "failover"], portable);
+    await work(primary.token, { action: "leave" });
+    await admin(run(app, primary.deviceId), 409);
+    await admin(run(app), 409);
+    await admin({ ...run(app, direct.deviceId), portable: true }, 403);
+    await admin({ ...run(ai), portable: true }, 400);
+    await admin(run(app, direct.deviceId));
+    await work(direct.token, { action: "leave" });
+    expect((await poll(primary)).leases).toEqual([]);
+  });
+
+  it("reserves the last destination slot before either writer drains", async () => {
+    const a = await pair(["host"], portable);
+    const b = await pair(["host"], portable);
+    const c = await pair(["host"], portable);
+    const first = await start(a);
+    const second = await start(b);
+    await admin({ action: "move", jobId: first.jobId, deviceId: c.deviceId });
+    await admin({ action: "move", jobId: second.jobId, deviceId: c.deviceId }, 409);
+    expect((await snapshot()).jobs.find(j => j.id === second.jobId)?.moving).toBeUndefined();
+    expect((await poll(c)).leases).toEqual([]);
+  });
+
+  it("retries the original portable host when a compatible standby is full", async () => {
+    const a = await pair(["host"], portable);
+    const b = await pair(["host", "failover"], portable);
+    const first = await start(a);
+    await start(b);
+    expect((await poll(a, [{ ...fence(first), status: "failed" }])).leases).toEqual([]);
+    now += HEARTBEAT_MS;
+    const [retry] = (await poll(a)).leases;
+    expect((await sendRelay(a, retry, restore)).archive).toBe(original);
+  });
+
+  it("removes an unpublished first checkpoint and retries failed deletion after cancellation", async () => {
+    const device = await pair(["host"], portable);
+    const { job } = await admin(run(app, device.deviceId));
+    await poll(device);
+    await expect(transaction({ organizationId: "org" }, async state => {
+      await saveCheckpoint("org", state.jobs[0], original, now);
+      throw new Error("Lease expired before publication");
+    })).rejects.toThrow("Lease expired");
+    const files = join(directory, "device-data");
+    const [name] = await readdir(files);
+    expect(name).toBeTruthy();
+    // Force unlink to fail for one transaction without relying on OS permissions.
+    const file = join(files, name);
+    await rename(file, file + ".held");
+    await mkdir(file);
+    await admin({ action: "cancel", jobId: job.id });
+    await rm(file, { recursive: true });
+    await rename(file + ".held", file);
+    expect((await snapshot()).jobs[0].status).toBe("cancelled");
+    expect(await readdir(files)).toEqual([]);
   });
 });

@@ -55,6 +55,7 @@ export interface Ledger {
   projectIds: string[];
   verifiedAt?: number;
   retiredProjectIds: string[];
+  pendingCleanup?: string[];
   /** Expired scopes are retained solely to detect omissions at the next sync. */
   pausedProjectIds?: string[];
   invitations: { hash: string; expiresAt: number }[];
@@ -144,18 +145,28 @@ export async function transaction<T>(access: Access, fn: (state: Ledger, now: nu
       state.retiredProjectIds ??= [];
       if (locator(state.organizationId) !== index ||
           ("organizationId" in access && access.organizationId !== state.organizationId)) throw denied();
-      const saved = state.jobs.filter(w => w.checkpoint).map(w => w.job.id);
+      // A worker can lose its lease between the sidecar and ledger writes.
+      // Track even a first, unpublished checkpoint by its active job ID.
+      const portable = state.jobs.filter(w => w.job.portable && w.task).map(w => w.job.id);
+      // Retried deletions refer only to jobs already fenced by a durable write.
+      if (state.pendingCleanup) {
+        const remaining: string[] = [];
+        for (const id of state.pendingCleanup) {
+          if (state.jobs.some(w => w.job.id === id && (w.task || w.checkpoint))) continue;
+          if (!await discardCheckpoints(state.organizationId, id)) remaining.push(id);
+        }
+        if (remaining.length) state.pendingCleanup = remaining;
+        else delete state.pendingCleanup;
+      }
       const result = await fn(state, Date.now());
+      const removed = portable.filter(id => !state.jobs.some(w => w.job.id === id && (w.task || w.checkpoint)));
+      if (removed.length) (state.pendingCleanup ??= []).push(...removed);
       const next = JSON.stringify(state);
       if (next !== previous) {
         await durableWrite(file, sealAiSecret(next, context));
         // Explicit stop or verified retirement only. Never remove the authoritative
         // copy when a device disconnects or a replacement fails its health check.
-        for (const jobId of saved) {
-          if (!state.jobs.some(w => w.job.id === jobId && w.checkpoint)) {
-            await discardCheckpoints(state.organizationId, jobId);
-          }
-        }
+        for (const id of removed) await discardCheckpoints(state.organizationId, id);
       }
       return result;
     } finally {

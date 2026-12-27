@@ -153,10 +153,20 @@ export async function checkDevices(page) {
     return instance;
   }
 
-  async function openNotebook(link, path, note, count) {
+  async function openNotebook(link, path, note, count, { save = false } = {}) {
     const [viewer] = await Promise.all([page.waitForEvent("popup"), link.click()]);
     try {
       const frame = viewer.frameLocator('iframe[title="Device app"]');
+      await frame.locator('body[data-assets="ready"]').waitFor();
+      assert.equal(await frame.locator("body").evaluate(() => {
+        try { return !!parent.document; } catch { return false; }
+      }), false, "App can read the dashboard");
+      if (save) {
+        await frame.getByLabel("Write a note").fill(note);
+        await frame.getByRole("button", { name: "Save", exact: true }).click();
+        // The successful form reply replaces the sandboxed frame.
+        await frame.locator("#file").filter({ hasText: note }).waitFor();
+      }
       assert.equal(await frame.locator("#count").textContent(), String(count));
       for (const id of ["file", "sqlite"]) assert.equal(await frame.locator("#" + id).textContent(), note);
       assert.equal(viewer.url(), origin + path);
@@ -177,11 +187,11 @@ export async function checkDevices(page) {
     const link = page.getByRole("link", { name: "Open app", exact: true });
     const path = await link.getAttribute("href");
     assert.equal(path, "/devices/apps/" + jobId);
-    await writeNote("Ready to move", 1);
-    await openNotebook(link, path, "Ready to move", 1);
+    await openNotebook(link, path, "Ready to move", 1, { save: true });
     await admin({ action: "move", jobId, deviceId: second.id });
     const moved = await readNote(second.id, "Ready to move", 1);
     assert.notEqual(moved, original);
+    await openNotebook(link, path, "Ready to move", 1);
 
     // No further read, graceful drain, periodic save or retry between the
     // confirmed POST and loss of its worker. Both stores must survive it.

@@ -14,6 +14,14 @@ where older versions are described too.
 - Pair Linux, Windows and macOS computers in [Devices](docs/devices.md).
   Approve a fingerprint, assign projects and choose a permanent or temporary
   membership. Share AI or Docker capacity, delegate work and drain to a standby.
+- Move a Devices app between approved Docker hosts with the same dashboard
+  link and encrypted `/data` checkpoints. Standbys restore the last committed
+  files and embedded databases after a disconnect. The CLI and MCP can
+  move, resume and send requests to these apps.
+- Standard installs automatically recheck project access while detached
+  workers and agents are active. Expiry and revocation remain independent.
+- The desktop app identifies Colima and OrbStack by name. A working local
+  ingress no longer triggers the warning about disabled app links.
 - Invite a viewer or operator to one project's jobs. Review activity and
   revoke access independently of compute membership. Use the same permissions
   through the CLI and scoped MCP tools.

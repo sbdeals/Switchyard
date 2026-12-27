@@ -14,7 +14,7 @@ async function response(fn: () => Promise<unknown>) {
   try {
     return json(await fn());
   } catch (error) {
-    if (error instanceof DeviceError) return json({ error: error.message }, error.status);
+    if (error instanceof DeviceError) return json({ error: error.message, code: error.code }, error.status);
     return json({ error: "Device storage unavailable. Try again." }, 503);
   }
 }

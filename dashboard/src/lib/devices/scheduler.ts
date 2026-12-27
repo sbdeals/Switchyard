@@ -24,7 +24,7 @@ export function currentInventory(state: Ledger, now: number): boolean {
 function permitted(device: Device, work: Work, backup: boolean): boolean {
   if (!device.projectIds.includes(work.job.projectId)) return false;
   if (work.job.kind === "app" && !device.roles.includes("host")) return false;
-  if (work.job.portable && !device.machine.portable) return false;
+  if (work.job.kind === "app" && !!work.job.portable !== !!device.machine.portable) return false;
   if (work.move?.to === device.id && !work.move.pooled) return true;
   // Pooled requests stay in their pool, even on retry. Only an explicitly
   // targeted job can fall back to a separately authorized standby.
@@ -48,6 +48,7 @@ export function finish(state: Ledger, work: Work, now: number, status: "failed" 
   if (error) work.job.error = error;
   delete work.job.url;
   delete work.job.moving;
+  delete work.job.paused;
   delete work.move;
   delete work.task;
   delete work.lease;
@@ -74,7 +75,7 @@ function checkCapacity(state: Ledger, work: Work) {
 }
 
 export function submit(state: Ledger, now: number, actor: string, projectId: string,
-  task: Task, preferredId?: string, purpose?: CompletionPurpose): Job {
+  task: Task, preferredId?: string, purpose?: CompletionPurpose, portable?: true): Job {
   if (!currentInventory(state, now) || !state.projectIds.includes(projectId)) throw denied();
   const job: Job = {
     id: newId(), projectId, kind: task.kind, label: task.kind === "app" ? task.image : task.model,
@@ -85,6 +86,15 @@ export function submit(state: Ledger, now: number, actor: string, projectId: str
     ...(purpose === "probe" && { probe: true }),
     deadline: now + (task.kind === "app" ? START_MS : AI_MS),
   };
+  // Choose the mode before checking liveness. A missing portable host may
+  // never change the request into a direct listener on another machine.
+  if (task.kind === "app" && (portable || state.members.some(({ device: d }) =>
+      d.status !== "revoked" && d.status !== "expired" && d.machine.portable && d.roles.includes("host") &&
+      d.projectIds.includes(projectId) && (preferredId ? d.id === preferredId : d.roles.includes("pool"))))) {
+    job.portable = true;
+    if (!preferredId) job.pooled = true;
+    job.url = "/devices/apps/" + job.id;
+  }
   const primary = state.members.filter(({ device }) => device.status !== "revoked" &&
     device.status !== "expired" && permitted(device, work, false));
   if (preferredId && !primary.length) throw denied();
@@ -93,13 +103,6 @@ export function submit(state: Ledger, now: number, actor: string, projectId: str
       throw new DeviceError("No approved device is online with that capability for this project.", 409);
     }
     work.recovering = true;
-  }
-  // Never mix direct and checkpointed hosts, even on retry.
-  const eligible = work.recovering ? state.members.filter(({ device }) => permitted(device, work, true)) : primary;
-  if (task.kind === "app" && eligible.some(({ device }) => canRun(device, work) && device.machine.portable)) {
-    job.portable = true;
-    if (!preferredId) job.pooled = true;
-    job.url = "/devices/apps/" + job.id;
   }
   checkCapacity(state, work);
   event(state, now, actor, "run", job.id);
@@ -201,7 +204,10 @@ function assign(state: Ledger, work: Work, used: Map<string, number>, now: numbe
   }
   const router = new ComputeRouter({ workers: candidates, budgetMicroUsd: 0, now: () => now });
   const route = router.routeEnvelope({ id: work.job.id, dataClass: "internal" }, { estimatedCostMicroUsd: 0 });
-  if (!route.allowed) return;
+  if (!route.allowed) {
+    if (work.checkpoint && work.failedOn.length) work.retryAt ??= now + HEARTBEAT_MS;
+    return;
+  }
   const deviceId = route.worker.id;
   const member = state.members.find(m => m.device.id === deviceId)!;
   work.lease = { id: route.reservation.reservationId, deviceId, expiresAt: until(member, work, now) };
@@ -244,11 +250,15 @@ export function reconcile(state: Ledger, now: number) {
     if (!projects.has(work.job.projectId)) {
       if (work.checkpoint && state.pausedProjectIds?.includes(work.job.projectId)) {
         queue(work, now);
+        delete work.move;
+        delete work.job.moving;
+        work.job.paused = true;
         continue;
       }
       finish(state, work, now, "cancelled", "system");
       continue;
     }
+    if (work.job.paused) continue;
     if (work.deadline && now >= work.deadline) {
       finish(state, work, now, "failed", "system", "The device request timed out.");
       continue;
@@ -293,7 +303,14 @@ export function reconcile(state: Ledger, now: number) {
     }
   }
   for (const work of state.jobs) {
-    if (work.task && !work.lease && projects.has(work.job.projectId)) assign(state, work, used, now);
+    // Reserve the destination until its lease can be assigned. A second
+    // move or unrelated dispatch may not steal the last slot during drain.
+    if (work.move && work.lease && work.lease.deviceId !== work.move.to) {
+      used.set(work.move.to, (used.get(work.move.to) ?? 0) + 1);
+    }
+  }
+  for (const work of [...state.jobs].sort((a, b) => Number(!!b.move) - Number(!!a.move))) {
+    if (work.task && !work.job.paused && !work.lease && projects.has(work.job.projectId)) assign(state, work, used, now);
   }
   // Keep all active jobs. Private inference results have a much shorter life
   // and are removed immediately after the originating request consumes them.
@@ -392,7 +409,7 @@ export function moveApp(state: Ledger, work: Work, deviceId: string | undefined,
     d.id !== from && (deviceId ? d.id === deviceId : d.roles.includes("pool")) &&
     d.roles.includes("host") && d.projectIds.includes(work.job.projectId) &&
     d.status === "online" && d.machine.docker && d.machine.portable &&
-    state.jobs.filter(w => w.lease?.deviceId === d.id || w.retiring?.deviceId === d.id).length < d.machine.slots);
+    state.jobs.filter(w => w.lease?.deviceId === d.id || w.retiring?.deviceId === d.id || w.move?.to === d.id).length < d.machine.slots);
   if (!target) throw new DeviceError("No other approved app host has a free slot for this project.", 409);
   work.failedOn = [];
   work.move = { from, to: target.id, pooled: !deviceId, until: now + START_MS };

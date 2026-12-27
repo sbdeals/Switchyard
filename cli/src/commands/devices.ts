@@ -74,7 +74,8 @@ export function createDevicesCommand() {
     .option("--device <id>", "target one device with admin access (omit for project pool)");
   target("run-app <image>").description("Launch an HTTP app from Docker Hub. Portable hosts retain /data across moves.")
     .requiredOption("--port <port>", "HTTP port inside the container", parsePort)
-    .action((image, { project, device, port }) => send({ action: "run", projectId: project, deviceId: device,
+    .option("--portable", "require a stable dashboard link and saved /data across moves")
+    .action((image, { project, device, port, portable }) => send({ action: "run", projectId: project, deviceId: device, portable,
       task: { kind: "app", image, port } }));
   target("run-ai <model>").description("Submit a prompt from standard input to an approved local model")
     .action(async (model, { project, device }) => send({ action: "run", projectId: project, deviceId: device,
@@ -82,6 +83,8 @@ export function createDevicesCommand() {
   command.command("move <job-id>").description("Move a ready portable app with its dashboard link and /data")
     .option("--device <id>", "choose the host as an admin, removing operator control (omit to stay in the pool)")
     .action((jobId, { device }) => send({ action: "move", jobId, deviceId: device }));
+  command.command("resume <job-id>").description("Resume a portable app paused when project verification expired")
+    .action(jobId => send({ action: "resume", jobId }));
   command.command("request <job-id> [path]").description("Send a request to a portable app and show a short, untrusted response")
     .option("--method <method>", "GET, HEAD, POST, PUT, PATCH or DELETE", "GET")
     .option("--data-stdin", "read a UTF-8 request body from stdin (up to 64 KiB, no credentials)")
