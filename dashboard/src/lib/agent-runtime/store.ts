@@ -5,6 +5,8 @@ import { chmod, lstat, mkdir, open, readdir, rename, unlink } from "node:fs/prom
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { AgentError } from "./errors";
+import { actionReceipt, receiptHistory, type ActionReceipt } from "./receipts";
+import { RECEIPT_LIMIT } from "./types";
 import type { AgentScope, AgentSession } from "./types";
 
 const runtime = globalThis as typeof globalThis & { switchyardSessionLocks?: Map<string, Promise<void>> };
@@ -64,7 +66,11 @@ function missing(error: unknown) {
   return error instanceof Error && "code" in error && error.code === "ENOENT";
 }
 
-type SessionFile = AgentScope & { version: 1; id: string; iv: string; tag: string; data: string };
+type RecordScope = Partial<AgentScope> & { id: string };
+type SessionFile = RecordScope & { version: 1; iv: string; tag: string; data: string };
+// Non-UUID keys cannot be retrieved or deleted by the chat endpoints.
+const SETTINGS_ID = "settings";
+const RECEIPTS_ID = "receipts";
 
 /**
  * One directory per verified principal on this Dokploy installation. Encrypt the
@@ -74,6 +80,7 @@ type SessionFile = AgentScope & { version: 1; id: string; iv: string; tag: strin
 export class AgentSessionStore {
   private readonly directory: string;
   private readonly key: Buffer;
+  private readonly revisionKey: Buffer;
 
   constructor(owner: string, directory = defaultDirectory(), secret = process.env.SWITCHYARD_SESSION_SECRET) {
     if (!owner || !secret) throw new Error("Session storage identity unavailable.");
@@ -84,6 +91,7 @@ export class AgentSessionStore {
     const identity = derive("directory").toString("hex");
     this.directory = resolve(directory, identity);
     this.key = derive("storage");
+    this.revisionKey = derive("settings-revision");
   }
 
   private file(id: string) {
@@ -107,18 +115,17 @@ export class AgentSessionStore {
     try { await folder.sync(); } finally { await folder.close(); }
   }
 
-  private metadata({ id, projectId, environmentId }: AgentScope & { id: string }) {
+  private metadata({ id, projectId, environmentId }: RecordScope) {
     return Buffer.from(JSON.stringify([1, id, projectId, environmentId]));
   }
 
-  private async persist(session: AgentSession) {
-    const file = this.file(session.id);
+  private async persist(file: string, scope: RecordScope, value: unknown, beforeCommit?: () => void) {
     const iv = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", this.key, iv);
-    cipher.setAAD(this.metadata(session));
-    const data = Buffer.concat([cipher.update(JSON.stringify(session)), cipher.final()]);
+    cipher.setAAD(this.metadata(scope));
+    const data = Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()]);
     const record: SessionFile = {
-      version: 1, id: session.id, projectId: session.projectId, environmentId: session.environmentId,
+      version: 1, id: scope.id, projectId: scope.projectId, environmentId: scope.environmentId,
       iv: iv.toString("base64"), tag: cipher.getAuthTag().toString("base64"), data: data.toString("base64"),
     };
     const encoded = JSON.stringify(record);
@@ -132,6 +139,7 @@ export class AgentSessionStore {
       } finally {
         await handle.close();
       }
+      beforeCommit?.();
       await rename(temp, file);
       // Persist the rename before an approved effect can leave this process.
       await this.syncDirectory();
@@ -147,12 +155,11 @@ export class AgentSessionStore {
       if (await lstat(file).catch((error) => { if (!missing(error)) throw error; })) {
         throw new AgentError(409, "Session already exists.");
       }
-      await this.persist(session);
+      await this.persist(file, session, session);
     });
   }
 
-  async get(id: string): Promise<AgentSession> {
-    const file = this.file(id);
+  private async readRecord<T>(file: string, id: string, decode: (value: unknown, record: SessionFile) => T): Promise<T> {
     let raw: string;
     await this.checkDirectory();
     try {
@@ -179,16 +186,69 @@ export class AgentSessionStore {
       decipher.setAAD(this.metadata(record));
       decipher.setAuthTag(Buffer.from(record.tag, "base64"));
       const data = Buffer.concat([decipher.update(Buffer.from(record.data, "base64")), decipher.final()]);
-      const session: AgentSession = JSON.parse(data.toString("utf8"));
+      return decode(JSON.parse(data.toString("utf8")), record);
+    } catch {
+      // Parser diagnostics may quote file contents. Never propagate them.
+      throw new InvalidRecord();
+    }
+  }
+
+  async get(id: string): Promise<AgentSession> {
+    return this.readRecord(this.file(id), id, (value, record) => {
+      const session = value as AgentSession;
       if (session.id !== id || session.projectId !== record.projectId || session.environmentId !== record.environmentId
         || ![session.resources, session.snapshots, session.turns, session.approvals, session.handoffs].every(Array.isArray)) {
         throw new InvalidRecord();
       }
       return session;
-    } catch {
-      // Parser diagnostics may quote file contents. Never propagate them.
-      throw new InvalidRecord();
-    }
+    });
+  }
+
+  settingsRevision(projectId: string, canEdit: boolean, nameVersion: string, projectVersion: string) {
+    return createHmac("sha256", this.revisionKey)
+      .update(JSON.stringify([projectId, canEdit, nameVersion, projectVersion])).digest("hex");
+  }
+
+  private async readAuxiliary(id: typeof SETTINGS_ID | typeof RECEIPTS_ID): Promise<unknown> {
+    const file = join(this.directory, id + ".json");
+    return this.readRecord(file, id, (value, record) => {
+      if (record.projectId !== undefined || record.environmentId !== undefined) throw new InvalidRecord();
+      return value;
+    }).catch(error => {
+      if (!(error instanceof AgentError && error.status === 404)) throw error;
+    });
+  }
+
+  readSettings() {
+    return this.readAuxiliary(SETTINGS_ID);
+  }
+
+  async readReceipts(): Promise<ActionReceipt[]> {
+    const value = await this.readAuxiliary(RECEIPTS_ID);
+    if (value === undefined) return [];
+    const result = receiptHistory.safeParse(value);
+    if (!result.success) throw new InvalidRecord();
+    return result.data;
+  }
+
+  async saveReceipt(receipt: Omit<ActionReceipt, "targetType"> & { targetType?: string }) {
+    const entry = actionReceipt.safeParse(receipt);
+    if (!entry.success) throw new InvalidRecord();
+    const file = join(this.directory, RECEIPTS_ID + ".json");
+    await this.checkDirectory(true);
+    await exclusive(file, async () => {
+      const previous = await this.readReceipts();
+      const next = [entry.data, ...previous.filter(item => item.approvalId !== entry.data.approvalId)];
+      await this.persist(file, { id: RECEIPTS_ID }, next.slice(0, RECEIPT_LIMIT));
+    });
+  }
+
+  /** Hold the same lock across a settings change or a permission-dependent operation. */
+  async withSettings<T>(operation: (value: unknown, save: (value: unknown) => Promise<void>) => Promise<T>) {
+    const file = join(this.directory, SETTINGS_ID + ".json");
+    await this.checkDirectory(true);
+    return exclusive(file, async () => operation(await this.readSettings(),
+      value => this.persist(file, { id: SETTINGS_ID }, value)));
   }
 
   async list(scope: AgentScope): Promise<AgentSession[]> {
@@ -210,7 +270,11 @@ export class AgentSessionStore {
   }
 
   /** Re-read under the lock. The caller can durably claim an approval before I/O. */
-  async update<T>(id: string, operation: (session: AgentSession, checkpoint: () => Promise<void>) => Promise<T>) {
+  async update<T>(
+    id: string,
+    operation: (session: AgentSession, checkpoint: () => Promise<void>, unchanged: () => void) => Promise<T>,
+    beforeCommit?: () => void,
+  ) {
     const file = this.file(id);
     await this.checkDirectory();
     return exclusive(file, async () => {
@@ -218,10 +282,11 @@ export class AgentSessionStore {
       const checkpoint = async () => {
         if (session.id !== id) throw new InvalidRecord();
         session.updatedAt = new Date().toISOString();
-        await this.persist(session);
+        await this.persist(file, session, session, beforeCommit);
       };
-      const result = await operation(session, checkpoint);
-      await checkpoint();
+      let changed = true;
+      const result = await operation(session, checkpoint, () => { changed = false; });
+      if (changed) await checkpoint();
       return result;
     });
   }

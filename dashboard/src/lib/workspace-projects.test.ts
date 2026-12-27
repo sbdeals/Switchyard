@@ -142,9 +142,28 @@ describe("unified project tools", () => {
     expect(ui.render().control(label).disabled).toBe(false);
   });
 
+  it("offers Agent on an empty workspace, guards entry and drops it on access loss", () => {
+    const ui = mount([]);
+    const agent = () => ui.render().control("Agent");
+    (agent().onClick as () => void)();
+    expect(agent().active).toBe(false);
+    mocks.navigate.mock.calls[0][0]();
+    expect(agent().active).toBe(true);
+    expect(ui.render().deploy).toBeUndefined();
+    expect(ui.render().nodes.some(node => node.type === AgentWorkbench)).toBe(false);
+    mocks.accessDenied = true;
+    expect(agent().active).toBe(false);
+    mocks.accessDenied = false;
+    expect(agent().active).toBe(false);
+    ui.render().commands().find(command => command.id === "agent")!.run();
+    mocks.navigate.mock.calls[1][0]();
+    expect(agent().active).toBe(true);
+  });
+
   it("keeps project tools in Replay and clears its inputs when a workspace poll denies access", () => {
     const ui = mount();
     (ui.render().control("Replay").onClick as () => void)();
+    mocks.navigate.mock.calls[0][0]();
     const replay = () => ui.render().nodes.find(node => Object.hasOwn(node.props, "accessDenied"))!.props;
     expect(replay().services).toEqual([service]);
     expect(ui.render().control("Wire Bus")).toBeDefined();
@@ -161,6 +180,7 @@ describe("project settings in the deep-linked workspace", () => {
     onTestFinished(() => models.mockRestore());
     const ui = mount();
     (ui.render().control("Grid").onClick as () => void)();
+    mocks.navigate.mock.calls[0][0]();
     ui.drawer.tab = "overview";
     expect(ui.render().serviceDrawer.graph).toBeDefined();
     expect(models).toHaveBeenLastCalledWith(expect.any(Array), null, true, false);

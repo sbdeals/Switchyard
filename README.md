@@ -48,7 +48,7 @@ view. In either mode, **More tools** (`Cmd+K` or `Ctrl+K`) finds pages and
 actions. Short transitions follow your system's reduced-motion setting.
 
 - In **Workspace**, inspect connections on the canvas, investigate incidents in
-  [Replay](docs/astra-creation.md), review changes in [Agent Workbench](dashboard/AGENT_RUNTIME.md)
+  [Replay](docs/astra-creation.md), chat and review changes in [Agent](dashboard/AGENT_RUNTIME.md)
   and inspect private message routing in [Wire Bus](dashboard/README.md#wire-bus-and-compute-routing).
 - In **Automations → Agents**, check a connection and draft a workflow with
   Claude Code, OpenAI Codex or a saved provider. You can also copy the prompt

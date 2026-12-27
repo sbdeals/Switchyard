@@ -1,9 +1,52 @@
-# Agent Workbench
+# Agent
 
-Open **More tools → Agent Workbench** in Workspace. The built-in analyzer needs a live
+In **Workspace**, choose **Agent** next to Canvas and Grid. Select a project
+and, if needed, an environment. The project panel shows current services and
+recent deployment activity. Choose a suggestion or ask a question like
+“Why did Orders stop?” Use **Stop** to cancel a read in progress. Choosing
+Canvas or Grid leaves Agent. The Pro **Agent Workbench** remains available.
+
+## Your settings
+
+Open **Agent settings** to give your agent a display name such as FRIDAY.
+The name is personal across projects in your organization. It does not change
+the model, your account identity or anyone else's settings. Each project has
+its own access choice.
+
+| Access | What happens |
+| --- | --- |
+| Read only | Ask questions and diagnose issues. The server blocks new changes and approvals. |
+| Ask first | Each change opens a review. You can approve or reject it. This is the initial choice for editors. |
+| Full access | Select the action and exact target, check the impact, then run it without a second approval. |
+
+All three choices work the same way with local and subscription models.
+Your project role still applies. Viewers have read-only access and use
+the built-in analyzer. A provider needs to be configured for your account.
+A change to Agent settings does not grant new project roles, configure
+an external MCP client or give a model a shell on the host.
+
+Use **Agent actions** beside the message field to restart or deploy a
+service, save a shared variable reference or create a stopped app from a
+template. Select an environment first for a template. Ordinary chat text,
+including “yes”, is a question. Switchyard dispatches changes only through
+the action controls. Changing permissions while a request is in progress
+does not undo an operation already sent.
+
+## Models and progress
+
+Open **Devices → Models** to manage saved connections. In Agent, select
+the model name to switch responders. Choose **What the model receives**
+under Agent settings to see the exact chat instructions Switchyard adds.
+
+The built-in analyzer needs a live
 Dokploy session and works without a model. Each turn tries only the selected
 driver. If it fails, times out or returns an invalid reply, the turn is labeled
 **Built-in analyzer**. A failed availability check does not disable later calls.
+
+Live updates show the current check. Direct Ollama also reports the number
+of characters received. The complete response appears after validation,
+redaction and storage. Stop cancels a running question or diagnosis.
+Retrying an interrupted read with the same request ID recovers a saved result.
 
 The selected driver can receive the redacted question, structured findings,
 service names, status, variable names and presence, dependency links and error
@@ -94,14 +137,15 @@ grant workflow permissions.
 
 ## Reviewing a plan
 
-Choose **Plan Changes** and select a target. A deploy uses the service's current
+In Agent, use **Agent actions** or a suggested **Review restart**.
+In the Pro workbench, choose **Plan Changes** and select a target. A deploy uses the service's current
 configuration. A restart stops the service and starts it again. Variable changes
 save a reference to an existing project or environment variable and require a
 separate deployment. Applying a blueprint provisions a versioned Dokploy catalog
 template in a selected environment and leaves it stopped.
 
-Only explicit user choices can stage a change. **Approve & Execute** consumes
-one approval. Approvals expire after 15 minutes. The server rechecks the action,
+In Ask first mode, use the approval button for that action. The workbench
+uses **Approve & Execute**. Each approval can be used once. Approvals expire after 15 minutes. The server rechecks the action,
 scope, graph revision and configuration before dispatch. Review a fresh plan
 if those checks fail. Switching drivers preserves pending items in the
 workbench. The new driver receives structured findings and decision summaries.
@@ -118,6 +162,17 @@ uses `agent-sessions` beside `SWITCHYARD_AGENT_KEY_FILE`, or
 session content using `SWITCHYARD_SESSION_SECRET`. Rotating the secret or
 upgrading from the earlier redaction policy leaves old files in place and
 starts a separate session history.
+
+Open **Chat history** to reopen or delete a conversation. Deletion removes
+that chat and its pending reviews. **Your action receipts** keeps up to
+100 recent decisions across projects separately from chat. Receipts include
+the signed-in actor when available, time, operation, target IDs and request
+outcome. They omit the conversation and raw errors. Only receipts for
+currently accessible targets are shown. On servers without a stable user ID,
+this storage is scoped to the authenticated session. Receipts are best effort.
+A receipt write failure logs a warning. The session journal still controls
+whether an action can run. A dispatched request alone cannot prove that
+the service recovered.
 
 Writers lock each session and save the approval decision before dispatch.
 After a crash, a remaining `.json.lock` blocks further writes. Stop all writers

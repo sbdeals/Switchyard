@@ -16,7 +16,7 @@ export const workspaceTools = [
   ["project-settings", "Project settings", "Rename or delete a project or environment"],
   ["duplicate-environment", "Duplicate environment", "Review a copy before creating it"],
   ["activity", "Activity", "See recent deployments across projects"],
-  ["agent", "Agent Workbench", "Inspect services, drivers, context and approvals"],
+  ["agent", "Agent", "Chat with services and review changes · Agent Workbench"],
   ["connect", "Connect AI agent", "Set up an MCP client"],
   ["wires", "Wire Bus", "Inspect connections, delivery traces and dead-letter queue"],
   ["router", "Compute Router", "Preview privacy policy, worker slots and budget"],

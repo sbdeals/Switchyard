@@ -1,4 +1,4 @@
-import type { ContextCursor, UnifiedContextSnapshot } from "../context-graph/types";
+import type { ContextCursor, ServiceContextNode, UnifiedContextSnapshot } from "../context-graph/types";
 
 export const DRIVER_IDS = ["codex-cli", "claude-code", "gemini-cli", "local-ollama", "openai-compatible"] as const;
 export type RegistryDriverId = typeof DRIVER_IDS[number];
@@ -39,11 +39,14 @@ export const builtinDriver: AgentDriverSpec & DriverAvailability = {
   capabilities: ["context.read", "diagnosis.run", "plan.propose"],
 };
 
+type ServiceObservation = Pick<ServiceContextNode, "status" | "health">;
+
 export interface DriverInput {
   kind: TurnKind;
   prompt: string;
   snapshot: UnifiedContextSnapshot;
   history: readonly string[];
+  focus?: "clarify" | { serviceId: string; previous?: ServiceObservation };
   plan?: Pick<ProposedAction, "kind" | "targetName" | "risk">;
 }
 
@@ -60,8 +63,12 @@ export interface AgentScope {
 export type MutationKind = "service.deploy" | "service.restart" | "env.update" | "blueprint.apply";
 export type TurnRequest = {
   expectedDriverId?: AgentDriverId;
+  /** Client-generated UUID, reused only for retries of this exact request. */
+  requestId?: string;
   kind: TurnKind;
   prompt?: string;
+  runNow?: true;
+  settingsRevision?: string;
   targetServiceId?: string;
   action?: MutationKind;
   envKey?: string;
@@ -80,6 +87,9 @@ export interface DiagnosisArtifact {
 
 export interface AgentTurn {
   id: string;
+  requestId?: string;
+  /** Keyed fingerprint, including fields hidden by prompt redaction. */
+  requestFingerprint?: string;
   kind: TurnKind;
   driverId: AgentDriverId;
   source: DriverResult["source"];
@@ -87,6 +97,8 @@ export interface AgentTurn {
   cursor: ContextCursor;
   prompt: string;
   response: string;
+  /** Local read context only. Never part of the handoff packet or an action. */
+  readFocus?: ServiceObservation & { serviceId: string; binding: string };
   artifact: DiagnosisArtifact;
   approvalIds: string[];
 }
@@ -107,8 +119,10 @@ export type ProposedAction = {
 );
 
 export type ApprovalDecision = "approve" | "reject";
+export const RECEIPT_LIMIT = 100;
 export interface ApprovalRecord {
   id: string;
+  runNow?: true;
   action: ProposedAction;
   actionDigest: string;
   status: "pending_approval" | "approved" | "executed" | "failed" | "rejected";
@@ -149,3 +163,11 @@ export interface AgentSession extends AgentScope {
   handoffs: DriverHandoffPacket[];
   approvals: ApprovalRecord[];
 }
+
+export type TurnPhase = "context" | "driver" | "saving";
+/** No provider text is emitted before redaction and a successful journal commit. */
+export type AgentTurnEvent = AgentScope & { sessionId: string; requestId: string } & (
+  | { type: "phase"; phase: TurnPhase; characters?: number }
+  | { type: "result"; session: AgentSession; snapshot: UnifiedContextSnapshot; replayed?: true }
+  | { type: "error"; status: number; error: string; code?: string }
+);

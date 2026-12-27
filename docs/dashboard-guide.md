@@ -34,7 +34,7 @@ Expand **Setup checklist** to track your first project, deployment, domain, vari
 - Choose **Add app** (**New service** in Pro) for QuickDeploy and templates, or **Blueprint** in More tools to preview a stack.
 - Switch between **Canvas** and **Grid**. Search and status filters apply to both. Open **Project logs** or **Replay** from More tools, or use **Logs** and **Replay** in Pro.
 - **Activity** lists deployments. **[Wire Bus](../dashboard/README.md#wire-bus-and-compute-routing)** shows delivery status, routing and safe retries for failed messages.
-- **[Agent Workbench](../dashboard/AGENT_RUNTIME.md)** opens a project session for analysis and approvals. **Connect AI agent** shows how to set up [MCP](../mcp/README.md) in your own client.
+- **[Agent](../dashboard/AGENT_RUNTIME.md)** opens a project chat next to Canvas and Grid. Name it and choose Read only, Ask first or Full access in **Agent settings**. The Pro view also has Agent Workbench. **Connect AI agent** shows how to set up [MCP](../mcp/README.md) in your own client.
 
 ### Other pages
 

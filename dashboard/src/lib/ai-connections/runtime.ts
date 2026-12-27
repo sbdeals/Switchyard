@@ -73,6 +73,7 @@ export async function resolveChoice(org: string, actor: string, id: unknown, pro
 }
 
 async function runSaved(record: RecordWithKey, instructions: string, prompt: string, purpose: CompletionPurpose, signal?: AbortSignal) {
+  signal?.throwIfAborted();
   const { key } = record;
   const answer = await chatWithNode(asAiNode(record), key, instructions, prompt, purpose, signal);
   return key ? contextRedactor([key])(answer) : answer;
@@ -83,6 +84,7 @@ async function runPool(org: string, projectId: string, choice: PoolModel, instru
   const body = instructions + "\n" + prompt;
   if (body.length > 64_000 || poolId(org, projectId, choice.model) !== choice.id) throw new Error();
   const { runDeviceModel } = await import("../devices/inference");
+  signal?.throwIfAborted();
   return runDeviceModel(org, projectId, choice.model, body, signal, purpose);
 }
 
@@ -91,11 +93,12 @@ export async function testConnection(org: string, actor: string, id: unknown, pr
   const instructions = "Reply in plain text. Do not use tools.";
   const prompt = "Reply with just the word OK.";
   try {
+    signal?.throwIfAborted();
     let answer: string;
     if (isRegistryDriver(id)) {
       answer = id === "local-ollama" || id === "openai-compatible"
-        ? await runModel(id, instructions, prompt, "probe")
-        : await invokeCli(id, actor, instructions + "\n" + prompt);
+        ? await runModel(id, instructions, prompt, "probe", signal)
+        : await invokeCli(id, actor, instructions + "\n" + prompt, signal);
     } else if (typeof id === "string" && id.startsWith("ai-")) {
       answer = await runSaved(await saved(org, id), instructions, prompt, "probe", signal);
     } else {
@@ -104,9 +107,11 @@ export async function testConnection(org: string, actor: string, id: unknown, pr
       answer = await runPool(org, projectId, choice, instructions, prompt, "probe", signal);
     }
     // Provider text and diagnostics stay out of the admin API and test history.
+    signal?.throwIfAborted();
     if (!answer.trim()) throw new Error();
     return { ok: true, latencyMs: Math.round(performance.now() - started) };
   } catch (error) {
+    if (signal?.aborted) throw new ConnectionError("Connection test cancelled.", 409);
     if (error instanceof ConnectionError) throw error;
     throw new ConnectionError("No valid text reply. Check the loaded model, credentials and network access, then retry.", 502);
   }

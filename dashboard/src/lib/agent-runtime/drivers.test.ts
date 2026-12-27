@@ -1,11 +1,12 @@
+import { modelInstructions } from "./model-instructions";
 import { EventEmitter } from "node:events";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { testConnection } from "../ai-connections/runtime";
-import { listDrivers, runDriverTurn, validateDriverEndpoint } from "./drivers";
+import { listDrivers, runDriverTurn, validateDriverEndpoint, type ConnectionRunner } from "./drivers";
 import { DRIVER_IDS, type DriverInput } from "./types";
 
 vi.mock("server-only", () => ({}));
@@ -33,6 +34,7 @@ const input: DriverInput = {
 
 const network = vi.fn<typeof fetch>();
 beforeEach(() => {
+  spawn.mockReset();
   vi.stubEnv("SWITCHYARD_AGENT_CLI_DIR", "");
   vi.stubEnv("SWITCHYARD_AGENT_CLI_USER_ID", "owner");
   vi.stubEnv("SWITCHYARD_OLLAMA_URL", "");
@@ -72,6 +74,50 @@ describe("read-only registry", () => {
     expect(result.text).not.toContain("Data");
     expect(result).toEqual(await runDriverTurn("codex-cli", diagnosis));
     expect((await runDriverTurn("local-ollama", { ...input, kind: "plan" })).text).toContain("before approving");
+  });
+
+  it("never starts discovery, a model, or a fallback for an already cancelled request", async () => {
+    const signal = AbortSignal.abort(new Error("secret-canary"));
+    const connected = vi.fn<ConnectionRunner>();
+    const redact = vi.fn((text: string) => text);
+    await expect(listDrivers("owner", true, signal)).rejects.toMatchObject({ name: "AbortError" });
+    for (const id of [...DRIVER_IDS, "builtin", "ai-connection", "pool-device"] as const) {
+      await expect(runDriverTurn(id, input, "owner", redact, true, connected, signal)).rejects
+        .toMatchObject({ name: "AbortError", message: "Turn cancelled." });
+    }
+    expect(redact).not.toHaveBeenCalled();
+    expect(connected).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+    expect(network).not.toHaveBeenCalled();
+  });
+
+  it.each(["ai-connection", "pool-device"] as const)("propagates cancellation to %s and discards late results", async (id) => {
+    const caller = new AbortController();
+    const connected = vi.fn<ConnectionRunner>(async () => {
+      caller.abort("secret-canary");
+      if (id.startsWith("ai-")) throw new Error("provider-canary");
+      return "late reply";
+    });
+    await expect(runDriverTurn(id, input, "owner", undefined, true, connected, caller.signal)).rejects
+      .toMatchObject({ name: "AbortError", message: "Turn cancelled." });
+    expect(connected).toHaveBeenCalledExactlyOnceWith(id, modelInstructions,
+      expect.not.stringContaining("canary"), caller.signal);
+    expect(network).not.toHaveBeenCalled();
+  });
+
+  it("keeps every driver local for read-only users even when a progress callback is present", async () => {
+    vi.stubEnv("SWITCHYARD_AGENT_CLI_DIR", tmpdir());
+    vi.stubEnv("SWITCHYARD_OLLAMA_URL", "http://localhost:11434");
+    vi.stubEnv("SWITCHYARD_OPENAI_BASE_URL", "http://localhost:1234");
+    const connected = vi.fn<ConnectionRunner>();
+    const progress = vi.fn();
+    for (const id of [...DRIVER_IDS, "ai-connection", "pool-device"] as const) {
+      expect((await runDriverTurn(id, input, "owner", undefined, false, connected, undefined, progress)).source).toBe("builtin");
+    }
+    expect(connected).not.toHaveBeenCalled();
+    expect(spawn).not.toHaveBeenCalled();
+    expect(network).not.toHaveBeenCalled();
+    expect(progress).not.toHaveBeenCalled();
   });
 });
 
@@ -114,6 +160,36 @@ describe("endpoint adapters", () => {
     expect(init).toMatchObject({ method: "GET", redirect: "error", credentials: "omit", body: undefined });
   });
 
+  it("interrupts in-flight discovery without reporting that the models are unavailable", async () => {
+    vi.stubEnv("SWITCHYARD_OPENAI_BASE_URL", "http://localhost:1234");
+    vi.stubEnv("SWITCHYARD_OLLAMA_URL", "http://localhost:11434");
+    const caller = new AbortController();
+    const cancel = vi.fn();
+    network.mockImplementation(async () => new Response(new ReadableStream({ cancel })));
+    const drivers = listDrivers("owner", true, caller.signal);
+    expect(network).toHaveBeenCalledTimes(2);
+    caller.abort("request-canary");
+    await expect(drivers).rejects.toMatchObject({ name: "AbortError", message: "Turn cancelled." });
+    expect(network.mock.calls.every(([, init]) => init?.signal?.aborted)).toBe(true);
+    expect(cancel).toHaveBeenCalledTimes(2);
+  });
+
+  it("forwards cancellation to a bounded, non-streaming HTTP connection test", async () => {
+    vi.stubEnv("SWITCHYARD_OLLAMA_URL", "http://localhost:11434");
+    const caller = new AbortController();
+    const body = new ReadableStream<Uint8Array>();
+    network.mockResolvedValueOnce(new Response(body));
+    const check = testConnection("org", "owner", "local-ollama", undefined, caller.signal);
+    await vi.waitFor(() => expect(body.locked).toBe(true));
+    const options = network.mock.calls[0][1]!;
+    expect(JSON.parse(String(options.body))).toMatchObject({ stream: false, options: { num_predict: 64 } });
+    caller.abort("request-canary");
+    await expect(check).rejects.toMatchObject({ status: 409, message: "Connection test cancelled." });
+    expect(options.signal?.aborted).toBe(true);
+    expect(body.locked).toBe(false);
+    expect(network).toHaveBeenCalledOnce();
+  });
+
   it.each(["local-ollama", "openai-compatible"] as const)("uses bounded %s chat, never raw logs or tool calls", async (id) => {
     const ollama = id === "local-ollama";
     vi.stubEnv("SWITCHYARD_OPENAI_BASE_URL", "http://localhost:1234/v1/");
@@ -132,6 +208,47 @@ describe("endpoint adapters", () => {
     expect(init?.body).toContain("Previous diagnosis");
     expect(init?.body).toContain("degraded");
     expect(init?.body).not.toContain("canary");
+    expect(JSON.parse(String(init?.body)).stream).toBe(false);
+  });
+
+  it.each(["local-ollama", "openai-compatible"] as const)("aborts %s while awaiting a response body", async (id) => {
+    vi.stubEnv("SWITCHYARD_OPENAI_BASE_URL", "http://localhost:1234");
+    vi.stubEnv("SWITCHYARD_OLLAMA_URL", "http://localhost:11434");
+    const caller = new AbortController();
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({ cancel });
+    network.mockResolvedValueOnce(new Response(body));
+    const answer = runDriverTurn(id, input, undefined, undefined, true, undefined, caller.signal, vi.fn());
+    await vi.waitFor(() => expect(body.locked).toBe(true));
+    const options = network.mock.calls[0][1]!;
+    expect(JSON.parse(String(options.body)).stream).toBe(id === "local-ollama");
+    expect(options.signal?.aborted).toBe(false);
+    caller.abort(new Error("request-canary"));
+    await expect(answer).rejects.toMatchObject({ name: "AbortError", message: "Turn cancelled." });
+    expect(options.signal?.aborted).toBe(true);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(body.locked).toBe(false);
+    expect(network).toHaveBeenCalledOnce();
+  });
+
+  it("still falls back on an internal model timeout when the caller did not cancel", async () => {
+    vi.stubEnv("SWITCHYARD_OLLAMA_URL", "http://localhost:11434");
+    const deadline = new AbortController();
+    const caller = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    try {
+      const body = new ReadableStream<Uint8Array>();
+      network.mockResolvedValueOnce(new Response(body));
+      const answer = runDriverTurn("local-ollama", input, undefined, undefined, true, undefined, caller.signal);
+      await vi.waitFor(() => expect(body.locked).toBe(true));
+      expect(timeout).toHaveBeenCalledWith(45_000);
+      deadline.abort();
+      expect((await answer).source).toBe("builtin");
+      expect(caller.signal.aborted).toBe(false);
+      expect(network).toHaveBeenCalledOnce();
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it("separates policy from fenced, bounded data and strips control codes and credentials everywhere", async () => {
@@ -149,7 +266,7 @@ describe("endpoint adapters", () => {
     expect((await runDriverTurn("local-ollama", turn)).source).toBe("external");
     const { messages } = JSON.parse(String(network.mock.calls[0][1]?.body));
     expect(messages).toEqual([
-      { role: "system", content: expect.stringContaining("pending_approval") },
+      { role: "system", content: modelInstructions },
       { role: "user", content: expect.any(String) },
     ]);
     expect(messages[0].content).not.toContain("deploy immediately");
@@ -213,6 +330,71 @@ describe("endpoint adapters", () => {
   });
 });
 
+describe("Ollama progress", () => {
+  const frame = (content: string, done = false, extra = {}) =>
+    JSON.stringify({ message: { role: "assistant", content }, done, ...extra });
+  beforeEach(() => {
+    vi.stubEnv("SWITCHYARD_OLLAMA_URL", "http://localhost:11434");
+    vi.stubEnv("SWITCHYARD_OPENAI_BASE_URL", "http://localhost:1234");
+  });
+
+  it("reports counts before completion and redacts across arbitrary frame and UTF-8 boundaries", async () => {
+    let sink!: ReadableStreamDefaultController<Uint8Array>;
+    network.mockResolvedValueOnce(new Response(new ReadableStream<Uint8Array>({ start(c) { sink = c; } })));
+    const progress = vi.fn();
+    const answer = runDriverTurn("local-ollama", input, undefined, undefined, true, undefined, undefined, progress);
+    const pieces = ["Ready 🔒\nsess", "ion-ca", "nary\nBea", "rer response-canary\nOK"];
+    for (const byte of Buffer.from(frame(pieces[0]) + "\r\n")) sink.enqueue(Uint8Array.of(byte));
+    await vi.waitFor(() => expect(progress).toHaveBeenCalledExactlyOnceWith(Array.from(pieces[0]).length));
+    sink.enqueue(Buffer.from(frame(pieces[1]) + "\n" + frame(pieces[2]) + "\n" + frame(pieces[3], true, { done_reason: "stop" })));
+    sink.close();
+    expect(await answer).toEqual({ source: "external", text: "Ready 🔒\n[REDACTED]\n[REDACTED]\nOK" });
+    expect(progress.mock.calls).toEqual(pieces.map((_, i) => [Array.from(pieces.slice(0, i + 1).join("")).length]));
+    const init = network.mock.calls[0][1]!;
+    expect(JSON.parse(String(init.body)).stream).toBe(true);
+    expect(new Headers(init.headers).has("authorization")).toBe(false);
+    expect(network).toHaveBeenCalledOnce();
+  });
+
+  it("stops processing even the remainder of a buffered chunk on user cancellation", async () => {
+    const caller = new AbortController();
+    const progress = vi.fn(() => caller.abort("secret-canary"));
+    network.mockResolvedValueOnce(new Response([frame("start"), frame("ignored", true), ""].join("\n")));
+    await expect(runDriverTurn("local-ollama", input, undefined, undefined, true, undefined, caller.signal, progress))
+      .rejects.toMatchObject({ name: "AbortError", message: "Turn cancelled." });
+    expect(progress).toHaveBeenCalledExactlyOnceWith(5);
+    expect(network).toHaveBeenCalledOnce();
+  });
+
+  it("validates all frames and the joined reply before releasing text, without retrying elsewhere", async () => {
+    const partial = frame("provider-canary");
+    const end = frame("", true);
+    const invalid = [
+      [partial], [partial, end, end], [partial, end, "bad JSON"], [partial, "null", end],
+      [partial, frame("", true, { done_reason: "length" })],
+      [frame("provider-canary", false, { metadata: { tool_calls: [{}] } }), end],
+      [partial, frame("", true, { extra: [{ refusal: "provider-canary" }] })],
+      [partial, frame("", true, { error: "provider-canary" })],
+      [frame("", false, { message: { role: "user", content: "provider-canary" } }), end],
+      [frame("sy_de"), frame("vice_0123456789abcdef", true)],
+      [partial, frame("a".repeat(64_000)), end],
+      [partial, frame("x", true, { padding: "a".repeat(128 * 1024) })],
+    ];
+    const progress = vi.fn();
+    const connected = vi.fn<ConnectionRunner>();
+    for (const frames of invalid) {
+      network.mockResolvedValueOnce(new Response(frames.join("\n")));
+      const result = await runDriverTurn("local-ollama", input, undefined, undefined, true, connected, undefined, progress);
+      expect(result.source).toBe("builtin");
+      expect(result.text).not.toContain("canary");
+    }
+    expect(progress.mock.calls.every(args => args.length === 1 && Number.isInteger(args[0]))).toBe(true);
+    expect(network).toHaveBeenCalledTimes(invalid.length);
+    expect(network.mock.calls.every(([url]) => String(url) === "http://127.0.0.1:11434/api/chat")).toBe(true);
+    expect(connected).not.toHaveBeenCalled();
+  });
+});
+
 describe("native launcher boundary", () => {
   const dir = join(tmpdir(), "operator-launchers");
   const result = "Read-only analysis";
@@ -266,10 +448,26 @@ describe("native launcher boundary", () => {
     expect(options.env).toEqual({ HOME: options.cwd, PATH: "/usr/local/bin:/usr/bin:/bin", NODE_ENV: "production" });
     expect(options.cwd).not.toBe(process.cwd());
     expect(stdin).toContain("whoami");
-    expect(stdin).toContain("pending_approval");
+    expect(stdin).toContain(modelInstructions);
     expect(stdin).toContain("\n<untrusted-data>\n");
     expect(stdin.endsWith("\n</untrusted-data>")).toBe(true);
     expect(stdin).not.toContain("canary");
+  });
+
+  it("uses the same plan and permission boundary for local, subscription and saved models", async () => {
+    vi.stubEnv("SWITCHYARD_OLLAMA_URL", "http://localhost:11434");
+    network.mockResolvedValueOnce(Response.json({ done: true, message: { content: result } }));
+    fakeCli(partial + "\n" + final);
+    const connected = vi.fn<ConnectionRunner>().mockResolvedValue(result);
+    const turn: DriverInput = { ...input, kind: "plan", plan: { kind: "service.restart", targetName: "Web", risk: "high" } };
+    for (const id of ["local-ollama", "codex-cli", "ai-connection"] as const) {
+      expect(await runDriverTurn(id, turn, "owner", undefined, true, connected)).toEqual({ text: result, source: "external" });
+    }
+    const { messages } = JSON.parse(String(network.mock.calls[0][1]?.body));
+    expect(messages[1].content).toContain("service.restart");
+    expect(messages[1].content).not.toContain("canary");
+    expect(stdin).toBe(messages[0].content + "\n" + messages[1].content);
+    expect(connected).toHaveBeenCalledExactlyOnceWith("ai-connection", messages[0].content, messages[1].content, undefined);
   });
 
   it("ignores incomplete, malformed, oversized and failed CLI replies", async () => {
@@ -300,6 +498,35 @@ describe("native launcher boundary", () => {
     expect(child.stdout.destroyed).toBe(true);
     await vi.advanceTimersByTimeAsync(45_000);
     expect(kill).toHaveBeenCalledExactlyOnceWith("SIGKILL");
+  });
+
+  it.each(["codex-cli", "claude-code", "gemini-cli"] as const)("cancels %s and removes its disposable workspace", async id => {
+    const caller = new AbortController();
+    fakeCli();
+    const answer = runDriverTurn(id, input, "owner", undefined, true, undefined, caller.signal);
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+    const child = spawn.mock.results[0].value;
+    const { cwd } = spawn.mock.calls[0][2];
+    child.stdout.write(partial);
+    caller.abort("secret-canary");
+    child.emit("close", 0);
+    await expect(answer).rejects.toMatchObject({ name: "AbortError", message: "Turn cancelled." });
+    expect(kill).toHaveBeenCalledExactlyOnceWith("SIGKILL");
+    expect(child.stdin.destroyed).toBe(true);
+    expect(child.stdout.destroyed).toBe(true);
+    expect(existsSync(cwd)).toBe(false);
+    expect(network).not.toHaveBeenCalled();
+  });
+
+  it("stops a launcher during an explicit connection test", async () => {
+    const caller = new AbortController();
+    fakeCli();
+    const check = testConnection("org", "owner", "codex-cli", undefined, caller.signal);
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledOnce());
+    caller.abort("secret-canary");
+    await expect(check).rejects.toMatchObject({ status: 409, message: "Connection test cancelled." });
+    expect(kill).toHaveBeenCalledExactlyOnceWith("SIGKILL");
+    expect(existsSync(spawn.mock.calls[0][2].cwd)).toBe(false);
   });
 
   it("bounds execution time even for a hanging child", async () => {

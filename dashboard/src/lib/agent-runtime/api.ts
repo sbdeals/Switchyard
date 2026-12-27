@@ -8,15 +8,27 @@ import { SESSION_COOKIE } from "../session";
 import { isDashboardMutation } from "../request-origin";
 import { canAdministerWorkspace, canEditWorkspace } from "../workspace-access";
 import { AgentError, forbidden } from "./errors";
-import { AgentSessionStore } from "./store";
+import { AgentSessionStore, checkRecordId } from "./store";
 import { AgentSupervisor, type DecisionRequest } from "./supervisor";
 import { serviceType } from "./actions";
+import { receiptRole } from "./receipts";
 import { isAgentDriver, type AgentDriverId, type AgentScope, type AgentSession, type TurnRequest } from "./types";
 
-type Principal = Awaited<ReturnType<typeof verifySessionForRequest>> & { secrets: string[] };
+type Principal = Awaited<ReturnType<typeof verifySessionForRequest>> & { secrets: string[]; request: Request };
 type Body = Record<string, unknown>;
 const headers = { "Cache-Control": "no-store" };
 export const json = (data: unknown, status = 200) => Response.json(data, { status, headers });
+
+/** One allowlist for regular JSON and errors after streaming headers have been sent. */
+export function agentFailure(error: unknown) {
+  if (error instanceof AgentError) {
+    return json({ error: error.message, code: error.status === 403 ? "forbidden" : undefined }, error.status);
+  }
+  if (error instanceof DOMException && error.name === "AbortError") {
+    return json({ error: "Turn stopped.", code: "cancelled" }, 409);
+  }
+  return apiSessionFailure(error) ?? json({ error: "Workspace unavailable.", code: "unavailable" }, 503);
+}
 
 function requestSecrets({ headers }: Request, dokployCookie: string): string[] {
   const values = new Set<string>();
@@ -60,12 +72,9 @@ export async function agentApi(
     }
     const params = query(request, allowedQuery);
     const secrets = requestSecrets(request, verified.session.dokployCookie);
-    return await withVerifiedSession(verified, () => handler({ ...verified, secrets }, params));
+    return await withVerifiedSession(verified, () => handler({ ...verified, secrets, request }, params));
   } catch (error) {
-    if (error instanceof AgentError) {
-      return json({ error: error.message, code: error.status === 403 ? "forbidden" : undefined }, error.status);
-    }
-    return apiSessionFailure(error) ?? json({ error: "Workspace unavailable.", code: "unavailable" }, 503);
+    return agentFailure(error);
   }
 }
 
@@ -116,7 +125,7 @@ export async function identity(principal: Principal) {
     && canAdministerWorkspace(user.role);
   const connectionOrg = active && actor && actor === user.userId && org && org === user.organizationId
     && canEditWorkspace(user.role) ? org : undefined;
-  return { actor, org, active, canEdit: active && canEditWorkspace(user.role), canManage, connectionOrg };
+  return { actor, org, active, canEdit: active && canEditWorkspace(user.role), canManage, connectionOrg, role: receiptRole(user.role) };
 }
 
 export async function checkGraphOrganization(principal: Principal, projectId: string) {
@@ -124,14 +133,31 @@ export async function checkGraphOrganization(principal: Principal, projectId: st
       && !(await identity(principal)).active) forbidden();
 }
 
-export async function supervisor(principal: Principal) {
-  const { actor, org, active, canEdit, connectionOrg } = await identity(principal);
+export function agentStore(principal: Principal, { actor, org }: Awaited<ReturnType<typeof identity>>) {
   const owner = actor ? `user:${actor}` : `session:${principal.session.dokployCookie}`;
   const namespace = org ? JSON.stringify([org, owner]) : owner;
-  return new AgentSupervisor(new AgentSessionStore(namespace),
+  return new AgentSessionStore(namespace);
+}
+
+export async function supervisor(principal: Principal) {
+  const account = await identity(principal);
+  const { actor, org, active, canEdit, connectionOrg } = account;
+  // A long-running model call or lock wait can outlive a role or project
+  // membership. Recheck the original request's credential, never ambient cookies.
+  const revalidate = async (session: AgentSession, requireEdit: boolean) => {
+    const verified = await verifySessionForRequest(principal.request);
+    if (verified.session.dokployCookie !== principal.session.dokployCookie) forbidden();
+    const fresh = { ...principal, ...verified };
+    const current = await identity(fresh);
+    if (!current.active || current.actor !== actor || current.org !== org
+      || (requireEdit && (!canEdit || !current.canEdit))
+      || !hasAccess(fresh, session, session.resources)) forbidden();
+    return current.role;
+  };
+  return new AgentSupervisor(agentStore(principal, account),
     (scope, resources) => active && hasAccess(principal, scope, resources),
-    canEdit, actor, principal.secrets,
-    (projectId) => principal.tree.find((p) => p.projectId === projectId)?.organizationId, connectionOrg);
+    canEdit, revalidate, actor, principal.secrets,
+    (projectId) => principal.tree.find((p) => p.projectId === projectId)?.organizationId, connectionOrg, account.role);
 }
 
 function invalid(): never {
@@ -208,32 +234,40 @@ function key(value: unknown) {
 }
 
 export function turnInput(value: Body): TurnRequest {
-  const { kind, prompt, action, expectedDriverId } = value;
+  const { kind, prompt, action, expectedDriverId, requestId, runNow, settingsRevision } = value;
   if (kind !== "ask" && kind !== "diagnose" && kind !== "plan") invalid();
   if (prompt !== undefined && (typeof prompt !== "string" || prompt.length > 4096)) invalid();
   if (kind === "ask" && !prompt?.trim()) invalid();
-  const base = { kind, prompt, expectedDriverId: expectedDriver(expectedDriverId) } satisfies TurnRequest;
+  if (requestId !== undefined) {
+    if (typeof requestId !== "string") invalid();
+    checkRecordId(requestId);
+  }
+  const base = { kind, prompt, requestId, expectedDriverId: expectedDriver(expectedDriverId) } satisfies TurnRequest;
   const keys = Object.keys(base);
   if (kind !== "plan") {
     only(value, keys);
     return base;
   }
-  keys.push("action");
+  keys.push("action", "runNow", "settingsRevision");
+  if (settingsRevision !== undefined && (typeof settingsRevision !== "string" || !/^[a-f0-9]{64}$/.test(settingsRevision))) invalid();
+  if (runNow !== undefined && (runNow !== true || !requestId || !settingsRevision || !action)) invalid();
+  const plan = { ...base, runNow, settingsRevision } satisfies TurnRequest;
   if (action === "blueprint.apply") {
     only(value, [...keys, "templateId"]);
-    return { ...base, action, templateId: identifier(value.templateId) };
+    return { ...plan, action, templateId: identifier(value.templateId) };
   }
   keys.push("targetServiceId");
   const targetServiceId = value.targetServiceId === undefined ? undefined : identifier(value.targetServiceId);
+  if (runNow && !targetServiceId) invalid();
   if (action === "env.update") {
     only(value, [...keys, "envKey", "referenceKey", "referenceScope"]);
     const { referenceScope } = value;
     if (referenceScope !== "project" && referenceScope !== "environment") invalid();
-    return { ...base, action, targetServiceId, referenceScope, envKey: key(value.envKey), referenceKey: key(value.referenceKey) };
+    return { ...plan, action, targetServiceId, referenceScope, envKey: key(value.envKey), referenceKey: key(value.referenceKey) };
   }
   if (action !== undefined && action !== "service.deploy" && action !== "service.restart") invalid();
   only(value, keys);
-  return { ...base, action, targetServiceId };
+  return { ...plan, action, targetServiceId };
 }
 
 export function decisionInput(value: Body): DecisionRequest {

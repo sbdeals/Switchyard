@@ -2,11 +2,12 @@ import { useEffect, useId, useState } from "react";
 import { Check, X } from "lucide-react";
 import type { ApprovalDecision, ApprovalRecord } from "@/lib/agent-runtime/types";
 
-export function ApprovalCard({ approval, environmentName, disabled, stale, onDecision }: {
+export function ApprovalCard({ approval, environmentName, disabled, stale, onDecision, inChat = false }: {
   approval: ApprovalRecord;
   environmentName: string;
   disabled: boolean;
   stale: boolean;
+  inChat?: boolean;
   onDecision: (decision: ApprovalDecision) => void;
 }) {
   const { action, expiresAt } = approval;
@@ -23,8 +24,7 @@ export function ApprovalCard({ approval, environmentName, disabled, stale, onDec
     if (disabled || !pending || (decision === "approve" && stale) || !(Date.parse(expiresAt) > Date.now())) return;
     onDecision(decision);
   }
-  return (
-    <article aria-label={`${action.kind} for ${action.targetName} in ${action.environmentId}`} className="space-y-3 rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-surface)] p-4 text-xs">
+  const information = <>
       <div className="flex flex-wrap items-center gap-2">
         <code className="font-medium">{action.kind}</code>
         <span className={action.risk === "high"
@@ -39,7 +39,17 @@ export function ApprovalCard({ approval, environmentName, disabled, stale, onDec
           Environment ID <code>{action.environmentId}</code> · Target ID <code>{action.targetId}</code>
         </span>
       </p>
-      <pre id={changes} aria-label="Proposed changes" className="rounded-lg bg-[var(--color-code-bg)] p-3 leading-relaxed whitespace-pre-wrap break-all">{action.diff}</pre>
+  </>;
+  const diff = <pre id={changes} aria-label="Proposed changes" className="rounded-lg bg-[var(--color-code-bg)] p-3 leading-relaxed whitespace-pre-wrap break-all">{action.diff}</pre>;
+  const restart = inChat && action.kind === "service.restart";
+  return (
+    <article aria-label={`${action.kind} for ${action.targetName} in ${action.environmentId}`} className="space-y-3 rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-surface)] p-4 text-xs">
+      {inChat ? <details className="space-y-2">
+        <summary className="cursor-pointer text-fg-muted hover:text-fg">{action.risk === "high" ? "High" : "Medium"} risk · Review details</summary>
+        {information}
+        {restart && diff}
+      </details> : information}
+      {!restart && diff}
       {expired ? (
         <p className="text-[var(--color-warn)]">Expired. Request a new plan.</p>
       ) : stale ? (
@@ -55,7 +65,10 @@ export function ApprovalCard({ approval, environmentName, disabled, stale, onDec
           onClick={() => decide("approve")}
           className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--color-brand-strong)] px-3 py-2.5 font-medium text-white hover:bg-[var(--color-brand-deep)] disabled:opacity-50"
         >
-          <Check aria-hidden className="size-4" /> Approve &amp; Execute
+          <Check aria-hidden className="size-4" /> {inChat ? ({
+            "service.restart": "Approve restart", "service.deploy": "Approve deployment",
+            "env.update": "Save reference", "blueprint.apply": "Create stopped app",
+          })[action.kind] : "Approve & Execute"}
         </button>
         <button
           type="button"

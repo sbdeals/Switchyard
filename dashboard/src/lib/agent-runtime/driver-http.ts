@@ -41,56 +41,122 @@ function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
-// No streaming protocol, ambient cookies, auth forwarding or automatic redirects.
-async function request(id: EndpointId, chat?: { instructions: string; prompt: string; purpose: CompletionPurpose }): Promise<Record<string, unknown>> {
+/** The last frame can invalidate the whole reply. Keep every frame for
+ * completionText's nested error/tool checks and emit only numeric progress.
+ * Redaction also needs the entire answer, including split credential lines. */
+function ollamaFrames(onProgress: (characters: number) => void) {
+  const frames: Record<string, unknown>[] = [];
+  let content = "";
+  let characters = 0;
+  let terminal: Record<string, unknown> | undefined;
+  return {
+    accept(line: string) {
+      if (!line.trim()) return;
+      const frame: unknown = JSON.parse(line);
+      if (terminal || !record(frame) || typeof frame.done !== "boolean" || (!frame.done && frame.done_reason != null)
+        || !record(frame.message) || (frame.message.role !== undefined && frame.message.role !== "assistant")
+        || typeof frame.message.content !== "string") throw new Error("Invalid model stream.");
+      frames.push(frame);
+      if (frame.done) terminal = frame;
+      const part = frame.message.content;
+      if (part) {
+        content += part;
+        characters += Array.from(part).length;
+        onProgress(characters);
+      }
+    },
+    result() {
+      if (!terminal) throw new Error("Incomplete model stream.");
+      return { done: true, done_reason: terminal.done_reason, message: { content }, frames };
+    },
+  };
+}
+
+// No ambient cookies, auth forwarding or automatic redirects.
+async function request(
+  id: EndpointId, caller?: AbortSignal, chat?: { instructions: string; prompt: string; purpose: CompletionPurpose },
+  onProgress?: (characters: number) => void,
+): Promise<Record<string, unknown>> {
+  caller?.throwIfAborted();
   const { ollama, url, model } = config(id);
   const key = !ollama && process.env.SWITCHYARD_OPENAI_API_KEY;
   const discovery = chat === undefined;
   const tokens = chat?.purpose === "probe" ? PROBE_TOKENS : 1024;
+  const stream = ollama && chat?.purpose === "answer" && onProgress ? ollamaFrames(onProgress) : undefined;
+  const deadline = AbortSignal.timeout(discovery ? 2000 : 45_000);
+  const signal = caller ? AbortSignal.any([caller, deadline]) : deadline;
   url.pathname = ollama ? (discovery ? "/api/tags" : "/api/chat") : (discovery ? "/v1/models" : "/v1/chat/completions");
   const response = await fetch(url, {
     method: discovery ? "GET" : "POST",
     redirect: "error",
     credentials: "omit",
     cache: "no-store",
-    signal: AbortSignal.timeout(discovery ? 2000 : 45_000),
+    signal,
     headers: { "Content-Type": "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
     body: discovery ? undefined : JSON.stringify({
-      model, messages: [{ role: "system", content: chat.instructions }, { role: "user", content: chat.prompt }], stream: false,
+      model, messages: [{ role: "system", content: chat.instructions }, { role: "user", content: chat.prompt }], stream: !!stream,
       ...(ollama ? { options: { num_predict: tokens } } : { max_tokens: tokens }),
     }),
   });
   if (!response.ok || !response.body) {
-    await response.body?.cancel();
+    void response.body?.cancel().catch(() => {});
     throw new Error("Model unavailable.");
   }
   const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
+  const cancel = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener("abort", cancel, { once: true });
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  let pending = "";
   let bytes = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    bytes += value.byteLength;
-    if (bytes > 128 * 1024) {
-      await reader.cancel();
-      throw new Error("Model output too large.");
+  try {
+    signal.throwIfAborted();
+    for (;;) {
+      const { done, value } = await reader.read();
+      signal.throwIfAborted();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > 128 * 1024) throw new Error("Model output too large.");
+      const chunk = decoder.decode(value, { stream: true });
+      pending += chunk;
+      if (stream && chunk.includes("\n")) {
+        const lines = pending.split("\n");
+        pending = lines.pop()!;
+        for (const line of lines) {
+          stream.accept(line);
+          signal.throwIfAborted();
+        }
+      }
     }
-    chunks.push(value);
+    pending += decoder.decode();
+    if (stream) {
+      stream.accept(pending);
+      return stream.result();
+    }
+    const result: unknown = JSON.parse(pending);
+    if (!record(result) || result.error) throw new Error("Model unavailable.");
+    return result;
+  } catch (error) {
+    cancel();
+    throw error;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+    reader.releaseLock();
   }
-  const result: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  if (!record(result) || result.error) throw new Error("Model unavailable.");
-  return result;
 }
 
-export async function probeModel(id: EndpointId): Promise<boolean> {
+export async function probeModel(id: EndpointId, signal?: AbortSignal): Promise<boolean> {
   const { model, ollama } = config(id);
-  const result = await request(id);
+  const result = await request(id, signal);
   const models = ollama ? result.models : result.data;
   return Array.isArray(models) && models.some((entry: unknown) => record(entry) &&
     (ollama ? entry.name === model || entry.name === `${model}:latest` : entry.id === model));
 }
 
-export async function runModel(id: EndpointId, instructions: string, prompt: string, purpose: CompletionPurpose = "answer"): Promise<string> {
-  const result = await request(id, { instructions, prompt, purpose });
+export async function runModel(
+  id: EndpointId, instructions: string, prompt: string, purpose: CompletionPurpose = "answer",
+  signal?: AbortSignal, onProgress?: (characters: number) => void,
+): Promise<string> {
+  const result = await request(id, signal, { instructions, prompt, purpose }, onProgress);
+  signal?.throwIfAborted();
   return completionText(result, id === "local-ollama" ? "ollama" : "openai", purpose, "direct");
 }

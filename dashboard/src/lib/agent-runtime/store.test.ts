@@ -71,6 +71,28 @@ describe("agent journal", () => {
     expect(await open().list(scope)).toEqual([]);
   });
 
+  it("does not replace the journal for a replay or a cancellation before commit", async () => {
+    const initial = session();
+    await open().create(initial);
+    const dir = join(root, (await readdir(root))[0]);
+    const file = join(dir, initial.id + ".json");
+    const original = await readFile(file, "utf8");
+    const abort = vi.fn(() => { throw new Error("canceled"); });
+    const replay = await open().update(initial.id, async (session, _checkpoint, unchanged) => {
+      unchanged();
+      return session;
+    }, abort);
+    expect(replay).toEqual(initial);
+    expect(abort).not.toHaveBeenCalled();
+    await expect(open().update(initial.id, async session => {
+      session.cursor.sequence++;
+    }, abort)).rejects.toThrow("canceled");
+    expect(abort).toHaveBeenCalledOnce();
+    expect(await open().get(initial.id)).toEqual(initial);
+    expect(await readFile(file, "utf8")).toBe(original);
+    expect(await readdir(dir)).toEqual([initial.id + ".json"]);
+  });
+
   it("repairs permissions on reopen and isolates bad files without overwriting them", async () => {
     const good = session();
     await open().create(good);

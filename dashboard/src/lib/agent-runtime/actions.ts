@@ -42,7 +42,8 @@ function versionOf(value: unknown) {
 /** Only structured user choices reach this allowlist. Model output has no effect authority. */
 export async function prepareAction(
   graph: UnifiedContextSnapshot, input: TurnRequest, idempotencyKey: string, redact: (text: string) => string,
-): Promise<PreparedAction | undefined> {
+): Promise<PreparedAction> {
+  if (input.kind !== "plan") throw new AgentError(400, "Choose an action.");
   const { graphRevision, scope } = graph;
   const common = { idempotencyKey, graphRevision };
   if (input.action === "blueprint.apply") {
@@ -69,15 +70,15 @@ export async function prepareAction(
     };
   }
 
+  // Older review-only clients could omit a lone target. Never select an
+  // operation implicitly or infer a target for immediate execution.
   const node = input.targetServiceId
     ? graph.services.find((item) => item.serviceId === input.targetServiceId)
-    : graph.services.length === 1 ? graph.services[0] : undefined;
-  if (!node) {
-    if (input.targetServiceId) forbidden();
-    if (input.action) throw new AgentError(400, "Choose a target service.");
-    return;
-  }
-  const kind = input.action ?? "service.deploy";
+    : !input.runNow && graph.services.length === 1 ? graph.services[0] : undefined;
+  if (!node && input.targetServiceId) forbidden();
+  if (!input.action) throw new AgentError(400, "Choose an action.");
+  if (!node) throw new AgentError(400, "Choose a target service.");
+  const kind = input.action;
   const type = serviceType(node);
   const { serviceId: targetId, name: targetName, environmentId } = node;
   // Recheck the target's location, settings and shared variables even for
