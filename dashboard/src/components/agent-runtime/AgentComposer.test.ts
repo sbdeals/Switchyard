@@ -1,4 +1,4 @@
-import { createElement, type ComponentProps, type ReactNode } from "react";
+import { Children, createElement, isValidElement, type ComponentProps, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentSettings } from "@/lib/agent-runtime/preferences-types";
@@ -67,9 +67,16 @@ const render = (props: Partial<ComponentProps<typeof AgentComposer>> = {}) => {
     suggestedServiceIds: ["orders"], onTurn, ...props,
   }));
 };
+function labelText(children: ReactNode): string {
+  return Children.toArray(children).map(child => {
+    if (isValidElement<{ children?: ReactNode }>(child)) return labelText(child.props.children);
+    return typeof child === "string" || typeof child === "number" ? String(child) : "";
+  }).join("");
+}
+
 function control(label: string) {
   const item = ui.controls.find(c => c["aria-label"] === label || c.onClick &&
-    renderToStaticMarkup(c.children).replace(/<[^>]+>/g, "").trim() === label);
+    labelText(c.children).trim() === label);
   if (!item) throw new Error(`Missing control ${label}`);
   return item;
 }
