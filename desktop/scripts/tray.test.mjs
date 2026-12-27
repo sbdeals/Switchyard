@@ -20,7 +20,7 @@ function tray() {
       showMessageBox: async (options) => { notices.push(options); return { response: 0 }; },
       showErrorBox: (_title, message) => errors.push(message),
     },
-    Tray: class { on() {} setToolTip() {} setContextMenu(menu) { items = menu; } },
+    Tray: class { on() {} isDestroyed() { return false; } setToolTip() {} setContextMenu(menu) { items = menu; } },
     Menu: { buildFromTemplate: (menu) => menu },
     nativeImage: { createFromPath: () => ({}) },
   };

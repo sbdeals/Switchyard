@@ -34,7 +34,7 @@ export function onLog(cb: (line: string) => void): void {
   listeners.push(cb);
 }
 
-export function log(msg: string): void {
+function record(msg: string): string {
   const line = `[${new Date().toISOString().slice(11, 19)}] ${msg}`;
   ring.push(line);
   if (ring.length > RING_MAX) ring.shift();
@@ -46,7 +46,20 @@ export function log(msg: string): void {
     }
   }
   if (!app.isPackaged || process.env.SWITCHYARD_DESKTOP_SMOKE) console.log(line);
-  for (const cb of listeners) cb(line);
+  return line;
+}
+
+export function log(msg: string): void {
+  const line = record(msg);
+  for (const cb of listeners) {
+    try {
+      cb(line);
+    } catch {
+      // A UI listener must not interrupt startup or the updater. Record the
+      // failure without re-entering listeners or exposing the payload.
+      record("ERROR: A desktop log listener failed.");
+    }
+  }
 }
 
 export function recentLogs(): string[] {

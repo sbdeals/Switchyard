@@ -64,7 +64,7 @@ export function createTray(deps: TrayDeps): void {
 
 /** Rebuild the context menu to match the current phase. */
 export function refreshTray(deps: TrayDeps): void {
-  if (!tray) return;
+  if (!tray || tray.isDestroyed()) return;
   const phase = deps.getPhase();
   const idle = phase === "ready" || phase === "error" || phase === "stopped";
   tray.setToolTip(
