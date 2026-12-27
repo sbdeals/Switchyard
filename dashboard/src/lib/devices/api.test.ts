@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +6,7 @@ import { GET, POST } from "@/app/api/devices/route";
 import { POST as worker } from "@/app/api/devices/worker/route";
 import { GET as teamGet, POST as teamPost } from "@/app/api/team/route";
 import { exclusive } from "../metadata-file";
+import { retireTeamProject } from "../team/access";
 import { sealSession } from "../session";
 import { manage, reconcileProjects, restoreProject, retireProject } from "./cluster";
 import { deviceModels, runDeviceModel } from "./inference";
@@ -261,6 +262,28 @@ describe("device authority", () => {
 });
 
 describe("project retirement", () => {
+  it("repeats the device fence after an interruption between the two ledger writes", async () => {
+    const device = await pair(["host", "pool"]);
+    const operator = await grant("operator");
+    await admin(run(app));
+    const [lease] = (await poll(device)).leases;
+    await poll(device, [ready(lease)]);
+    const devices = join(directory, "devices");
+    const lock = join(devices, (await readdir(devices))[0] + ".lock");
+    await writeFile(lock, "busy", { flag: "wx" });
+    await expect(retireTeamProject("org", "a")).rejects.toThrow();
+    const teamDir = join(directory, "team");
+    const marker = join(teamDir, (await readdir(teamDir)).find(name => name.startsWith("retire-"))!);
+    await rm(lock);
+    await rename(marker, marker + ".recover");
+    const view = await snapshot();
+    expect(view.projects.map(project => project.projectId)).toContain("a");
+    expect(view.devices[0].projectIds).toEqual([]);
+    expect(view.jobs).toEqual([]);
+    expect((await poll(device, [ready(lease)])).leases).toEqual([]);
+    await team(operator, undefined, 403);
+  });
+
   it("retires active and queued work without interrupting other projects", async () => {
     const device = await pair(["host", "pool"], { projectIds: ["a", "b"], machine: { slots: 2 } });
     await admin(run(app));

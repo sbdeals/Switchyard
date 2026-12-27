@@ -99,6 +99,9 @@ async function recover(organizationId: string, record: z.infer<typeof inventory>
     });
     const approved = await read(file + ".recover");
     if (approved !== JSON.stringify({ organizationId, projectId, operation }) || await read(file) !== undefined) continue;
+    // The original writer may have stopped between saving the team record
+    // and fencing device leases. Repeat the idempotent fence before reopening.
+    await retireProject(organizationId, projectId);
     await restoreProject(organizationId, projectId);
     record.retired = record.retired.filter(id => id !== projectId);
     record.retirements = record.retirements.filter(item => item.operation !== operation);
