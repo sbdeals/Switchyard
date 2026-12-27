@@ -44,7 +44,7 @@ function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboar
     },
   }));
 
-  const state = { ports, updates: 0, requests: [] };
+  const state = { ports, updates: 0, requests: [], context: "desktop-linux npipe:////./pipe/dockerDesktopLinuxEngine", targets: [] };
   const run = (command, args) => {
     if (args.some((arg) => arg.endsWith("dokploy-up.sh")) && !launcher) {
       dockerOff = false;
@@ -52,6 +52,10 @@ function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboar
     }
     if (command !== "docker") return { code: launcher, stdout: args[0]?.endsWith("host-ip.sh") ? hostIp : "" };
     if (dockerOff) return { code: 1 };
+    if (args[0] === "context") return { stdout: state.context };
+    if (args[0] === "info") return docker(args) ?? { stdout: '["desktop","active",true,""]' };
+    if (args[0] === "node" && args[1] === "ls") return { stdout: "node1" };
+    if (args[0] === "network" && args[1] === "inspect" && args.at(-1).includes(".Attachable")) return { stdout: "overlay swarm true" };
     const answer = docker(args);
     if (answer) return answer;
     if (args[0] === "service" && args[1] === "inspect") {
@@ -66,7 +70,10 @@ function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboar
     if (args[0] === "volume" && args[1] === "inspect") return { code: args[2] === volume ? 0 : 1 };
     return args.includes("inspect") ? { code: 1 } : { stdout: "active" };
   };
-  t.mock.method(childProcess, "spawn", (command, args) => {
+  t.mock.method(childProcess, "spawn", (command, args, options) => {
+    if (command === "docker" && !["version", "context"].includes(args[0])) {
+      state.targets.push(options.env.DOCKER_CONTEXT ?? options.env.DOCKER_HOST);
+    }
     const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough() });
     queueMicrotask(() => {
       const { stdout = "", stderr = "", code = 0 } = run(command, args);
@@ -103,6 +110,44 @@ function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboar
 }
 
 const ingress = (port) => ({ ...host(port), PublishMode: "ingress" });
+test("Desktop pins one local context per attempt and refuses an implicit remote target", async (t) => {
+  const { DOCKER_CONTEXT, DOCKER_HOST } = process.env;
+  delete process.env.DOCKER_CONTEXT;
+  delete process.env.DOCKER_HOST;
+  t.after(() => {
+    if (DOCKER_CONTEXT !== undefined) process.env.DOCKER_CONTEXT = DOCKER_CONTEXT;
+    if (DOCKER_HOST !== undefined) process.env.DOCKER_HOST = DOCKER_HOST;
+  });
+  const { up, state } = setup(t, {
+    platform: "docker-desktop", busy: [3000],
+    docker: ([cmd]) => {
+      if (cmd === "info") state.context = "other unix:///tmp/other.sock";
+    },
+  });
+  for (const expected of ["desktop-linux", "other"]) {
+    await assert.rejects(up(), /Port 3000/);
+    assert.ok(state.targets.length >= 3);
+    assert.deepEqual([...new Set(state.targets.splice(0))], [expected]);
+    assert.equal(process.env.DOCKER_CONTEXT, undefined);
+  }
+  state.context = "remote ssh://example.test";
+  await assert.rejects(up(), /not local/);
+  state.context = "";
+  await assert.rejects(up(), /identify the Docker context/);
+  assert.equal(state.targets.length, 0);
+});
+
+test("Desktop preflight stops before service detection or config writes when the manager certificate expires", async (t) => {
+  const { up } = setup(t, { platform: "docker-desktop", docker: ([command]) => {
+    if (command === "version") return { stdout: "29" };
+    assert.equal(command, "info");
+    return { stdout: '["desktop","error",false,"x509: certificate has expired or is not yet valid"]' };
+  } });
+  const before = readFileSync(process.env.SWITCHYARD_CONFIG);
+  await assert.rejects(up({ dokployPort: 3300 }), /certificate has expired/);
+  assert.deepEqual(readFileSync(process.env.SWITCHYARD_CONFIG), before);
+});
+
 for (const [what, before, wanted] of [
   ["moves the port of an existing install", [host(3000)], 3300],
   ["moves it back", [host(3300)], 3000],

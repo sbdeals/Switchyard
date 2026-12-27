@@ -1,7 +1,7 @@
 import { isPrivateIpv4 } from "../../../dashboard/src/lib/auto-domains.js";
-import type { SwitchyardConfig } from "../core/config.js";
+import type { LoadedConfig, SwitchyardConfig } from "../core/config.js";
 import { assertHostConfigWritable, assertLocalDokployEndpoint, DATABASE_VOLUMES, hostConfigPath, loadHostConfig, saveConfig } from "../core/config.js";
-import { docker, dockerOk, probeDocker, run } from "../core/docker.js";
+import { docker, dockerOk, probeDocker, run, withDesktopDockerContext } from "../core/docker.js";
 import { DokployAuthError, hasNoAdmin, replaceWeakPassword, signInProbe, signUp, waitHttpReady } from "../core/dokploy-api.js";
 import { UserError } from "../core/errors.js";
 import { refreshHostIp, setHostIp } from "../core/host-ip.js";
@@ -18,6 +18,7 @@ import {
 } from "../core/switchyard-container.js";
 import { EMAIL_HINT, generatePassword, isStrongPassword, isValidEmail, PASSWORD_RULE, randomSecret } from "../core/util.js";
 import { detectHostIp, isRoot } from "../platform/linux.js";
+import { ensureDesktopSwarm } from "../platform/desktop-swarm.js";
 import { platformFor } from "../platform/index.js";
 import { CLI_VERSION, VIA_NPX } from "../version.js";
 import { agentVersion } from "./agent.js";
@@ -79,8 +80,6 @@ export async function upCommand(flags: UpFlags): Promise<void> {
     }
   }
 
-  const platform = platformFor(cfg.platform);
-
   // ---- prerequisites ---------------------------------------------------
   // Any Docker engine with Swarm support works. On macOS that includes
   // OrbStack and Colima, not just Docker Desktop — probeDocker() adopts
@@ -117,7 +116,21 @@ export async function upCommand(flags: UpFlags): Promise<void> {
     }
     warn("Docker daemon not running — the launcher will start it.");
   }
-  const daemonUp = avail === "ok";
+  const start = () => converge(loaded, flags, interactive, avail === "ok", previousAdmin);
+  return cfg.platform === "docker-desktop" ? withDesktopDockerContext(start) : start();
+}
+
+async function converge(
+  loaded: LoadedConfig,
+  flags: UpFlags,
+  interactive: boolean,
+  daemonUp: boolean,
+  previousAdmin?: Pick<SwitchyardConfig, "adminEmail" | "adminPassword">,
+): Promise<void> {
+  const cfg = loaded.config;
+  const platform = platformFor(cfg.platform);
+  // An unavailable manager looks like missing services. Don't change ports or credentials on that basis.
+  const swarm = cfg.platform === "docker-desktop" ? await ensureDesktopSwarm(log, { preflight: true }) : undefined;
 
   // ---- adopt existing installs / catch port conflicts early -------------
   let dokployExists = false;
@@ -213,7 +226,7 @@ export async function upCommand(flags: UpFlags): Promise<void> {
   info(`Config: ${loaded.path}`);
 
   // ---- Dokploy ----------------------------------------------------------
-  await platform.ensureDokploy(cfg, { force: !!flags.force, openPort: flags.dokployPort !== undefined }, log);
+  await platform.ensureDokploy(cfg, { force: !!flags.force, openPort: flags.dokployPort !== undefined, swarm }, log);
 
   // Somebody may have closed the port on purpose. Then waiting only helps if another program passes it on.
   if (!(await servicePublishedPort("dokploy")) && (await portFree(cfg.dokployPort))) {

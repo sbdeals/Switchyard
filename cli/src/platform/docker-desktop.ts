@@ -11,6 +11,7 @@ import { inspectPurgeResources } from "../core/purge.js";
 import { serviceExists, waitServicesConverged } from "../core/swarm.js";
 import { removeSwitchyardDataVolume } from "../core/switchyard-data.js";
 import { randomSecret } from "../core/util.js";
+import { ensureDesktopSwarm } from "./desktop-swarm.js";
 import type { PlatformModule } from "./types.js";
 
 /**
@@ -30,26 +31,6 @@ import type { PlatformModule } from "./types.js";
 
 const DEFAULT_DOKPLOY_VERSION = "v0.32.0"; // Keep in sync with scripts/dokploy-up.sh.
 const SECRETS = ["dokploy_postgres_password", "dokploy_auth_secret"] as const;
-
-async function ensureSwarm(): Promise<void> {
-  const res = await docker(["info", "--format", "{{ .Swarm.LocalNodeState }}"]);
-  if (res.code !== 0) throw new UserError(`docker info failed:\n${res.stderr.trim()}`);
-  if (res.stdout.trim() === "active") return;
-  let init = await docker(["swarm", "init"]);
-  if (init.code !== 0 && init.stderr.includes("--advertise-addr")) {
-    // Docker sees several addresses, as in WSL. This one stays the same after a restart.
-    init = await docker(["swarm", "init", "--advertise-addr", "127.0.0.1"]);
-  }
-  if (init.code !== 0 && !/already part of a swarm/i.test(init.stderr)) {
-    throw new UserError(`docker swarm init failed:\n${init.stderr.trim()}`);
-  }
-}
-
-async function ensureNetwork(): Promise<void> {
-  if (await dockerOk(["network", "inspect", "dokploy-network"])) return;
-  const res = await docker(["network", "create", "--driver", "overlay", "--attachable", "dokploy-network"]);
-  if (res.code !== 0) throw new UserError(`Creating dokploy-network failed:\n${res.stderr.trim()}`);
-}
 
 async function ensureSecrets(): Promise<void> {
   for (const name of SECRETS) {
@@ -191,8 +172,7 @@ export const dockerDesktopPlatform: PlatformModule = {
   name: "docker-desktop",
 
   async ensureDokploy(cfg, opts, log) {
-    await ensureSwarm();
-    await ensureNetwork();
+    await ensureDesktopSwarm(log, { swarm: opts.swarm });
 
     // After `down`, Dokploy's secrets are still here. If they're gone, stored
     // variables can't be read any more, so ask before installing over the data.

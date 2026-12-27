@@ -67,15 +67,20 @@ for (const [situation, problem, retried] of [
     writeFileSync(join(dir, "docker"), `#!/bin/sh
 echo "$*" >> "${dir}/calls"
 case "$*" in
-  "info --format {{ .Swarm.LocalNodeState }}") echo inactive ;;
+  "info "*)
+    if [ -e "${dir}/initialized" ]; then echo '["desktop","active",true,""]'
+    else echo '["desktop","inactive",false,""]'; fi ;;
   "swarm init") echo "Error response from daemon: ${problem}" >&2; exit 1 ;;
+  "swarm init --advertise-addr 127.0.0.1") touch "${dir}/initialized" ;;
+  "node ls --quiet") echo node1 ;;
+  "network inspect "*) echo "overlay swarm true" ;;
   "service ls --format json") for name in dokploy dokploy-postgres dokploy-redis; do echo "{\\"Name\\":\\"$name\\",\\"Replicas\\":\\"1/1\\"}"; done ;;
 esac
 `, { mode: 0o755 });
     process.env.PATH = `${dir}${delimiter}${path}`;
     const install = dockerDesktopPlatform.ensureDokploy({ ...defaultConfig("docker-desktop"), store: false }, { force: false }, () => {});
     if (retried) await install;
-    else await assert.rejects(install, /docker swarm init failed:\nError response from daemon: bridge driver is missing/);
+    else await assert.rejects(install, /Docker could not initialize Swarm.*networking settings/);
     assert.deepEqual(readFileSync(join(dir, "calls"), "utf8").split("\n").filter((call) => call.startsWith("swarm ")),
       ["swarm init", ...(retried ? ["swarm init --advertise-addr 127.0.0.1"] : [])]);
   });
@@ -88,7 +93,9 @@ for (const disappears of [true, false]) {
     t.after(() => { process.env.PATH = path; rmSync(dir, { recursive: true, force: true }); });
     writeFileSync(join(dir, "docker"), `#!/bin/sh
 case "$*" in
-  "info "*) echo active ;;
+  "info "*) echo '["desktop","active",true,""]' ;;
+  "node ls --quiet") echo node1 ;;
+  "network inspect "*) echo "overlay swarm true" ;;
   "service ls --format json")
     echo '{"Name":"dokploy-postgres","Replicas":"1/1"}'
     if [ -f "${dir}/polled" ]; then
@@ -120,7 +127,9 @@ for (const [situation, failures] of [["is back within a minute", 15], ["has stop
     t.after(() => { process.env.PATH = path; rmSync(dir, { recursive: true, force: true }); });
     writeFileSync(join(dir, "docker"), `#!/bin/sh
 case "$*" in
-  "info "*) echo active ;;
+  "info "*) echo '["desktop","active",true,""]' ;;
+  "node ls --quiet") echo node1 ;;
+  "network inspect "*) echo "overlay swarm true" ;;
   "service ls --format json")
     echo >> "${dir}/polls"; polls=$(wc -l < "${dir}/polls"); ready=1
     if [ $polls -eq 1 ]; then ready=0
