@@ -3565,16 +3565,20 @@ export async function loadWorkspace({ includeRuntime = true, serviceIds, scope }
   return { services, projects: projectsFromTree(tree) };
 }
 
-/** Decrypt first, then validate with Dokploy using this request's own cookie. */
-export async function verifySessionForRequest(request: Request, signal?: AbortSignal) {
-  const session = sessionFromRequest(request);
-  if (!session) throw Object.assign(new Error("Not signed in."), { status: 401 });
-  const tree = await fetchDokploy<RawProject[]>(session.dokployCookie, "project.all", { signal });
+async function verifiedProjectTree(cookie: string, signal?: AbortSignal) {
+  const tree = await fetchDokploy<RawProject[]>(cookie, "project.all", { signal });
   // Invalid upstream responses must never become an authorization success.
   if (!Array.isArray(tree) || tree.some((p) => !p || !Array.isArray(p.environments))) {
     throw new Error("Workspace unavailable.");
   }
-  return { session, tree };
+  return tree;
+}
+
+/** Decrypt first, then validate with Dokploy using this request's own cookie. */
+export async function verifySessionForRequest(request: Request, signal?: AbortSignal) {
+  const session = sessionFromRequest(request);
+  if (!session) throw Object.assign(new Error("Not signed in."), { status: 401 });
+  return { session, tree: await verifiedProjectTree(session.dokployCookie, signal) };
 }
 
 /** Some Dokploy versions omit organization fields. Enforce every supplied
@@ -3590,11 +3594,23 @@ export function matchesActiveOrganization(
   return tree.every((project) => project.organizationId === undefined || project.organizationId === org);
 }
 
+async function readMembership(cookie: string) {
+  try {
+    return await fetchDokploy<{
+      role?: string; userId?: string; organizationId?: string; activeOrganizationId?: string;
+    } | null>(cookie, "user.get");
+  } catch (error) {
+    if (!error || typeof error !== "object" || !("status" in error) || error.status !== 401) throw error;
+    // Dokploy can use 401 for a denied procedure. Recheck the same caller
+    // before reporting expiry. A missing role always denies access.
+    await verifiedProjectTree(cookie);
+    throw Object.assign(new Error("Cannot verify active membership."), { status: 403 });
+  }
+}
+
 /** Same caller as project.all, including outside a Server Action context. */
 export async function roleForSession({ session, tree }: VerifiedSession): Promise<unknown> {
-  const member = await fetchDokploy<{
-    role?: unknown; organizationId?: unknown; activeOrganizationId?: unknown;
-  } | null>(session.dokployCookie, "user.get");
+  const member = await readMembership(session.dokployCookie);
   if (!matchesActiveOrganization(member, tree)) return undefined;
   return member?.role;
 }
@@ -3602,9 +3618,7 @@ export async function roleForSession({ session, tree }: VerifiedSession): Promis
 /** Resolve the active membership with exactly the cookie checked by project.all. */
 export async function membershipForRequest(request: Request) {
   const principal = await verifySessionForRequest(request);
-  const member = await fetchDokploy<{
-    role?: string; userId?: string; organizationId?: string; activeOrganizationId?: string;
-  } | null>(principal.session.dokployCookie, "user.get");
+  const member = await readMembership(principal.session.dokployCookie);
   if (!member || !matchesActiveOrganization(member, principal.tree)) {
     throw Object.assign(new Error("Cannot verify active membership."), { status: 403 });
   }

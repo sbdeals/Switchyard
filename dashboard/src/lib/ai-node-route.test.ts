@@ -185,6 +185,24 @@ describe("AI node authorization", () => {
     expect(probeAiNode).not.toHaveBeenCalled();
   });
 
+  it.each([
+    [200, 403, "forbidden"],
+    [401, 401, "unauthenticated"],
+    [503, 503, "unavailable"],
+  ] as const)("rechecks the caller after a role-only 401 when project.all returns %s", async (status, expected, code) => {
+    const { id } = await createNode();
+    vi.mocked(fetch).mockClear()
+      .mockResolvedValueOnce(Response.json(workspace.tree))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(Response.json(status === 200 ? workspace.tree : null, { status }));
+    expect(await call("probe", { id }, expected)).toMatchObject({ code });
+    expect(vi.mocked(fetch).mock.calls.map(([url, init]) => {
+      expect(new Headers(init?.headers).get("cookie")).toBe(identity.dokployCookie);
+      return new URL(String(url)).pathname;
+    })).toEqual(["/api/project.all", "/api/user.get", "/api/project.all"]);
+    expect(probeAiNode).not.toHaveBeenCalled();
+  });
+
   it("requires one unambiguous scope except for listing all authorized environments", async () => {
     for (const query of ["?projectId=p", "?environmentId=prod", scope + "&projectId=p", scope + "&environmentId=prod"]) {
       await call("list", { query }, 400);
