@@ -94,3 +94,14 @@ export function appDocument(path: string, reply: RelayReply) {
   return head + '<body style="background:white"><pre style="white-space:pre-wrap">' +
     text.replaceAll("&", "&amp;").replaceAll("<", "&lt;") + "</pre>";
 }
+
+/** A proxy timeout can follow a committed request, even for GET. Only the
+ * controller knows if a request definitely never reached the app. */
+export async function canRetryAppRead(method: string, response: Response) {
+  if (method !== "GET" || ![503, 429].includes(response.status)) return false;
+  try {
+    return (await response.json())?.code === "not_dispatched";
+  } catch {
+    return false;
+  }
+}

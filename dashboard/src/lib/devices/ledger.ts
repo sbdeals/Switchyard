@@ -21,6 +21,7 @@ export interface Placement {
   issued?: boolean;
   restored?: boolean;
   serving?: boolean;
+  drainRequested?: true;
   requestId?: string;
   startingUntil?: number;
   probe?: true;

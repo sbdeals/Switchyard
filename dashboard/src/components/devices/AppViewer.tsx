@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, RefreshCw } from "lucide-react";
 import type { RelayReply } from "@/lib/devices/types";
-import { appDocument } from "./app-document";
+import { appDocument, canRetryAppRead } from "./app-document";
 
 export function AppViewer({ jobId }: { jobId: string }) {
   const frame = useRef<HTMLIFrameElement>(null);
@@ -35,8 +35,7 @@ export function AppViewer({ jobId }: { jobId: string }) {
             signal, redirect: "error", cache: "no-store",
           });
           if (!response.ok) {
-            if (method === "GET" && [503, 429].includes(response.status) &&
-                (await response.json()).code === "not_dispatched") {
+            if (await canRetryAppRead(method, response)) {
               setMessage("Waiting for your app to reconnect…");
               await new Promise(resolve => setTimeout(resolve, 2000));
               continue;

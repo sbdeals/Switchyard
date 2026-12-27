@@ -124,7 +124,12 @@ async function claim(token: string, input: Exchange, candidate: Pending | undefi
     if (!lease.restored || revision !== input.revision) throw denied();
     if (input.action === "next") {
       if (!lease.serving || lease.requestId) throw denied();
-      if (work.job.moving) return { drain: true };
+      if (work.job.moving) {
+        // Once told to drain, this writer must finish its frozen handoff
+        // even if the destination disappears before the final commit.
+        lease.drainRequested = true;
+        return { drain: true };
+      }
       const entry = pending.get(lease.id);
       if (!entry || entry !== candidate) return;
       if (!authorized || entry.expiresAt <= now || (entry.operator && work.preferredId)) {
@@ -161,7 +166,7 @@ async function claim(token: string, input: Exchange, candidate: Pending | undefi
       event(state, now, device, "ready", work.job.id);
     }
     if (input.drain) {
-      if (!work.move && !work.job.moving) work.departing = device;
+      if (!lease.drainRequested && !work.move && !work.job.moving) work.departing = device;
       event(state, now, device, "handed off", work.job.id);
       queue(work, now);
       reconcile(state, now);

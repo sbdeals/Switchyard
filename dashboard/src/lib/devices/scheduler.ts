@@ -281,7 +281,7 @@ export function reconcile(state: Ledger, now: number) {
         event(state, now, "system", "move interrupted", work.job.id);
         if (work.lease?.deviceId === work.move.to) queue(work, now);
         delete work.move;
-        if (work.lease?.serving) delete work.job.moving;
+        if (work.lease?.serving && !work.lease.drainRequested) delete work.job.moving;
       }
     }
     if (work.lease) {
@@ -290,10 +290,12 @@ export function reconcile(state: Ledger, now: number) {
         queue(work, now);
       } else if (!hold(work, work.lease)) {
         queue(work, now);
-      } else if (work.lease.serving && members.get(work.lease.deviceId)?.device.status === "draining") {
-        // The next relay poll asks the worker to flush and surrender its
-        // only write lease. A lost worker is fenced by heartbeat expiry.
-        work.job.moving = true;
+      } else if (work.lease.serving) {
+        // An admin can resume the device until the worker actually receives
+        // a drain. Once sent, wait for its final commit or heartbeat expiry.
+        if (work.move || work.lease.drainRequested || members.get(work.lease.deviceId)?.device.status === "draining") {
+          work.job.moving = true;
+        } else delete work.job.moving;
       } else if (work.lease.url && members.get(work.lease.deviceId)?.device.status === "draining") {
         // Keep an already serving app alive during replacement startup. The
         // backup's first healthy report or the drain deadline ends this hold.
@@ -306,7 +308,18 @@ export function reconcile(state: Ledger, now: number) {
     // Reserve the destination until its lease can be assigned. A second
     // move or unrelated dispatch may not steal the last slot during drain.
     if (work.move && work.lease && work.lease.deviceId !== work.move.to) {
-      used.set(work.move.to, (used.get(work.move.to) ?? 0) + 1);
+      const occupied = used.get(work.move.to) ?? 0;
+      const capacity = members.get(work.move.to)?.device.machine.slots ?? 0;
+      if (occupied >= capacity) {
+        // A new heartbeat may reduce capacity after the reservation. Existing
+        // leases take precedence. Don't drain a healthy source into a full host.
+        event(state, now, "system", "move interrupted", work.job.id);
+        delete work.move;
+        if (work.lease.serving && !work.lease.drainRequested &&
+            members.get(work.lease.deviceId)?.device.status === "online") delete work.job.moving;
+      } else {
+        used.set(work.move.to, occupied + 1);
+      }
     }
   }
   for (const work of [...state.jobs].sort((a, b) => Number(!!b.move) - Number(!!a.move))) {

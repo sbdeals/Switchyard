@@ -1053,4 +1053,45 @@ describe("portable app handoff", () => {
     expect((await snapshot()).jobs[0].status).toBe("cancelled");
     expect(await readdir(files)).toEqual([]);
   });
+
+  it.each([true, false])("rechecks reduced capacity during a move (drain issued %s)", async draining => {
+    const a = await pair(["host"], portable);
+    const b = await pair(["host", "delegate"], { machine: { portable: true, slots: 2 } });
+    const first = await start(a);
+    const { jobId } = first;
+    await start(b);
+    await admin({ action: "move", jobId, deviceId: b.deviceId });
+    if (draining) {
+      expect(await sendRelay(a, first, { action: "next", revision: 1 })).toEqual({ drain: true });
+    }
+    b.machine.slots = 1;
+    expect((await poll(b)).leases).toHaveLength(1);
+    expect((await admin(run(ai, b.deviceId))).job.status).toBe("queued");
+    if (draining) {
+      // The final commit races the capacity loss. Reacquire a fresh lease
+      // on the original host, without losing the final checkpoint.
+      await sendRelay(a, first, { ...commit(1, updated), drain: true });
+      const [fresh] = (await poll(a)).leases;
+      expect(fresh.leaseId).not.toBe(first.leaseId);
+      expect(await sendRelay(a, fresh, restore)).toEqual({ revision: 2, archive: updated });
+      await sendRelay(a, fresh, commit(2));
+    } else {
+      expect((await poll(a)).leases[0].leaseId).toBe(first.leaseId);
+    }
+    const app = (await snapshot()).jobs.find(job => job.id === jobId);
+    expect(app).toMatchObject({ status: "ready", deviceId: a.deviceId });
+    expect(app?.moving).toBeUndefined();
+    expect((await poll(b)).leases).toHaveLength(1);
+  });
+
+  it("keeps the current writer if the device is resumed before picking up its drain", async () => {
+    const host = await pair(["host"], portable);
+    const lease = await start(host);
+    await admin({ action: "drain", deviceId: host.deviceId });
+    expect((await snapshot()).jobs[0].moving).toBe(true);
+    await admin({ ...approve(host.deviceId, ["host"]), action: "configure" });
+    expect((await snapshot()).jobs[0].moving).toBeUndefined();
+    expect((await poll(host)).leases[0].leaseId).toBe(lease.leaseId);
+    await sendRelay(host, lease, commit(1, updated));
+  });
 });
