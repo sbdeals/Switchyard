@@ -1,6 +1,9 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // The CLI opens the dashboard via numeric loopback. Next dev otherwise
+  // blocks /_next assets from that origin when started as localhost.
+  allowedDevOrigins: ["127.0.0.1", "[::1]"],
   // Self-contained server bundle (.next/standalone) — what the Docker image runs.
   output: "standalone",
   // The data volume holds project receipts and other runtime state. Never

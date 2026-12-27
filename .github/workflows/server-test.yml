@@ -4,7 +4,7 @@ name: server-test
 # it there: see scripts/ci/server-test.mjs. They run inside GitHub's machines, and
 # nobody can reach them from the internet, so this doesn't cover a public address
 # and its certificates. The desktop app gets a Windows machine, with Docker in WSL
-# instead of Docker Desktop. On a Mac, only the CLI's own tests run, once a day.
+# instead of Docker Desktop. Mac checks run daily or by manual dispatch.
 
 on:
   push:
@@ -22,7 +22,7 @@ on:
   workflow_dispatch:
     inputs:
       intel_mac_only:
-        description: Run only the CLI suite on a standard Intel Mac when the Apple silicon pool is busy
+        description: Run Mac checks on a standard Intel Mac when the Apple silicon pool is busy
         type: boolean
         default: false
       second_try:
@@ -193,11 +193,11 @@ jobs:
           wsl --distribution Ubuntu-24.04 --user root -- bash -c 'ss -ltn; ip -brief address; free -m; uname -r'
 
   cli-on-mac:
-    name: the CLI's own tests on ${{ inputs.intel_mac_only && 'macos-15-intel' || 'macos-latest' }}
+    name: CLI, desktop and Wire Bus on ${{ inputs.intel_mac_only && 'macos-15-intel' || 'macos-latest' }}
     # Only once a day: too often, GitHub has no Mac and gives up after 15 minutes.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ${{ inputs.intel_mac_only && 'macos-15-intel' || 'macos-latest' }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: cli
@@ -207,6 +207,19 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
+      - name: Exercise Wire Bus on the native macOS temporary directory and the /tmp alias
+        working-directory: dashboard
+        run: |
+          npm ci
+          npm test -- src/lib/wire-bus next.config.test.ts
+          TMPDIR=/tmp npm test -- src/lib/wire-bus/store.test.ts
+      - name: Build and test the Mac desktop application
+        working-directory: desktop
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+          npm test
       - run: npm test
 
   tell:
