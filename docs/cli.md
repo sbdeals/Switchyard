@@ -286,10 +286,17 @@ the only environment if there is no `production`; ambiguous selections fail
 with guidance instead of choosing a target silently. The application name
 defaults to the upload directory name when no link or `--service` is supplied.
 
-The directory needs a root `Dockerfile`, or a project Dokploy can build with
-Nixpacks: Node (`package.json`), Python (`requirements.txt`, `pyproject.toml`,
-or `Pipfile`), or Go (`go.mod`). Other projects need a `Dockerfile`, or
-`--builder` with every deploy: `--builder static` for a plain website.
+Use `switchyard deploy ./my-app --check` to pack and check a directory locally
+without signing in, uploading it or changing a service. It reports the predicted
+builder and HTTP port for a new app. An existing app keeps its configured builder.
+
+The CLI recognizes a root `Dockerfile`, Node (`package.json`), Python
+(`requirements.txt`, `pyproject.toml` or `Pipfile`) and Go (`go.mod`).
+A root `index.html` with only public web assets can use static hosting on
+port 80 automatically. Mixed folders, dotfiles and configuration files
+prevent automatic static detection. Review every packed file before using
+`--builder static`, since all included files can become publicly readable.
+Other projects can supply a Dockerfile or an explicit builder.
 
 The CLI uploads a ZIP using Dokploy's drop deployment source. Reusing an
 application replaces its source; its builder, variables, and domains remain
@@ -634,3 +641,11 @@ Linux; on Linux the CLI literally runs the same `scripts/*.sh` (they ship
 inside the npm package). `switchyard up` adds what the scripts don't do:
 admin registration, the managed dashboard container, config persistence, and
 Windows/macOS support.
+
+
+## Computers, models and teammates
+
+See [Devices and AI](devices.md) for pairing, scope, failover and revocation.
+The [CLI examples](../cli/README.md#connect-a-computer) cover `join`, `devices`,
+`ai` and `team`. For scoped agent access, see the
+[MCP dashboard tools](../mcp/README.md#dashboard-jobs-and-ai).

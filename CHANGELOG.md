@@ -4,6 +4,20 @@ What is new in each version, for the people who use it. The text of a version
 also opens its page under [Releases](https://github.com/sbdeals/switchyard/releases),
 where older versions are described too.
 
+## Unreleased
+
+- Check a folder locally with `switchyard deploy --check`. A folder with a
+  root `index.html` and only supported public assets can deploy as a static site.
+- Discover and test local models, approved subscription CLIs and compatible
+  servers. Load GGUF files with llama.cpp, choose a workspace default and
+  pin a different model to a project.
+- Pair Linux, Windows and macOS computers in [Devices](docs/devices.md).
+  Approve a fingerprint, assign projects and choose a permanent or temporary
+  membership. Share AI or Docker capacity, delegate work and drain to a standby.
+- Invite a viewer or operator to one project's jobs. Review activity and
+  revoke access independently of compute membership. Use the same permissions
+  through the CLI and scoped MCP tools.
+
 ## 1.2.0
 
 - Give a teammate or AI agent access to one project or environment. Open

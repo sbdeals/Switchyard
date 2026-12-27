@@ -1,0 +1,144 @@
+# Devices and AI
+
+Open **Devices** as a workspace owner or admin. Use the dashboard and CLI
+from the same build. A computer can contribute capacity without a dashboard
+account. A person or agent needs a separate invitation to manage work.
+
+## Start with a model
+
+1. Open **AI connections**. Pick a model under **Found nearby**, or enter a
+   server address, protocol and model ID. Click **Save connection**.
+2. Click **Test** to send a short request. A paid endpoint can charge for this.
+   Saving a connection by itself does not generate a reply.
+3. Choose **Switchyard default** or one project under **Use for**, then use
+   the model. New Workbench sessions and workflow drafts use the selection.
+   A project can pin a model or return to the workspace default. Existing
+   conversations keep their driver. A failed model never authorizes switching
+   to a different external provider.
+
+Discovery checks the dashboard host's loopback and, inside Docker,
+`host.docker.internal`. It tries Ollama on 11434, LM Studio on 1234,
+llama.cpp on 8080 and vLLM on 8000. A server listening only on your laptop's
+loopback cannot be reached from a remote dashboard or a separate container.
+Use a worker on the laptop to share it. For other servers, enter an
+OpenAI-compatible chat, Ollama or Anthropic-compatible Messages endpoint.
+Use HTTPS for credentials. Switchyard stores keys encrypted and displays only
+whether a key is set.
+
+To use a local GGUF file, install llama.cpp with `llama-server` on PATH and run
+`switchyard ai load "./my-model.gguf"`. The process serves the file on
+127.0.0.1 port 8080 until you stop it. Use `--port` to choose another port.
+Load only trusted files. Switchyard does not download models for you.
+
+For existing subscriptions, follow the
+[isolated CLI driver setup](../dashboard/AGENT_RUNTIME.md) for Codex CLI,
+Claude Code or Gemini CLI on the dashboard host. Sign in with the supported
+CLI in its own account. Only enabled, available drivers appear as choices.
+Keep subscription credentials, dashboard sessions and app secrets separate.
+
+## Pair a computer
+
+1. Select **Computers → Pair a computer**. Choose any local AI server and
+   whether to allow Docker previews. Run the displayed command on the
+   invited machine, then paste the one-time code at its private prompt.
+   The code expires in ten minutes. A VM, laptop, desktop or server uses
+   the same command on Linux, Windows and macOS.
+2. Compare the terminal fingerprint and network address with **Review**.
+   Choose projects, roles and an optional end time. Click **Approve device**.
+   With no roles or projects the computer only reports health.
+
+Use HTTPS for a remote dashboard or a private loopback tunnel. A localhost
+address always means the machine running the CLI. Pairing authenticates the
+worker to the controller. It grants no dashboard session, management rights,
+Docker socket access to the controller or shell access to the worker.
+
+Keep the join command running. Ctrl+C disconnects it. Run the same command
+again to resume an enrollment. To replace it, revoke the old membership
+first and add `--pair`. Pair again to authorize a different LAN address.
+CPU, RAM, disk, GPU when detectable, IP, platform and model availability are
+reported by the worker. Only approve computers you trust with project inputs.
+
+| Role | What it does |
+| --- | --- |
+| Host apps | Runs an allowed stateless HTTP image in local Linux Docker. Use Linux containers in Docker Desktop on Windows or macOS. |
+| Share capacity | Accepts untargeted requests for a compatible model or, with Host apps, previews. |
+| Receive AI work | Accepts requests addressed to this computer and a model it serves. |
+| Provide failover | Takes over compatible targeted work when another machine drops out. App replacements also need Host apps. |
+
+## Open a preview or send a prompt
+
+For a first preview, pair two computers with `--allow-apps`. Approve both
+for the same project and **Host apps**. Give the second **Provide failover**.
+Under **Work**, select the project and first computer, choose **App preview**,
+and try `nginx:alpine` on port 80. Open the ready link on the host computer.
+Drain the first machine and watch the replacement appear in **Recent work**.
+The standby gets a new link. Save anything you need outside the preview.
+For a stable domain, databases, volumes or outbound networking, use a
+[regular deployment](dashboard-guide.md).
+
+The other built-in image is `traefik/whoami:v1.11.0`. To allow a custom
+Docker Hub image, pull it locally, then pass its exact tag or digest with
+`--allow-image` alongside `--allow-apps`. Images must accept a non-root user,
+a read-only root, no volumes, no external network and a 2xx response at
+`/`. The relay uses BusyBox, strips browser credentials and sandboxes the
+response. Previews bind to loopback by default. The optional `--lan` flag
+permits unauthenticated HTTP on a private IPv4 network. Keep sensitive
+content out of previews. Worker cleanup leaves the Docker image cache intact.
+
+For AI, share a loopback model with `--ollama http://127.0.0.1:11434` or
+`--openai http://127.0.0.1:8080/v1`. Under **Work**, choose **AI request**
+and select a model. Choose **Share capacity** to make the model available
+to the project's AI picker. Prompts go to the approved computer. Only the
+requesting identity can retrieve the reply. Keep secrets out of prompts.
+
+A worker accepts one concurrent job by default. Set `--slots` from 1 to 16.
+Each identity can have eight active jobs including two previews. Each project
+can have sixteen including four previews. The workspace limit is 64 jobs.
+Closing a tab does not stop a preview. Use **Stop preview** to release it.
+
+**Drain** stops new assignments. For expiring devices, draining starts one
+minute before expiry. A lost heartbeat invalidates placements after 30 seconds.
+A replacement requires a compatible online device with spare capacity.
+Work may restart, and unsaved app state cannot migrate. **Revoke** invalidates
+the worker credential. A disconnected worker stops when its lease expires.
+
+## Give a teammate access
+
+Open **Team** to invite a named person, agent or automation account to one
+project for up to 30 days. Share the one-time token privately. A viewer can
+read project job status. An operator can also submit and cancel shared work.
+Neither can manage computers, choose a specific host, change AI settings,
+invite people, read other users' replies or administer the dashboard.
+
+Use the token as `SWITCHYARD_TEAM_TOKEN` in a separate account with the
+[CLI](../cli/README.md#manage-devices-and-ai) or
+[scoped MCP tools](../mcp/README.md#dashboard-jobs-and-ai). Review the
+activity history and revoke the identity under **Team**. For permission to
+start or stop a deployed service, use a separate
+[service grant](../mcp/README.md#share-one-project).
+
+Switchyard fences work and revokes grants before deleting project services.
+Failed cleanup may require issuing fresh grants. Changes made directly in
+Dokploy are reconciled when an admin opens Devices or Team. Detached work
+requires a verified inventory within the last 24 hours. Reopen Devices to
+refresh it. This does not change the membership expiry.
+
+## Recover an interrupted metadata write
+
+A busy error can mean a second writer is active. Retry first. After a crash,
+a lock may remain in `devices/`, `team/` or `ai-connections/` next to the
+file named by `SWITCHYARD_AGENT_KEY_FILE` (normally inside `/app/data`).
+Without that setting the directory is `data/` in the dashboard working directory.
+
+1. As the installation operator, stop every dashboard process and replica
+   that can write this volume. Disable automatic restarts during recovery.
+2. Verify no writer has the volume open. Back up the directory and preserve
+   the matching session secret securely. Never remove a lock just because
+   it is old. If writer ownership is uncertain, leave it in place.
+3. Move only the affected orphaned `*.json.lock` file to a private recovery
+   directory outside the metadata tree. Leave the JSON data, temporary
+   files, encryption keys and other locks intact.
+4. Start one dashboard instance. Verify the affected inventory and audit
+   history and revoke any uncertain grants. Restore other replicas only
+   after verifying normal operation. If the ledger cannot be read, stop
+   and restore a consistent backup with its original key.

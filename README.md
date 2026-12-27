@@ -20,6 +20,19 @@ https://github.com/user-attachments/assets/60ac31d6-b5f5-452b-a597-b0219133c061
 
 <p align="center">30-second showreel · <a href="https://github.com/sbdeals/Switchyard/releases/download/v0.2.0/Switchyard-showreel.mp4">full quality</a> · <sub>Music: <a href="https://pixabay.com/music/house-house-lounge-592610/">&quot;House Lounge&quot; by VelarioMusic (Pixabay)</a></sub></p>
 
+## Start from what you have
+
+| Start with | First step |
+| --- | --- |
+| A repository or container | Open **Add app** and choose the Git or Docker option. |
+| A folder | Run `switchyard deploy ./my-app --check` to inspect the upload, then `switchyard deploy ./my-app`. |
+| An idea | Describe it in [Blueprints](docs/blueprints.md), review the proposed stack and deploy. |
+| A model, spare computer or VM | Open [Devices](docs/devices.md) to connect AI, pair a worker or delegate one project. |
+
+These commands and Devices use the matching CLI and dashboard from this
+branch. For a quick test, open **Devices → Work** and run a stateless preview
+on an approved Docker host. Use a regular deployment for a durable app link.
+
 ## What to expect
 
 **[Switchyard 1.2.0](CHANGELOG.md#120)** lets you [connect an AI agent](mcp/README.md#share-one-project)
