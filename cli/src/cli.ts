@@ -111,11 +111,28 @@ for (const agent of ["codex", "claude"] as const) {
 
 program
   .command("mcp")
-  .description("Connect Codex, Claude Code or Cursor to the Switchyard MCP server")
-  .argument("[action]", "serve to run the stdio server for an MCP client")
-  .option("--client <client>", "update MCP settings for codex, claude or cursor")
+  .description("Connect an MCP client or manage scoped access")
+  .argument("[action]", "serve (owner), gateway, grant, grants, revoke, or connect (delegated)")
+  .option("--client <client>", "configure owner access for codex, claude or cursor")
   .option("--dry-run", "preview the setup without changing files")
   .option("--print", "alias for --dry-run")
+  .option("--read-only", "serve without writes, Docker or logs across all visible projects")
+  .option("--name <label>", "identify the person or agent receiving a grant (1–80 characters)")
+  .option("--project <id>", "Dokploy project ID required for each grant")
+  .option("--environment <id>", "limit a grant to one environment in the project")
+  .option("--role <role>", "grant viewer access (default) or operator access (also start and stop)")
+  .option("--ttl-hours <hours>", "grant lifetime in hours, 1–720 (default 24)")
+  .option("--id <id>", "revoke a grant by ID from switchyard mcp grants")
+  .option("--port <port>", "gateway port on 127.0.0.1 (default 3741)", parsePort)
+  .option("--url <url>", "connect to the gateway (default http://127.0.0.1:3741/mcp)")
+  .addHelpText("after", `
+Run switchyard mcp gateway under the owner account.
+Issue a 24-hour viewer token in another terminal.
+  switchyard mcp grant --name teammate --project PROJECT_ID
+Save the returned token now. It is displayed only once.
+On a separate OS account or machine, set SWITCHYARD_MCP_TOKEN privately
+and configure the agent to run switchyard mcp connect.
+For remote access, forward the loopback port through SSH.`)
   .action(mcpCommand);
 
 // Commander can quote a whole flag (including its value) or an unrecognized

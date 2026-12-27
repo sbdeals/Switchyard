@@ -99,3 +99,17 @@ test("JSON setup refuses duplicate launch fields or incompatible transport witho
     '{"mcpServers":{"switchyard":{"type":"http", "headers":{"token":"private"}}}}',
   ]) assert.throws(() => mergeJsonConfig(source), (error) => error instanceof UserError && !error.message.includes("private"));
 });
+
+test("owner setup preserves read-only and delegated connections in both client formats", () => {
+  for (const args of [
+    ["mcp", "serve", "--read-only"], ["mcp", "connect", "--url", "private"],
+    ["switchyard-cli", "mcp", "connect"], ["C:\\Tools\\mcp-connect.cjs"], ["mcp/dist/connect.js"],
+  ]) {
+    const limited = { command: "switchyard", args };
+    const refuse = (error) => error instanceof UserError && /limits access/.test(error.message) && !error.message.includes("private");
+    assert.throws(() => mergeCodexConfig(`mcp_servers.switchyard = { args = ${JSON.stringify(args)} }`), refuse);
+    assert.throws(() => mergeJsonConfig(JSON.stringify({ mcpServers: { switchyard: limited } })), refuse);
+  }
+  const other = 'mcp_servers.switchyard_team.args = ["mcp","connect"]\n';
+  assert.ok(mergeCodexConfig(other).startsWith(other));
+});

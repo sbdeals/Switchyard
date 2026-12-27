@@ -14,6 +14,15 @@ function conflict(): never {
   throw new UserError("The existing Switchyard MCP entry conflicts with a stdio server. Review it before retrying. No file changed.");
 }
 
+// The client installer writes an unrestricted owner command. Never silently
+// replace a scoped bridge or remove a read-only flag, including via node/npx.
+function protectLimitedAccess(value: unknown): void {
+  if (typeof value === "string" &&
+      (/(?:^|\s)(?:connect|--read-only)(?:\s|$)/.test(value) || /(?:^|[\\/])(?:mcp-connect\.cjs|connect\.js)$/i.test(value))) {
+    throw new UserError("The existing Switchyard entry limits access. Review it manually before enabling owner access. No file changed.");
+  }
+}
+
 function parse(text: string) {
   try {
     return parseTOML(text, { tomlVersion: "1.1" });
@@ -81,6 +90,10 @@ export function mergeCodexConfig(source: string): string {
   const missing: string[] = [];
   for (const [key, value] of fields) {
     const node = existing.get(key);
+    if (node?.type === "TOMLValue") protectLimitedAccess(node.value);
+    if (node?.type === "TOMLArray") {
+      for (const arg of node.elements) if (arg.type === "TOMLValue") protectLimitedAccess(arg.value);
+    }
     if (node && matches(node, value)) continue;
     const literal = Array.isArray(value)
       ? `[${value.map((v) => JSON.stringify(v)).join(", ")}]`
@@ -141,6 +154,9 @@ export function mergeJsonConfig(source: string): string {
   const opts = { formattingOptions: { insertSpaces: true, tabSize: 2, eol } };
   if (!entry) return applyEdits(source, modify(source, path, server, opts));
   for (const [key, value] of fields) {
+    const node = findNodeAtLocation(root, [...path, key]);
+    protectLimitedAccess(node?.value);
+    for (const arg of node?.children ?? []) protectLimitedAccess(arg.value);
     source = applyEdits(source, modify(source, [...path, key], value, opts));
   }
   return source;

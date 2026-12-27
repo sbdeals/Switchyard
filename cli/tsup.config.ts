@@ -14,8 +14,13 @@ export default defineConfig({
   // so tsup doesn't try to package ssh2's optional platform-specific addon.
   async onSuccess() {
     await build({
-      entryPoints: ["../mcp/src/index.ts"],
-      outfile: "dist/mcp-server.cjs",
+      entryPoints: {
+        "mcp-server": "../mcp/src/index.ts",
+        "mcp-gateway": "../mcp/src/gateway.ts",
+        "mcp-connect": "../mcp/src/connect.ts",
+      },
+      outdir: "dist",
+      outExtension: { ".js": ".cjs" },
       nodePaths: [resolve("node_modules")], // CI installs only cli/ dependencies
       // CLI-only builds stage the shared engine under cli/src, never mcp/src.
       plugins: [{

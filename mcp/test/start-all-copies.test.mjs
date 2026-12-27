@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { Agent, createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import test from "node:test";
 import Docker from "dockerode";
 
@@ -41,7 +41,9 @@ test("starting an app starts all its copies, because Dokploy starts one", async 
     docker.close();
     rmSync(folder, { recursive: true, force: true });
   });
-  const path = join(folder, "docker.sock");
+  const path = process.platform === "win32" ? "//./pipe/" + basename(folder) : join(folder, "docker.sock");
+  // docker-modem gives an inherited TCP host priority over an explicit socket.
+  delete process.env.DOCKER_HOST;
   let online = true;
   try {
     await new Promise((resolve, reject) => docker.once("error", reject).listen(path, resolve));

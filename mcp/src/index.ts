@@ -9,10 +9,11 @@
  */
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 
-import { createServer } from "./server.js";
+import { createInspectionServer, createServer } from "./server.js";
 
 async function main(): Promise<void> {
-  const server = createServer();
+  const server = process.env.SWITCHYARD_MCP_READ_ONLY === "1"
+    ? createInspectionServer({ role: "viewer" }) : createServer();
   const transport = new StdioServerTransport();
   await server.connect(transport);
   // Keep stdout clean for the protocol; log to stderr.

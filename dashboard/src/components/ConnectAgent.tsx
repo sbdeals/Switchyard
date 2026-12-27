@@ -2,9 +2,10 @@
 
 import { useId, useRef, useState } from "react";
 import { motion } from "framer-motion";
-import { Bot, Check, Copy, Plug, ShieldAlert, X } from "lucide-react";
+import { Bot, Check, Copy, Plug, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import { useDialogFocus } from "@/components/use-focus-trap";
-import { useSavedFlash } from "@/components/service/primitives";
+import { inputCls, useSavedFlash } from "@/components/service/primitives";
+import type { ProjectNode } from "@/lib/dokploy";
 import { nextTabIndex } from "@/lib/tab-navigation";
 import { cn } from "@/lib/utils";
 import { glide } from "@/lib/motion";
@@ -44,7 +45,11 @@ args = ["mcp", "serve"]`,
   },
 ];
 
-export function ConnectAgent({ launch = 0, simple = false }: { launch?: number; simple?: boolean }) {
+export function ConnectAgent({ launch = 0, simple = false, projects = [] }: {
+  launch?: number;
+  simple?: boolean;
+  projects?: ProjectNode[];
+}) {
   const [manual, setManual] = useState(false);
   const [dismissed, setDismissed] = useState(0);
   const open = manual || (launch > 0 && launch !== dismissed);
@@ -64,7 +69,7 @@ export function ConnectAgent({ launch = 0, simple = false }: { launch?: number; 
       >
         <Plug aria-hidden="true" className="size-3.5" /> Connect AI agent
       </button>
-      {open && <ConnectDialog id={id} onClose={() => {
+      {open && <ConnectDialog id={id} projects={projects} onClose={() => {
         setManual(false);
         setDismissed(launch);
       }} />}
@@ -72,9 +77,10 @@ export function ConnectAgent({ launch = 0, simple = false }: { launch?: number; 
   );
 }
 
-function ConnectDialog({ id, onClose }: { id: string; onClose: () => void }) {
+function ConnectDialog({ id, projects, onClose }: { id: string; projects: ProjectNode[]; onClose: () => void }) {
   const ref = useDialogFocus<HTMLDivElement>(onClose);
   const [selected, setSelected] = useState(0);
+  const [scoped, setScoped] = useState(true);
   const client = clients[selected];
 
   return (
@@ -96,6 +102,19 @@ function ConnectDialog({ id, onClose }: { id: string; onClose: () => void }) {
           <button type="button" onClick={onClose} aria-label="Close agent setup" className="rounded-lg p-2 text-[var(--color-fg-muted)] hover:bg-[var(--color-surface-hover)] max-lg:min-w-10">
             <X aria-hidden="true" className="mx-auto size-4" />
           </button>
+        </div>
+        <div role="group" aria-label="Access level" className="mx-4 mt-3 grid grid-cols-2 gap-2 sm:mx-5">
+          {[
+            { label: "Scoped access", limited: true, Icon: ShieldCheck },
+            { label: "Full access", limited: false, Icon: ShieldAlert },
+          ].map(({ label, limited, Icon }) => (
+            <button type="button" key={label} aria-pressed={scoped === limited} onClick={() => setScoped(limited)}
+              className={cn("flex items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-xs font-medium",
+                scoped !== limited ? "border-border-strong text-fg-muted hover:bg-surface" :
+                  limited ? "border-brand bg-surface text-brand" : "border-warn bg-[var(--color-warn-soft)] text-[var(--color-warn)]")}>
+              <Icon aria-hidden="true" className="size-4" /> {label}
+            </button>
+          ))}
         </div>
         <div
           role="tablist"
@@ -136,28 +155,125 @@ function ConnectDialog({ id, onClose }: { id: string; onClose: () => void }) {
           ))}
         </div>
         <div
-          key={client.id}
+          key={scoped ? "team" : client.id}
           id={`${id}-panel`}
           role="tabpanel"
           aria-labelledby={`${id}-${client.id}`}
           tabIndex={0}
           className="mt-3 space-y-3 overflow-y-auto overscroll-contain px-4 pb-5 text-xs leading-relaxed sm:px-5"
         >
-          <p className="text-[var(--color-fg-muted)]">
-            Install the Switchyard CLI on your agent’s PATH and configure your Dokploy account locally.
-            Run one command or merge the MCP configuration below, then restart {client.name}.
-          </p>
-          <p id={`${id}-access`} className="flex items-start gap-2 rounded-lg bg-[var(--color-warn-soft)] p-2.5 text-[var(--color-warn)]">
-            <ShieldAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-            Only connect agents you trust. They can read secrets, deploy apps and remove services across projects.
-          </p>
-          <Snippet label="Switchyard CLI" text={`switchyard mcp --client ${client.id}`} />
-          {client.cli && <Snippet {...client.cli} />}
-          <Snippet label={client.path} text={client.config} />
+          {scoped ? <ScopedSetup id={id} client={client} projects={projects} /> : <>
+            <p id={`${id}-access`} className="flex items-start gap-2 rounded-lg bg-[var(--color-warn-soft)] p-2.5 text-[var(--color-warn)]">
+              <ShieldAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+              Only connect agents you trust. They can read secrets, deploy apps and remove services across projects.
+            </p>
+            <p className="text-[var(--color-fg-muted)]">
+              Install the Switchyard CLI on your agent’s PATH and configure your Dokploy account locally.
+              Run one command or merge the MCP configuration below, then restart {client.name}.
+            </p>
+            <Snippet label="Switchyard CLI" text={`switchyard mcp --client ${client.id}`} />
+            {client.cli && <Snippet {...client.cli} />}
+            <Snippet label={client.path} text={client.config} />
+          </>}
         </div>
       </div>
     </div>
   );
+}
+
+const gateway = "http://127.0.0.1:3741/mcp";
+const hours = [1, 8, 24, 168, 720];
+const resourceId = /^[\w-]{1,128}$/;
+
+function ScopedSetup({ id, client, projects }: { id: string; client: typeof clients[number]; projects: ProjectNode[] }) {
+  // Keep names for display only. Commands must be safe to paste in a shell.
+  const targets = projects.filter((p) => resourceId.test(p.projectId)).flatMap((p) => [
+    ...p.environments.filter((e) => resourceId.test(e.environmentId)).map((e) => ({
+      key: `${p.projectId}:${e.environmentId}`,
+      label: `${p.name} / ${e.name} (${p.projectId} / ${e.environmentId})`,
+      args: `--project=${p.projectId} --environment=${e.environmentId}`,
+    })),
+    {
+      key: `${p.projectId}:`,
+      label: `${p.name} / All current and future environments (${p.projectId})`,
+      args: `--project=${p.projectId}`,
+    },
+  ]);
+  // Never widen a selected environment to the project when polling changes the tree.
+  const [scope, setScope] = useState(projects.length === 1 && targets.length === 2 ? targets[0].key : "");
+  const target = targets.find((item) => item.key === scope);
+  const [name, setName] = useState("teammate");
+  const [operator, setOperator] = useState(false);
+  const [ttl, setTtl] = useState(24);
+  const validName = /^[a-zA-Z0-9_][\w-]{0,79}$/.test(name);
+  const grant = target && validName && hours.includes(ttl)
+    ? `switchyard mcp grant --name ${name} ${target.args} --role ${operator ? "operator" : "viewer"} --ttl-hours ${ttl}`
+    : null;
+  const codex = client.id === "codex";
+  const token = client.id === "cursor" ? "${env:SWITCHYARD_MCP_TOKEN}" : "${SWITCHYARD_MCP_TOKEN}";
+  return <>
+    <p id={`${id}-access`} className="text-fg-muted">
+      Only connect agents you trust. Use a separate machine or OS account without access to the owner’s
+      Switchyard config, Docker socket or full-access MCP server.
+    </p>
+    <div className="space-y-2 rounded-xl border border-border-strong p-3">
+      <h3 className="font-semibold">1. Owner · Grant access</h3>
+      <div className="grid grid-cols-2 gap-2">
+        <label className="col-span-2 min-w-0">Project and environment
+          <select className={inputCls} aria-label="Project and environment" value={target?.key ?? ""}
+            disabled={!targets.length} onChange={(e) => setScope(e.target.value)}>
+            <option value="" disabled>{targets.length ? "Choose a scope" : "No projects available"}</option>
+            {targets.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
+          </select>
+        </label>
+        <label className="col-span-2 min-w-0">Grant name
+          <input className={inputCls} aria-label="Grant name" value={name} maxLength={80} aria-invalid={!validName}
+            onChange={(e) => setName(e.target.value)} />
+          {!validName && <span role="alert" className="text-[var(--color-danger)]">Use letters, numbers, underscores or internal hyphens.</span>}
+        </label>
+        <label className="min-w-0">Role
+          <select aria-label="Role" className={inputCls} value={operator ? "operator" : "viewer"}
+            onChange={(e) => setOperator(e.target.value === "operator")}>
+            <option value="viewer">Viewer</option>
+            <option value="operator">Operator</option>
+          </select>
+        </label>
+        <label className="min-w-0">Expires in
+          <select aria-label="Expires in" className={inputCls} value={ttl} onChange={(e) => setTtl(Number(e.target.value))}>
+            {hours.map((h) => <option key={h} value={h}>{h === 1 ? "1 hour" : h <= 24 ? `${h} hours` : `${h / 24} days`}</option>)}
+          </select>
+        </label>
+      </div>
+      <p className="text-fg-muted">
+        Viewers can inspect services, variable names, topology, deployments and health. Logs and secret values stay private.
+        {operator && <strong className="text-[var(--color-warn)]"> Operators can also start and stop services by ID.</strong>}
+      </p>
+      {grant && <>
+        <Snippet key={grant} label="Run in the owner’s configured Switchyard CLI" text={grant} />
+        <p className="text-fg-muted">The CLI shows the <code>token</code> once. Send it through a secure channel and keep the grant ID for revocation.</p>
+      </>}
+      <Snippet label="Keep the local gateway running" text="switchyard mcp gateway" />
+      <p className="text-fg-muted">Review grants with <code>switchyard mcp grants</code>. Revoke one with <code>switchyard mcp revoke --id GRANT_ID</code>.</p>
+    </div>
+    <h3 className="font-semibold">2. Teammate · Connect {client.name}</h3>
+    <p className="text-fg-muted">
+      For a remote gateway, forward port 3741 through an SSH tunnel. Set <code>SWITCHYARD_MCP_TOKEN</code> in the
+      agent’s environment. {codex ? "Run this command" : "Install the Switchyard CLI and merge this configuration"}, then
+      restart {client.name} and try <code>list_projects</code>.
+    </p>
+    <Snippet key={client.id} label={codex ? "OpenAI Codex CLI" : client.path} text={codex
+      ? `codex mcp add switchyard-team --url ${gateway} --bearer-token-env-var SWITCHYARD_MCP_TOKEN`
+      : `{
+  "mcpServers": {
+    "switchyard-team": {
+      "type": "stdio",
+      "command": "switchyard",
+      "args": ["mcp", "connect", "--url", "${gateway}"],
+      "env": { "SWITCHYARD_MCP_TOKEN": "${token}" }
+    }
+  }
+}`} />
+  </>;
 }
 
 function Snippet({ label, text }: { label: string; text: string }) {

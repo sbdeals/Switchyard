@@ -237,21 +237,23 @@ Claude Code here), `make codex` (launch OpenAI Codex) and `make doctor` (check p
 ### Connect an AI agent with MCP
 
 Choose **More tools → Connect AI agent** in Workspace or **Connect AI agent**
-in the desktop tray. For Codex, run
-these commands as the user who runs the agent, with a
-[Dokploy account configured locally](mcp/README.md#connect-with-the-switchyard-cli).
+in the desktop tray. **Scoped access** generates a command for a specific
+project and environment. The default viewer grant expires after 24 hours.
+An operator can also start and stop services by ID. See the
+[team setup](mcp/README.md#share-one-project) for Codex, Claude Code and Cursor.
+
+For read-only inspection of all projects in **your own**
+[configured account](mcp/README.md#connect-with-the-switchyard-cli), run
 
 ```sh
 npm install -g switchyard-cli @openai/codex
-switchyard mcp --client codex
+codex mcp add switchyard -- switchyard mcp serve --read-only
 switchyard codex
 ```
 
-Check the tools with `/mcp`. For Claude Code or Cursor, use
-`switchyard mcp --client claude` or `switchyard mcp --client cursor` and restart
-the client. Only connect agents you trust with your Dokploy account. They can
-read secrets and change or remove services. See the [MCP guide](mcp/README.md)
-for the native Codex command, TOML and standalone setup.
+Check `/mcp`, then ask the agent to call `get_access` and `list_projects`.
+The existing `switchyard mcp --client` installer configures full account
+access, including deployment and deletion. Reserve it for trusted agents.
 
 ## Switchyard at a glance
 
@@ -310,8 +312,9 @@ for the native Codex command, TOML and standalone setup.
 - **Login required**: users sign in at `/login` with their Dokploy account
   (sign-up supported); every route, Server Action, and log/metric stream is
   gated.
-- **MCP server** (`mcp/`) lets Codex, Claude Code and Cursor manage services.
-  It can deploy Docker images, Git repos and Compose stacks, provision databases,
+- **MCP server** (`mcp/`) lets Codex, Claude Code and Cursor inspect services,
+  deployment history and topology. Full access can deploy Docker images,
+  Git repos and Compose stacks, provision databases,
   manage environment variables and domains, and read logs and metrics.
   Use `plan_blueprint` to preview a stack and `apply_blueprint` to create it.
   [`.mcp.json`](.mcp.json) registers the server for `make claude`.

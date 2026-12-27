@@ -188,14 +188,18 @@ describe("Swarm runtime replicas", () => {
 
   describe("a service whose health check has not passed yet", () => {
     // Taken from a real Swarm: such a container runs, but RunningTasks stays 0.
-    const seconds = (ago: number) => Math.floor(Date.now() / 1000) - ago;
+    // it.each builds its containers during collection. Use the same clock
+    // for the later service update, even if earlier tests take several seconds.
+    const now = Date.UTC(2026, 0, 1);
+    beforeEach(() => { vi.useFakeTimers({ now, toFake: ["Date"] }); });
+    const seconds = (ago: number) => Math.floor(now / 1000) - ago;
     const container = (created: number, Status: string, name = "app") => ({
       State: Status.startsWith("Up") ? "running" : Status.startsWith("Exited") ? "exited" : "created",
       Status, Created: seconds(created),
       Labels: { "com.docker.swarm.service.name": name, "com.docker.stack.namespace": "stack" },
     });
     const service = (changed: number, Name = "app", RunningTasks = 0) => ({
-      Spec: { Name, Labels: { "com.docker.stack.namespace": "stack" } }, UpdatedAt: new Date(Date.now() - changed * 1000).toISOString(),
+      Spec: { Name, Labels: { "com.docker.stack.namespace": "stack" } }, UpdatedAt: new Date(now - changed * 1000).toISOString(),
       ServiceStatus: { RunningTasks, DesiredTasks: 1 },
     });
     async function health(containers: unknown[], services: unknown[]) {

@@ -6,31 +6,50 @@ import { join } from "node:path";
 import { dokployBaseUrl, isLocalDokployEndpoint, loadConfig, writePrivateFile } from "../core/config.js";
 import { UserError } from "../core/errors.js";
 import { mergeCodexConfig, mergeJsonConfig } from "../core/mcp-config.js";
+import { grantsPath, issueGrant, listGrants, revokeGrant, type GrantFlags } from "../core/mcp-grants.js";
 import { agentVersion } from "./agent.js";
 
-interface McpFlags {
+interface McpFlags extends GrantFlags {
   client?: string;
   dryRun?: boolean;
   print?: boolean;
+  id?: string;
+  port?: number;
+  url?: string;
+  readOnly?: boolean;
 }
 
-/** The standalone entry reads these variables at import time. Always pair the
- * saved credentials with their own validated endpoint, never an inherited URL. */
-async function serve(): Promise<void> {
+function ownerConfig(required: boolean) {
   const { config } = loadConfig();
-  process.env.DOKPLOY_URL = dokployBaseUrl(config);
-  process.env.DOKPLOY_ORIGIN = new URL(process.env.DOKPLOY_URL).origin;
   if ([config.adminEmail, config.adminPassword].some((value) =>
     typeof value !== "string" || value.includes("\0"))) {
     throw new UserError("Invalid Dokploy credentials in the Switchyard config.");
   }
+  if (!config.adminEmail.trim() || !config.adminPassword) {
+    const message = "Set adminEmail and adminPassword in your Switchyard user config before calling Dokploy tools.";
+    if (required) throw new UserError(message);
+    console.error(message);
+  }
+  return config;
+}
+
+/** Both owner entries read these variables at import time. Always pair the
+ * saved credentials with their own validated endpoint, never an inherited URL. */
+async function serve({ port, readOnly }: Pick<McpFlags, "port" | "readOnly">): Promise<void> {
+  const config = ownerConfig(port !== undefined || !!readOnly);
+  process.env.DOKPLOY_URL = dokployBaseUrl(config);
+  process.env.DOKPLOY_ORIGIN = new URL(process.env.DOKPLOY_URL).origin;
   process.env.DOKPLOY_EMAIL = config.adminEmail;
   process.env.DOKPLOY_PASSWORD = config.adminPassword;
-  if (!isLocalDokployEndpoint(config)) process.env.SWITCHYARD_MCP_DISABLE_DOCKER = "1";
-  if (process.platform === "win32") process.env.DOCKER_SOCKET ??= "//./pipe/docker_engine";
-  if (!config.adminEmail || !config.adminPassword) {
-    console.error("Set adminEmail and adminPassword in your Switchyard user config before calling Dokploy tools.");
+  if (port !== undefined || readOnly || !isLocalDokployEndpoint(config)) process.env.SWITCHYARD_MCP_DISABLE_DOCKER = "1";
+  if (port !== undefined) {
+    process.env.SWITCHYARD_MCP_GRANTS_FILE = grantsPath();
+    process.env.SWITCHYARD_MCP_PORT = String(port);
+    await import(new URL("./mcp-gateway.cjs", import.meta.url).href);
+    return;
   }
+  if (readOnly) process.env.SWITCHYARD_MCP_READ_ONLY = "1";
+  if (process.platform === "win32") process.env.DOCKER_SOCKET ??= "//./pipe/docker_engine";
   await import(new URL("./mcp-server.cjs", import.meta.url).href);
 }
 
@@ -48,11 +67,34 @@ function readSettings(path: string): string {
 }
 
 export async function mcpCommand(action: string | undefined, flags: McpFlags): Promise<void> {
+  // Never fall back to owner access for a delegated command or ignore a
+  // misplaced scope or preview flag.
+  const only = (...keys: (keyof McpFlags)[]) => Object.keys(flags).every((key) => keys.includes(key as keyof McpFlags));
+  if (action === "connect" && only("url")) {
+    process.env.SWITCHYARD_MCP_URL = flags.url ?? "http://127.0.0.1:3741/mcp";
+    await import(new URL("./mcp-connect.cjs", import.meta.url).href);
+    return;
+  }
+  if (action === "gateway" && only("port")) return serve({ port: flags.port ?? 3741 });
+  if (action === "serve" && only("readOnly")) return serve({ readOnly: flags.readOnly });
+  if (action === "grant" && only("name", "project", "environment", "role", "ttlHours")) {
+    console.log(JSON.stringify(await issueGrant(ownerConfig(true), flags)));
+    return;
+  }
+  if (action === "grants" && only()) {
+    console.log(JSON.stringify(listGrants(), null, 2));
+    return;
+  }
+  if (action === "revoke" && only("id")) {
+    await revokeGrant(flags.id);
+    console.log("MCP grant revoked.");
+    return;
+  }
   const { client } = flags;
   const preview = flags.print || flags.dryRun;
-  if (action === "serve" && !client && !preview) return serve();
-  if (action !== undefined || (client !== "codex" && client !== "claude" && client !== "cursor")) {
-    throw new UserError("Use `switchyard mcp --client <codex|claude|cursor> [--dry-run]` or `switchyard mcp serve`.");
+  if (action !== undefined || !only("client", "print", "dryRun") ||
+      (client !== "codex" && client !== "claude" && client !== "cursor")) {
+    throw new UserError("Use `switchyard mcp --client <codex|claude|cursor> [--dry-run]` for owner setup or see `switchyard mcp --help` for scoped access.");
   }
 
   const paths = {

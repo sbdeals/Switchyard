@@ -506,7 +506,7 @@ function WorkspaceContent({
             >
               <Bot aria-hidden="true" className="size-3.5 text-violet" /> Agent Workbench
             </button>
-            <ConnectAgent simple={simple} launch={launch?.id === "connect" ? launch.nonce : 0} />
+            <ConnectAgent projects={accessDenied ? [] : scope.projects} simple={simple} launch={launch?.id === "connect" ? launch.nonce : 0} />
           </div>
         </div>
         {browsingServices && <div hidden={simple && empty && !filter.q && filter.status === "all"}
