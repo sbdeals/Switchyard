@@ -33,7 +33,9 @@ fs.appendFileSync(${JSON.stringify(capture)}, JSON.stringify({ args, env, envFil
   contents: envFile && fs.readFileSync(envFile, "utf8"),
   mode: envFile && (fs.statSync(envFile).mode & 0o777) }) + "\\n", { mode: 0o600 });
 if (args[0] === "inspect") process.exit(1);
-if (args[0] === "info") fs.writeSync(1, "active\\n");
+if (args[0] === "info") fs.writeSync(1, '["desktop","active",true,""]');
+if (args[0] === "node" && args[1] === "ls") fs.writeSync(1, "node1");
+if (args[0] === "network" && args[1] === "inspect") fs.writeSync(1, "overlay swarm true");
 if (args[0] === "service" && args[1] === "inspect" && args[2] === "switchyard-metrics") process.exit(1);
 if (args[0] === "service" && args[1] === "create") process.exit(${failCreate ? 1 : 0});
 if (args[0] === "service" && args[1] === "ls") {
@@ -129,7 +131,9 @@ function oldInstall(t, { have, inContainer, starting = 0 }) {
   writeFileSync(join(dir, "docker"), `#!/bin/bash
 cd "${dir}"
 case "$1 $2" in
-  "info "*) echo active ;;
+  "info "*) echo '["desktop","active",true,""]' ;;
+  "node ls") echo node1 ;;
+  "network inspect") echo "overlay swarm true" ;;
   "volume inspect" | "secret inspect" | "service inspect") [ -e "$1-$3" ] ;;
   "secret create") cat > "secret-$3"; echo "secret $3" >> calls ;;
   "service create")

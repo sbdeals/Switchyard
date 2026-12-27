@@ -1,7 +1,10 @@
 import type { Platform, SwitchyardConfig } from "../core/config.js";
+import type { SwarmCheck } from "./desktop-swarm.js";
 
 export interface EnsureDokployOptions {
   force: boolean;
+  /** Docker Desktop engine and membership observed before adopting an install. */
+  swarm?: SwarmCheck;
   /** `--dokploy-port` was given, so open Dokploy's port if it's closed (Linux). */
   openPort?: boolean;
 }

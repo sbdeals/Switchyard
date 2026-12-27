@@ -1,8 +1,11 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
+
+import { UserError } from "./errors.js";
 
 export interface RunResult {
   code: number;
@@ -11,6 +14,8 @@ export interface RunResult {
 }
 
 export interface RunOptions {
+  /** Bound daemon probes even when the socket accepts but hangs. */
+  timeout?: number;
   input?: string;
   /**
    * Don't close the input while the command runs. Some connections to Docker, such
@@ -38,7 +43,7 @@ export function run(cmd: string, args: string[], opts: RunOptions = {}): Promise
   return new Promise((resolve) => {
     const child = opts.shell
       ? spawn(shellJoin(cmd, args), [], { env: opts.env ?? process.env, shell: true, windowsHide: true })
-      : spawn(cmd, args, { env: opts.env ?? process.env, windowsHide: true });
+      : spawn(cmd, args, { env: opts.env ?? process.env, windowsHide: true, timeout: opts.timeout });
     let stdout = "";
     let stderr = "";
     child.stdout?.on("data", (d) => (stdout += d));
@@ -71,26 +76,48 @@ export function runInherit(cmd: string, args: string[], opts: Omit<RunOptions, "
 /**
  * How every docker command is invoked. Defaults to `docker` on PATH with the
  * caller's environment; probeDocker() reroutes it (CLI path and/or
- * DOCKER_HOST) when an alternative macOS engine is adopted. Never changes on
- * Linux or Windows.
+ * DOCKER_HOST) when an alternative macOS engine is adopted.
  */
 let dockerCommand = "docker";
 let dockerExtraEnv: Record<string, string> = {};
+const startupContext = new AsyncLocalStorage<string>();
+
+/** Keep one startup on the selected context. Never change Docker's global
+ * selection, override a socket (including OrbStack/Colima), or pin a retry. */
+export async function withDesktopDockerContext<T>(start: () => Promise<T>): Promise<T> {
+  if (dockerExtraEnv.DOCKER_HOST || process.env.DOCKER_HOST || process.env.DOCKER_CONTEXT) return start();
+  // Read name and endpoint together. A developer may have switched the CLI
+  // default to an SSH server while Desktop was launching in the background.
+  const current = await docker(["context", "inspect", "--format", "{{.Name}} {{.Endpoints.docker.Host}}"], { timeout: 5_000 });
+  const [, context, host] = /^(\S+) (.+)$/.exec(current.stdout.trim()) ?? [];
+  if (current.code !== 0 || !context || !host) {
+    throw new UserError("Could not identify the Docker context. Wait for Docker to finish switching, check `docker context show`, then try again.");
+  }
+  if (!/^(?:unix:\/\/\/|npipe:\/\/\/\/\.\/pipe\/|tcp:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):\d+$)/i.test(host)) {
+    throw new UserError("The selected Docker context is not local. Check `docker context show`, select your local engine, then try again.");
+  }
+  return startupContext.run(context, start);
+}
+
+function dockerEnv(env = process.env): NodeJS.ProcessEnv {
+  const context = startupContext.getStore();
+  return { ...env, ...dockerExtraEnv, ...(context && { DOCKER_CONTEXT: context }) };
+}
 
 export const docker = (args: string[], opts: RunOptions = {}): Promise<RunResult> =>
-  run(dockerCommand, args, { ...opts, env: { ...(opts.env ?? process.env), ...dockerExtraEnv } });
+  run(dockerCommand, args, { ...opts, env: dockerEnv(opts.env) });
 
 export async function dockerOk(args: string[]): Promise<boolean> {
   return (await docker(args)).code === 0;
 }
 
 export const dockerInherit = (args: string[], opts: Omit<RunOptions, "input"> = {}): Promise<number> =>
-  runInherit(dockerCommand, args, { ...opts, env: { ...(opts.env ?? process.env), ...dockerExtraEnv } });
+  runInherit(dockerCommand, args, { ...opts, env: dockerEnv(opts.env) });
 
 export type DockerAvailability = "ok" | "no-cli" | "no-daemon";
 
 export async function dockerAvailability(): Promise<DockerAvailability> {
-  const res = await docker(["version", "--format", "{{.Server.Version}}"]);
+  const res = await docker(["version", "--format", "{{.Server.Version}}"], { timeout: 10_000 });
   return availabilityFromResult(res);
 }
 
@@ -209,7 +236,7 @@ export interface DockerProbe {
  * Windows this is exactly dockerAvailability().
  */
 export async function probeDocker(): Promise<DockerProbe> {
-  const result = await docker(["version", "--format", "{{.Server.Version}}"]);
+  const result = await docker(["version", "--format", "{{.Server.Version}}"], { timeout: 10_000 });
   const availability = availabilityFromResult(result);
   if (availability === "ok") return { availability };
   if (process.platform !== "darwin") {

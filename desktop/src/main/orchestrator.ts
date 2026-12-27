@@ -10,9 +10,9 @@
  */
 import { EventEmitter } from "node:events";
 
-import type { SwitchyardConfig } from "../../../cli/src/core/config.js";
+import type { LoadedConfig, SwitchyardConfig } from "../../../cli/src/core/config.js";
 import { assertLocalDokployEndpoint, loadHostConfig, saveConfig } from "../../../cli/src/core/config.js";
-import { dockerAvailability, dockerOk } from "../../../cli/src/core/docker.js";
+import { dockerAvailability, dockerOk, withDesktopDockerContext } from "../../../cli/src/core/docker.js";
 import { hasNoAdmin, replaceWeakPassword, signInProbe, signUp, waitHttpReady } from "../../../cli/src/core/dokploy-api.js";
 import { clearSession } from "../../../cli/src/core/dokploy-session.js";
 import { repairComposeStacks } from "../../../cli/src/core/repair.js";
@@ -28,6 +28,7 @@ import {
 } from "../../../cli/src/core/switchyard-container.js";
 import { generatePassword, PASSWORD_RULE, randomSecret } from "../../../cli/src/core/util.js";
 import { dockerDesktopPlatform } from "../../../cli/src/platform/docker-desktop.js";
+import { ensureDesktopSwarm } from "../../../cli/src/platform/desktop-swarm.js";
 import { CLI_VERSION } from "../../../cli/src/version.js";
 import { log, onLog, recentLogs } from "./logging.js";
 import * as prereqs from "./prereqs.js";
@@ -186,18 +187,8 @@ export class Orchestrator extends EventEmitter {
   async run(opts: { force?: boolean } = {}): Promise<void> {
     if (this.busy) return;
     this.busy = true;
-    try {
-      this.state.steps = freshSteps();
-      this.set({
-        phase: "starting",
-        error: undefined,
-        wizard: undefined,
-        credentials: undefined,
-        dashboardUrl: undefined,
-      });
-
-      const loaded = loadHostConfig();
-      await this.ensureEngine();
+    const recovery = process.env.SWITCHYARD_RECOVERY === "1";
+    const start = async (loaded: LoadedConfig) => {
       const cfg = loaded.config;
       this.cfg = cfg;
       if (cfg.platform === "linux") {
@@ -209,6 +200,8 @@ export class Orchestrator extends EventEmitter {
 
       // Adopt an existing install's ports / auto-resolve conflicts (up.ts,
       // minus the prompts: the desktop app always takes the sensible default).
+      this.setStep("services", "active", "checking Docker Swarm manager ...");
+      const swarm = await ensureDesktopSwarm(log, { preflight: true });
       this.setStep("services", "active");
       const dokployExists = await serviceExists("dokploy");
       if (dokployExists) {
@@ -243,7 +236,7 @@ export class Orchestrator extends EventEmitter {
       saveConfig(cfg, loaded.path);
       log(`Config: ${loaded.path}`);
 
-      await dockerDesktopPlatform.ensureDokploy(cfg, { force: !!opts.force }, (m) => log(m));
+      await dockerDesktopPlatform.ensureDokploy(cfg, { force: !!opts.force, swarm }, log);
       this.setStep("services", "done");
 
       this.setStep("dokploy", "active");
@@ -268,22 +261,26 @@ export class Orchestrator extends EventEmitter {
       saveConfig(cfg, loaded.path);
       this.setStep("admin", "done", cfg.adminEmail);
 
-      // Self-heal stacks wedged by a Docker Desktop VM reset (mirrors
-      // up.ts — keep the two flows in sync). Never fatal; a no-op when
-      // everything is running.
-      try {
-        const repair = await repairComposeStacks(cfg, (m) => log(m));
-        if (repair.repaired.length > 0) {
-          log(`Re-deployed ${repair.repaired.length} stack(s) broken by an engine reset: ${repair.repaired.join(", ")}.`);
+      if (recovery) {
+        log("Recovery mode skips automatic Compose repairs, HTTP log setup and local ingress setup. Dokploy and the dashboard still start.");
+      } else {
+        // Self-heal stacks wedged by a Docker Desktop VM reset, as in up.ts.
+        try {
+          const repair = await repairComposeStacks(cfg, (m) => log(m));
+          if (repair.repaired.length > 0) {
+            log(`Re-deployed ${repair.repaired.length} stack(s) broken by an engine reset: ${repair.repaired.join(", ")}.`);
+          }
+          for (const failure of repair.failures) log(`Stack repair: ${failure}`);
+        } catch (e) {
+          log(`Stack repair skipped: ${e instanceof Error ? e.message : e}`);
         }
-        for (const failure of repair.failures) log(`Stack repair: ${failure}`);
-      } catch (e) {
-        log(`Stack repair skipped: ${e instanceof Error ? e.message : e}`);
       }
 
       this.setStep("dashboard", "active");
-      await ensureHttpLogs(cfg, (m) => log(m)).catch((e) => log(e instanceof Error ? e.message : String(e)));
-      saveConfig(cfg, loaded.path);
+      if (!recovery) {
+        await ensureHttpLogs(cfg, (m) => log(m)).catch((e) => log(e instanceof Error ? e.message : String(e)));
+        saveConfig(cfg, loaded.path);
+      }
       const result = await ensureSwitchyard(cfg, CLI_VERSION, (m) => log(m));
       log(
         result === "unchanged"
@@ -312,7 +309,7 @@ export class Orchestrator extends EventEmitter {
       this.setStep("dashboard", "done");
 
       // Opt-in local ingress parity with `up` — never fatal.
-      if (cfg.localIngress) {
+      if (cfg.localIngress && !recovery) {
         try {
           await dockerDesktopPlatform.localIngress("up", cfg, (m) => log(m));
         } catch (e) {
@@ -324,6 +321,20 @@ export class Orchestrator extends EventEmitter {
       log(`Ready — dashboard on ${dashboardUrl}, Dokploy on ${base}.`);
       this.set({ phase: "ready", dashboardUrl, dokployUrl: base });
       this.emit("ready", { cfg, dashboardUrl, dokployUrl: base } satisfies ReadyInfo);
+    };
+
+    try {
+      this.state.steps = freshSteps();
+      this.set({
+        phase: "starting",
+        error: undefined,
+        wizard: undefined,
+        credentials: undefined,
+        dashboardUrl: undefined,
+      });
+      const loaded = loadHostConfig();
+      await this.ensureEngine();
+      await withDesktopDockerContext(() => start(loaded));
     } catch (e) {
       this.fail(e);
     } finally {
@@ -589,6 +600,8 @@ export class Orchestrator extends EventEmitter {
         { id: "freshStart", label: "Retry purge", kind: "danger" },
         { id: "logs", label: "View logs" },
       ];
+    } else if (/Docker Swarm's certificate/i.test(message)) {
+      title = "Docker Swarm needs a valid certificate";
     } else if (/data from an earlier install/i.test(message)) {
       title = "Data from a previous install";
       actions = [

@@ -350,18 +350,7 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           exe="Switchyard-Setup-$version.exe"
           mv -f "release-signed/$exe" "release/$exe"
-          ./node_modules/.bin/app-builder blockmap --input "release/$exe" --output "release/$exe.blockmap"
-          sha=$(node -e "const c=require('crypto'),f=require('fs');console.log(c.createHash('sha512').update(f.readFileSync('release/$exe')).digest('base64'))")
-          size=$(node -e "console.log(require('fs').statSync('release/$exe').size)")
-          # latest.yml references only this one file, so global replaces are exact.
-          node -e "
-            const fs = require('fs');
-            const file = 'release/latest.yml';
-            let y = fs.readFileSync(file, 'utf8');
-            y = y.replace(/sha512: .*/g, 'sha512: ' + process.argv[1]);
-            y = y.replace(/size: .*/g, 'size: ' + process.argv[2]);
-            fs.writeFileSync(file, y);
-          " "$sha" "$size"
+          node scripts/refresh-windows-update.mjs "$version"
           gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber \
             "release/$exe" "release/$exe.blockmap" "release/latest.yml"
           echo "signed installer + rebuilt updater feed uploaded"
@@ -415,7 +404,7 @@ jobs:
           assets=$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" --jq '.assets[].name')
           printf 'assets on release %s:\n%s\n' "$release_id" "$assets"
           version="${GITHUB_REF_NAME#v}"
-          for required in "Switchyard-Setup-$version.exe" "latest.yml"; do
+          for required in "Switchyard-Setup-$version.exe" "Switchyard-Setup-$version.exe.blockmap" "latest.yml"; do
             if ! grep -qxF "$required" <<<"$assets"; then
               echo "::error::required asset $required is missing — leaving the release as a draft"
               exit 1

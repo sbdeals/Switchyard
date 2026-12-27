@@ -1,72 +1,106 @@
-/**
- * Auto-update from GitHub Releases (electron-builder writes latest.yml next to
- * the installers; the release workflow publishes both). Windows works unsigned;
- * macOS works on release builds, which are signed + notarized in CI (Squirrel.Mac
- * rejects unsigned apps). An unsigned mac build — a local `npm run dist`, or a
- * fork release without the signing secrets — fails the periodic check, which is
- * logged and otherwise silent; the tray's manual check still tells the user a
- * newer version exists.
- */
-import { app, dialog } from "electron";
+import { once } from "node:events";
+import { app, autoUpdater as nativeUpdater, dialog } from "electron";
 import { autoUpdater } from "electron-updater";
 
 import { log } from "./logging.js";
 
-let initialized = false;
+let check: ((interactive: boolean) => Promise<void>) | undefined;
 
 export function initUpdater(leavePage: () => Promise<boolean>): void {
-  if (!app.isPackaged || initialized) return;
-  initialized = true;
-  autoUpdater.logger = {
-    info: (m: unknown) => log(`updater: ${m}`),
-    warn: (m: unknown) => log(`updater: ${m}`),
-    error: (m: unknown) => log(`updater: ${m}`),
-    debug: () => {},
-  };
+  if (!app.isPackaged || check) return;
+  // Raw provider logs include signed redirect URLs, request headers and paths.
+  // Log progress here instead, including native failures after the check completes.
+  autoUpdater.logger = null;
+  autoUpdater.on("error", () => log("updater: an update operation failed."));
   autoUpdater.autoDownload = true;
-  autoUpdater.on("update-downloaded", (info) => {
-    void dialog
-      .showMessageBox({
+  autoUpdater.disableWebInstaller = true; // Windows releases use the full NSIS installer.
+
+  let inFlight: Promise<void> | undefined;
+  let interactive = false;
+  let exiting = false;
+  let deferred: string | undefined;
+
+  async function run(): Promise<void> {
+    let failure = "Could not check for updates.";
+    try {
+      log("updater: checking GitHub Releases ...");
+      const result = await autoUpdater.checkForUpdates();
+      if (!result) throw new Error("Updater unavailable");
+      const version = result.updateInfo.version;
+      // Respect the provider's rollout, OS support and downgrade checks.
+      if (!result.isUpdateAvailable) {
+        const message = `No update available for Switchyard ${app.getVersion()}.`;
+        log(`updater: ${message} Published version: ${version}.`);
+        if (interactive && !exiting) await dialog.showMessageBox({ type: "info", message });
+        return;
+      }
+
+      failure = `Could not download or verify Switchyard ${version}.`;
+      log(`updater: downloading ${version} ...`);
+      if (!result.downloadPromise) throw new Error("Download unavailable");
+      // A check can succeed and its separate download can still fail. On macOS
+      // the ZIP goes to Squirrel for native verification before it's ready.
+      const controller = new AbortController();
+      try {
+        await Promise.all([
+          result.downloadPromise,
+          process.platform === "darwin" && once(nativeUpdater, "update-downloaded", {
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(30 * 60_000)]),
+          }),
+        ]);
+      } finally {
+        controller.abort();
+      }
+      log(`updater: ${version} downloaded.`);
+      if (exiting || (!interactive && deferred === version)) return;
+      failure = "Could not restart to apply the update.";
+      const { response } = await dialog.showMessageBox({
         type: "info",
         buttons: ["Restart now", "Later"],
         defaultId: 0,
         cancelId: 1,
         title: "Update ready",
-        message: `Switchyard ${info.version} has been downloaded.`,
+        message: `Switchyard ${version} has been downloaded.`,
         detail: "Restart the app to apply it. The stack keeps running either way.",
-      })
-      .then(async (r) => {
-        if (r.response === 0 && (await leavePage())) autoUpdater.quitAndInstall();
       });
-  });
-  const check = (): void => {
-    autoUpdater.checkForUpdates().catch((e) => log(`updater: check failed (${e.message})`));
+      if (response !== 0 || exiting || !(await leavePage())) {
+        deferred = version;
+        return;
+      }
+      if (!exiting) {
+        log(`updater: restarting to install ${version}.`);
+        autoUpdater.quitAndInstall();
+      }
+    } catch {
+      log(`updater: ${failure}`);
+      if (interactive && !exiting) {
+        await dialog.showMessageBox({
+          type: "warning", message: failure,
+          detail: "Your installed version is unchanged. Try Check for updates again later.",
+        });
+      }
+    }
+  }
+
+  // A tray click during the initial or periodic check joins the same download
+  // and gets its outcome, with at most one restart prompt.
+  check = (manual) => {
+    if (exiting) return Promise.resolve();
+    interactive ||= manual;
+    return inFlight ??= run()
+      .catch(() => log("updater: could not display the update status."))
+      .finally(() => { interactive = false; inFlight = undefined; });
   };
-  check();
-  setInterval(check, 6 * 60 * 60 * 1000);
+  void check(false);
+  const timer = setInterval(() => void check?.(false), 6 * 60 * 60 * 1000);
+  app.once("will-quit", () => {
+    exiting = true;
+    clearInterval(timer);
+  });
 }
 
-/** Tray-triggered check with visible feedback. */
 export async function checkForUpdatesInteractive(): Promise<void> {
-  if (!app.isPackaged) {
-    await dialog.showMessageBox({ message: "Updates only apply to the packaged app.", type: "info" });
-    return;
-  }
-  try {
-    const result = await autoUpdater.checkForUpdates();
-    const next = result?.updateInfo.version;
-    if (!next || next === app.getVersion()) {
-      await dialog.showMessageBox({
-        type: "info",
-        message: `You're on the latest version (${app.getVersion()}).`,
-      });
-    }
-    // A newer version triggers the update-downloaded dialog from initUpdater.
-  } catch (e) {
-    await dialog.showMessageBox({
-      type: "warning",
-      message: "Could not check for updates.",
-      detail: e instanceof Error ? e.message : String(e),
-    });
-  }
+  if (check) return check(true);
+  await dialog.showMessageBox({ message: "Updates only apply to the packaged app.", type: "info" })
+    .catch(() => log("updater: could not display the update status."));
 }

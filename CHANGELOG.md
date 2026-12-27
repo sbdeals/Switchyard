@@ -6,6 +6,14 @@ where older versions are described too.
 
 ## 1.1.0
 
+- Desktop now waits for a working Docker Swarm manager before setting up
+  Dokploy. If a certificate has expired, startup stops before changing your
+  settings and explains [how to protect your data](desktop/README.md#docker-swarm-startup).
+- After restoring Docker, you can [start Desktop in recovery mode](desktop/README.md#start-without-automatic-app-repairs)
+  to check the dashboard before allowing automatic repairs of Compose apps.
+- Updating Desktop no longer sends status messages to a closed window.
+  **Check for updates** reports download failures and shares a single restart
+  prompt with background checks.
 - Start in **Simple** or switch to **Pro** for the full toolbar. Five navigation
   groups keep common tasks in reach. Open **More tools** with Cmd+K or Ctrl+K
   to find a page, a service tab or the three-step **Getting started** guide.
