@@ -213,7 +213,7 @@ export function restrictedTools(access: InspectionAccess): ToolDef[] {
       name: "list_projects", title: "List accessible projects",
       description: "Discover the project and environment IDs available on this connection.",
       inputSchema: {}, annotations: { readOnlyHint: true },
-      handler: guard(async () => text(await listProjects(scope))),
+      handler: guard(async () => text(await listProjects(scope, { inspect: true }))),
     },
     {
       name: "list_services", title: "List accessible services",

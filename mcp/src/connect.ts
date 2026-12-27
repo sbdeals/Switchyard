@@ -4,8 +4,8 @@
 import { request, type IncomingMessage } from "node:http";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import {
-  isJSONRPCErrorResponse, isJSONRPCResultResponse, SUPPORTED_PROTOCOL_VERSIONS,
-  type JSONRPCMessage, type JSONRPCResponse,
+  CancelledNotificationSchema, isJSONRPCErrorResponse, isJSONRPCResultResponse, SUPPORTED_PROTOCOL_VERSIONS,
+  type JSONRPCMessage, type JSONRPCResponse, type RequestId,
 } from "@modelcontextprotocol/sdk/types.js";
 import { TOKEN_PATTERN } from "./grants.js";
 
@@ -20,7 +20,8 @@ const MAX_BODY = 64 * 1024;
 const MAX_RESPONSE = 8 * 1024 * 1024;
 const MAX_ACTIVE = 16;
 const stdio = new StdioServerTransport(process.stdin, process.stdout, { maxBufferSize: 2 * MAX_BODY });
-const pending = new Set<AbortController>();
+const pending = new Map<RequestId | symbol, AbortController>();
+const cancelled = Symbol("client cancellation");
 let version: string | undefined;
 let stopped = false;
 
@@ -83,7 +84,7 @@ async function forward(message: JSONRPCMessage, signal: AbortSignal): Promise<JS
 
 function stop() {
   stopped = true;
-  for (const controller of pending) controller.abort();
+  for (const controller of pending.values()) controller.abort();
   process.stdin.destroy();
 }
 
@@ -98,19 +99,27 @@ stdio.onerror = () => {
 };
 stdio.onmessage = async (message) => {
   if (stopped) return;
+  // Each POST uses its own server. Cancel the matching connection here,
+  // including at capacity, so the gateway can stop before a pending write.
+  if ("method" in message && message.method === "notifications/cancelled" && !("id" in message)) {
+    const id = CancelledNotificationSchema.safeParse(message).data?.params.requestId;
+    if (id !== undefined) pending.get(id)?.abort(cancelled);
+    return;
+  }
+  const key = "method" in message && message.method !== "initialize" && "id" in message
+    ? message.id : Symbol();
+  if (pending.has(key)) return stop(); // Reused IDs would make cancellation ambiguous.
   const controller = new AbortController();
-  pending.add(controller);
+  pending.set(key, controller);
   const timer = setTimeout(() => controller.abort(), 55_000).unref();
-  if (pending.size >= MAX_ACTIVE) process.stdin.pause();
   try {
     const reply = await forward(message, controller.signal);
-    if (reply && !stopped) await stdio.send(reply);
+    if (reply && !stopped && controller.signal.reason !== cancelled) await stdio.send(reply);
   } catch {
     stop();
   } finally {
     clearTimeout(timer);
-    pending.delete(controller);
-    if (pending.size < MAX_ACTIVE && !stopped) process.stdin.resume();
+    pending.delete(key);
   }
 };
 void stdio.start().catch(stop);

@@ -93,8 +93,11 @@ OAuth flow, browser session, public listener or owner fallback. Requests with
 an Origin or Cookie header are rejected. The gateway accepts one JSON-RPC
 message per POST, up to 64 KiB and 16 concurrent requests. Pending writes
 are refused if the caller disconnects or the lookup takes 50 seconds.
-The gateway logs the grant
-ID, role, tool and outcome to stderr, excluding arguments and result data.
+`mcp connect` closes the matching HTTP request when a client cancels a call.
+Direct HTTP clients should abort the original POST because each request
+runs independently. Cancellation cannot undo a write already sent to Dokploy.
+The gateway logs the grant ID, role, tool and outcome to stderr, excluding
+arguments and result data.
 Dokploy sees the owner's account. The gateway filters inventory before
 fetching service details and checks ownership again before start and stop.
 These checks and the Dokploy action are separate requests. Avoid moving

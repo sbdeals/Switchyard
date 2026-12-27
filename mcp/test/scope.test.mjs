@@ -126,6 +126,30 @@ test("delegated graphs narrow implicit scope, redact shared and service data, an
   assert.equal(list.mock.callCount(), 0);
 });
 
+test("scoped list_projects masks labels using only missing, granted environment detail", async (t) => {
+  const { staging, projects, details, calls } = workspace(t);
+  const path = "environment.one?environmentId=staging";
+  delete staging.env;
+  projects[0].name = staging.name = "canary-local";
+  details[path] = { ...grant, env: "LOCAL=canary-local" };
+  assert.deepEqual(await listProjects(grant), [
+    { ...project, name: "[REDACTED]", environments: [{ name: "[REDACTED]", environmentId: "staging" }] },
+  ]);
+  assert.deepEqual(calls, ["project.all", path]);
+
+  calls.length = 0;
+  await listProjects();
+  assert.deepEqual(calls, ["project.all"]);
+
+  const { restrictedTools } = await import("../dist/tools.js");
+  const list = restrictedTools({ role: "viewer" }).find(tool => tool.name === "list_projects");
+  details["environment.one?environmentId=prod"] = { ...project, environmentId: "prod" };
+  details["environment.one?environmentId=other"] = { projectId: "private", environmentId: "other" };
+  const result = await list.handler({});
+  assert.doesNotMatch(JSON.stringify(result), /canary-local/);
+  assert.equal(JSON.parse(result.content[0].text)[0].name, "[REDACTED]");
+});
+
 test("delegated shared-variable reads verify environment.one ownership", async (t) => {
   const { staging, details } = workspace(t);
   delete staging.env;
@@ -133,6 +157,7 @@ test("delegated shared-variable reads verify environment.one ownership", async (
   for (const value of [{}, { ...grant, projectId: "private" }, { ...grant, environmentId: "prod" },
     { ...grant, project: { projectId: "private" } }]) {
     details[path] = { ...value, env: "FOREIGN=canary" };
+    await assert.rejects(listProjects(grant));
     await assert.rejects(getProjectContextGraph(grant, grant));
     await assert.rejects(getServiceContext("api", grant));
   }

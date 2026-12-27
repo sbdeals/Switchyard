@@ -309,23 +309,33 @@ function sortEnvironments(environments: RawEnvironment[]): RawEnvironment[] {
   return [...environments].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name, undefined, { numeric: true }));
 }
 
-export async function listProjects(scope?: ScopeFilter): Promise<ProjectNode[]> {
+export async function listProjects(scope?: ScopeFilter, { inspect = false } = {}): Promise<ProjectNode[]> {
   const tree = await rawTree(scope);
-  return tree.map((p) => {
+  const projects: ProjectNode[] = [];
+  for (const p of tree) {
+    // project.all can omit environment variables. Resolve only the granted
+    // environments before masking labels. Local viewers inspect one project
+    // at a time with the same ownership checks and concurrency limit.
+    const binding = scope ?? (inspect ? { projectId: p.projectId } : undefined);
+    if (binding && p.environments.filter(e => e.env === undefined).length > MAX_CONTEXT_SERVICES) scopeDenied();
+    const variables = binding
+      ? await mapDetails(p.environments, binding, (e) => environmentVariables(p.projectId, e, binding))
+      : p.environments.map((e) => e.env);
     const secrets = [...sessionSecrets(), ...serverSecrets(), ...variableSecrets(p.env),
-      ...p.environments.flatMap((e) => variableSecrets(e.env))];
+      ...variables.flatMap(variableSecrets)];
     const mask = contextRedactor(secrets, true);
     const label = (value: string) => mask(value).replace(/[\n<>\x60]/g, " ").slice(0, 128);
     if ([p.projectId, ...p.environments.map(e => e.environmentId)].some(id => mask(id) !== id)) scopeDenied();
-    return {
+    projects.push({
       projectId: p.projectId,
       name: label(p.name),
       environments: sortEnvironments(p.environments).map((e) => ({
         environmentId: e.environmentId,
         name: label(e.name),
       })),
-    };
-  });
+    });
+  }
+  return projects;
 }
 
 // A malformed response must not become a tool payload or be used as
@@ -512,6 +522,20 @@ export async function inspectServices(scope?: ScopeFilter) {
   return summaries;
 }
 
+async function environmentVariables(projectId: string, env: RawEnvironment, scope?: ScopeFilter) {
+  const detail = env.env === undefined
+    ? await request<RawEnvironment>(`environment.one?environmentId=${encodeURIComponent(env.environmentId)}`)
+    : env;
+  if (scope && detail !== env && (detail.environmentId !== env.environmentId ||
+      (detail.projectId ?? detail.project?.projectId) !== projectId)) scopeDenied();
+  if ((detail.environmentId !== undefined && detail.environmentId !== env.environmentId)
+    || [detail.projectId, detail.project?.projectId].some((id) => id !== undefined && id !== projectId)
+    || (detail.env != null && typeof detail.env !== "string")) {
+    throw new Error("Cannot verify environment.");
+  }
+  return detail.env ?? "";
+}
+
 async function contextGraph(tree: RawProject[], options: ContextGraphOptions, scope?: ScopeFilter,
   record?: { service: ServiceSummary; detail: RawDetail }) {
   const { projectId, environmentId } = options;
@@ -526,16 +550,8 @@ async function contextGraph(tree: RawProject[], options: ContextGraphOptions, sc
     throw new Error("Unknown project or environment.");
   }
   const shared = new Map(await mapDetails(environments, scope, async (env) => {
-    const detail = env.env === undefined
-      ? await request<RawEnvironment>(`environment.one?environmentId=${encodeURIComponent(env.environmentId)}`)
-      : env;
-    if (scope && detail !== env && (detail.environmentId !== env.environmentId ||
-        (detail.projectId ?? detail.project?.projectId) !== projectId)) scopeDenied();
-    if ((detail.environmentId !== undefined && detail.environmentId !== env.environmentId)
-      || [detail.projectId, detail.project?.projectId].some((id) => id !== undefined && id !== projectId)) {
-      throw new Error("Cannot verify environment.");
-    }
-    return [env.environmentId, { project: project.env ?? "", environment: detail.env ?? "" }] as const;
+    const environment = await environmentVariables(projectId, env, scope);
+    return [env.environmentId, { project: project.env ?? "", environment }] as const;
   }));
   const records = record ? [record] : await servicesIn([{ ...project, environments }], { forContext: true, scope });
   return projectContext(options, {

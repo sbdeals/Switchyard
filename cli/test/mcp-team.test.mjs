@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -137,8 +138,8 @@ test("two agents share a bundled gateway with isolated tools, data, actions and 
     if (grant.role === "operator") expected.push("service_action");
     assert.deepEqual(listing.tools.map((tool) => tool.name).sort(), expected);
     assert.ok(listing.tools.every((tool) => tool.inputSchema.additionalProperties === false));
-    return async (name, args = {}, denied = false) => {
-      const result = await client.callTool({ name, arguments: args });
+    return async (name, args = {}, denied = false, options) => {
+      const result = await client.callTool({ name, arguments: args }, undefined, options);
       const payload = JSON.stringify(result);
       assert.doesNotMatch(payload, canary);
       assert.equal(!!result.isError, denied, `${name}: ${payload}`);
@@ -197,6 +198,29 @@ test("two agents share a bundled gateway with isolated tools, data, actions and 
     ["/api/application.start", { applicationId: "app-stage" }],
   ]);
   assert.ok(calls.every(({ url, auth }) => !url.includes("hidden") && !auth));
+
+  // The CLI bridge must cancel the original HTTP request. A separate POST
+  // carrying the notification cannot reach a stateless request's handler.
+  const controller = new AbortController();
+  let release;
+  const paused = new Promise(resolve => { release = resolve; });
+  beforeDetail.push(() => {
+    controller.abort(new Error("cancel pending stop"));
+    return paused;
+  });
+  await assert.rejects(operate("service_action", { service: "app-stage", action: "stop" },
+    false, { signal: controller.signal }), /cancel pending stop/);
+  assert.equal((await operate("get_access")).role, "operator");
+  const audit = createInterface({ input: gateway.stderr });
+  const outcome = new Promise(resolve => audit.on("line", line => {
+    const entry = JSON.parse(line);
+    if (entry.tool === "service_action") resolve(entry.ok);
+  }));
+  release();
+  assert.equal(await outcome, false);
+  audit.close();
+  gateway.stderr.resume();
+  assert.equal(writes().length, 2);
 
   // Pause a valid stop request inside service lookup. Revocation must block
   // the pending write as well as future calls through the same stdio process.

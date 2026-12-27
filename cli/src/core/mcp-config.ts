@@ -14,12 +14,17 @@ function conflict(): never {
   throw new UserError("The existing Switchyard MCP entry conflicts with a stdio server. Review it before retrying. No file changed.");
 }
 
-// The client installer writes an unrestricted owner command. Never silently
-// replace a scoped bridge or remove a read-only flag, including via node/npx.
+// The installer writes an unrestricted owner command. Check every launch
+// argument, including nested node/npx invocations. Shell scripts can construct
+// a restricted command at runtime, so leave those for manual review.
 function protectLimitedAccess(value: unknown): void {
-  if (typeof value === "string" &&
-      (/(?:^|\s)(?:connect|--read-only)(?:\s|$)/.test(value) || /(?:^|[\\/])(?:mcp-connect\.cjs|connect\.js)$/i.test(value))) {
+  if (typeof value !== "string") conflict();
+  if (/(?:^|[\s'"])(?:connect|--read-only)(?=$|[\s'";|&])/i.test(value) ||
+      /(?:^|[\s'"\\/])(?:mcp-connect\.cjs|connect\.js)(?=$|[\s'";|&])/i.test(value)) {
     throw new UserError("The existing Switchyard entry limits access. Review it manually before enabling owner access. No file changed.");
+  }
+  if (/(?:^|[\\/])(?:sh|bash|dash|ash|zsh|fish|ksh|cmd|powershell|pwsh)(?:\.exe)?$/i.test(value.trim())) {
+    throw new UserError("Cannot verify access through a shell wrapper. Review the Switchyard entry manually. No file changed.");
   }
 }
 
@@ -90,11 +95,6 @@ export function mergeCodexConfig(source: string): string {
   const missing: string[] = [];
   for (const [key, value] of fields) {
     const node = existing.get(key);
-    if (node?.type === "TOMLValue") protectLimitedAccess(node.value);
-    if (node?.type === "TOMLArray") {
-      for (const arg of node.elements) if (arg.type === "TOMLValue") protectLimitedAccess(arg.value);
-    }
-    if (node && matches(node, value)) continue;
     const literal = Array.isArray(value)
       ? `[${value.map((v) => JSON.stringify(v)).join(", ")}]`
       : JSON.stringify(value);
@@ -102,7 +102,15 @@ export function mergeCodexConfig(source: string): string {
       missing.push(`${key} = ${literal}`);
       continue;
     }
-    if (Array.isArray(value) ? node.type !== "TOMLArray" : node.type !== "TOMLValue") conflict();
+    if (node.type === "TOMLArray" && Array.isArray(value)) {
+      for (const arg of node.elements) {
+        if (arg.type !== "TOMLValue") conflict();
+        protectLimitedAccess(arg.value);
+      }
+    } else if (node.type === "TOMLValue" && typeof value === "string") {
+      protectLimitedAccess(node.value);
+    } else conflict();
+    if (matches(node, value)) continue;
     const [start, end] = node.range;
     // Preserve even comments between the elements of a legacy args array.
     const comments = ast.comments.filter((c) => c.range[0] > start && c.range[1] <= end);
@@ -155,8 +163,12 @@ export function mergeJsonConfig(source: string): string {
   if (!entry) return applyEdits(source, modify(source, path, server, opts));
   for (const [key, value] of fields) {
     const node = findNodeAtLocation(root, [...path, key]);
-    protectLimitedAccess(node?.value);
-    for (const arg of node?.children ?? []) protectLimitedAccess(arg.value);
+    if (node) {
+      if (Array.isArray(value)) {
+        if (node.type !== "array") conflict();
+        for (const arg of node.children ?? []) protectLimitedAccess(arg.value);
+      } else protectLimitedAccess(node.value);
+    }
     source = applyEdits(source, modify(source, [...path, key], value, opts));
   }
   return source;

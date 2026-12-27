@@ -100,6 +100,36 @@ test("connect forwards negotiated version, notifications and concurrent calls ov
   }
 });
 
+test("cancellation reaches the matching HTTP call even at capacity", { timeout: 15_000 }, async t => {
+  const waiting = [];
+  let ready, disconnected;
+  const full = new Promise(resolve => { ready = resolve; });
+  const closed = new Promise(resolve => { disconnected = resolve; });
+  const { client, calls } = await setup(t, ({ message, res, reply }) => {
+    if (message.method === "tools/list") return reply({ tools: [] });
+    const service = message.params.arguments.service;
+    res.once("close", () => { if (!res.writableEnded) disconnected(service); });
+    waiting.push(() => reply({ content: [{ type: "text", text: service }] }));
+    if (waiting.length === 16) ready();
+  });
+  await client.listTools(); // Drain the initialization notification first.
+  const controller = new AbortController();
+  const requests = Array.from({ length: 16 }, (_, i) =>
+    client.callTool({ name: "get_service", arguments: { service: String(i) } },
+      undefined, i === 7 ? { signal: controller.signal } : {}));
+  const cancelled = assert.rejects(requests[7], /test cancellation/);
+  await full;
+  controller.abort(new Error("test cancellation"));
+  await cancelled;
+  assert.equal(await closed, "7");
+  for (const finish of waiting) finish();
+  for (const [i, result] of (await Promise.allSettled(requests)).entries()) {
+    if (i !== 7) assert.equal(result.value.content[0].text, String(i));
+  }
+  assert.ok(!calls.some(c => c.message.method === "notifications/cancelled"));
+  assert.deepEqual((await client.listTools()).tools, []);
+});
+
 test("connect never follows redirects or relays HTTP errors, mismatched replies or reflected credentials", { timeout: 20_000 }, async t => {
   const failures = [
     ({ res }) => res.writeHead(401, { "WWW-Authenticate": "Bearer private-canary" }).end(token),
