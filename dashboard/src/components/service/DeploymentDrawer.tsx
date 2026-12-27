@@ -9,6 +9,7 @@ import { useDialogFocus } from "@/components/use-focus-trap";
 import { deploymentForService } from "@/lib/deployment-selection";
 import { deploymentBuilder, deploymentImage, deploymentTrigger, parseBuildMetadata, type BuildMetadata } from "@/lib/deployment-metadata";
 import { formatLocalDeploymentTime, formatDuration, getDeploymentDuration } from "@/lib/deploy-stats";
+import { currentRuntimeLabel, deploymentStatusLabel } from "@/lib/deployment-display";
 import type { CurrentSwarmConfiguration } from "@/lib/deployment-runtime-config";
 import { apiFetch } from "@/lib/api-client";
 import { isBuildInProgress, pollBuildLogs } from "@/lib/deployment-build-logs";
@@ -138,7 +139,8 @@ export function DeploymentDetailsContent({ service, deployment, build, currentSw
   const localTime = (value: string | null | undefined) => value && Number.isFinite(Date.parse(value))
     ? <time dateTime={value}>{isHydrated ? formatLocalDeploymentTime(value) : "…"}</time> : null;
   const fields: [string, ReactNode][] = [
-    ["Status", deployment.status],
+    ["Deployment job", deploymentStatusLabel(deployment.status)],
+    ["Runtime now", currentRuntimeLabel(service.runtime)],
     ["Author", metadata?.author],
     ["Trigger", deploymentTrigger(deployment)],
     ["Builder", metadata?.builder ?? build.builder],

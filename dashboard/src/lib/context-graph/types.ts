@@ -22,7 +22,7 @@ export interface EnvVarShape {
 }
 
 export interface DeploymentStatusSummary {
-  status: "idle" | "running" | "done" | "error" | "cancelled" | "unknown";
+  status: "idle" | "running" | "completed" | "error" | "cancelled" | "unknown";
   createdAt: string | null;
   startedAt: string | null;
   finishedAt: string | null;
@@ -40,7 +40,7 @@ export interface ServiceContextNode {
   kind: "application" | "database" | "compose";
   engine?: "postgres" | "mysql" | "mariadb" | "mongo" | "redis";
   environmentId: string;
-  status: DeploymentStatusSummary["status"];
+  status: Exclude<DeploymentStatusSummary["status"], "completed"> | "done" | "not-running" | "degraded" | "checking";
   health: "running" | "degraded" | "checking" | "not-running" | "unavailable";
   domains: string[];
   dockerImage: string | null;

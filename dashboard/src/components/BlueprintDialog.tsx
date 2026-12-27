@@ -52,12 +52,12 @@ function DeploymentProgress({ steps, autoDeploy, result, error }: Operation) {
         </section>
       )}
       <ol aria-label="Deployment steps" aria-live="polite" className="space-y-2">
-        {steps.map(({ label, status, error }, index) => (
+        {steps.map(({ action, label, status, error }, index) => (
           <li key={index} className="flex items-start gap-2 break-words">
             {status === "running" ? <Loader2 className="size-4 shrink-0 animate-spin" /> :
-              status === "success" ? <Check className="size-4 shrink-0 text-[var(--color-ok)]" /> :
+              status === "success" ? <Check className={`size-4 shrink-0 ${action === "deploy" ? "text-fg-muted" : "text-[var(--color-ok)]"}`} /> :
               <CircleAlert className="size-4 shrink-0 text-[var(--color-danger)]" />}
-            <span className="sr-only">{status}</span>
+            {action === "deploy" && status === "success" ? <span>Requested</span> : <span className="sr-only">{status}</span>}
             <span>{label}{error && <span className="block text-[var(--color-danger)]">{error}</span>}</span>
           </li>
         ))}

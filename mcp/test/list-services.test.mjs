@@ -23,7 +23,7 @@ function mockDokploy(t) {
 }
 
 const production = {
-  projectId: "project-shop", projectName: "Shop",
+  projectId: "project-shop", projectName: "Shop", runtimeHealth: "unavailable",
   environmentId: "env-production", environmentName: "Production",
 };
 const staging = { ...production, environmentId: "env-staging", environmentName: "Staging" };
@@ -120,6 +120,31 @@ test("service resolution checks detail identity and ownership before writes or D
     }
   }
   assert.deepEqual(calls, Array(15).fill("/api/application.one"));
+});
+
+test("a deployment request is never reported as a successful runtime", async (t) => {
+  const posts = [];
+  t.mock.method(globalThis, "fetch", async (input, init) => {
+    const path = new URL(input).pathname.slice(5);
+    if (path === "auth/sign-in/email") return new Response(null, { headers: { "set-cookie": "session=test" } });
+    if (path === "project.all") return Response.json(fixture.projects);
+    if (init.method === "POST") posts.push(path);
+    const kind = path.split(".")[0];
+    return Response.json({ [kind + "Id"]: kind === "application" ? "app-web" : "new-id", name: "Web", appName: "web", applicationStatus: "done" });
+  });
+  for (const [name, args] of [
+    ["deploy_image", { image: "nginx:alpine" }], ["deploy_repo", { repoUrl: "https://example.org/shop.git" }],
+    ["deploy_compose", { composeYaml: "services: {}" }], ["create_database", { engine: "redis" }],
+    ["service_action", { service: "app-web", action: "deploy" }],
+  ]) {
+    const result = await TOOLS.find(t => t.name === name).handler({ ...args, environmentId: production.environmentId });
+    assert.ok(!result.isError, name);
+    const response = JSON.parse(result.content[0].text);
+    assert.equal(response.deploymentRequested, true);
+    assert.ok(response.created?.id || response.service === "app-web");
+    assert.equal(response.deployed, undefined);
+  }
+  assert.equal(posts.filter(p => p.endsWith(".deploy")).length, 5);
 });
 
 test("manage_env omits apparent keys inside credentials", async (t) => {

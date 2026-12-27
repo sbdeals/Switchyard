@@ -20,7 +20,7 @@ const service = {
 } as unknown as Application;
 
 describe("deployment drawer", () => {
-  it("offers all four accessible tabs for a successful deployment", () => {
+  it("offers all four accessible tabs for a completed job", () => {
     const html = renderToStaticMarkup(createElement(DeploymentDrawer, { service, deploymentId: "selected", onClose: () => {} }));
     expect(html).toContain('role="dialog" aria-modal="true"');
     expect(html.match(/role="tab"/g)).toHaveLength(4);
@@ -43,9 +43,20 @@ describe("deployment drawer", () => {
     const at = (status: string) => renderToStaticMarkup(createElement(DeploymentDrawer, {
       service: { ...service, deployments: [{ ...service.deployments[0], status }] }, deploymentId: "selected", onClose: () => {},
     }));
-    expect(at("running")).toContain(">running</dd>");
-    expect(at("done")).toContain(">done</dd>");
+    expect(at("running")).toContain(">In progress</dd>");
+    expect(at("done")).toContain(">Completed</dd>");
     expect(useRouter).not.toHaveBeenCalled();
+  });
+
+  it("separates the recorded job and replica configuration from live runtime", () => {
+    const html = renderToStaticMarkup(createElement(DeploymentDrawer, {
+      service: { ...service, runtime: { health: "not-running", running: 0, total: 1 } },
+      deploymentId: "selected", onClose: () => {},
+    }));
+    expect(html).toContain(">Completed</dd>");
+    expect(html).toContain(">Runtime now</dt>");
+    expect(html).toContain(">Not running (0/1)</dd>");
+    expect(html).not.toMatch(/succeed|success|color-ok/i);
   });
 
   it("does not mount log readers for an unknown deployment", () => {

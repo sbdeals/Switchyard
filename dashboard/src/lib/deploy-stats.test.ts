@@ -12,7 +12,7 @@ import {
   median,
   p90,
   sortDeployments,
-  successRate,
+  completionRate,
 } from "./deploy-stats";
 
 const start = "2026-10-26T12:00:00.000Z";
@@ -112,13 +112,13 @@ describe("deployment summary", () => {
     expect(p90([NaN, -1, 10])).toBe(10);
   });
 
-  it("excludes cancelled, queued, running and unknown attempts from success rate", () => {
+  it("excludes cancelled, queued, running and unknown attempts from completion rate", () => {
     const statuses = ["done", "done", "error", "cancelled", "canceled", "queued", "running", "idle"];
-    expect(successRate(statuses.map((status) => ({ status })))).toBeCloseTo(200 / 3);
-    expect(successRate([{ status: "error" }])).toBe(0);
-    expect(successRate([{ status: "done" }])).toBe(100);
-    expect(successRate([{ status: "queued" }, { status: "cancelled" }])).toBeNull();
-    expect(successRate([])).toBeNull();
+    expect(completionRate(statuses.map((status) => ({ status })))).toBeCloseTo(200 / 3);
+    expect(completionRate([{ status: "error" }])).toBe(0);
+    expect(completionRate([{ status: "done" }])).toBe(100);
+    expect(completionRate([{ status: "queued" }, { status: "cancelled" }])).toBeNull();
+    expect(completionRate([])).toBeNull();
   });
 
   it("sorts timestamps chronologically, including offsets, with invalid dates last", () => {
@@ -140,10 +140,10 @@ describe("deployment summary", () => {
     }));
     const stats = getDeployStats(rows);
     expect(stats.recent).toHaveLength(20);
-    expect(stats.successRate).toBe(100);
+    expect(stats.completionRate).toBe(100);
     expect(stats.medianDurationMs).toBe(20_000);
     expect(stats.p90DurationMs).toBe(20_000);
-    expect(stats.lastSuccessful?.deploymentId).toBe("deploy-21");
+    expect(stats.lastCompleted?.deploymentId).toBe("deploy-21");
     expect(stats.durationCount).toBe(20);
   });
 
@@ -156,22 +156,22 @@ describe("deployment summary", () => {
       deployment({ status: "running", finishedAt: null }),
       deployment({ status: "queued" }),
     ]);
-    expect(stats.successRate).toBeCloseTo(200 / 3);
+    expect(stats.completionRate).toBeCloseTo(200 / 3);
     expect(stats.medianDurationMs).toBe(82_000);
     expect(stats.p90DurationMs).toBe(92_000);
     expect(stats.durationCount).toBe(2);
   });
 
-  it("returns unavailable metrics for empty history and never finds an old success outside the window", () => {
+  it("returns unavailable metrics for empty history and never finds an old completion outside the window", () => {
     expect(getDeployStats([])).toEqual({
-      recent: [], successRate: null, medianDurationMs: null, p90DurationMs: null,
-      lastSuccessful: null, durationCount: 0,
+      recent: [], completionRate: null, medianDurationMs: null, p90DurationMs: null,
+      lastCompleted: null, durationCount: 0,
     });
     const rows = Array.from({ length: 21 }, (_, index) => deployment({
       createdAt: new Date(now + index * 1000).toISOString(),
       status: index === 0 ? "done" : "error", startedAt: null,
     }));
-    expect(getDeployStats(rows).lastSuccessful).toBeNull();
+    expect(getDeployStats(rows).lastCompleted).toBeNull();
     expect(getDeployStats(rows).medianDurationMs).toBeNull();
   });
 });

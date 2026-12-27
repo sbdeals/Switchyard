@@ -38,7 +38,7 @@ export function releaseSnapshots(deployments: readonly AppDeployment[]): Release
       id: item.deploymentId,
       createdAt: new Date(item.createdAt).toISOString(),
       commit, current, restorable: !current && validId(item.rollbackId) && !ambiguous.has(item.rollbackId),
-      diff: current ? "Latest successful build." :
+      diff: current ? "Check the service to see what is running now." :
         `${index} release${index === 1 ? "" : "s"} earlier. ${changes} Settings and data stay unchanged.`,
     });
   });

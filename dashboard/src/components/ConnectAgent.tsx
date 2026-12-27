@@ -170,14 +170,49 @@ function ConnectDialog({ id, projects, onClose }: { id: string; projects: Projec
             <p className="text-[var(--color-fg-muted)]">
               Install the Switchyard CLI on your agent’s PATH and configure your Dokploy account locally.
               Run one command or merge the MCP configuration below, then restart {client.name}.
+              Switchyard includes local Docker health, logs and metrics without the Docker MCP Toolkit.
             </p>
             <Snippet label="Switchyard CLI" text={`switchyard mcp --client ${client.id}`} />
             {client.cli && <Snippet {...client.cli} />}
             <Snippet label={client.path} text={client.config} />
+            <DockerGatewaySetup client={client} />
           </>}
         </div>
       </div>
     </div>
+  );
+}
+
+function DockerGatewaySetup({ client }: { client: typeof clients[number] }) {
+  const [profile, setProfile] = useState("");
+  // Mirror the CLI allowlist before interpolating a profile into a shell command.
+  const valid = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(profile);
+  const args = ["mcp", "docker-gateway", "--profile", profile];
+  const config = client.id === "cursor"
+    ? JSON.stringify({ mcpServers: { "switchyard-docker": { command: "switchyard", args } } }, null, 2)
+    : `${client.id === "codex" ? "codex mcp add" : "claude mcp add --scope user"} switchyard-docker -- switchyard ${args.join(" ")}`;
+  return (
+    <details className="rounded-xl border border-border-strong p-3">
+      <summary className="cursor-pointer py-1 font-semibold">Optional · Docker MCP Toolkit</summary>
+      <div className="mt-2 space-y-2">
+        <p className="rounded-lg bg-[var(--color-warn-soft)] p-2.5 text-[var(--color-warn)]">
+          Owner only. This separate local connection gives the agent access to the tools in your Docker profile.
+          Switchyard grants and revocation do not apply. Keep it off teammate devices.
+        </p>
+        <p className="text-fg-muted">
+          Run <code>docker mcp profile list</code> locally and enter a trusted profile ID.
+          {" "}{client.id === "cursor" ? "Merge the extra server into your existing configuration" : "Run the generated command"}, then restart {client.name}.
+        </p>
+        <label className="block">Docker profile ID
+          <input className={inputCls} aria-label="Docker profile ID" autoComplete="off" spellCheck={false}
+            value={profile} aria-invalid={!!profile && !valid} onChange={(e) => setProfile(e.target.value)} />
+          {profile && !valid && <span role="alert" className="text-[var(--color-danger)]">
+            Start with a letter or number. Use up to 128 letters, numbers, underscores or hyphens.
+          </span>}
+        </label>
+        {valid && <Snippet key={profile} label={`Docker MCP Toolkit · ${client.cli?.label ?? client.path}`} text={config} />}
+      </div>
+    </details>
   );
 }
 
@@ -244,9 +279,12 @@ function ScopedSetup({ id, client, projects }: { id: string; client: typeof clie
           </select>
         </label>
       </div>
-      <p className="text-fg-muted">
-        Viewers can inspect services, variable names, topology, deployments and health. Logs and secret values stay private.
-        {operator && <strong className="text-[var(--color-warn)]"> Operators can also start and stop services by ID.</strong>}
+      <p className="text-fg-muted" aria-live="polite">
+        Viewers can inspect services, variable names, topology and deployments in this scope.
+        Local Docker checks include container health, uptime, replica counts, CPU and memory.
+        Neither role gets logs, secret values or raw Docker access.
+        {operator && <strong className="text-[var(--color-warn)]"> Operators also get diagnostics and can start or stop
+          services or restart running local containers by exact service ID. This can interrupt traffic.</strong>}
       </p>
       {grant && <>
         <Snippet key={grant} label="Run in the owner’s configured Switchyard CLI" text={grant} />
@@ -259,7 +297,7 @@ function ScopedSetup({ id, client, projects }: { id: string; client: typeof clie
     <p className="text-fg-muted">
       For a remote gateway, forward port 3741 through an SSH tunnel. Set <code>SWITCHYARD_MCP_TOKEN</code> in the
       agent’s environment. {codex ? "Run this command" : "Install the Switchyard CLI and merge this configuration"}, then
-      restart {client.name} and try <code>list_projects</code>.
+      restart {client.name} and check <code>get_access</code> before calling <code>list_projects</code>.
     </p>
     <Snippet key={client.id} label={codex ? "OpenAI Codex CLI" : client.path} text={codex
       ? `codex mcp add switchyard-team --url ${gateway} --bearer-token-env-var SWITCHYARD_MCP_TOKEN`

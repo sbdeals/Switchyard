@@ -111,7 +111,7 @@ export function Releases({ app, send }: PublisherProps) {
         </h2>
         <Link className="underline underline-offset-4" href={`/?${serializeDeeplink("", app.id, "deployments")}`}>Deployment history</Link>
       </div>
-      {!app.releases.length && <p className="sy-muted">Successful releases will appear here.</p>}
+      {!app.releases.length && <p className="sy-muted">Completed builds will appear here.</p>}
       <ol className="divide-y divide-[var(--color-border-strong)]">
         {app.releases.map(release => {
           const date = new Date(release.createdAt).toLocaleString();
@@ -122,7 +122,7 @@ export function Releases({ app, send }: PublisherProps) {
               {release.commit && <code className="block text-xs">{release.commit}</code>}
               <p className="sy-muted wrap-anywhere">{release.diff}</p>
             </div>
-            {release.current ? <span className="font-medium text-[var(--color-ok)]">Current</span>
+            {release.current ? <span className="font-medium text-[var(--color-fg-muted)]">Latest completed build</span>
               : release.restorable ? <button type="button" className="sy-button" disabled={app.busy}
                 aria-label={`Roll back to release ${release.id} from ${date}`} onClick={() => {
                   if (window.confirm(`Roll back ${app.name} to release ${release.id} from ${date}? This replaces the deployed code. Settings and data stay unchanged.`)) {

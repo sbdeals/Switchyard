@@ -53,7 +53,7 @@ test("grant defaults to one day of viewer access and never persists or relists t
   const issued = Date.parse(grant.expiresAt) - 86_400_000;
   assert.ok(issued >= before && issued <= Date.now());
   assert.deepEqual(grant, {
-    id: grant.id, name: "Review agent", projectId: "project_1", role: "viewer", expiresAt: grant.expiresAt,
+    id: grant.id, name: "Review agent", projectId: "project_1", role: "viewer", runtime: true, expiresAt: grant.expiresAt,
   });
   assert.deepEqual(readdirSync(home).sort(), ["owner.json", "owner.json.mcp-grants.json"]);
   if (process.platform !== "win32") assert.equal(statSync(file).mode & 0o777, 0o600);
@@ -69,6 +69,20 @@ test("grant defaults to one day of viewer access and never persists or relists t
   assert.doesNotMatch(revoke.stdout, /sy_mcp_|tokenHash/);
   assert.deepEqual(json("grants"), []);
   assert.equal(run("revoke", "--id", grant.id).status, 1);
+});
+
+test("issuing or revoking a grant does not upgrade an older grant's Docker permissions", (t) => {
+  const { file, json, run } = fixture(t);
+  const legacy = json(...create, "--role", "operator");
+  const store = JSON.parse(readFileSync(file, "utf8"));
+  delete store.grants[0].runtime;
+  writeFileSync(file, JSON.stringify(store));
+  const current = json(...create, "--role", "operator");
+  const listed = json("grants");
+  assert.equal(listed.find(g => g.id === current.id).runtime, true);
+  assert.equal(listed.find(g => g.id === legacy.id).runtime, false);
+  assert.equal(run("revoke", "--id", current.id).status, 0);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), store);
 });
 
 test("operators keep the exact environment and can be revoked after owner config changes", (t) => {

@@ -61,7 +61,7 @@ export function useWorkspacePolling(initial: WorkspaceData, projectId: string | 
         return next;
       },
       onData: store.publish,
-      onError: () => { /* Retain the last successful snapshot during outages. */ },
+      onError: () => { /* The poller keeps forms mounted and clears stale runtime data. */ },
     });
     poller.current = polling;
     const unsubscribe = subscribeServiceLifecycle((event) => polling.lifecycle(event));

@@ -45,8 +45,8 @@ async function updateGrants(change: (grants: Grant[]) => Grant[]): Promise<void>
   }
 }
 
-function summary({ id, name, projectId, environmentId, role, expiresAt }: Grant) {
-  return { id, name, projectId, environmentId, role, expiresAt: new Date(expiresAt).toISOString() };
+function summary({ id, name, projectId, environmentId, role, runtime, expiresAt }: Grant) {
+  return { id, name, projectId, environmentId, role, runtime: runtime === true, expiresAt: new Date(expiresAt).toISOString() };
 }
 
 export function listGrants() {
@@ -70,7 +70,7 @@ export async function issueGrant(config: SwitchyardConfig, flags: GrantFlags) {
   const token = "sy_mcp_" + randomBytes(32).toString("base64url");
   const grant: Grant = {
     id: randomBytes(16).toString("hex"), name: name.trim(), projectId: project, environmentId: environment,
-    role, expiresAt: Date.now() + Number(ttlHours) * 3_600_000,
+    role, runtime: true, expiresAt: Date.now() + Number(ttlHours) * 3_600_000,
     tokenHash: createHash("sha256").update(token).digest("hex"),
     audience: grantAudience(dokployBaseUrl(config), config.adminEmail),
   };

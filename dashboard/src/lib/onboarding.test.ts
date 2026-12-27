@@ -44,15 +44,20 @@ describe("getOnboardingChecklist", () => {
     expect(getOnboardingChecklist([], [database({ status })]).items[1].done).toBe(false);
   });
 
-  it("counts successful deployment, engine runtime or successful deployment history", () => {
+  it("requires a live service before marking the first deployment complete", () => {
     const services = [
       database({ status: "done", runtime: { health: "not-running", running: 0, total: 0 } }),
-      database({ runtime: { health: "running", running: 1, total: 1 } }),
+      database({ status: "done" }),
+      database({ runtime: { health: "running", running: 0, total: 1 } }),
+      database({ runtime: { health: "checking", running: 1, total: 1 } }),
+      database({ runtime: { health: "running", running: 1, total: 1 }, pendingAction: "deploy" }),
       compose({ status: "error", deployments: [{ deploymentId: "deploy-1", status: "done", title: "Deploy", createdAt: "", rollbackId: null }] }),
     ];
     for (const service of services) {
-      expect(getOnboardingChecklist([], [service]).items[1]).toMatchObject({ done: true, serviceId: service.id });
+      expect(getOnboardingChecklist([], [service]).items[1]).toMatchObject({ done: false, serviceId: service.id });
     }
+    const live = database({ id: "live", runtime: { health: "running", running: 1, total: 1 } });
+    expect(getOnboardingChecklist([], [...services, live]).items[1]).toMatchObject({ done: true, serviceId: live.id });
   });
 
   it("does not count failed deployment history or degraded runtime", () => {
@@ -86,7 +91,7 @@ describe("getOnboardingChecklist", () => {
 
   it("completes all milestones from live records and reflects their removal", () => {
     const service = compose({
-      status: "done", env: "GREETING=hello",
+      status: "done", env: "GREETING=hello", runtime: { health: "running", running: 1, total: 1 },
       domains: [{ domainId: "domain-1", host: "example.test", https: false, port: 80, path: null, certificateType: "none", serviceName: "web" }],
     });
     const state = getOnboardingChecklist([project("project-1", ["production", "staging"])], [redactServiceForClient(service)]);

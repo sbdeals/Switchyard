@@ -78,21 +78,21 @@ export function BulkActionDialog({
                 <div className="flex items-center justify-between gap-3">
                   <span className="min-w-0 break-words text-sm font-medium">{service.name}</span>
                   {result && (
-                    <span className={`flex shrink-0 items-center gap-1.5 text-xs ${result.status === "failed" ? "text-[var(--color-danger)]" : result.status === "ok" ? "text-[var(--color-ok)]" : "text-[var(--color-fg-muted)]"}`}>
+                    <span className={`flex shrink-0 items-center gap-1.5 text-xs ${result.status === "failed" ? "text-[var(--color-danger)]" : "text-[var(--color-fg-muted)]"}`}>
                       {result.status === "running" && <Loader2 className="size-3 animate-spin" />}
-                      {result.status === "ok" ? "OK" : result.status === "failed" ? "Failed" : result.status === "running" ? "Running" : "Queued"}
+                      {result.status === "failed" ? "Failed" : result.message}
                     </span>
                   )}
                 </div>
                 <p className="mt-0.5 text-xs text-[var(--color-fg-subtle)]">{service.projectName} / {service.environmentName}</p>
-                {result?.message && <p className="mt-1 break-words text-xs text-[var(--color-fg-muted)]">{result.message}</p>}
+                {result?.status === "failed" && <p className="mt-1 break-words text-xs text-[var(--color-fg-muted)]">{result.message}</p>}
               </li>
             );
           })}
         </ul>
         <div className="space-y-3 border-t border-[var(--color-border)] px-5 py-4">
           <p role="status" aria-live="polite" className="text-xs text-[var(--color-fg-muted)]">
-            {progress ? `${completed} of ${services.length} completed · ${failed} failed` : "Review the selected services before confirming."}
+            {progress ? `${completed} of ${services.length} requests processed · ${failed} failed. Check service status in the workspace.` : "Review the selected services before confirming."}
           </p>
           {progress === null && requiresStopConfirmation(action, services.length) && (
             <Field label='Type "stop" to confirm'>

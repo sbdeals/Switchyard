@@ -11,7 +11,7 @@ vi.mock("../session", () => ({ SESSION_COOKIE: "session", openSession: () => ({ 
 vi.mock("../docker", () => ({
   readDeploymentRuntimeLogs: readLogs,
   listRuntimeStates: async () => ({ swarm: new Map([["web-app", ["running"]]]), compose: new Map() }),
-  deriveSwarmRuntime: () => ({ health: "running" }), deriveComposeRuntime: () => ({ health: "checking" }),
+  deriveSwarmRuntime: () => ({ health: "running", running: 1 }), deriveComposeRuntime: () => ({ health: "checking" }),
 }));
 vi.mock("../pending-changes-server", () => ({
   readPendingChanges: async () => ({ count: 2, revision: "a5530432-ba48-4f9b-b9e1-025e125ec123" }),
@@ -72,7 +72,7 @@ describe("live context graph", () => {
     expect(graph.services[1]).toMatchObject({
       status: "done", health: "running", dockerImage: "registry.test/job:1", domains: ["web.test"],
       pending: { status: "available", count: 2 },
-      deployments: [{ status: "done", startedAt: "2026-10-26T10:00:05.000Z", createdAt: null }],
+      deployments: [{ status: "completed", startedAt: "2026-10-26T10:00:05.000Z", createdAt: null }],
       envShape: [{ key: "GLOBAL", scope: "project" }, { key: "SHARED", scope: "environment" }, { key: "DSN", scope: "service" }],
     });
     expect(graph.services[2]).toMatchObject({ kind: "compose", status: "error", health: "unavailable" });
@@ -131,6 +131,16 @@ describe("canonical context revision", () => {
     expect(first.graphRevision).not.toBe(changed.graphRevision);
   });
 
+  it("keeps completed jobs neutral and requires positive, local runtime evidence for done", async () => {
+    const services = [undefined, null, -1, 0, 1, NaN, 0.5].map((running, i) => ({
+      ...application("service-" + i), runtime: { health: "running", running },
+      deployments: [{ status: "success" }],
+    }));
+    const result = await projectContext(options, { shared, services });
+    expect(result.services.map(s => s.status)).toEqual(["unknown", "unknown", "unknown", "not-running", "done", "unknown", "unknown"]);
+    expect(result.services.every(s => s.deployments[0]?.status === "completed")).toBe(true);
+  });
+
   it("fails closed on malformed metadata, mixed scopes and changed ownership", async () => {
     const service = { ...application("one"), pendingChanges: { count: -1, revision: "canary" } };
     const graph = await projectContext(options, { shared, services: [service, { ...application("other"), environmentId: "staging" }] });
@@ -148,7 +158,7 @@ describe("canonical context revision", () => {
   it("uses local health and log data only for an explicitly local target", async () => {
     const readLogs = vi.fn(async () => ({ lines: ["ok"] }));
     const services = [undefined, "", "remote", null].map((serverId, i) => ({
-      ...application("service-" + i), serverId, runtime: { health: "running" },
+      ...application("service-" + i), serverId, runtime: { health: "running", running: 1 },
     }));
     const result = await projectContext({ ...options, includeLogs: true }, { shared, services, readLogs });
     expect(readLogs.mock.calls).toEqual([["service-3"]]);

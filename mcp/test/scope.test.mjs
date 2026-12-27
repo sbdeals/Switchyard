@@ -107,7 +107,7 @@ test("simultaneous readers with different grants never share scope", async (t) =
   }));
 });
 
-test("delegated graphs narrow implicit scope, redact shared and service data, and never reach Docker", async (t) => {
+test("legacy grant graphs narrow implicit scope, redact shared and service data, and never reach Docker", async (t) => {
   const state = workspace(t);
   const list = t.mock.method(Docker.prototype, "listContainers", async () => []);
   for (const options of [{ projectId: "private" }, { ...project, environmentId: "prod" }, { ...grant, includeLogs: true }]) {
@@ -124,6 +124,27 @@ test("delegated graphs narrow implicit scope, redact shared and service data, an
     assert.doesNotMatch(JSON.stringify(graph), /canary|cache|hidden/);
   }
   assert.equal(list.mock.callCount(), 0);
+});
+
+test("runtime grants reject conflicting Docker names before filtering, without querying hidden service detail", async (t) => {
+  const state = workspace(t);
+  const list = t.mock.method(Docker.prototype, "listContainers", async () => []);
+  const { restrictedTools } = await import("../dist/tools.js");
+  const access = { role: "operator", scope: { ...grant, runtime: true }, expiresAt: Date.now() + 60_000, stillAllowed: () => true };
+  const tools = restrictedTools(access);
+  const call = (name, args = { service: "api" }) => tools.find(tool => tool.name === name).handler(args);
+  state.api.applicationStatus = "done";
+  for (const [listed, hidden] of [[undefined, "shop-web"], ["shop-web", "shop-web"], ["moved", undefined]]) {
+    state.staging.applications[0].appName = listed;
+    state.foreign.applications[0].appName = hidden;
+    assert.equal(JSON.parse((await call("get_runtime")).content[0].text).health, "unavailable");
+    assert.equal(JSON.parse((await call("list_services", {})).content[0].text)[0].status, "unknown");
+    assert.equal((await call("get_service_diagnostics")).isError, true);
+    assert.equal((await call("service_action", { service: "api", action: "restart" })).isError, true);
+  }
+  assert.equal(list.mock.callCount(), 0);
+  assert.ok(state.calls.every(p => p === "project.all" || p === "application.one?applicationId=api"));
+  assert.deepEqual(state.writes, []);
 });
 
 test("scoped list_projects masks labels using only missing, granted environment detail", async (t) => {

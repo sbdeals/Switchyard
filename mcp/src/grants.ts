@@ -9,6 +9,8 @@ export interface Grant {
   projectId: string;
   environmentId?: string;
   role: "viewer" | "operator";
+  /** Absent on 1.2.0 grants. Never upgrade a bearer token in place. */
+  runtime?: true;
   expiresAt: number;
   audience: string;
   tokenHash: string;
@@ -18,7 +20,7 @@ export const MAX_GRANTS = 500;
 export const TOKEN_PATTERN = /^sy_mcp_[A-Za-z0-9_-]{43}$/;
 const hash = /^[a-f0-9]{64}$/;
 const resource = /^[\w-]{1,128}$/;
-const fields = new Set(["id", "name", "projectId", "environmentId", "role", "expiresAt", "audience", "tokenHash"]);
+const fields = new Set(["id", "name", "projectId", "environmentId", "role", "runtime", "expiresAt", "audience", "tokenHash"]);
 
 export function grantAudience(url: string, email: string): string {
   return createHash("sha256").update(JSON.stringify([url, email])).digest("hex");
@@ -46,6 +48,7 @@ export function parseGrants(text: string): { version: 1; grants: Grant[] } {
         typeof g.name !== "string" || !g.name || g.name !== g.name.trim() ||
         g.name.length > 80 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(g.name) ||
         !matches(g.projectId, resource) ||
+        (g.runtime !== undefined && g.runtime !== true) ||
         (g.environmentId !== undefined && !matches(g.environmentId, resource)) ||
         !Number.isSafeInteger(g.expiresAt) || g.expiresAt <= 0 || g.expiresAt > 8.64e15 ||
         (g.role !== "viewer" && g.role !== "operator")) invalid();

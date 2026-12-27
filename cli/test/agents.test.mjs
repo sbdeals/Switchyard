@@ -221,8 +221,14 @@ test("mcp serve discovers tools and authenticates only against the saved endpoin
   });
   await client.connect(transport);
   const listing = await client.listTools();
-  assert.equal(listing.tools.length, 18);
-  assert.equal(new Set(listing.tools.map(({ name }) => name)).size, 18);
+  assert.equal(listing.tools.length, 20);
+  assert.equal(new Set(listing.tools.map(({ name }) => name)).size, 20);
+  for (const name of ["get_runtime", "get_service_diagnostics"]) {
+    const tool = listing.tools.find(t => t.name === name);
+    assert.equal(tool.annotations.readOnlyHint, true);
+    assert.deepEqual(Object.keys(tool.inputSchema.properties), ["service"]);
+    assert.deepEqual(tool.inputSchema.required, ["service"]);
+  }
   assert.ok(listing.tools.every(({ inputSchema }) => inputSchema.additionalProperties === false));
   assert.ok(listing.tools.some(({ name }) => name === "apply_blueprint"));
   const graphTool = listing.tools.find(({ name }) => name === "get_project_context_graph");
@@ -271,7 +277,9 @@ test("mcp serve --read-only exposes only inspection tools and blocks mixed-mode 
   t.after(async () => { try { await client.close(); } finally { cleanup(); } });
   await client.connect(transport);
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 8);
+  assert.equal(tools.length, 9);
+  assert.ok(tools.some(t => t.name === "get_runtime"));
+  assert.ok(!tools.some(t => t.name === "get_service_diagnostics"));
   assert.ok(tools.every(t => t.annotations.readOnlyHint));
   assert.deepEqual(JSON.parse((await client.callTool({ name: "get_access", arguments: {} })).content[0].text),
     { role: "viewer", scope: "configured-account", expiresAt: null, serviceActions: [] });
@@ -279,6 +287,8 @@ test("mcp serve --read-only exposes only inspection tools and blocks mixed-mode 
     ["manage_env", { service: "web", mode: "replace", env: "KEY=private-fixture-input" }],
     ["get_project_context_graph", { projectId: "p", includeLogs: true }],
     ["service_action", { service: "app", action: "start" }],
+    ["service_action", { service: "app", action: "restart" }],
+    ["get_service_diagnostics", { service: "app" }],
     ["get_logs", { service: "web" }],
   ]) {
     const result = await client.callTool({ name, arguments: args });

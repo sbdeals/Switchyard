@@ -104,7 +104,7 @@ for (const args of [["--service"], ["--project"], ["--builder"], ["--builder", "
   });
 }
 
-test("reuse: configure, upload once, ignore old success, track new deploy, print URL", async (t) => {
+test("reuse: track the new job without claiming the container is running, even with a URL", async (t) => {
   const path = await fixture(t);
   const old = { deploymentId: "old", status: "done" };
   const client = clientFor([
@@ -119,8 +119,9 @@ test("reuse: configure, upload once, ignore old success, track new deploy, print
   const output = [];
   await deployDirectory(path, { service: "web", project: "demo" }, client, { ...quiet, log: (s) => output.push(s) });
   client.done();
-  assert.ok(output.includes("Deployment new: running"));
-  assert.ok(output.includes("Deployment new: done"));
+  assert.ok(output.includes("Deployment job new: running"));
+  assert.ok(output.some(line => line.startsWith("Deployment job new completed. Container health is unverified.")));
+  assert.doesNotMatch(output.join("\n"), /: done|succeed|success/i);
   assert.ok(output.includes("URL: https://web.localhost/hello"));
   assert.equal(output.filter((line) => line === "Building image").length, 1);
   assert.ok(output.includes("Build complete"));
@@ -143,6 +144,8 @@ test("create project and application, default service basename, detach never pol
   const output = [];
   await deployDirectory(path, { detach: true }, client, { ...quiet, log: (s) => output.push(s) });
   client.done();
+  assert.ok(output.some(line => line.includes("deployment queued")));
+  assert.doesNotMatch(output.join("\n"), /completed|: done|succeed|success/i);
   assert.ok(output.includes("URL: https://web.203.0.113.10.traefik.me"));
 });
 
@@ -526,6 +529,21 @@ for (const status of ["error", "cancelled"]) {
     client.done();
   });
 }
+
+test("unknown job statuses cannot announce a successful service deployment", async (t) => {
+  const path = await fixture(t);
+  const client = clientFor([...startSteps(),
+    { path: deployments, value: [{ deploymentId: "new", status: "success" }] },
+    { path: "deployment.readLogs?deploymentId=new&tail=10000", value: "" },
+  ]);
+  const output = [];
+  await assert.rejects(deployDirectory(path, { service: "web" }, client, {
+    ...quiet, timeoutMs: 0, log: line => output.push(line),
+  }), /Timed out waiting for deployment/);
+  client.done();
+  assert.ok(output.includes("Deployment job new: unknown"));
+  assert.doesNotMatch(output.join("\n"), /success|done|completed/i);
+});
 
 test("never retries an upload with an uncertain result", async (t) => {
   const path = await fixture(t);
@@ -1045,7 +1063,8 @@ test("mock fetch: create generated URL with injected PORT, stream only new build
   await deployDirectory(source, { service: "web", project: "demo", domain: true }, await connectDeployClient(cfg, configFile), { ...quiet, configFilePath: configFile, log: (line) => output.push(line) });
   assert.deepEqual(readIds, ["new/id", "new/id", "new/id"]);
   assert.equal(output.filter((line) => line === "Build started").length, 1);
-  assert.equal(output.at(-3), "Build succeeded");
+  assert.equal(output.at(-4), "Build succeeded");
+  assert.match(output.at(-3), /Container health is unverified/);
   assert.equal(output.at(-2), "URL: https://web.203.0.113.10.traefik.me");
   assert.match(output.at(-1), /^This address is public: /);
   assert.ok(calls.indexOf("domain.create") > calls.indexOf("application.dropDeployment"));

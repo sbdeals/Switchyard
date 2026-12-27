@@ -117,7 +117,7 @@ export function OpsCenter() {
         </button>
       </div>
       {error && <p role="alert" className="text-sm text-[var(--color-danger)]">{error}</p>}
-      {notice && <p role="status" className="text-sm text-[var(--color-ok)]">{notice}</p>}
+      {notice && <p role="status" className="sy-muted text-sm">{notice}</p>}
       {data && (
         <>
           <ToolSection id="health" title="Service health">

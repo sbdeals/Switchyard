@@ -32,7 +32,7 @@ test("stateless HTTP gateway", { timeout: 30_000 }, async t => {
   const file = join(directory, "grants.json");
   const save = (...grants) => writeFileSync(file, JSON.stringify({ version: 1, grants }), { mode: 0o600 });
   const calls = [];
-  let revokeOnLookup = false;
+  let changeOnLookup;
   let disconnectOnLookup;
   const dokploy = createServer((req, res) => {
     calls.push(req.url);
@@ -46,7 +46,7 @@ test("stateless HTTP gateway", { timeout: 30_000 }, async t => {
       environments: [{ environmentId: "dev", name: "Dev", applications: [{ applicationId: "app" }] }],
     }]));
     if (req.url === "/api/application.one?applicationId=app") {
-      if (revokeOnLookup) save(read);
+      changeOnLookup?.();
       if (disconnectOnLookup) {
         disconnectOnLookup();
         return setTimeout(() => res.end(JSON.stringify({
@@ -59,7 +59,7 @@ test("stateless HTTP gateway", { timeout: 30_000 }, async t => {
   });
   const base = "http://127.0.0.1:" + await listen(dokploy);
   const grant = (secret, projectId, role) => ({
-    id: randomBytes(16).toString("hex"), name: "private-canary", projectId, role,
+    id: randomBytes(16).toString("hex"), name: "private-canary", projectId, role, runtime: true,
     expiresAt: Date.now() + 120_000, audience: grantAudience(base, email),
     tokenHash: createHash("sha256").update(secret).digest("hex"),
   });
@@ -70,7 +70,7 @@ test("stateless HTTP gateway", { timeout: 30_000 }, async t => {
   const gateway = spawn(process.execPath, [fileURLToPath(new URL("../dist/gateway.js", import.meta.url))], {
     windowsHide: true, env: {
       DOKPLOY_URL: base, DOKPLOY_EMAIL: email, DOKPLOY_PASSWORD: "private-canary",
-      SWITCHYARD_MCP_GRANTS_FILE: file, SWITCHYARD_MCP_PORT: String(port),
+      SWITCHYARD_MCP_GRANTS_FILE: file, SWITCHYARD_MCP_PORT: String(port), SWITCHYARD_MCP_DISABLE_DOCKER: "1",
     },
   });
   let diagnostics = "";
@@ -117,7 +117,7 @@ test("stateless HTTP gateway", { timeout: 30_000 }, async t => {
     writeFileSync(file, "{", { mode: 0o600 });
     assert.equal((await post(viewer)).status, 401);
     for (const records of [
-      [{ ...read, role: "owner" }], [{ ...read, expiresAt: Date.now() - 1 }],
+      [{ ...read, role: "owner" }], [{ ...read, expiresAt: Date.now() - 1 }], [{ ...read, runtime: "true" }],
       [{ ...read, audience: grantAudience(base, "different@example.invalid") }],
       [{ ...read, audience: grantAudience(base + "/other", email) }],
       [read, { ...operate, tokenHash: read.tokenHash }], [read, { ...operate, id: read.id }],
@@ -150,12 +150,20 @@ test("stateless HTTP gateway", { timeout: 30_000 }, async t => {
       const [secret, expected] = i % 2 ? [viewer, read] : [operator, operate];
       const [catalog, access] = await Promise.all([post(secret), post(secret, call("get_access"))]);
       const { tools } = JSON.parse(catalog.text).result;
+      const actions = secret === viewer ? [] : ["start", "stop", "restart"];
+      assert.equal(tools.length, secret === viewer ? 9 : 11);
+      assert.ok(tools.some(tool => tool.name === "get_runtime"));
+      assert.equal(tools.some(tool => tool.name === "get_service_diagnostics"), secret === operator);
       const action = tools.find(tool => tool.name === "service_action");
       if (secret === viewer) assert.equal(action, undefined);
-      else assert.deepEqual(action.inputSchema.properties.action.enum, ["start", "stop"]);
+      else {
+        assert.deepEqual(action.inputSchema.properties.action.enum, actions);
+        assert.equal(action.annotations.destructiveHint, true);
+      }
       assert.ok(tools.every(tool => tool.name === "service_action" || tool.annotations.readOnlyHint));
       const info = JSON.parse(JSON.parse(access.text).result.content[0].text);
       assert.equal(info.role, expected.role);
+      assert.deepEqual(info.serviceActions, actions);
       assert.deepEqual(info.scope, { projectId: expected.projectId });
     }));
     assert.deepEqual(calls, []);
@@ -169,9 +177,11 @@ test("stateless HTTP gateway", { timeout: 30_000 }, async t => {
       requestInit: { headers: { Authorization: "Bearer " + viewer } },
     }));
     const { tools } = await client.listTools();
-    assert.equal(tools.length, 8);
+    assert.equal(tools.length, 9);
     for (const [name, args] of [
       ["service_action", { service: "app", action: "stop" }],
+      ["service_action", { service: "app", action: "restart" }],
+      ["get_service_diagnostics", { service: "app" }],
       ["get_logs", { service: "app" }],
       ["manage_env", { service: "app", mode: "replace", env: "KEY=private-canary" }],
     ]) {
@@ -182,8 +192,39 @@ test("stateless HTTP gateway", { timeout: 30_000 }, async t => {
     assert.deepEqual(calls, []);
   });
 
+  await t.test("upgrading the gateway never gives an existing token Docker permissions", async () => {
+    save({ ...read, runtime: undefined }, { ...operate, runtime: undefined });
+    for (const secret of [viewer, operator]) {
+      const { tools } = JSON.parse((await post(secret)).text).result;
+      assert.equal(tools.length, secret === viewer ? 8 : 9);
+      assert.ok(!tools.some(t => ["get_runtime", "get_service_diagnostics"].includes(t.name)));
+      const action = tools.find(t => t.name === "service_action");
+      const actions = secret === viewer ? [] : ["start", "stop"];
+      assert.deepEqual(action?.inputSchema.properties.action.enum ?? [], actions);
+      const info = JSON.parse((await post(secret, call("get_access"))).text).result;
+      assert.deepEqual(JSON.parse(info.content[0].text).serviceActions, actions);
+      for (const [name, args] of [
+        ["get_runtime", { service: "app" }], ["get_service_diagnostics", { service: "app" }],
+        ["service_action", { service: "app", action: "restart" }],
+      ]) {
+        const { result } = JSON.parse((await post(secret, call(name, args))).text);
+        assert.equal(result.isError, true, name);
+      }
+    }
+    assert.deepEqual(calls, []);
+  });
+
+  await t.test("dropping runtime access during lookup invalidates the pending response", async () => {
+    save(read, operate);
+    changeOnLookup = () => save(read, { ...operate, runtime: undefined });
+    assert.equal((await post(operator, call("get_service", { service: "app" }))).status, 401);
+    changeOnLookup = undefined;
+    assert.equal((await post(operator)).status, 200);
+  });
+
   await t.test("an operator disconnecting during lookup cancels the pending write", async () => {
     save(read, operate);
+    const before = calls.length;
     const req = request({
       host: "127.0.0.1", port, path: "/mcp", method: "POST",
       headers: {
@@ -198,20 +239,21 @@ test("stateless HTTP gateway", { timeout: 30_000 }, async t => {
     const [audit] = await finished;
     disconnectOnLookup = undefined;
     assert.equal(JSON.parse(String(audit)).ok, false);
-    assert.ok(calls.includes("/api/application.one?applicationId=app"));
+    assert.ok(calls.slice(before).includes("/api/application.one?applicationId=app"));
     assert.ok(!calls.includes("/api/application.stop"));
   });
 
   await t.test("revocation during the service lookup prevents the pending write", async () => {
     save(read, operate);
+    const before = calls.length;
     const stop = call("service_action", { service: "app", action: "stop" });
-    revokeOnLookup = true;
+    changeOnLookup = () => save(read);
     assert.equal((await post(operator, stop)).status, 401);
-    assert.ok(calls.includes("/api/application.one?applicationId=app"));
+    assert.ok(calls.slice(before).includes("/api/application.one?applicationId=app"));
     assert.ok(!calls.includes("/api/application.stop"));
     assert.equal((await post(operator)).status, 401);
     assert.equal((await post(viewer)).status, 200);
-    revokeOnLookup = false;
+    changeOnLookup = undefined;
     save(read, operate);
     assert.equal((await post(operator, stop)).status, 200);
     assert.equal(calls.filter(path => path === "/api/application.stop").length, 1);

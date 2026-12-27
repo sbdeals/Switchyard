@@ -14,7 +14,7 @@ import { connectDokployClient, DokployAuthError } from "./dokploy-api.js";
  * `compose up` then reuses those wedged containers ("not a directory" mount
  * errors, config readers crash-looping on a directory where a file belongs).
  *
- * Repair rule: a stack whose last deploy succeeded (composeStatus "done") but
+ * Repair rule: a stack whose last job finished (composeStatus "done") but
  * that has no RUNNING container — or that has containers stuck in "created"
  * (compose up wedged mid-creation) — is broken. Remove its leftover containers
  * (never its volumes) and ask Dokploy to redeploy; Dokploy rewrites the
@@ -28,7 +28,7 @@ import { connectDokployClient, DokployAuthError } from "./dokploy-api.js";
 export interface RepairResult {
   /** Deployed local stacks examined. */
   checked: number;
-  /** Stack names that were torn down and redeployed. */
+  /** Stack names with a queued redeployment. Runtime health is still unknown. */
   repaired: string[];
   /** Human-readable descriptions of stacks that could not be repaired. */
   failures: string[];
@@ -77,7 +77,7 @@ export async function repairComposeStacks(
       const rows = parseContainerRows(ps.stdout);
       if (!needsRepair(rows)) continue;
 
-      log(`${name}: last deploy succeeded but its containers are gone or wedged — repairing (Docker VM reset?).`);
+      log(`${name}: containers are missing, stopped or stuck. Requesting a redeployment.`);
       const stale = rows.map((r) => r.id);
       if (stale.length > 0) {
         const rm = await docker(["rm", "-f", ...stale]);
@@ -85,6 +85,7 @@ export async function repairComposeStacks(
       }
       await client.request("compose.redeploy", { method: "POST", body: { composeId } });
       result.repaired.push(name);
+      log(`${name}: redeployment queued. Check the dashboard for live status.`);
     } catch (e) {
       result.failures.push(`${name}: ${e instanceof Error ? e.message : String(e)}`);
     }

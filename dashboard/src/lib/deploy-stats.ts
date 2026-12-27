@@ -54,11 +54,11 @@ export function p90(values: readonly number[]): number | null {
   return sorted.length ? sorted[Math.ceil(sorted.length * 0.9) - 1] : null;
 }
 
-/** Cancelled, queued, running and unknown statuses are not completed outcomes. */
-export function successRate(deployments: readonly { status: string }[]): number | null {
-  const completed = deployments.filter((deployment) => ["done", "error"].includes(deployment.status));
-  return completed.length
-    ? (completed.filter((deployment) => deployment.status === "done").length / completed.length) * 100
+/** Job outcomes only. Live service health is independent of these counts. */
+export function completionRate(deployments: readonly { status: string }[]): number | null {
+  const finished = deployments.filter((deployment) => ["done", "error"].includes(deployment.status));
+  return finished.length
+    ? (finished.filter((deployment) => deployment.status === "done").length / finished.length) * 100
     : null;
 }
 
@@ -76,10 +76,10 @@ export function getDeployStats(deployments: readonly AppDeployment[]) {
     .filter((duration): duration is number => duration !== null);
   return {
     recent,
-    successRate: successRate(recent),
+    completionRate: completionRate(recent),
     medianDurationMs: median(durations),
     p90DurationMs: p90(durations),
-    lastSuccessful: recent.find((deployment) => deployment.status === "done") ?? null,
+    lastCompleted: recent.find((deployment) => deployment.status === "done") ?? null,
     durationCount: durations.length,
   };
 }

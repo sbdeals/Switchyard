@@ -257,9 +257,6 @@ async function converge(
   if (cfg.platform === "docker-desktop") {
     try {
       const repair = await repairComposeStacks(cfg, log, loaded.path);
-      if (repair.repaired.length > 0) {
-        ok(`Re-deployed ${repair.repaired.length} stack(s) broken by an engine reset: ${repair.repaired.join(", ")}.`);
-      }
       for (const failure of repair.failures) warn(`Stack repair: ${failure}`);
     } catch (e) {
       warn(`Stack repair skipped: ${e instanceof Error ? e.message : String(e)}`);

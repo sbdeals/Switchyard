@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { unstable_rethrow } from "next/navigation";
 import { accessLogRoutes } from "@/lib/access-logs";
 import { loadWorkspace, type Service } from "@/lib/dokploy";
+import { latestDeploymentStatus, resolveRuntimeHealth } from "@/lib/service-meta";
 import { serviceRedactor } from "@/lib/platform/service-redaction";
 import { readState, updateState } from "@/lib/platform/state";
 import { targetUrl } from "@/lib/site-publisher/domains";
@@ -49,7 +50,8 @@ async function telemetry(service: Service, checks: Probe[], now: number, local: 
     : [];
   return {
     serviceId: service.id, name: displayName(service),
-    runtime: local ? service.runtime?.health : undefined, deployment: service.status,
+    runtime: local ? resolveRuntimeHealth(service.runtime) : undefined,
+    deployment: latestDeploymentStatus(service.status, service),
     memoryPct: latest?.memPct ?? null, cpuPct: latest?.cpu ?? null,
     logs: logs.map((line) => line.text), checks: checks.filter(check => check.at >= created), traffic,
     playbooks: plansFor(service).map((plan) => plan.option),

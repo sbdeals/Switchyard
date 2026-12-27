@@ -1,4 +1,4 @@
-import { HEALTH_LABELS, MEMORY_WATCH } from "./engine";
+import { DEPLOY_LABELS, HEALTH_LABELS, MEMORY_WATCH } from "./engine";
 import type { ImpactPath, ReplayFrame, ReplayGraph, ReplayReading } from "./types";
 
 export interface BriefInput {
@@ -12,7 +12,6 @@ export interface BriefInput {
 export const serviceAlias = (index: number) => `S${index + 1}`;
 const count = (n: number | null): n is number => n !== null && Number.isSafeInteger(n) && n >= 0;
 const percent = (n: number | null): n is number => n !== null && Number.isFinite(n) && n >= 0;
-const marks = new Set(["queued", "started", "succeeded", "failed", "cancelled"]);
 
 function evidence(r: ReplayReading | undefined): string {
   if (!r) return "Unknown";
@@ -21,7 +20,9 @@ function evidence(r: ReplayReading | undefined): string {
   if (percent(r.cpu)) parts.push(`peak CPU ${Math.round(r.cpu)}%`);
   if (percent(r.memory)) parts.push(`peak memory ${Math.round(r.memory)}%`);
   if (count(r.errors)) parts.push(`${r.errors} error ${r.errors === 1 ? "line" : "lines"}`);
-  for (const mark of new Set(r.deploys.map((d) => d.mark))) if (marks.has(mark)) parts.push(`deploy ${mark}`);
+  for (const mark of new Set(r.deploys.map((d) => d.mark))) {
+    if (typeof mark === "string" && Object.hasOwn(DEPLOY_LABELS, mark)) parts.push(`deploy ${DEPLOY_LABELS[mark]}`);
+  }
   return parts.join(", ");
 }
 

@@ -134,7 +134,7 @@ function serviceNode(service: Service, warnings: readonly ReferenceWarning[]): S
 
   if (state === "not-running") {
     issues.push({ serviceId, kind: "service", health: "error", message: label, tab: "logs" });
-  } else if (state !== "running" && state !== "idle" && state !== "stopped" && state !== "error") {
+  } else if (state !== "running" && state !== "idle" && state !== "stopped" && state !== "error" && state !== "unknown") {
     issues.push({ serviceId, kind: "service", health: "degraded", message: label, tab: "logs" });
   } else if (latest === "restarting") {
     issues.push({ serviceId, kind: "deployment", health: "degraded", message: "Restarting", tab: "logs" });
@@ -161,11 +161,9 @@ function serviceNode(service: Service, warnings: readonly ReferenceWarning[]): S
       message: `${count} ${count === 1 ? "change" : "changes"} not deployed`,
     });
   }
-  // A successful deploy on a remote host has no live runtime observation.
-  const running = state === "running" && runtime?.health === "running";
   return {
     service, role: resolveNodeRole(service), issues,
-    health: issues[0]?.health ?? (running ? "healthy" : "idle"),
+    health: issues[0]?.health ?? (state === "running" ? "healthy" : "idle"),
     reason: issues[0]?.message ?? label,
     tab: issues[0]?.tab ?? "logs",
   };

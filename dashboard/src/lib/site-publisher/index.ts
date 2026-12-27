@@ -127,7 +127,7 @@ export async function runPublisher(scope: string, input: unknown): Promise<Publi
   switch (command.action) {
     case "preview": {
       const release = binding(summary, domain.id);
-      if (!release) throw new PublisherError("Publish a successful release before making a preview.", 409);
+      if (!release) throw new PublisherError("A completed build is required to create a preview.", 409);
       view.preview = await signPreview(scope, release, command.minutes);
       return view;
     }

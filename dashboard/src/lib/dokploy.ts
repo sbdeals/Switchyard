@@ -3533,7 +3533,7 @@ export async function loadWorkspace({ includeRuntime = true, serviceIds, scope }
   const services = [...databases, ...applications, ...compose].sort((a, b) =>
     a.name.localeCompare(b.name)
   );
-  // Compose uses local containers; Swarm uses manager-wide replica summaries.
+  // Local containers establish liveness. Swarm summaries also constrain it.
   // Runtime lookup is best-effort and never substitutes for user authorization.
   if (!includeRuntime || services.length === 0) return { services, projects: projectsFromTree(tree) };
   try {
@@ -3541,20 +3541,27 @@ export async function loadWorkspace({ includeRuntime = true, serviceIds, scope }
       listRuntimeStates().then((runtime) => ({ runtime, observedAt: Date.now() })),
       scope ? undefined : suggestImagePorts(services),
     ]);
+    const owners = new Map<string, number>();
     for (const s of services) {
-      if (s.serverId !== null || !s.appName) continue;
+      if (!s.serverId) owners.set(s.appName, (owners.get(s.appName) ?? 0) + 1);
+    }
+    for (const s of services) {
+      if (s.serverId !== null || !s.appName || owners.get(s.appName) !== 1) continue;
+      if (s.kind === "compose" && s.composeType !== null && !["stack", "docker-compose"].includes(s.composeType)) continue;
       const stack = s.kind === "compose" && s.composeType === "stack";
       if (s.kind === "compose" && !stack) {
         s.runtime = deriveComposeRuntime(runtime.compose.get(s.appName) ?? []);
       } else {
-        const states = (stack ? runtime.compose : runtime.swarm).get(s.appName) ?? [];
+        const states = (stack ? runtime.stack : runtime.swarm).get(s.appName) ?? [];
         const summaries = stack ? runtime.stackReplicas : runtime.swarmReplicas;
         const replicas = summaries?.get(s.appName);
         const absent = summaries && !summaries.has(s.appName);
-        // A worker's local absence cannot prove that the service is stopped.
-        // Keep the deploy fallback when manager truth is unavailable.
-        if (replicas || absent || states.includes("running")) {
-          s.runtime = deriveSwarmRuntime(absent ? [] : states, replicas);
+        if (stack && summaries?.has(s.appName) && !replicas) continue;
+        const observed = deriveSwarmRuntime(absent ? [] : states, replicas);
+        // Positive manager counts without local evidence may reflect another
+        // worker or a stale summary. Neither running nor stopped is verified.
+        if (absent || replicas?.running === 0 || replicas?.desired === 0 || observed?.running > 0) {
+          s.runtime = observed;
         }
       }
       if (s.runtime) s.runtimeObservedAt = observedAt;

@@ -17,7 +17,9 @@ import { storedLogSecrets } from "./blueprint/log-secret-policy.js";
 import { variableValues } from "./blueprint/shared-variables.js";
 import { ToolError } from "./errors.js";
 import { readContextLogs, scaleService } from "./docker.js";
-import { CONTEXT_ID, MAX_CONTEXT_SERVICES, projectContext, type ContextDetail, type ContextService } from "../dist/context/context-graph/project.js";
+import { CONTEXT_ID, MAX_CONTEXT_SERVICES, projectContext, serviceState, type ContextDetail, type ContextService } from "../dist/context/context-graph/project.js";
+import { readRuntimes, readRuntimeMetrics, unavailableRuntime, type RuntimeSnapshot, type RuntimeTarget } from "./runtime.js";
+import { readDiagnostics, restartService } from "./operations.js";
 import { composeSecrets, variableSecrets } from "../dist/context/context-graph/secret-fragments.js";
 import { contextRedactor, serverSecrets } from "../dist/context/context-graph/redact.js";
 import type { ContextGraphOptions } from "../dist/context/context-graph/types.js";
@@ -219,13 +221,18 @@ interface RawEnvironment {
   compose?: { composeId: string }[];
 }
 interface RawProject {
+  runtimeOwners?: Map<string, string | null>;
   projectId: string;
   name: string;
   env?: string | null;
   environments: RawEnvironment[];
 }
 
-export type ScopeFilter = { projectId: string; environmentId?: string };
+export type ScopeFilter = { projectId: string; environmentId?: string; runtime?: boolean };
+
+export function allowsRuntime(scope?: ScopeFilter) {
+  return !scope || scope.runtime === true;
+}
 
 function scopeDenied(): never {
   throw new ToolError("Resource unavailable in this scope.");
@@ -246,6 +253,14 @@ async function rawTree(scope?: ScopeFilter): Promise<RawProject[]> {
       new Set(environments.map((e) => e.environmentId)).size !== environments.length) {
     throw new ToolError("Dokploy returned ambiguous project metadata.");
   }
+  // Some Dokploy versions include Docker selectors in the compact tree.
+  // Index them before filtering without reading hidden service details.
+  const refs = serviceRefs(projects);
+  const owners = new Map<string, string | null>();
+  for (const { id, listedAppName } of refs) {
+    if (listedAppName) owners.set(listedAppName, owners.has(listedAppName) ? null : id);
+  }
+  for (const p of projects) p.runtimeOwners = owners;
   if (scope === undefined) return projects;
 
   const project = projects.find((p) => p.projectId === scope.projectId);
@@ -257,7 +272,7 @@ async function rawTree(scope?: ScopeFilter): Promise<RawProject[]> {
   // The service ID is unqualified in a tool call. Check for a second owner
   // (including a different resource kind) before discarding hidden branches.
   const ids = new Set<string>();
-  for (const { id } of serviceRefs(projects)) {
+  for (const { id } of refs) {
     if (ids.has(id)) scopeDenied();
     ids.add(id);
   }
@@ -280,7 +295,7 @@ function checkBinding(value: ContextDetail, scope: ScopeFilter) {
 }
 
 function serviceRefs(tree: RawProject[]) {
-  const out: (Scope & { id: string; kind: ServiceKind; engine?: Engine })[] = [];
+  const out: (Scope & { id: string; kind: ServiceKind; engine?: Engine; listedAppName?: string })[] = [];
   for (const p of tree) {
     for (const env of p.environments) {
       const scope = {
@@ -288,14 +303,15 @@ function serviceRefs(tree: RawProject[]) {
         environmentId: env.environmentId, environmentName: env.name,
       };
       for (const type of [...ENGINES, "application", "compose"] as const) {
-        const rows: ContextDetail[] = env[type === "application" ? "applications" : type] ?? [];
+        const rows: RawDetail[] = env[type === "application" ? "applications" : type] ?? [];
         if (!Array.isArray(rows)) scopeDenied();
         for (const row of rows) {
           const id = resourceId(row?.[`${type}Id`]);
           checkBinding(row, scope);
+          if (row.appName !== undefined && typeof row.appName !== "string") scopeDenied();
           out.push(type === "application" || type === "compose"
-            ? { ...scope, id, kind: type }
-            : { ...scope, id, kind: "database", engine: type });
+            ? { ...scope, id, kind: type, listedAppName: row.appName }
+            : { ...scope, id, kind: "database", engine: type, listedAppName: row.appName });
         }
       }
     }
@@ -384,6 +400,7 @@ interface RawDetail extends ContextDetail {
   appName?: string;
   applicationStatus?: string;
   composeStatus?: string;
+  composeType?: string | null;
   deployments?: ContextService["deployments"];
   domains?: ContextService["domains"];
   dockerImage?: string | null;
@@ -399,7 +416,7 @@ async function detail(type: Engine | "application" | "compose", id: string, scop
   const key = `${type}Id` as const;
   const value = await request<RawDetail>(`${type}.one?${key}=${encodeURIComponent(id)}`);
   if (!value || typeof value !== "object" || Array.isArray(value) ||
-      [value.name, value.appName, value.applicationStatus, value.composeStatus, value.env, value.serverId]
+      [value.name, value.appName, value.applicationStatus, value.composeStatus, value.composeType, value.env, value.serverId]
         .some((field) => field != null && typeof field !== "string")) {
     throw new ToolError("Dokploy returned invalid service metadata.");
   }
@@ -470,7 +487,7 @@ async function servicesIn(tree: RawProject[], options: { scope?: ScopeFilter; fo
     }
   }
 
-  const records = await mapDetails(refs, options.scope, async (ref) => {
+  const records = await mapDetails(refs, options.scope, async ({ listedAppName, ...ref }) => {
     const d = await detail(ref.kind === "database" ? ref.engine! : ref.kind, ref.id, ref, !!options.scope);
     const service: ServiceSummary = {
       ...ref, name: d.name ?? ref.id, appName: d.appName ?? "",
@@ -478,7 +495,10 @@ async function servicesIn(tree: RawProject[], options: { scope?: ScopeFilter; fo
         (options.scope || options.forContext ? "unknown" : "idle"),
       env: d.env ?? null, serverId: d.serverId,
     };
-    return { service, detail: d };
+    const owner = tree[0]?.runtimeOwners?.get(service.appName);
+    const conflict = (listedAppName !== undefined && listedAppName !== service.appName) ||
+      (owner !== undefined && owner !== service.id);
+    return { service, detail: d, conflict };
   });
   return records.sort((a, b) => a.service.name.localeCompare(b.service.name));
 }
@@ -488,8 +508,32 @@ function sessionSecrets() {
   return [PASSWORD, cookie, ...cookie.split(";").map((pair) => pair.slice(pair.indexOf("=") + 1).trim())];
 }
 
-/** Scope before fetching detail. Dashboard-only pending metadata and runtime
- * observations stay unavailable here instead of pretending they are healthy. */
+type ServiceRecord = { service: ServiceSummary; detail: RawDetail; conflict: boolean };
+
+/** Never use a caller-supplied name, a redacted label, or a partial .one
+ * response as Docker authority, even in a local owner session. */
+function runtimeTarget({ service: s, detail: d, conflict }: ServiceRecord): RuntimeTarget | undefined {
+  if (conflict) return;
+  const type = s.kind === "database" ? s.engine! : s.kind;
+  if (d[`${type}Id`] !== s.id || (d.environmentId ?? d.environment?.environmentId) !== s.environmentId ||
+      s.serverId !== null || !s.appName || !CONTEXT_ID.test(s.id)) return;
+  return { id: s.id, kind: s.kind, appName: s.appName, serverId: s.serverId, composeType: d.composeType };
+}
+
+function observe(records: ServiceRecord[]) {
+  return readRuntimes(records.flatMap(record => runtimeTarget(record) ?? []));
+}
+
+export async function ownerServices() {
+  const records = await servicesIn(await rawTree());
+  const runtimes = await observe(records);
+  return records.map(({ service }) => {
+    const { health, status } = serviceState({ ...service, runtime: runtimes.get(service.id) });
+    return { ...service, status, runtimeHealth: health };
+  });
+}
+
+/** Scope before fetching detail. Dashboard-only pending metadata stays unavailable. */
 export async function getProjectContextGraph(options: ContextGraphOptions, scope?: ScopeFilter) {
   if (scope !== undefined) {
     if (options.includeLogs || options.projectId !== scope.projectId ||
@@ -505,18 +549,23 @@ export async function getServiceContext(query: string, scope?: ScopeFilter) {
   const tree = await rawTree(scope);
   const record = await recordIn(tree, query, scope);
   const { projectId, environmentId } = record.service;
-  return contextGraph(tree, { projectId, environmentId }, scope, record);
+  return contextGraph(tree, { projectId, environmentId }, scope, { records: [record] });
 }
 
 /** The restricted catalog uses the same masks, identity checks and status
  * vocabulary as inspection. Never pass raw service detail to the caller. */
 export async function inspectServices(scope?: ScopeFilter) {
   const summaries = [];
-  for (const project of await rawTree(scope)) {
+  const tree = await rawTree(scope);
+  const batches: ServiceRecord[][] = [];
+  for (const project of tree) batches.push(await servicesIn([project], { scope, forContext: true }));
+  const observations = allowsRuntime(scope) ? await observe(batches.flat()) : new Map<string, RuntimeSnapshot>();
+  for (const [index, project] of tree.entries()) {
     const projectId = project.projectId;
-    const graph = await contextGraph([project], { projectId, environmentId: scope?.environmentId }, scope);
-    for (const { serviceId, name, appName, kind, status, engine, environmentId } of graph.services) {
-      summaries.push({ id: serviceId, name, appName, kind, status, engine, projectId, environmentId });
+    const graph = await contextGraph([project], { projectId, environmentId: scope?.environmentId }, scope,
+      { records: batches[index]!, observations });
+    for (const { serviceId, name, appName, kind, status, health, engine, environmentId } of graph.services) {
+      summaries.push({ id: serviceId, name, appName, kind, status, runtimeHealth: health, engine, projectId, environmentId });
     }
   }
   return summaries;
@@ -537,7 +586,7 @@ async function environmentVariables(projectId: string, env: RawEnvironment, scop
 }
 
 async function contextGraph(tree: RawProject[], options: ContextGraphOptions, scope?: ScopeFilter,
-  record?: { service: ServiceSummary; detail: RawDetail }) {
+  batch?: { records: ServiceRecord[]; observations?: Map<string, RuntimeSnapshot> }) {
   const { projectId, environmentId } = options;
   const projects = tree.filter((item) => item.projectId === projectId);
   const project = projects.length === 1 ? projects[0] : undefined;
@@ -553,11 +602,12 @@ async function contextGraph(tree: RawProject[], options: ContextGraphOptions, sc
     const environment = await environmentVariables(projectId, env, scope);
     return [env.environmentId, { project: project.env ?? "", environment }] as const;
   }));
-  const records = record ? [record] : await servicesIn([{ ...project, environments }], { forContext: true, scope });
+  const records = batch?.records ?? await servicesIn([{ ...project, environments }], { forContext: true, scope });
+  const observations = batch?.observations ?? (allowsRuntime(scope) ? await observe(records) : undefined);
   return projectContext(options, {
     secrets: sessionSecrets(), shared, readLogs: scope ? undefined : readContextLogs,
     services: records.map(({ service, detail }) => ({
-      ...service, detail, sourceType: detail.sourceType,
+      ...service, detail, runtime: observations?.get(service.id), sourceType: detail.sourceType,
       status: (service.kind === "compose" ? detail.composeStatus : detail.applicationStatus) ?? "unknown",
       secrets: () => composeSecrets(detail.composeFile),
       domains: detail.domains, deployments: detail.deployments, dockerImage: detail.dockerImage,
@@ -584,6 +634,48 @@ export async function serviceRecord(query: string, scope?: ScopeFilter) {
 
 export async function findService(query: string, scope?: ScopeFilter): Promise<ServiceSummary> {
   return (await serviceRecord(query, scope)).service;
+}
+
+async function dockerRecord(id: string, scope?: ScopeFilter) {
+  if (!allowsRuntime(scope) || !CONTEXT_ID.test(id)) scopeDenied();
+  const tree = await rawTree(scope);
+  if (serviceRefs(tree).filter(ref => ref.id === id).length !== 1) scopeDenied();
+  const record = await recordIn(tree, id, scope);
+  return { service: record.service, target: runtimeTarget(record) };
+}
+
+export async function getRuntime(id: string, scope?: ScopeFilter) {
+  const { service, target } = await dockerRecord(id, scope);
+  const snapshot = (target && (await readRuntimes([target])).get(id)) ?? unavailableRuntime();
+  const metrics = target && snapshot.running ? await readRuntimeMetrics(target) : null;
+  return {
+    serviceId: id, projectId: service.projectId, environmentId: service.environmentId, ...snapshot,
+    metrics: metrics?.sampledContainers === snapshot.running ? metrics : null,
+  };
+}
+
+export async function getDiagnostics(id: string, scope?: ScopeFilter) {
+  const { target } = await dockerRecord(id, scope);
+  if (!target) scopeDenied();
+  return { serviceId: id, ...await readDiagnostics(target) };
+}
+
+export async function restartById(id: string, scope?: ScopeFilter, active?: () => boolean) {
+  if (scope && (!active || active() !== true)) scopeDenied();
+  const { service, target } = await dockerRecord(id, scope);
+  if (!target) scopeDenied();
+  const result = await restartService(target, async () => {
+    const fresh = await dockerRecord(id, scope);
+    if (!fresh.target || fresh.service.projectId !== service.projectId ||
+        fresh.service.environmentId !== service.environmentId || fresh.service.engine !== service.engine ||
+        fresh.target.kind !== target.kind || fresh.target.appName !== target.appName ||
+        fresh.target.composeType !== target.composeType) return false;
+    // A service could have moved while fetching .one.
+    const refs = serviceRefs(await rawTree(scope)).filter(ref => ref.id === id);
+    return refs.length === 1 && refs[0]!.kind === service.kind && refs[0]!.engine === service.engine &&
+      refs[0]!.projectId === service.projectId && refs[0]!.environmentId === service.environmentId;
+  }, active);
+  return { ok: true, service: id, kind: service.kind, action: "restart", ...result };
 }
 
 /** A globally unique local app name is the only safe Docker selector. Keep the

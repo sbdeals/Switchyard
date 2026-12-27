@@ -267,9 +267,6 @@ export class Orchestrator extends EventEmitter {
         // Self-heal stacks wedged by a Docker Desktop VM reset, as in up.ts.
         try {
           const repair = await repairComposeStacks(cfg, (m) => log(m));
-          if (repair.repaired.length > 0) {
-            log(`Re-deployed ${repair.repaired.length} stack(s) broken by an engine reset: ${repair.repaired.join(", ")}.`);
-          }
           for (const failure of repair.failures) log(`Stack repair: ${failure}`);
         } catch (e) {
           log(`Stack repair skipped: ${e instanceof Error ? e.message : e}`);

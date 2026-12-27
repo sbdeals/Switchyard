@@ -92,15 +92,15 @@ Service badges and status dots use the following states.
 |---|---|
 | Idle (gray) | Created but not deployed — nothing is running yet |
 | Deploying... (amber, pulsing) | A deployment is in progress. Queued, Starting..., Stopping... and the like look the same |
-| Starting... · checking its health (amber, pulsing) | It runs, but hasn't passed its health check yet. If it stops, or after 10 minutes, the badge says Not running |
-| Running (green) | Deployed and up |
-| Degraded (amber) | Some of its containers aren't running |
+| Starting... · checking its health (amber, pulsing) | A container is starting and Switchyard is waiting for its first health check |
+| Running (green) | Docker confirms running containers for this service |
+| Degraded (amber) | Some containers are unhealthy or the running count falls short of the requested replicas |
 | Not running (red) | It should be up, but none of its containers is running |
 | Stopped (gray) | It was stopped, for example with **Stop** |
-| Deployed · live status unknown (gray) | The last deployment succeeded, but Switchyard can't see whether the service runs now: it is on another server, or Docker doesn't answer |
+| Unverified · live status unknown (gray) | Switchyard cannot confirm the current runtime, for example because the service is on another server or Docker did not respond |
 | Error (red) | The last deployment failed, and Switchyard can't see whether an earlier version still runs |
 
-The badge shows what runs now. **Last deploy** in the drawer shows how the last deployment went: a service can be Running although its last deployment failed.
+The badge shows what runs now. **Last deploy** in the drawer shows the outcome of the last deployment job. A job can be **Completed** while zero containers are running. Conversely, an earlier version can keep running after a failed deployment.
 
 Badges refresh by themselves while the page is visible: every 20 seconds, and every few seconds while a service changes. **Refresh** does it at once. If you see "Can't reach Dokploy" instead of the workspace, Switchyard can't talk to the Dokploy API — see [troubleshooting](troubleshooting.md#switchyard-says-cant-reach-dokploy).
 
@@ -307,7 +307,9 @@ to apply their updated routing labels. See the
 
 ### Deployment history
 
-The **Deploys** tab (applications and compose stacks) lists every deployment, newest first. Each row shows a status dot (green done, red error, amber in progress), the deployment title, when it ran, how long it took, and the status as text. Above the list are the share of successful deployments and their usual duration. A never-deployed app shows "No deployments yet."
+The **Deploys** tab (applications and compose stacks) lists every deployment, newest first. Each row shows the job status, title, start time and duration. **Completed** is gray, **Failed** is red and **In progress** is amber. A never-deployed app shows "No deployments yet."
+
+**Runtime now** shows the service's current health and container count, or **Unavailable** when Switchyard cannot verify them. **Job completion** counts completed jobs as a share of completed and failed jobs among the latest 20 deployments. Check **Last completion** for timing and **Runtime now** to see whether the service is running.
 
 The tab also carries the **push-to-deploy** controls for apps created from a public clone URL (`git` source): the branch and the app's copyable Dokploy webhook URL — add it as a push webhook on your Git host and every push to the configured branch redeploys. The auto-deploy switch and the watch paths are in **Settings**, under **Deploy triggers**. GitHub App deployments use the App's webhook instead. Rows whose deployment produced a registry image snapshot show a **Roll back** button (Dokploy records these only when the app deploys to a registry with rollbacks enabled).
 

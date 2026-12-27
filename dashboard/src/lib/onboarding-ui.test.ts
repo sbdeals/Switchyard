@@ -40,7 +40,6 @@ vi.mock("@/components/GithubDeployModal", () => ({ GithubDeployModal: () => null
 vi.mock("@/components/ProjectsPanel", () => ({ ProjectsPanel: () => null }));
 vi.mock("@/components/ServiceCard", () => ({ ServiceCard: () => null }));
 vi.mock("@/components/canvas/FlowCanvas", () => ({ FlowCanvas: () => "Service canvas" }));
-vi.mock("@/components/StatusBadge", () => ({ StatusBadge: () => null }));
 vi.mock("@/components/service/VariablesTab", () => ({ VariablesTab: () => "Variables panel" }));
 vi.mock("@/components/service/BackupsTab", () => ({ BackupsTab: () => null }));
 vi.mock("@/components/service/VolumesTab", () => ({ VolumesTab: () => null }));
@@ -70,6 +69,7 @@ const project: ProjectNode = {
 };
 const service: ComposeService = {
   kind: "compose", id: "service-1", name: "First service", appName: "first-service", status: "done",
+  runtime: { health: "running", running: 1, total: 1 },
   projectId: project.projectId, projectName: project.name, environmentId: "production", environmentName: "Production",
   dockerImage: null, env: null, createdAt: null, cpuLimit: null, memoryLimit: null, replicas: null,
   composeFile: null, composeType: null, domains: [], deployments: [],
@@ -195,6 +195,18 @@ describe("getting-started card", () => {
 });
 
 describe("checklist service destinations", () => {
+  it("renders a completed deployment with missing containers as not running", () => {
+    const html = renderToStaticMarkup(createElement(DirtyGuardProvider, null,
+      createElement(ServiceDrawer, {
+        service: { ...service, runtime: { health: "not-running", running: 0, total: 0 } },
+        tab: "overview", sessionKey: "service-1:overview", onTabChange: vi.fn(), onClose: vi.fn(),
+      }),
+    ));
+    expect(html).toContain("Not running");
+    expect(html).toContain("Last deploy: Completed");
+    expect(html).not.toMatch(/Succeeded|>Running</);
+  });
+
   it.each([
     ["overview", "Overview panel"], ["variables", "Variables panel"], ["domains", "Networking panel"],
   ] as const)("opens the %s tab with its accessible selected state", (tab, content) => {

@@ -1,4 +1,5 @@
 import type { ProjectNode, Service, ServiceEdge } from "./dokploy";
+import { resolveServiceState } from "./service-meta";
 
 export interface OnboardingItem {
   id: "project" | "service" | "domain" | "variable" | "environment";
@@ -47,10 +48,7 @@ export function getWorkspaceScope(
 export function getOnboardingChecklist(projects: readonly ProjectNode[], services: readonly Service[]) {
   const firstProject = projects[0];
   const firstService = services[0];
-  const deployed = services.find((service) =>
-    service.status === "done" || service.runtime?.health === "running" ||
-    (service.kind !== "database" && service.deployments.some((deployment) => deployment.status === "done")),
-  );
+  const deployed = services.find(service => resolveServiceState(service.status, service.runtime, service) === "running");
   const domainService = services.find((service) =>
     service.kind !== "database" && service.domains.some((domain) => domain.host.trim().length > 0),
   );

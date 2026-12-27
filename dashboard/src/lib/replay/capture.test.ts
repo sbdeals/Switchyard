@@ -100,5 +100,6 @@ describe("Replay evidence projection", () => {
     expect(runtimeObservation({ ...service, runtime: { ...runtime, desired: 1 }, status: "idle" }, ts).health).toBe("not-running");
     expect(runtimeObservation({ ...service, runtime }, ts).health).toBe("not-running");
     expect(runtimeObservation({ ...service, runtime: { ...runtime, desired: 0 } }, ts).health).toBe("scaled");
+    expect(runtimeObservation({ ...service, runtime: { ...runtime, health: "running" } }, ts).health).toBe("not-running");
   });
 });

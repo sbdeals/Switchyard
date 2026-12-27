@@ -1,12 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Bell, Check, CheckCircle2, CircleSlash, TriangleAlert, X } from "lucide-react";
+import { Bell, Check, History, CircleSlash, TriangleAlert, X } from "lucide-react";
 import type { Service } from "@/lib/dokploy";
+import { currentRuntimeLabel, deploymentStatusLabel } from "@/lib/deployment-display";
 import {
-  deploymentStatusLabel, detectDeploymentEvents, eventsForProject,
+  detectDeploymentEvents, eventsForProject,
   formatDeploymentDuration, markAllRead, mergeActivity, parseStoredActivity, visibleActivity,
-  type DeploymentEvent, type DeploymentTracker,
+  type DeploymentEvent, type DeploymentTracker, type VisibleDeploymentEvent,
 } from "@/lib/deploy-notifications";
 
 export function DeployNotifications({ services, projectId, storageKey, onViewLogs, launch = 0 }: {
@@ -84,7 +85,7 @@ export function DeployNotifications({ services, projectId, storageKey, onViewLog
     };
   }, [open, launch]);
 
-  const recent = eventsForProject(visibleActivity(activity, services), projectId);
+  const recent = visibleActivity(eventsForProject(activity, projectId), services);
   const unread = recent.filter((event) => !event.read).length;
   const dismiss = (id: string) => setToasts((previous) => previous.filter((event) => event.id !== id));
   const viewLogs = (event: DeploymentEvent) => {
@@ -148,7 +149,7 @@ export function DeployNotifications({ services, projectId, storageKey, onViewLog
         </section>
       )}
       <div aria-live="polite" aria-relevant="additions" className="fixed bottom-5 right-5 z-[70] flex max-h-[70vh] w-96 max-w-[90vw] flex-col gap-2 overflow-y-auto">
-        {eventsForProject(visibleActivity(toasts, services), projectId).map((event) => (
+        {visibleActivity(eventsForProject(toasts, projectId), services).map((event) => (
           <DeployToast key={event.id} event={event} onDismiss={dismiss} onViewLogs={viewLogs} />
         ))}
       </div>
@@ -157,17 +158,20 @@ export function DeployNotifications({ services, projectId, storageKey, onViewLog
 }
 
 function EventIcon({ event }: { event: DeploymentEvent }) {
-  return event.status === "done" ? <CheckCircle2 className="size-4 shrink-0 text-[var(--color-ok)]" />
+  return event.status === "done" ? <History className="size-4 shrink-0 text-[var(--color-fg-muted)]" />
     : event.status === "error" ? <TriangleAlert className="size-4 shrink-0 text-[var(--color-danger)]" />
       : <CircleSlash className="size-4 shrink-0 text-[var(--color-fg-muted)]" />;
 }
 
-function EventSummary({ event }: { event: DeploymentEvent }) {
-  return <p className="mt-1 text-xs text-[var(--color-fg-muted)]">{deploymentStatusLabel(event.status)} · {formatDeploymentDuration(event.durationMs)}</p>;
+function EventSummary({ event }: { event: VisibleDeploymentEvent }) {
+  return <p className="mt-1 text-xs text-[var(--color-fg-muted)]">
+    {deploymentStatusLabel(event.status)} · {formatDeploymentDuration(event.durationMs)}
+    <span className="block">Runtime now · {currentRuntimeLabel(event.runtime)}</span>
+  </p>;
 }
 
 function DeployToast({ event, onDismiss, onViewLogs }: {
-  event: DeploymentEvent;
+  event: VisibleDeploymentEvent;
   onDismiss: (id: string) => void;
   onViewLogs: (event: DeploymentEvent) => void;
 }) {
@@ -181,7 +185,7 @@ function DeployToast({ event, onDismiss, onViewLogs }: {
     return () => clearTimeout(timer);
   }, [event.id, paused]);
   return (
-    <div role="status" aria-label={`${event.serviceName} ${deploymentStatusLabel(event.status)}`} onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)} onFocus={() => setPaused(true)} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setPaused(false); }} className="sy-enter flex items-start gap-3 rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] p-4 shadow-2xl">
+    <div role="status" aria-label={`${event.serviceName} deployment ${deploymentStatusLabel(event.status)}. Runtime now ${currentRuntimeLabel(event.runtime)}`} onMouseEnter={() => setPaused(true)} onMouseLeave={() => setPaused(false)} onFocus={() => setPaused(true)} onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget)) setPaused(false); }} className="sy-enter flex items-start gap-3 rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-bg-elevated)] p-4 shadow-2xl">
       <EventIcon event={event} />
       <div className="min-w-0 flex-1">
         <p className="truncate text-sm font-medium">{event.serviceName}</p>

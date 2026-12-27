@@ -142,7 +142,7 @@ test("allows only keys and metadata from the selected scope and sanitizes bounde
   assert.doesNotMatch(app.name, /[\p{Cf}\p{Cc}]/u);
   assert.equal(app.dockerImage, null);
   assert.deepEqual(app.domains, ["web.test"]);
-  assert.deepEqual(app.deployments.map((d) => d.status), ["done", "unknown"]);
+  assert.deepEqual(app.deployments.map((d) => d.status), ["completed", "unknown"]);
   assert.deepEqual(app.envShape.map((v) => v.key), ["PROJECT_KEY", "LOCAL", "CERT", "EMPTY", "LINE", "PUBLIC", "TOKEN", "URL"]);
   for (const entry of app.envShape) {
     assert.deepEqual(Object.keys(entry).sort(), ["isPresent", "isSecretLikely", "key", "maskedPreview", "scope"]);

@@ -273,14 +273,18 @@ export interface ServiceRuntime {
 export interface SwarmReplicas {
   running: number;
   desired: number;
+  /** In a stack, each member must supply its own replicas. */
+  verified?: number;
   /** See RuntimeHealth. Swarm does not count such a replica as running. */
   checking?: boolean;
 }
 
 /** Container states grouped by owner, from one engine sweep. */
 export interface RuntimeStates {
-  /** Compose project or Swarm stack namespace -> local container states. */
+  /** Compose project -> local container states, excluding one-off runs. */
   compose: Map<string, string[]>;
+  /** Stack namespace -> states of its member services only. */
+  stack: Map<string, string[]>;
   /** com.docker.swarm.service.name label -> container states. */
   swarm: Map<string, string[]>;
   /** Manager-wide counts; undefined values mean the service omitted its summary. */
@@ -293,8 +297,8 @@ let runtimeRequest: Promise<RuntimeStates> | null = null;
 
 /**
  * Share concurrent sweeps without retaining stale lifecycle data. Local
- * containers identify compose projects; manager summaries include Swarm
- * replicas on every worker and ignore historical task containers.
+ * containers identify Compose projects. Swarm summaries are reconciled with
+ * current local containers before use.
  */
 export function listRuntimeStates(): Promise<RuntimeStates> {
   if (!runtimeRequest) {
@@ -314,10 +318,26 @@ function waitsForHealthCheck(containers: Docker.ContainerInfo[], changedAt?: str
   const changed = Math.floor(Date.parse(changedAt ?? "") / 1000); // Docker creates containers with whole seconds
   const current = containers.filter((c) => c.Created >= changed);
   // Swarm takes a moment to count a replica after its health check has passed.
-  const waiting = current.filter((c) => /\((?:health: starting|healthy)\)/.test(c.Status)
+  const waiting = current.filter((c) => c.State === "running" && /\((?:health: starting|healthy)\)/.test(c.Status)
     && Date.now() - c.Created * 1000 < HEALTH_CHECK_LIMIT_MS);
   return waiting.length > 0 && current.every((c) => waiting.includes(c) || c.State === "created");
 }
+
+/** Docker's container list carries health separately in the status string. */
+function runtimeState(c: Docker.ContainerInfo): string {
+  const state = (c.State ?? "").toLowerCase();
+  if (state === "exited" && /^Exited \([1-9]\d*\)/.test(c.Status)) return "failed";
+  if (state !== "running") return state;
+  if (/\(unhealthy\)/.test(c.Status)) return "unhealthy";
+  if (/\(health: starting\)/.test(c.Status)) {
+    return Date.now() - c.Created * 1000 >= HEALTH_CHECK_LIMIT_MS ? "unhealthy" : "checking";
+  }
+  return state;
+}
+
+export const isLiveContainerState = (state: string) => state === "running" || state === "checking" || state === "unhealthy";
+const stackOwner = "com.docker.stack.namespace";
+const composeOwner = "com.docker.compose.project";
 
 async function readRuntimeStates(): Promise<RuntimeStates> {
   const controller = new AbortController();
@@ -329,6 +349,10 @@ async function readRuntimeStates(): Promise<RuntimeStates> {
   if (containersResult.status === "rejected") throw containersResult.reason;
   const compose = new Map<string, string[]>();
   const swarm = new Map<string, string[]>();
+  const stack = new Map<string, string[]>();
+  const members = new Map<string, Docker.ContainerInfo[]>();
+  const services = servicesResult.status === "fulfilled"
+    ? new Map(servicesResult.value.map((s) => [s.Spec?.Name, s])) : undefined;
   const push = (map: Map<string, string[]>, key: string, state: string) => {
     const list = map.get(key);
     if (list) list.push(state);
@@ -336,48 +360,57 @@ async function readRuntimeStates(): Promise<RuntimeStates> {
   };
   for (const c of containersResult.value) {
     const labels = c.Labels ?? {};
-    const state = (c.State ?? "").toLowerCase();
-    const project = labels["com.docker.compose.project"];
-    const stack = labels["com.docker.stack.namespace"];
-    const owner = stack ?? project;
-    if (owner && ownsContextContainer(labels, owner)) push(compose, owner, state);
-    const swarmService = labels["com.docker.swarm.service.name"];
-    if (swarmService && ownsContextContainer(labels, swarmService)) push(swarm, swarmService, state);
+    const project = labels[composeOwner];
+    const namespace = labels[stackOwner];
+    const name = labels[swarmOwner];
+    if (labels["com.docker.compose.oneoff"]?.toLowerCase() === "true") continue;
+    if (project && namespace === undefined && name === undefined) {
+      push(compose, project, runtimeState(c));
+    }
+    if (!name || !ownsContextContainer(labels, namespace ?? name)) continue;
+    if (namespace ? !name.startsWith(namespace + "_") || name.length === namespace.length + 1 : project !== undefined) continue;
+    const service = services?.get(name);
+    if (services && (!service || namespace !== service.Spec?.Labels?.[stackOwner] ||
+        (service.ID && service.ID !== labels["com.docker.swarm.service.id"]))) continue;
+    const own = members.get(name) ?? [];
+    own.push(c);
+    members.set(name, own);
+    if (namespace) push(stack, namespace, runtimeState(c));
+    else push(swarm, name, runtimeState(c));
   }
   let swarmReplicas: RuntimeStates["swarmReplicas"];
   let stackReplicas: RuntimeStates["stackReplicas"];
-  if (servicesResult.status === "fulfilled") {
+  if (services) {
     swarmReplicas = new Map();
     stackReplicas = new Map();
-    for (const service of servicesResult.value) {
-      const name = service.Spec?.Name;
+    for (const [name, service] of services) {
       if (!name) continue;
       const summary = service.ServiceStatus;
       const valid = summary && Number.isSafeInteger(summary.RunningTasks) && summary.RunningTasks >= 0
         && Number.isSafeInteger(summary.DesiredTasks) && summary.DesiredTasks >= 0;
       const replicas: SwarmReplicas | undefined = valid ? { running: summary.RunningTasks, desired: summary.DesiredTasks } : undefined;
-      const own = containersResult.value.filter((c) => c.Labels?.[swarmOwner] === name &&
-        c.Labels["com.docker.stack.namespace"] === service.Spec?.Labels?.["com.docker.stack.namespace"] &&
-        (c.Labels["com.docker.compose.project"] === undefined || c.Labels["com.docker.compose.project"] === name));
-      if (replicas?.running === 0 && waitsForHealthCheck(own, service.UpdatedAt)) replicas.checking = true;
+      const own = members.get(name) ?? [];
+      if (replicas?.running === 0 && replicas.desired > 0 && waitsForHealthCheck(own, service.UpdatedAt)) replicas.checking = true;
       swarmReplicas.set(name, replicas);
-      const stack = service.Spec?.Labels?.["com.docker.stack.namespace"];
-      if (!stack) continue;
-      if (!stackReplicas.has(stack)) {
-        stackReplicas.set(stack, replicas);
-      } else {
-        const previous = stackReplicas.get(stack);
-        // One unavailable summary makes the aggregate unknown, never a
-        // misleading partial count that could mark a stack as stopped.
-        stackReplicas.set(stack, previous && replicas ? {
-          running: previous.running + replicas.running,
-          desired: previous.desired + replicas.desired,
-          checking: previous.checking && replicas.checking,
-        } : undefined);
+      const namespace = service.Spec?.Labels?.[stackOwner];
+      if (!namespace) continue;
+      const previous = stackReplicas.get(namespace);
+      // One unavailable summary makes the aggregate unknown. Surplus tasks
+      // during a rolling update cannot stand in for another missing member.
+      if (!replicas || (stackReplicas.has(namespace) && !previous)) {
+        stackReplicas.set(namespace, undefined);
+        continue;
       }
+      const local = own.filter((c) => c.State === "running").length;
+      stackReplicas.set(namespace, {
+        running: (previous?.running ?? 0) + replicas.running,
+        desired: (previous?.desired ?? 0) + replicas.desired,
+        verified: (previous?.verified ?? 0) + Math.min(local, replicas.running, replicas.desired),
+        checking: previous ? previous.checking && replicas.checking : replicas.checking,
+      });
     }
   }
-  return { compose, swarm, swarmReplicas, stackReplicas };
+  return { compose, swarm, stack, swarmReplicas, stackReplicas };
 }
 
 /**
@@ -388,26 +421,28 @@ async function readRuntimeStates(): Promise<RuntimeStates> {
  */
 export function deriveComposeRuntime(states: string[]): ServiceRuntime {
   const total = states.length;
-  const running = states.filter((s) => s === "running").length;
-  const wedged = states.some((s) => s === "created" || s === "restarting" || s === "dead");
+  const running = states.filter(isLiveContainerState).length;
+  const wedged = states.some((s) => ["created", "restarting", "dead", "paused", "failed", "unhealthy"].includes(s));
   if (total === 0 || running === 0) return { health: "not-running", running, total };
   if (wedged) return { health: "degraded", running, total };
+  if (states.includes("checking")) return { health: "checking", running, total };
   return { health: "running", running, total };
 }
 
 /**
  * Swarm keeps exited task containers around after restarts/updates, so for
- * Swarm services only running tasks count; leftovers are not "degraded".
+ * Swarm services only running tasks count. Never infer a live container from
+ * a positive replica summary. It can lag or describe tasks on other workers.
  */
 export function deriveSwarmRuntime(states: string[], replicas?: SwarmReplicas): ServiceRuntime {
-  if (replicas) {
-    const { running, desired, checking } = replicas;
-    const health = running === 0 ? checking ? "checking" : "not-running" : running < desired ? "degraded" : "running";
-    return { health, running, total: desired, desired };
-  }
-  const running = states.filter((s) => s === "running").length;
-  if (running > 0) return { health: "running", running, total: running };
-  return { health: "not-running", running: 0, total: states.length };
+  const live = states.filter(isLiveContainerState).length;
+  const running = replicas?.desired === 0 ? 0 : Math.min(replicas?.verified ?? replicas?.running ?? live, live);
+  let health: RuntimeHealth = "running";
+  if (running === 0) health = replicas?.checking && live > 0 ? "checking" : "not-running";
+  else if (states.includes("unhealthy") || (replicas && running < replicas.desired)) health = "degraded";
+  else if (states.includes("checking")) health = "checking";
+  if (replicas) return { health, running, total: replicas.desired, desired: replicas.desired };
+  return { health, running, total: running || states.length };
 }
 
 /**

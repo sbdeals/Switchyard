@@ -37,7 +37,7 @@ describe("Replay dependency map", () => {
     expect(html).toContain(">2/2<");
     expect(html).not.toContain("Simulated loss");
     expect(render(24)).toContain("97%");
-    expect(render(12)).toContain("Deploy succeeded");
+    expect(render(12)).toContain("Deploy completed");
   });
 
   it("labels the rehearsal and its inferred path without overwriting recorded health", () => {

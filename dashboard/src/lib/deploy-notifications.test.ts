@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { currentRuntimeLabel, deploymentStatusLabel } from "./deployment-display";
 import {
-  deploymentStatusLabel,
   detectDeploymentEvents,
   eventsForProject,
   formatDeploymentDuration,
@@ -222,6 +222,22 @@ describe("recent activity", () => {
     expect(parseStoredActivity(JSON.stringify([stored, stored]))).toEqual([stored]);
   });
 
+  it("pairs historical completions only with the matching service's current runtime", () => {
+    const running = { health: "running", running: 1, total: 1 } as const;
+    const stopped = { health: "not-running", running: 0, total: 1 } as const;
+    const saved = parseStoredActivity(JSON.stringify([{ ...event(), runtime: running }]));
+    const disconnected = visibleActivity(saved, [service([])]);
+    expect(currentRuntimeLabel(disconnected[0].runtime)).toBe("Unavailable");
+    const observed = visibleActivity(saved, [
+      service([], { runtime: stopped }),
+      service([], { runtime: running, projectId: "another" }),
+      service([], { runtime: running, kind: "application" }),
+    ]);
+    expect(currentRuntimeLabel(observed[0].runtime)).toBe("Not running (0/1)");
+    expect(deploymentStatusLabel(observed[0].status)).toBe("Completed");
+    expect(currentRuntimeLabel(visibleActivity(saved, [service([], { runtime: running })])[0].runtime)).toBe("Running (1/1)");
+  });
+
   it.each([null, "", "{", "null", "{}", "42", "[null, 1, [], {}]"])("ignores invalid storage: %s", (value) => {
     expect(parseStoredActivity(value)).toEqual([]);
   });
@@ -243,8 +259,8 @@ describe("recent activity", () => {
 });
 
 describe("notification labels", () => {
-  it("distinguishes successful, failed, and cancelled deployments", () => {
-    expect(deploymentStatusLabel("done")).toBe("Succeeded");
+  it("distinguishes completed, failed, and cancelled jobs", () => {
+    expect(deploymentStatusLabel("done")).toBe("Completed");
     expect(deploymentStatusLabel("error")).toBe("Failed");
     expect(deploymentStatusLabel("cancelled")).toBe("Cancelled");
   });

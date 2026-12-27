@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight, ArrowRightFromLine, FlaskConical, Globe2, TriangleAlert } from "lucide-react";
 import { ServiceIcon } from "@/components/ServiceIcon";
 import { canvasAutoLayout } from "@/lib/canvas-auto-layout";
-import { HEALTH_LABELS, MEMORY_WATCH } from "@/lib/replay/engine";
+import { DEPLOY_LABELS, HEALTH_LABELS, MEMORY_WATCH } from "@/lib/replay/engine";
 import type { ImpactPath, ReplayFrame, ReplayGraph, ReplayNode, ReplayReading } from "@/lib/replay/types";
 
 type Props = {
@@ -74,14 +74,15 @@ function Evidence({ node, reading, impact, simulated }: {
 }) {
   const memory = reading?.memory;
   const errors = reading?.errors;
+  const deploy = reading?.deploys.at(-1);
   return (
     <span className="flex items-center gap-1.5 text-[11px] text-[var(--color-fg-muted)]">
       {simulated ? (
         <span className="flex items-center gap-1 text-[var(--color-violet)]"><FlaskConical className="size-3" />Simulated loss</span>
       ) : impact ? (
         <span className="flex items-center gap-1 text-[var(--color-warn)]"><TriangleAlert className="size-3" />{impact.inferred ? "Possible risk" : "At risk"}</span>
-      ) : reading?.deploys.length ? (
-        <span className="truncate text-[var(--color-violet)]">Deploy {reading.deploys.at(-1)?.mark}</span>
+      ) : deploy ? (
+        <span className="truncate text-[var(--color-violet)]">Deploy {DEPLOY_LABELS[deploy.mark]}</span>
       ) : memory != null ? (
         <>
           RAM

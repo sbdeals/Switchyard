@@ -241,8 +241,9 @@ export async function deployDirectory(
       }
       trackedId ??= fresh[0]?.deploymentId;
       const deployment = fresh.find((d) => d.deploymentId === trackedId);
-      if (deployment && deployment.status !== lastStatus) {
-        log(`Deployment ${deployment.deploymentId}: ${deployment.status}`);
+      if (deployment && deployment.status !== lastStatus && deployment.status !== "done") {
+        const status = ["queued", "running", "error", "cancelled"].includes(deployment.status) ? deployment.status : "unknown";
+        log(`Deployment job ${deployment.deploymentId}: ${status}`);
         lastStatus = deployment.status;
       }
       const terminal = deployment && ["done", "error", "cancelled"].includes(deployment.status);
@@ -274,7 +275,13 @@ export async function deployDirectory(
           logWarning = true;
         }
       }
-      if (deployment?.status === "done") { stream.flush(); break; }
+      if (deployment?.status === "done") {
+        stream.flush();
+        // This API-only command can target a different Docker engine.
+        // Finishing a build says nothing about the new containers' health.
+        log(`Deployment job ${deployment.deploymentId} completed. Container health is unverified. Check the dashboard for live status.`);
+        break;
+      }
       if (deployment?.status === "error" || deployment?.status === "cancelled") {
         stream.flush();
         throw new UserError(`Deployment ${deployment.deploymentId} failed (${deployment.status})${deployment.errorMessage ? `: ${redact(deployment.errorMessage)}` : ". Check its build logs in the dashboard."}`);

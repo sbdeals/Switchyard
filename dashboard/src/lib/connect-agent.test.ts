@@ -15,7 +15,17 @@ type Control = {
 };
 
 // Retain state and capture handlers while rendering the actual dialog in Node.
-const ui = vi.hoisted(() => ({ states: [] as unknown[], cursor: 0, controls: [] as Control[] }));
+const ui = vi.hoisted(() => ({
+  states: [] as unknown[], cursor: 0, controls: [] as Control[], panelKey: undefined as unknown,
+  capture(props: Control, key: unknown) {
+    // React remounts the keyed panel. Don't reuse a scoped form's state for the owner form.
+    if (props.role === "tabpanel" && key !== this.panelKey) {
+      this.states.splice(this.cursor);
+      this.panelKey = key;
+    }
+    this.controls.push(props);
+  },
+}));
 vi.mock("react", async (original) => ({
   ...await original<typeof import("react")>(),
   useState: (initial: unknown) => {
@@ -26,7 +36,7 @@ vi.mock("react", async (original) => ({
 vi.mock("react/jsx-runtime", async (original) => {
   const runtime = await original<typeof import("react/jsx-runtime")>();
   const capture = (fn: typeof runtime.jsx): typeof runtime.jsx => (type, props, key) => {
-    if (typeof type === "string") ui.controls.push(props as Control);
+    if (typeof type === "string") ui.capture(props as Control, key);
     return fn(type, props, key);
   };
   return { ...runtime, jsx: capture(runtime.jsx), jsxs: capture(runtime.jsxs) };
@@ -34,7 +44,7 @@ vi.mock("react/jsx-runtime", async (original) => {
 vi.mock("react/jsx-dev-runtime", async (original) => {
   const runtime = await original<typeof import("react/jsx-dev-runtime")>();
   const jsxDEV: typeof runtime.jsxDEV = (type, props, ...rest) => {
-    if (typeof type === "string") ui.controls.push(props as Control);
+    if (typeof type === "string") ui.capture(props as Control, rest[0]);
     return runtime.jsxDEV(type, props, ...rest);
   };
   return { ...runtime, jsxDEV };
@@ -101,6 +111,12 @@ describe("Connect AI agent", () => {
     expect(html).toContain("Studio / Preview");
     expect(html).toContain("switchyard mcp revoke --id GRANT_ID");
     expect(html).toContain("separate machine or OS account");
+    expect(html).toContain("container health, uptime, replica counts, CPU and memory");
+    expect(html).toContain("Neither role gets logs, secret values or raw Docker access");
+    expect(html).toContain("<code>get_access</code>");
+    expect(html).not.toContain("restart running local containers");
+    expect(html).not.toContain("Docker MCP Toolkit");
+    expect(html).not.toContain("docker-gateway");
     expect(html).not.toContain("never-send-to-browser");
     expect(html).not.toContain("mcp serve");
     expect(html).not.toContain("--client codex");
@@ -133,7 +149,13 @@ describe("Connect AI agent", () => {
     change("Role", "operator");
     change("Expires in", "8");
     change("Grant name", "user-1");
-    expect(render(tree)).toContain("start and stop services by ID");
+    const html = render(tree);
+    expect(html).toContain("diagnostics and can start or stop services");
+    expect(html).toContain("restart running local containers by exact service ID");
+    expect(html).toContain("This can interrupt traffic");
+    expect(html).toContain("Neither role gets logs, secret values or raw Docker access");
+    expect(html).not.toContain("Docker profile ID");
+    expect(html).not.toContain("docker-gateway");
     await copies()[0].onClick!();
     expect(writeText).toHaveBeenLastCalledWith(
       "switchyard mcp grant --name user-1 --project=studio --environment=dev --role operator --ttl-hours 8",
@@ -202,6 +224,60 @@ describe("Connect AI agent", () => {
     }
     expect(render()).toMatch(/role="status"[^>]*>Copied\./);
   });
+
+  it("requires a trusted Docker profile and removes shell commands when the ID becomes invalid", () => {
+    const html = fullAccess();
+    expect(html).toContain("without the Docker MCP Toolkit");
+    expect(html).toContain("Owner only.");
+    expect(html).toContain("Switchyard grants and revocation do not apply");
+    expect(html).toContain("docker mcp profile list");
+    expect(html).not.toContain("docker-gateway");
+    change("Docker profile ID", "a".repeat(128));
+    expect(render()).toContain("docker-gateway --profile " + "a".repeat(128));
+    for (const id of ["--help", "_profile", "$(id)", "a;echo bad", "a b", "a\nb", "a".repeat(129), ""]) {
+      change("Docker profile ID", id);
+      const invalid = render();
+      expect(invalid).not.toContain("docker-gateway");
+      expect(invalid.includes('role="alert"')).toBe(Boolean(id));
+      expect(copies()).toHaveLength(3);
+    }
+  });
+
+  it("drops owner-only setup when returning to a scoped connection", () => {
+    fullAccess();
+    change("Docker profile ID", "owner-tools");
+    expect(render()).toContain("docker-gateway --profile owner-tools");
+    ui.controls.find((c) => c["aria-pressed"] === false)!.onClick!();
+    const scoped = render();
+    expect(scoped).toContain("--role viewer");
+    expect(scoped).not.toContain("owner-tools");
+    expect(scoped).not.toContain("Docker MCP Toolkit");
+    ui.controls.find((c) => c["aria-pressed"] === false)!.onClick!();
+    expect(render()).not.toContain("docker-gateway");
+  });
+
+  it.each([[0, "codex mcp add"], [1, "claude mcp add --scope user"], [2, null]] as const)(
+    "copies the Docker profile as a separate local server for client %s", async (index, cli) => {
+      fullAccess();
+      ui.controls.filter((c) => c.role === "tab")[index].onClick!();
+      render();
+      change("Docker profile ID", "Local_2-dev");
+      const html = render();
+      expect(html).not.toContain("SWITCHYARD_MCP_TOKEN");
+      expect(html).not.toContain("never-send-to-browser");
+      await copies().at(-1)!.onClick!();
+      const copied = writeText.mock.calls[0][0];
+      if (cli) {
+        expect(copied).toBe(`${cli} switchyard-docker -- switchyard mcp docker-gateway --profile Local_2-dev`);
+      } else {
+        expect(JSON.parse(copied)).toEqual({
+          mcpServers: { "switchyard-docker": {
+            command: "switchyard", args: ["mcp", "docker-gateway", "--profile", "Local_2-dev"],
+          } },
+        });
+      }
+    },
+  );
 
   it("moves focus and selection together with Arrow, Home and End keys", () => {
     expect(open()).toContain('role="tablist" aria-label="MCP client"');

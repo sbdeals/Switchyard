@@ -27,7 +27,9 @@ import {
   getServiceContext,
   inspectServices,
   listProjects,
-  listServices,
+  allowsRuntime,
+  ownerServices,
+  restartById,
   request,
   resolveTargetEnv,
   saveApplicationEnvironment,
@@ -72,6 +74,12 @@ type ToolResult = {
 function text(payload: unknown): ToolResult {
   const body = typeof payload === "string" ? payload : JSON.stringify(payload, null, 2);
   return { content: [{ type: "text", text: body }] };
+}
+
+// A successful Dokploy POST only acknowledges the request. Clients should
+// check runtime separately after the build and scheduler have converged.
+function deploymentRequest(created: { id: string }) {
+  return text({ created, deploymentRequested: true, hint: "Use get_runtime with the created service ID to verify availability." });
 }
 
 /** Wrap a handler so thrown errors surface as an MCP tool error. */
@@ -158,7 +166,7 @@ const contextSchema = z.object({
   includeLogs: z.boolean().optional().describe("Include sanitized log excerpts (default false)"),
 }).strict();
 
-function serviceMetadata(svc: ServiceSummary) {
+function serviceMetadata(svc: ServiceSummary & { runtimeHealth: string }) {
   // Allowlist discovery fields. ServiceSummary includes raw credentials.
   return {
     id: svc.id,
@@ -166,6 +174,7 @@ function serviceMetadata(svc: ServiceSummary) {
     appName: svc.appName,
     kind: svc.kind,
     status: svc.status,
+    runtimeHealth: svc.runtimeHealth,
     engine: svc.engine,
     projectId: svc.projectId,
     projectName: svc.projectName,
@@ -193,9 +202,10 @@ function accessTool(access?: InspectionAccess): ToolDef {
     annotations: { readOnlyHint: true }, inputSchema: {},
     handler: async () => text({
       role: access?.role ?? "owner",
-      scope: access?.scope ?? "configured-account",
+      scope: access?.scope ? { projectId: access.scope.projectId, environmentId: access.scope.environmentId } : "configured-account",
       expiresAt: access?.expiresAt ? new Date(access.expiresAt).toISOString() : null,
-      serviceActions: !access ? ACTIONS : access.role === "operator" ? ["start", "stop"] : [],
+      serviceActions: !access ? [...ACTIONS, "restart"] : access.role === "operator"
+        ? allowsRuntime(access.scope) ? ["start", "stop", "restart"] : ["start", "stop"] : [],
     }),
   };
 }
@@ -208,7 +218,7 @@ export function restrictedTools(access: InspectionAccess): ToolDef[] {
     .describe("Exact service ID from list_services.");
   const tools: ToolDef[] = [
     accessTool(access),
-    ...inspectionTools(scope),
+    ...inspectionTools(scope, access.role === "operator"),
     {
       name: "list_projects", title: "List accessible projects",
       description: "Discover the project and environment IDs available on this connection.",
@@ -242,11 +252,13 @@ export function restrictedTools(access: InspectionAccess): ToolDef[] {
   ];
   if (access.role === "operator") {
     tools.push({
-      name: "service_action", title: "Start or stop an existing service",
-      description: "Start or stop by exact service ID. Stopping interrupts traffic. Confirm the target before acting.",
-      inputSchema: { service, action: z.enum(["start", "stop"]).describe("start | stop") },
+      name: "service_action", title: "Manage an existing service",
+      description: "Use an allowed action from get_access with an exact ID. Stopping or restarting interrupts traffic. Confirm the target first.",
+      inputSchema: { service, action: (allowsRuntime(scope) ? z.enum(["start", "stop", "restart"]) : z.enum(["start", "stop"]))
+        .describe("Allowed action from get_access. Restart only targets running containers.") },
       annotations: { readOnlyHint: false, destructiveHint: true },
       handler: guard(async ({ service, action }) => {
+        if (action === "restart") return text(await restartById(service, access.scope, access.stillAllowed));
         const svc = await scopedServiceAction(access.scope, service, action, access.stillAllowed);
         return text({ ok: true, service: svc.id, kind: svc.kind, action });
       }),
@@ -346,7 +358,7 @@ export const TOOLS: ToolDef[] = [
       "List every service (database, application, compose) across the workspace with metadata only: id, name, appName, kind, status, database engine, and project/environment IDs and names. Excludes env and credentials; use manage_env to list a single service's variable names.",
     inputSchema: {},
     annotations: { readOnlyHint: true },
-    handler: guard(async () => text((await listServices()).map(serviceMetadata))),
+    handler: guard(async () => text((await ownerServices()).map(serviceMetadata))),
   },
   {
     name: "deploy_image",
@@ -364,7 +376,7 @@ export const TOOLS: ToolDef[] = [
       const derived = parseImageRef(trimmed)!.repository.slice(0, 95);
       const env = await resolveTargetEnv(environmentId);
       const ref = await deployImage(trimmed, name?.trim() || randomServiceName(derived), env);
-      return text({ deployed: ref, hint: `Read logs with get_logs { service: "${ref.name}" }` });
+      return deploymentRequest(ref);
     }),
   },
   {
@@ -386,7 +398,7 @@ export const TOOLS: ToolDef[] = [
         .pop()?.replace(/[^\w.-]/g, "-").slice(0, 95) || "app";
       const env = await resolveTargetEnv(environmentId);
       const ref = await deployRepo(url, name?.trim() || randomServiceName(derived), env, branch?.trim() || "main");
-      return text({ deployed: ref, hint: `Read logs with get_logs { service: "${ref.name}" }` });
+      return deploymentRequest(ref);
     }),
   },
   {
@@ -405,22 +417,26 @@ export const TOOLS: ToolDef[] = [
       if (!yaml.trim()) throw new ToolError("composeYaml is required.");
       const env = await resolveTargetEnv(environmentId);
       const ref = await deployCompose(name?.trim() || randomServiceName("compose"), env, yaml);
-      return text({ deployed: ref });
+      return deploymentRequest(ref);
     }),
   },
   {
     name: "service_action",
     title: "Service lifecycle action",
     description:
-      "Run a lifecycle action on a service. Actions: deploy, start, stop, remove. 'remove' deletes the service and is irreversible.",
+      "Deploy, start, stop, restart or remove a service. Restart requires an exact ID and interrupts running containers. Removal is irreversible.",
     inputSchema: {
-      service: serviceQuery,
-      action: z.enum(ACTIONS, { message: "Unknown service action." }).describe("deploy | start | stop | remove"),
+      service: z.string().min(1).max(256).refine(v => v === v.trim() && !/[\p{Cc}\p{Cf}]/u.test(v))
+        .describe("Exact ID for restart. Other actions accept an ID, appName or name."),
+      action: z.enum([...ACTIONS, "restart"], { message: "Unknown service action." })
+        .describe("deploy | start | stop | remove | restart"),
     },
     annotations: { destructiveHint: true },
     handler: guard(async ({ service, action }) => {
+      if (action === "restart") return text(await restartById(service));
       const svc = await findService(service);
       await serviceAction(svc, action);
+      if (action === "deploy") return text({ service: svc.id, kind: svc.kind, action, deploymentRequested: true });
       return text({ ok: true, service: svc.name, kind: svc.kind, action });
     }),
   },
@@ -548,7 +564,7 @@ export const TOOLS: ToolDef[] = [
       return text({
         created: { id, engine: eng, name: finalName, image: ENGINE_IMAGE[eng] },
         databaseUser: eng === "redis" ? null : databaseUser ?? "admin",
-        deployed: willDeploy,
+        deploymentRequested: willDeploy,
       });
     }),
   },

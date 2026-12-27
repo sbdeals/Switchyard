@@ -137,7 +137,7 @@ function DomainActions({ app, send, domain, preview }: Props & { domain: Publish
       <ToolSection id="preview" title="Create a temporary preview link" advanced>
         <section className="sy-card space-y-4" aria-labelledby="preview-heading">
           <h2 id="preview-heading" className="flex items-center gap-2 text-lg font-semibold"><Link2 aria-hidden="true" className="size-5" /> Preview link</h2>
-          <p className="sy-muted">{released ? "This link opens the current domain for your signed-in account until it expires or the release changes." : "Publish a successful release to create a preview."}</p>
+          <p className="sy-muted">{released ? "This link opens the current domain for your signed-in account until it expires or the release changes." : "A completed build is required to create a preview."}</p>
           <div className="flex flex-wrap items-end gap-3">
             <label className="min-w-0 flex-1 basis-36"><span className="sy-label">Link lifetime</span>
               <select className="sy-field" value={minutes} onChange={event => setMinutes(Number(event.target.value))}>

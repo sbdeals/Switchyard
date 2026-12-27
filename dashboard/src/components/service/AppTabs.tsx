@@ -31,6 +31,7 @@ import type {
   RestartCondition,
   RestartPolicySwarm,
   Schedule,
+  ServiceRuntime,
 } from "@/lib/dokploy";
 import {
   updateApplicationAction,
@@ -78,6 +79,7 @@ import {
   isDeploymentRunning,
   sortDeployments,
 } from "@/lib/deploy-stats";
+import { currentRuntimeLabel, deploymentStatusColor, deploymentStatusLabel } from "@/lib/deployment-display";
 import { AppDeployControls } from "@/components/service/AppDeployControls";
 import { validateCron, validatePort, validateReplicas } from "@/lib/validation";
 import { ResourceSettings } from "@/components/service/ResourceSettings";
@@ -417,7 +419,7 @@ export function DeploymentsTab({ app, onNavigate, onOpenDeployment }: { app: App
   return (
     <div className="space-y-6">
       {app.sourceType === "git" && <AutoDeployPanel app={app} />}
-      <DeploymentHistory deployments={app.deployments} serviceId={app.id} busy={isServiceTransitioning(app.status, app.runtime, app)} serviceKind="application" onNavigate={onNavigate} onOpenDeployment={onOpenDeployment} />
+      <DeploymentHistory deployments={app.deployments} runtime={app.runtime} serviceId={app.id} busy={isServiceTransitioning(app.status, app.runtime, app)} serviceKind="application" onNavigate={onNavigate} onOpenDeployment={onOpenDeployment} />
     </div>
   );
 }
@@ -560,8 +562,9 @@ function AutoDeployPanel({ app }: { app: Application }) {
   );
 }
 
-export function DeploymentHistory({ deployments: history, serviceId, busy = false, serviceKind, onNavigate, onOpenDeployment }: {
+export function DeploymentHistory({ deployments: history, runtime, serviceId, busy = false, serviceKind, onNavigate, onOpenDeployment }: {
   deployments: AppDeployment[];
+  runtime?: ServiceRuntime;
   serviceId?: string;
   busy?: boolean;
   serviceKind: "application" | "compose";
@@ -571,9 +574,9 @@ export function DeploymentHistory({ deployments: history, serviceId, busy = fals
   const [now, setNow] = useState<number | null>(null);
   const deployments = sortDeployments(history);
   const stats = getDeployStats(history);
-  const lastSuccessfulAt = stats.lastSuccessful?.finishedAt && Number.isFinite(Date.parse(stats.lastSuccessful.finishedAt))
-    ? stats.lastSuccessful.finishedAt
-    : stats.lastSuccessful?.createdAt;
+  const lastCompletedAt = stats.lastCompleted?.finishedAt && Number.isFinite(Date.parse(stats.lastCompleted.finishedAt))
+    ? stats.lastCompleted.finishedAt
+    : stats.lastCompleted?.createdAt;
   const bars = [...stats.recent].reverse().map((deployment) => ({
     deployment,
     duration: getDeploymentDuration(deployment, now ?? NaN),
@@ -583,8 +586,6 @@ export function DeploymentHistory({ deployments: history, serviceId, busy = fals
     (["done", "error", "cancelled"].includes(deployment.status) || isDeploymentRunning(deployment)) &&
     getDeploymentDuration(deployment, Date.parse(deployment.startedAt ?? "")) === null
   ).length;
-  const color = (s: string) =>
-    s === "done" ? "var(--color-ok)" : s === "error" ? "var(--color-danger)" : s === "running" ? "var(--color-warn)" : "var(--color-idle)";
 
   useEffect(() => {
     const initialTick = window.setTimeout(() => setNow(Date.now()), 0);
@@ -602,6 +603,7 @@ export function DeploymentHistory({ deployments: history, serviceId, busy = fals
     <div className="space-y-2">
       {stats.recent.length > 0 && (
         <section aria-label="Deployment insights" className="space-y-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4">
+          <p className="text-sm font-medium">Runtime now · {currentRuntimeLabel(runtime)}</p>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h3 className="text-sm font-semibold">Last {stats.recent.length} {stats.recent.length === 1 ? "deployment" : "deployments"}</h3>
             <svg
@@ -609,16 +611,14 @@ export function DeploymentHistory({ deployments: history, serviceId, busy = fals
               height={36}
               viewBox={`0 0 ${bars.length * 10} 36`}
               role="img"
-              aria-label="Deployment durations, oldest to newest. Green: successful; red: failed; grey: other. Dashes: duration unavailable."
+              aria-label="Deployment job durations, oldest to newest. Red bars show failed jobs. Dashes: duration unavailable."
             >
               {bars.map(({ deployment, duration }, index) => {
                 const height = durationBarHeight(duration, maxDuration);
-                const barColor = deployment.status === "done"
-                  ? "var(--color-ok)"
-                  : deployment.status === "error" ? "var(--color-danger)" : "var(--color-idle)";
+                const barColor = deploymentStatusColor(deployment.status);
                 return (
                   <g key={deployment.deploymentId}>
-                    <title>{`${deployment.title}: ${deployment.status}, ${duration === null ? "duration unavailable" : formatDuration(duration)}. ${formatAbsoluteTime(deployment.createdAt)}`}</title>
+                    <title>{`${deployment.title}: ${deploymentStatusLabel(deployment.status)}, ${duration === null ? "duration unavailable" : formatDuration(duration)}. ${formatAbsoluteTime(deployment.createdAt)}`}</title>
                     {duration === null ? (
                       <line x1={index * 10 + 1} x2={index * 10 + 7} y1={34} y2={34} stroke={barColor} strokeWidth={2} />
                     ) : (
@@ -630,25 +630,25 @@ export function DeploymentHistory({ deployments: history, serviceId, busy = fals
             </svg>
           </div>
           <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            <div title="Successful deploys divided by successful and failed deploys. Cancelled, queued and running deploys are excluded.">
-              <dt className="text-[11px] text-[var(--color-fg-subtle)]">Success rate</dt>
-              <dd className="mt-1 text-sm font-medium tabular-nums">{stats.successRate === null ? "—" : `${Math.round(stats.successRate)}%`}</dd>
+            <div title="Share of completed jobs among completed and failed jobs. A completed job can leave zero containers running.">
+              <dt className="text-[11px] text-[var(--color-fg-subtle)]">Job completion</dt>
+              <dd className="mt-1 text-sm font-medium tabular-nums">{stats.completionRate === null ? "—" : `${Math.round(stats.completionRate)}%`}</dd>
             </div>
-            <div title={stats.medianDurationMs === null ? "duration unavailable" : "Median completed deployment duration"}>
+            <div title={stats.medianDurationMs === null ? "duration unavailable" : "Median duration of completed and failed jobs"}>
               <dt className="text-[11px] text-[var(--color-fg-subtle)]">Median duration</dt>
               <dd className="mt-1 text-sm font-medium tabular-nums">{formatDuration(stats.medianDurationMs)}</dd>
             </div>
-            <div title={stats.p90DurationMs === null ? "duration unavailable" : "90th percentile completed deployment duration"}>
+            <div title={stats.p90DurationMs === null ? "duration unavailable" : "90th percentile duration of completed and failed jobs"}>
               <dt className="text-[11px] text-[var(--color-fg-subtle)]">p90 duration</dt>
               <dd className="mt-1 text-sm font-medium tabular-nums">{formatDuration(stats.p90DurationMs)}</dd>
             </div>
-            <div title={lastSuccessfulAt ? formatAbsoluteTime(lastSuccessfulAt) : "No successful deployment in this history"}>
-              <dt className="text-[11px] text-[var(--color-fg-subtle)]">Last successful</dt>
-              <dd className="mt-1 text-sm font-medium">{lastSuccessfulAt && now !== null ? formatRelativeTime(lastSuccessfulAt, now) : "—"}</dd>
+            <div title={lastCompletedAt ? formatAbsoluteTime(lastCompletedAt) : "No completed job in this history"}>
+              <dt className="text-[11px] text-[var(--color-fg-subtle)]">Last completion</dt>
+              <dd className="mt-1 text-sm font-medium">{lastCompletedAt && now !== null ? formatRelativeTime(lastCompletedAt, now) : "—"}</dd>
             </div>
           </dl>
           <p className="text-[10px] text-[var(--color-fg-subtle)]">
-            {stats.durationCount} completed duration {stats.durationCount === 1 ? "sample" : "samples"}.
+            {stats.durationCount} duration {stats.durationCount === 1 ? "sample" : "samples"} from completed and failed jobs.
             {missingTimingCount > 0 && <> {missingTimingCount} {missingTimingCount === 1 ? "deployment is" : "deployments are"} missing timing data.</>}
           </p>
         </section>
@@ -671,7 +671,7 @@ export function DeploymentHistory({ deployments: history, serviceId, busy = fals
                 <button
                   type="button"
                   onClick={() => onOpenDeployment(d.deploymentId)}
-                  aria-label={`Open deployment: ${d.title} (${d.status})`}
+                  aria-label={`Open deployment: ${d.title} (${deploymentStatusLabel(d.status)})`}
                   className="flex w-full items-center justify-between gap-2 rounded text-left text-sm font-medium hover:text-[var(--color-brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-brand)]"
                 >
                   <span className="truncate">{d.title}</span>
@@ -679,8 +679,8 @@ export function DeploymentHistory({ deployments: history, serviceId, busy = fals
                 </button>
               )}
               <div className="flex items-center gap-3">
-              <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: color(d.status) }} />
-              {d.rollbackId && <span className="sr-only">{d.status}</span>}
+              <span className="size-2 shrink-0 rounded-full" style={{ backgroundColor: deploymentStatusColor(d.status) }} />
+              {d.rollbackId && <span className="sr-only">{deploymentStatusLabel(d.status)}</span>}
               <div className="min-w-0 flex-1">
                 {!d.commit?.subject && !onOpenDeployment && <div className="truncate text-sm">{d.title}</div>}
                 <DeploymentCommitInfo commit={d.commit} />
@@ -700,7 +700,7 @@ export function DeploymentHistory({ deployments: history, serviceId, busy = fals
               {d.rollbackId && serviceId ? (
                 <RollbackButton rollbackId={d.rollbackId} serviceId={serviceId} disabled={busy} title={d.title} />
               ) : (
-                <span className="text-xs capitalize text-[var(--color-fg-muted)]">{d.status}</span>
+                <span className="text-xs text-[var(--color-fg-muted)]">{deploymentStatusLabel(d.status)}</span>
               )}
             </div>
               {d.status === "error" && (

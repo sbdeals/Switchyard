@@ -48,7 +48,14 @@ describe("health cards and fixed diagnoses", () => {
     expect(broken.uptimePct).toBeCloseTo(100 / 3);
     expect(card({ checks: [check(1, false), check(2, true)] }).health).toBe("amber");
     expect(card({ checks: [check(1, true, 1300)] }).status).toBe("Slow responses");
-    expect(card({ runtime: undefined, checks: [check(1, true)] }).health).toBe("green");
+    expect(card({ runtime: undefined, checks: [check(1, true)] })).toMatchObject({
+      health: "amber", status: "Waiting for a check", uptimePct: 100,
+    });
+  });
+
+  it.each(["running", "queued"])("keeps %s updates distinct from healthy old replicas", (deployment) => {
+    expect(card({ deployment, checks: [check(1, true)] }).health).toBe("amber");
+    expect(card({ deployment, runtime: "not-running" }).health).toBe("amber");
   });
 
   it("uses request counts as weights and ignores empty intervals", () => {

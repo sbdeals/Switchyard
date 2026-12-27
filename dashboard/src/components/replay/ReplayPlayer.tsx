@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { ArrowUpRight, ChevronRight, FlaskConical, Globe2, ListFilter, Network, Pin, X } from "lucide-react";
 import { exampleChapters } from "@/lib/replay/example";
-import { focusService, HEALTH_LABELS, interrupted, MEMORY_WATCH, replayEvents, replayFrames, traceImpact } from "@/lib/replay/engine";
+import { DEPLOY_LABELS, focusService, HEALTH_LABELS, interrupted, MEMORY_WATCH, replayEvents, replayFrames, traceImpact } from "@/lib/replay/engine";
 import type { ImpactPath, ReplayFrame, ReplayInput, ReplayNode, ReplayReading } from "@/lib/replay/types";
 import { cn } from "@/lib/utils";
 import { ReplayMap } from "./ReplayMap";
@@ -109,7 +109,7 @@ function Inspector({ node, frame, frames, baseline, path, simulated, onPin, onSi
         ))}
       </dl>
       {reading.deploys.length > 0 && (
-        <p className="text-xs text-[var(--color-violet)]">Deploy {reading.deploys.map((d) => d.mark).join(" · ")}</p>
+        <p className="text-xs text-[var(--color-violet)]">Deploy {reading.deploys.map((d) => DEPLOY_LABELS[d.mark]).join(" · ")}</p>
       )}
       <p className={muted}>{simulated
         ? "This loss is simulated. The readings above stay as recorded. Select another service to add it to the rehearsal."

@@ -22,9 +22,10 @@ https://github.com/user-attachments/assets/60ac31d6-b5f5-452b-a597-b0219133c061
 
 ## What to expect
 
-**[Switchyard 1.2.0](CHANGELOG.md#120)** lets you [connect an AI agent](mcp/README.md#share-one-project)
-to a single project or environment. Viewers can inspect services and deployments.
-Operators can also start and stop existing services.
+[Connect an AI agent](mcp/README.md#share-one-project) to a single project
+or environment. Viewers can check which containers are running, even when
+the last deployment finished hours ago. Operators can also inspect failures
+and restart running containers by service ID.
 
 The dashboard starts in **Simple**. The
 [three-step guide](docs/dashboard-guide.md#first-run) helps you launch an app,
@@ -243,7 +244,7 @@ Claude Code here), `make codex` (launch OpenAI Codex) and `make doctor` (check p
 Choose **More tools → Connect AI agent** in Workspace or **Connect AI agent**
 in the desktop tray. **Scoped access** generates a command for a specific
 project and environment. The default viewer grant expires after 24 hours.
-An operator can also start and stop services by ID. See the
+An operator can also start, stop and restart services by ID. See the
 [team setup](mcp/README.md#share-one-project) for Codex, Claude Code and Cursor.
 
 For read-only inspection of all projects in **your own**
@@ -256,8 +257,12 @@ switchyard codex
 ```
 
 Check `/mcp`, then ask the agent to call `get_access` and `list_projects`.
+Try “List services in staging and check their live health with `get_runtime`.
+Which ones have zero running containers? Which ones couldn't you verify?”
 The existing `switchyard mcp --client` installer configures full account
 access, including deployment and deletion. Reserve it for trusted agents.
+The optional [Docker MCP Toolkit](mcp/README.md#docker-mcp-toolkit) runs
+separately with its own permissions.
 
 ## Switchyard at a glance
 

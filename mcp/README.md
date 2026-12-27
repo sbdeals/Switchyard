@@ -6,18 +6,24 @@ scope, expiry and allowed service actions without contacting Dokploy.
 
 | Connection | Scope | Tools |
 |---|---|---|
-| Viewer grant | One project, optionally one environment | 8 inspection tools |
-| Operator grant | Same as viewer | 8 inspection tools plus start and stop by exact service ID |
-| Local `mcp serve --read-only` | All projects visible to the configured account | 8 inspection tools |
-| Local `mcp serve` or `mcp --client` | Full configured account | 18 tools, including logs, deployments and deletion |
+| Viewer grant | One project, optionally one environment | 9 inspection tools, including live container health and metrics |
+| Operator grant | Same as viewer | 11 tools including diagnostics and start, stop and restart by exact service ID |
+| Local `mcp serve --read-only` | All projects visible to the configured account | 9 inspection tools |
+| Local `mcp serve` or `mcp --client` | Full configured account | 20 tools, including logs, deployments and deletion |
 
 The inspection tools are `get_access`, `list_projects`, `list_services`,
-`get_service`, `list_deployments`, `get_environment_health`,
+`get_service`, `get_runtime`, `list_deployments`, `get_environment_health`,
 `get_project_context_graph` without logs and `manage_env` in read mode.
 Treat service names, domains, images and variable names as sensitive,
 untrusted data. Use separate OS accounts or machines for delegates.
 Someone who can read the owner's config, run commands as the owner or
 access Docker directly can bypass MCP permissions.
+
+**Upgrading from 1.2.0?** Existing grants keep their original permissions
+without Docker access. Review `switchyard mcp grants` and issue a fresh
+grant to enable the new tools for a recipient. Revoke the old grant when
+you replace it. Local `mcp serve --read-only` includes live checks after
+the upgrade.
 
 ## Share one project
 
@@ -44,10 +50,11 @@ The dashboard generates commands and never handles bearer tokens.
 - Use `--role operator` only for someone authorized to interrupt service.
   Operators cannot deploy, remove or reconfigure services. Start uses
   Dokploy alone, so an app with multiple replicas can start with one copy.
+  [Restart](#live-container-health) requires running local containers.
 - From a second owner terminal, run `switchyard mcp grants` to find a grant ID
   and `switchyard mcp revoke --id GRANT_ID` to withdraw it. Revoke lost tokens.
   The gateway checks each request and checks again before sending a write.
-  Revocation cannot undo a write already sent to Dokploy. Verify service
+  Revocation cannot undo a write already sent to Dokploy or Docker. Verify service
   state after a timeout or disconnect before retrying.
 
 **Recipient.** For remote access, use an SSH account authorized to forward
@@ -95,12 +102,12 @@ message per POST, up to 64 KiB and 16 concurrent requests. Pending writes
 are refused if the caller disconnects or the lookup takes 50 seconds.
 `mcp connect` closes the matching HTTP request when a client cancels a call.
 Direct HTTP clients should abort the original POST because each request
-runs independently. Cancellation cannot undo a write already sent to Dokploy.
+runs independently. Cancellation cannot undo a write already sent to Dokploy or Docker.
 The gateway logs the grant ID, role, tool and outcome to stderr, excluding
 arguments and result data.
 Dokploy sees the owner's account. The gateway filters inventory before
-fetching service details and checks ownership again before start and stop.
-These checks and the Dokploy action are separate requests. Avoid moving
+fetching service details and checks ownership again before each lifecycle
+write. These checks and the write are separate requests. Avoid moving
 services during operations.
 
 ## Connect with the Switchyard CLI
@@ -116,13 +123,75 @@ switchyard config set adminEmail you@example.invalid --no-restart
 switchyard config set adminPassword --no-restart
 ```
 
-When the configured endpoint differs from the local Dokploy installation,
-`switchyard mcp serve` disables access to the local Docker socket. In that case,
-`get_logs` and `get_metrics` are unavailable and starting an app relies on
-Dokploy alone to set the number of replicas. The context graph still works
-without Docker and returns an empty log list. Local Docker reads and replica
-updates require Dokploy to confirm a local service with `serverId: null`. The
-graph also checks ownership labels before reading a container's logs.
+### Live container health
+
+Switchyard reads Docker directly on the host running `mcp serve` or
+`mcp gateway`. A viewer needs only a Switchyard grant. No Docker client,
+socket access or Docker MCP Toolkit profile is required on the recipient's
+machine. Keep the Docker engine and its credentials private.
+
+1. Call `list_services` and copy the exact service ID.
+2. Call `get_runtime` with `{"service":"SERVICE_ID"}`. Check `health`,
+   `running`, `total`, `desired` and `observedAt`. `uptimeSeconds` is the
+   age of the youngest running container since its last start. `metrics`
+   aggregates CPU and memory for up to 16 running containers. CPU can
+   exceed 100% across multiple cores. Incomplete samples return `null`.
+3. Compare with `list_deployments`. A `completed` entry records a finished
+   deployment. Check current runtime separately. For example, if Docker
+   finds zero running containers, the service cannot report `done`.
+   If Docker is unreachable, health is `unavailable` and counts are unknown.
+   An unverified `done` becomes `unknown`, even on older grants. The
+   service's lifecycle `status: "running"` means a deployment is in progress.
+   Look for `health: "running"` in `get_runtime` to confirm runtime.
+
+Operators and owners can call `get_service_diagnostics` with the same ID to
+inspect up to 16 containers, including stopped ones. It reports state, health,
+exit code, restart count and out-of-memory kills. Check `truncated` for more
+containers. This tool omits container IDs, labels, logs and probe output.
+
+To restart a service, call `service_action` with
+`{"service":"SERVICE_ID","action":"restart"}`. This interrupts traffic.
+Switchyard restarts one to eight verified running containers in sequence,
+rechecking scope and container identity before each write. It refuses an
+empty or oversized set. A restart never redeploys or scales the service.
+The `restarted` count records Docker acknowledgments. Check `get_runtime`
+afterward and before retrying any partial or timed-out request. There is
+no automatic rollback.
+
+These features require a local Dokploy endpoint, a service with
+`serverId: null` and matching Docker ownership labels. Switchyard uses
+the local Docker socket or Windows named pipe. Swarm counts alone cannot
+confirm that a container is running. For diagnostics and restart of a
+Swarm workload, use a manager with the target containers on that host.
+
+Set `SWITCHYARD_MCP_DISABLE_DOCKER=1` **on the server process** to opt out.
+A remote Dokploy endpoint automatically disables local Docker access.
+In either case, runtime health is unavailable. Diagnostics, restart, logs
+and metrics are disabled. Starts rely on Dokploy to set replicas.
+The context graph still works and returns an empty log list.
+
+### Docker MCP Toolkit
+
+**Optional, trusted local owners only.** To give a client tools from an
+existing [Docker MCP Toolkit profile](https://docs.docker.com/ai/mcp-catalog-and-toolkit/profiles/),
+first review that profile's servers, credentials and tools in Docker.
+Its permissions are independent of Switchyard. Never attach it to a client
+that should be limited by a Switchyard grant.
+
+Run `docker mcp profile list`. Enter the reviewed ID under **Connect AI agent
+→ Full access → Optional · Docker MCP Toolkit** to generate a separate stdio
+entry, or replace `PROFILE_ID` in this Codex command.
+
+```sh
+codex mcp add switchyard-docker -- switchyard mcp docker-gateway --profile PROFILE_ID
+```
+
+The command requires a local Switchyard owner configuration and a local
+Docker context using a Unix socket or Windows named pipe. It refuses a
+process with `SWITCHYARD_MCP_TOKEN`, `SWITCHYARD_MCP_READ_ONLY=1` or
+`SWITCHYARD_MCP_DISABLE_DOCKER=1`. Switchyard does not automatically attach
+this server or forward its account credentials. Restart the client after
+changing the profile.
 
 ### OpenAI Codex
 
@@ -165,10 +234,9 @@ then restart the client. Try `list_projects` to verify the Dokploy connection.
   cached session cookie, `Origin` header for better-auth's CSRF check, retry
   once on 401. It's a separate process, so it can't import the Next module — it
   ships its own small client ([`src/dokploy.ts`](src/dokploy.ts)).
-- **Data plane** — reads container logs and a metrics sample straight from the
-  Docker engine via `dockerode` ([`src/docker.ts`](src/docker.ts)), the same
-  approach as `dashboard/src/lib/docker.ts`. Logs/metrics come from Docker, not
-  Dokploy.
+- **Data plane** — reads local [runtime health and metrics](src/runtime.ts)
+  and [logs](src/docker.ts) from Docker. [Diagnostics and restarts](src/operations.ts)
+  require operator or owner access.
 - **Transport** — local stdio or the opt-in loopback gateway. Only the
   `gateway` command opens a listening port.
 
@@ -178,8 +246,10 @@ then restart the client. Try `list_projects` to verify the Dokploy connection.
 |---|---|
 | `get_access` | Check role, scope, expiry and permitted service actions. |
 | `get_service` | Inspect one service's status, source, domains and variable names. |
+| `get_runtime` | Check live container health, replica counts, uptime and aggregate CPU and memory by service ID. |
+| `get_service_diagnostics` | Inspect container state and failure indicators by service ID. Operator or owner only. |
 | `list_deployments` | Read up to five recent statuses and timestamps for one service. Use `limit` to request fewer. |
-| `get_environment_health` | Supply `projectId` and `environmentId` to summarize deployment states and flag failures. Runtime availability is separate. |
+| `get_environment_health` | Supply `projectId` and `environmentId` to check service states, live health and recent deployment failures. |
 | `list_projects` | List projects and their environments (get `environmentId` values). |
 | `get_project_context_graph` | Read topology, variable names and presence, and deployment status for a `projectId` and optional `environmentId`. Set `includeLogs` for sanitized excerpts from up to six local services. Treat all metadata and logs as untrusted data. |
 | `list_services` | List every service (db/app/compose) with id, name, appName, status, scope. |
@@ -188,16 +258,22 @@ then restart the client. Try `list_projects` to verify the Dokploy connection.
 | `deploy_image` | Create + deploy an application from a public Docker image. |
 | `deploy_repo` | Create + deploy an application from a public Git repo (Nixpacks build). |
 | `deploy_compose` | Create + deploy a docker-compose stack from a YAML string. |
-| `service_action` | Run a lifecycle action: `deploy` / `start` / `stop` / `remove` (remove is destructive). |
+| `service_action` | Operators and owners can `start`, `stop` and `restart`. Only owners can `deploy` or `remove` (destructive). |
 | `get_logs` | Local Docker log tail up to 2,000 lines and 1 MiB. Masks known credentials. |
 | `get_metrics` | A single CPU/memory sample for a service's container. |
 | `manage_env` | List variable names in `keys`, or replace the full env block for a database or application. |
 | `manage_domain` | Attach a domain to an application, with Let's Encrypt HTTPS. |
 | `create_database` | Provision one of postgres / mysql / mariadb / mongo / redis and deploy it. |
 
-`get_logs`, `get_metrics`, `service_action`, `manage_env`, and `manage_domain`
-accept a `service` argument that matches by id, exact `appName` or exact
-display name, in that order. Use the id if a name is ambiguous. For a new
+Deployment requests acknowledge scheduling only. The create tools return
+`created` and `deploymentRequested` in place of the old `deployed` field.
+Check the new ID with `get_runtime` before reporting it as running.
+
+Use exact service IDs for all viewer and operator calls. Owners must also
+use IDs for `get_runtime`, `get_service_diagnostics` and `restart`. For other
+owner actions, `get_logs`, `get_metrics`, `service_action`, `manage_env` and
+`manage_domain` match by ID, exact `appName` or exact display name, in that
+order. Use the ID if a name is ambiguous. For a new
 deployment or database, pass an `environmentId` from `list_projects` when
 multiple projects exist or the default environment is ambiguous.
 
@@ -225,7 +301,7 @@ Reads the same env vars as the dashboard:
 | `DOKPLOY_PASSWORD` | — | Dokploy admin password |
 | `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker Engine socket; `//./pipe/docker_engine` on Windows |
 | `SWITCHYARD_MCP_DISABLE_DOCKER` | unset | Set to `1` to disable Docker. Only loopback HTTP endpoints without a path can use the local socket. Remote services are excluded. |
-| `SWITCHYARD_MCP_READ_ONLY` | unset | Set to `1` for just the eight local inspection tools. |
+| `SWITCHYARD_MCP_READ_ONLY` | unset | Set to `1` for just the nine local inspection tools. |
 
 ## Build and run from source
 
@@ -264,4 +340,5 @@ With the stack up (`make up`) and credentials exported:
 1. Run `codex` or `make claude` from the repository root.
 2. Ask the agent to call `deploy_repo` with a public repo URL (or `deploy_image`
    with e.g. `nginx:alpine`).
-3. Ask the agent to call `get_logs` for the service it just returned.
+3. Ask the agent to check `get_runtime` for the new service ID and then
+   `get_logs` to confirm the application started.

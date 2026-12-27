@@ -4,22 +4,16 @@ import { useEffect, useId, useState } from "react";
 import { Activity, ArrowUpRight, Clock, Loader2, X } from "lucide-react";
 import type { ProjectNode } from "@/lib/dokploy";
 import {
+  ACTIVITY_STATUSES,
   filterActivity,
   formatActivityDuration,
   formatActivityTime,
   type ActivityEntry,
   type ActivityStatus,
 } from "@/lib/activity";
+import { deploymentStatusColor, deploymentStatusLabel } from "@/lib/deployment-display";
 import { watchActivity } from "@/lib/activity-feed";
 import { useDialogFocus } from "@/components/use-focus-trap";
-
-const STATUS_COLORS: Record<ActivityStatus, string> = {
-  queued: "var(--color-idle)",
-  running: "var(--color-warn)",
-  done: "var(--color-ok)",
-  error: "var(--color-danger)",
-  cancelled: "var(--color-fg-subtle)",
-};
 
 /** Mounted only while open, so closing always stops requests and timers. */
 export function ActivityPanel({
@@ -72,7 +66,7 @@ export function ActivityPanel({
             </button>
           </div>
           <p className="mt-1.5 text-xs text-[var(--color-fg-muted)]">
-            Recent deployments across your services. Refreshes every 10 seconds while open.
+            Deployment history refreshes every 10 seconds. Open a service to check its current runtime.
           </p>
           <div className="mt-4 flex gap-3">
             <div className="min-w-0 flex-1 text-xs text-[var(--color-fg-muted)]">
@@ -96,11 +90,9 @@ export function ActivityPanel({
                 className="mt-1 block w-full rounded-lg border border-[var(--color-border-control)] bg-[var(--color-surface)] px-3 py-2 text-xs text-[var(--color-fg)]"
               >
                 <option value="all">All statuses</option>
-                <option value="queued">Queued</option>
-                <option value="running">Running</option>
-                <option value="done">Done</option>
-                <option value="error">Error</option>
-                <option value="cancelled">Cancelled</option>
+                {ACTIVITY_STATUSES.map((value) => (
+                  <option key={value} value={value}>{deploymentStatusLabel(value)}</option>
+                ))}
               </select>
             </div>
           </div>
@@ -124,11 +116,11 @@ export function ActivityPanel({
                     onClick={() => onSelect(entry)}
                     className="group flex w-full gap-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 text-left transition-colors hover:border-[var(--color-border-strong)] hover:bg-[var(--color-surface-hover)]"
                   >
-                    <span aria-hidden className="mt-1.5 size-2 shrink-0 rounded-full" style={{ backgroundColor: STATUS_COLORS[entry.status] }} />
+                    <span aria-hidden className="mt-1.5 size-2 shrink-0 rounded-full" style={{ backgroundColor: deploymentStatusColor(entry.status) }} />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-3">
                         <span className="truncate text-sm font-medium">{entry.serviceName}</span>
-                        <span className="shrink-0 text-xs capitalize" style={{ color: STATUS_COLORS[entry.status] }}>{entry.status}</span>
+                        <span className="shrink-0 text-xs" style={{ color: deploymentStatusColor(entry.status) }}>{deploymentStatusLabel(entry.status)}</span>
                       </div>
                       <p className="mt-1 truncate text-xs text-[var(--color-fg-muted)]">{entry.projectName} / {entry.environmentName}</p>
                       <p className="mt-2 truncate text-sm" title={entry.title}>{entry.title}</p>

@@ -68,10 +68,12 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
     const stillAllowed = () => {
       if (res.destroyed || res.socket?.destroyed || performance.now() >= deadline) return false;
       const current = authenticate(file, audience, token);
-      return current?.id === grant.id && current.role === role &&
+      return current?.id === grant.id && current.role === role && current.runtime === grant.runtime &&
         current.projectId === projectId && current.environmentId === environmentId;
     };
-    const server = createInspectionServer({ scope: { projectId, environmentId }, role, expiresAt, stillAllowed });
+    const server = createInspectionServer({
+      scope: { projectId, environmentId, runtime: grant.runtime === true }, role, expiresAt, stillAllowed,
+    });
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined, enableJsonResponse: true,
     });
