@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NextRequest } from "next/server";
@@ -77,17 +77,31 @@ describe("project invitations", () => {
   it("revokes an operator on deletion and on a later complete admin inventory", async () => {
     const issue = async () => (await (await admin({ ...invite, role: "operator" })).json()).token;
     const first = await issue();
-    await retireTeamProject("one", "project");
+    const operation = await retireTeamProject("one", "project");
     const use = vi.fn(async () => Response.json({ ok: true }));
     expect((await withTeamAccess(api(first, true), use, { action: "run" })).status).toBe(403);
     expect((await admin(invite)).status).toBe(403);
-    await restoreTeamProject("one", "project");
+    await expect(retireTeamProject("one", "project")).rejects.toThrow();
+    await expect(restoreTeamProject("one", "project", crypto.randomUUID())).rejects.toThrow();
+    expect((await admin(invite)).status).toBe(403);
+    await restoreTeamProject("one", "project", operation);
     const second = await issue();
     expect(typeof second).toBe("string");
     vi.stubGlobal("fetch", async (url: string) => Response.json(url.endsWith("project.all") ? [] : account));
     expect((await admin()).status).toBe(200);
     expect((await withTeamAccess(api(second, true), use, { action: "run" })).status).toBe(403);
     expect(use).not.toHaveBeenCalled();
+  });
+  it("requires explicit offline recovery of the matching operation before reauthorizing a survivor", async () => {
+    const { token } = await (await admin(invite)).json();
+    const operation = await retireTeamProject("one", "project");
+    const lock = join(dir, "team", "retire-" + operation + ".lock");
+    await writeFile(lock + ".recover", "wrong");
+    expect((await admin(invite)).status).toBe(403);
+    await rename(lock, lock + ".recover");
+    expect((await admin(invite)).status).toBe(200);
+    expect((await withTeamAccess(api(token), vi.fn())).status).toBe(403);
+    await expect(restoreTeamProject("one", "project", operation)).rejects.toThrow();
   });
   it("refuses delayed inventory and expires a detached snapshot without losing membership", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });

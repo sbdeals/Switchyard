@@ -14,10 +14,10 @@ const { request, listRuntimeStates } = vi.hoisted(() => ({
 }));
 
 const { retireTeamProject, restoreTeamProject } = vi.hoisted(() => ({
-  retireTeamProject: vi.fn<(organizationId: string, projectId: string) => Promise<void>>(),
-  restoreTeamProject: vi.fn<(organizationId: string, projectId: string) => Promise<void>>(),
+  retireTeamProject: vi.fn<(organizationId: string, projectId: string) => Promise<string>>(),
+  restoreTeamProject: vi.fn<(organizationId: string, projectId: string, operation: string) => Promise<void>>(),
 }));
-vi.mock("./team/access", () => ({ retireTeamProject, restoreTeamProject }));
+vi.mock("./team/access", () => ({ retireTeamProject, restoreTeamProject, completeTeamProject: vi.fn(async () => {}) }));
 vi.mock("server-only", () => ({}));
 vi.mock("./dokploy", () => ({ request }));
 vi.mock("./docker", () => ({ listRuntimeStates }));
@@ -103,7 +103,7 @@ function mutations() {
 
 beforeEach(() => {
   vi.resetAllMocks();
-  retireTeamProject.mockResolvedValue(undefined);
+  retireTeamProject.mockResolvedValue("op-1");
   restoreTeamProject.mockResolvedValue(undefined);
   listRuntimeStates.mockResolvedValue({ swarm: new Map(), compose: new Map() });
 });
@@ -376,11 +376,10 @@ describe("project deletion", () => {
   it("keeps all services when access retirement fails and preserves the first error", async () => {
     mockApi({ inventories: [project({ applications: [service()] })] });
     retireTeamProject.mockRejectedValueOnce(new Error("Storage unavailable"));
-    restoreTeamProject.mockRejectedValueOnce(new Error("Still unavailable"));
     await expect(deleteProjectSettings("project-1", "Settings proof", "project-1", true, reviewedInventory))
       .rejects.toThrow("Storage unavailable");
     expect(mutations()).toEqual([]);
-    expect(restoreTeamProject).toHaveBeenCalledExactlyOnceWith("organization", "project-1");
+    expect(restoreTeamProject).not.toHaveBeenCalled();
   });
 
   it.each(["settings proof", "Settings proof ", "Old project name"])("rejects an inexact or stale confirmation: %s", async (name) => {
@@ -553,7 +552,7 @@ describe("project deletion", () => {
     expect(request.mock.calls.slice(-4).map(([path]) => path)).toEqual([
       "project.remove", "project.all", "project.one?projectId=project-1", "user.get",
     ]);
-    expect(restoreTeamProject).toHaveBeenCalledExactlyOnceWith("organization", "project-1");
+    expect(restoreTeamProject).toHaveBeenCalledExactlyOnceWith("organization", "project-1", "op-1");
     expect(restoreTeamProject.mock.invocationCallOrder[0]).toBeGreaterThan(request.mock.invocationCallOrder.at(-1)!);
   });
 
@@ -566,6 +565,6 @@ describe("project deletion", () => {
       .rejects.toThrow("Dokploy cleanup failed");
     expect(mutations().map(([path]) => path)).toEqual(["application.delete"]);
     expect(request.mock.calls.filter(([path]) => path === "project.all")).toHaveLength(2);
-    expect(restoreTeamProject).toHaveBeenCalledExactlyOnceWith("organization", "project-1");
+    expect(restoreTeamProject).toHaveBeenCalledExactlyOnceWith("organization", "project-1", "op-1");
   });
 });

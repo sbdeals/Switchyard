@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { mkdir, open, readFile, unlink } from "node:fs/promises";
+import { mkdir, open, readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { openAiSecret, sealAiSecret } from "../ai-secret";
@@ -24,7 +24,9 @@ const member = invite.omit({ action: true, ttlHours: true }).extend({
 const audit = z.strictObject({
   organizationId: resource, actor: z.string(), target: z.string(), action: z.string(), at: z.number().int(),
 });
+const retirement = z.strictObject({ projectId: resource, operation: z.uuid() });
 const inventory = z.strictObject({
+  retirements: z.array(retirement).default([]),
   organizationId: resource, verifiedAt: z.number().int(), projectIds: z.array(resource), retired: z.array(resource),
 });
 const schema = z.strictObject({
@@ -79,7 +81,29 @@ function log(state: Ledger, organizationId: string, actor: string, action: strin
 // Acquire locks in the same order as a team request. Fence work even when
 // there are no team grants, and fail closed if either ledger is unavailable.
 type Change = { action: "sync"; projectIds: string[]; verifiedAt: number }
-  | { action: "retire" | "restore"; projectId: string };
+  | { action: "retire" | "restore" | "complete"; projectId: string; operation: string };
+
+function retirementFile(operation: string) {
+  return join(metadataDirectory("team"), "retire-" + z.uuid().parse(operation) + ".lock");
+}
+
+// A local operator must first stop all writers and explicitly rename this
+// operation's marker offline. Only a fresh admin inventory that still
+// contains the project can release the matching fence. No grants are restored.
+async function recover(organizationId: string, record: z.infer<typeof inventory>, visible: Set<string>) {
+  for (const { operation, projectId } of record.retirements) {
+    if (!visible.has(projectId)) continue;
+    const file = retirementFile(operation);
+    const read = (path: string) => readFile(path, "utf8").catch((err: NodeJS.ErrnoException) => {
+      if (err.code !== "ENOENT") throw err;
+    });
+    const approved = await read(file + ".recover");
+    if (approved !== JSON.stringify({ organizationId, projectId, operation }) || await read(file) !== undefined) continue;
+    await restoreProject(organizationId, projectId);
+    record.retired = record.retired.filter(id => id !== projectId);
+    record.retirements = record.retirements.filter(item => item.operation !== operation);
+  }
+}
 
 async function changeInventory(organizationId: string, change: Change) {
   if (!resource.safeParse(organizationId).success) throw new Error("Cannot verify the project organization.");
@@ -87,7 +111,7 @@ async function changeInventory(organizationId: string, change: Change) {
     const now = Date.now();
     let record = state.inventories.find(item => item.organizationId === organizationId);
     if (!record) {
-      record = { organizationId, projectIds: [], retired: [], verifiedAt: 0 };
+      record = { organizationId, retirements: [], projectIds: [], retired: [], verifiedAt: 0 };
       state.inventories.push(record);
     }
     if (change.action === "sync") {
@@ -95,25 +119,37 @@ async function changeInventory(organizationId: string, change: Change) {
       // supersede a newer inventory or undo a deletion in progress.
       if (change.verifiedAt > now || now - change.verifiedAt > 60_000) return denied();
       const visible = new Set(change.projectIds);
-      const retired = new Set(record.retired);
+
       if (change.verifiedAt < record.verifiedAt) {
         // Overlapping tabs often finish in reverse order. A matching older
         // view may use the newer one, but it cannot mutate it or extend it.
         const same = record.projectIds.length === visible.size && record.projectIds.every(id => visible.has(id));
         return same ? json({ ok: true }) : denied();
       }
+      await recover(organizationId, record, visible);
+      const retired = new Set(record.retired);
       for (const id of record.projectIds) if (!visible.has(id)) retired.add(id);
       record.retired = [...retired];
       record.projectIds = change.projectIds.filter(id => !retired.has(id));
       record.verifiedAt = change.verifiedAt;
     } else {
       if (!resource.safeParse(change.projectId).success) return denied();
+      const pending = record.retirements.find(r => r.projectId === change.projectId);
       if (change.action === "retire") {
+        if (pending || record.retired.includes(change.projectId)) return denied();
+        const { projectId, operation } = change;
+        await writeFile(retirementFile(operation), JSON.stringify({ organizationId, projectId, operation }),
+          { flag: "wx", mode: 0o600 });
+        record.retirements.push({ projectId, operation });
         record.retired = [...new Set([...record.retired, change.projectId])];
         record.projectIds = record.projectIds.filter(id => id !== change.projectId);
       } else {
-        record.retired = record.retired.filter(id => id !== change.projectId);
-        await restoreProject(organizationId, change.projectId);
+        if (pending?.operation !== change.operation) return denied();
+        if (change.action === "restore") {
+          record.retired = record.retired.filter(id => id !== change.projectId);
+          await restoreProject(organizationId, change.projectId);
+        }
+        record.retirements = record.retirements.filter(item => item.operation !== change.operation);
       }
       // A single-project operation cannot refresh other grants.
     }
@@ -129,17 +165,26 @@ async function changeInventory(organizationId: string, change: Change) {
     await save();
     if (change.action === "sync") await reconcileProjects(organizationId, record.projectIds, change.verifiedAt);
     if (change.action === "retire") await retireProject(organizationId, change.projectId);
+    if (change.action === "complete" || change.action === "restore") {
+      await unlink(retirementFile(change.operation)).catch(() => undefined);
+    }
     return json({ ok: true });
   });
   if (!result.ok) throw new Error("Could not verify project access. Retry when device storage is available.");
 }
 
-export function retireTeamProject(organizationId: string, projectId: string) {
-  return changeInventory(organizationId, { action: "retire", projectId });
+export async function retireTeamProject(organizationId: string, projectId: string) {
+  const operation = randomUUID();
+  await changeInventory(organizationId, { action: "retire", projectId, operation });
+  return operation;
 }
 
-export function restoreTeamProject(organizationId: string, projectId: string) {
-  return changeInventory(organizationId, { action: "restore", projectId });
+export function restoreTeamProject(organizationId: string, projectId: string, operation: string) {
+  return changeInventory(organizationId, { action: "restore", projectId, operation });
+}
+
+export function completeTeamProject(organizationId: string, projectId: string, operation: string) {
+  return changeInventory(organizationId, { action: "complete", projectId, operation });
 }
 
 /** Only pass a complete inventory from a verified owner or admin. */

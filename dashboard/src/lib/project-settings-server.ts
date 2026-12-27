@@ -1,6 +1,6 @@
 import "server-only";
 
-import { restoreTeamProject, retireTeamProject } from "./team/access";
+import { completeTeamProject, restoreTeamProject, retireTeamProject } from "./team/access";
 import { request } from "./dokploy";
 import { listRuntimeStates } from "./docker";
 import {
@@ -180,9 +180,9 @@ export async function deleteProjectSettings(
     throw new Error("Project services changed. Review the list and confirm deletion again.");
   }
 
+  // Only the caller that acquired this fence may release it on failure.
+  const operation = await retireTeamProject(organizationId, projectId);
   try {
-    // No destructive RPC until team access and device placements are closed.
-    await retireTeamProject(organizationId, projectId);
     await removeServices(projectResources(project));
     const { settings: remaining, organizationId: currentOrg } = await projectSnapshot(projectId);
     if (currentOrg !== organizationId) throw new Error("Cannot verify the project organization.");
@@ -197,10 +197,13 @@ export async function deleteProjectSettings(
     // new grants after a fresh check of both the project and the caller.
     const current = await projectMembership(projectId).catch(() => undefined);
     if (current?.organizationId === organizationId && current.canDelete) {
-      await restoreTeamProject(organizationId, projectId).catch(() => {
+      await restoreTeamProject(organizationId, projectId, operation).catch(() => {
         // Leave access closed if storage is unavailable. Keep the original failure.
       });
     }
     throw failure;
   }
+  // The removal has committed. A failed metadata cleanup must never retry
+  // deletion or lift the fence.
+  await completeTeamProject(organizationId, projectId, operation).catch(() => undefined);
 }

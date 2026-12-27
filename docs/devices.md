@@ -142,3 +142,16 @@ Without that setting the directory is `data/` in the dashboard working directory
    history and revoke any uncertain grants. Restore other replicas only
    after verifying normal operation. If the ledger cannot be read, stop
    and restore a consistent backup with its original key.
+
+### Resume a project after an interrupted deletion
+
+A `team/retire-<operation>.lock` file marks a particular project deletion.
+A second attempt cannot reopen the first attempt’s permissions. If a crash
+interrupted cleanup, first follow steps 1 and 2 above and check the services
+left in Dokploy. If the original project still exists and should accept new
+work, match its organization and project IDs against the marker contents.
+Append `.recover` to that exact filename, without changing the file contents.
+Start one dashboard and open **Devices** as an owner or admin. The verified
+project listing must include the original project for recovery to proceed.
+Only the matching interrupted operation can be cleared. Old grants and jobs
+stay revoked. Explicitly approve any new access.
