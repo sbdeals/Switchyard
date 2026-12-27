@@ -12,6 +12,7 @@ import { AgentSessionStore, checkRecordId } from "./store";
 import { AgentSupervisor, type DecisionRequest } from "./supervisor";
 import { serviceType } from "./actions";
 import { receiptRole } from "./receipts";
+import { isToolName, validateToolInput } from "./tools/catalog";
 import { isAgentDriver, type AgentDriverId, type AgentScope, type AgentSession, type TurnRequest } from "./types";
 
 type Principal = Awaited<ReturnType<typeof verifySessionForRequest>> & { secrets: string[]; request: Request };
@@ -116,7 +117,7 @@ export function checkSnapshot(principal: Principal, scope: AgentScope, graph: Un
 export async function identity(principal: Principal) {
   const user = await dokploy<{ userId?: unknown; id?: unknown; activeOrganizationId?: unknown; organizationId?: unknown; role?: unknown }>("user.get");
   const id = user.userId ?? user.id;
-  const org = user.activeOrganizationId ?? user.organizationId;
+  const org = user.activeOrganizationId ?? user.organizationId ?? undefined;
   if (org != null && (typeof org !== "string" || !CONTEXT_ID.test(org))) forbidden();
   const active = matchesActiveOrganization(user, principal.tree);
   const actor = typeof id === "string" && CONTEXT_ID.test(id) ? id : undefined;
@@ -139,25 +140,35 @@ export function agentStore(principal: Principal, { actor, org }: Awaited<ReturnT
   return new AgentSessionStore(namespace);
 }
 
-export async function supervisor(principal: Principal) {
-  const account = await identity(principal);
+export async function supervisor(principal: Principal, account?: Awaited<ReturnType<typeof identity>>, source: "interactive" | "scheduled" = "interactive") {
+  account ??= await identity(principal);
   const { actor, org, active, canEdit, connectionOrg } = account;
+  if (source === "interactive" && actor && active && canEdit) {
+    const { rememberTaskSession } = await import("./tools/tasks");
+    rememberTaskSession(actor, org, principal.request);
+  }
+  let projects = principal.tree;
   // A long-running model call or lock wait can outlive a role or project
   // membership. Recheck the original request's credential, never ambient cookies.
-  const revalidate = async (session: AgentSession, requireEdit: boolean) => {
+  const revalidate = async (session: AgentSession, requireEdit: boolean, removedProject = false) => {
     const verified = await verifySessionForRequest(principal.request);
     if (verified.session.dokployCookie !== principal.session.dokployCookie) forbidden();
     const fresh = { ...principal, ...verified };
     const current = await identity(fresh);
+    const justRemoved = removedProject && !session.resources.length && canAdministerWorkspace(current.role)
+      && !fresh.tree.some(p => p.projectId === session.projectId);
     if (!current.active || current.actor !== actor || current.org !== org
       || (requireEdit && (!canEdit || !current.canEdit))
-      || !hasAccess(fresh, session, session.resources)) forbidden();
+      || (!justRemoved && !hasAccess(fresh, session, session.resources))) forbidden();
+    if (source === "scheduled" && (!actor || !(await import("./tools/tasks")).taskSessionCurrent(actor, org, principal.request))) forbidden();
+    projects = fresh.tree;
     return current.role;
   };
   return new AgentSupervisor(agentStore(principal, account),
     (scope, resources) => active && hasAccess(principal, scope, resources),
     canEdit, revalidate, actor, principal.secrets,
-    (projectId) => principal.tree.find((p) => p.projectId === projectId)?.organizationId, connectionOrg, account.role);
+    (projectId) => principal.tree.find((p) => p.projectId === projectId)?.organizationId, connectionOrg, account.role,
+    (projectId) => projects.find(p => p.projectId === projectId), org);
 }
 
 function invalid(): never {
@@ -168,9 +179,8 @@ function only(value: Body, keys: string[]) {
   if (Object.keys(value).some((k) => !keys.includes(k))) invalid();
 }
 
-export async function body(request: Request, keys?: string[]): Promise<Body> {
+export async function body(request: Request, keys?: string[], limit = 24 * 1024): Promise<Body> {
   if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json") invalid();
-  const limit = 24 * 1024;
   const size = request.headers.get("content-length");
   if (size !== null && (!/^\d+$/.test(size) || Number(size) > limit)) invalid();
   const reader = request.body?.getReader();
@@ -237,13 +247,28 @@ export function turnInput(value: Body): TurnRequest {
   const { kind, prompt, action, expectedDriverId, requestId, runNow, settingsRevision } = value;
   if (kind !== "ask" && kind !== "diagnose" && kind !== "plan") invalid();
   if (prompt !== undefined && (typeof prompt !== "string" || prompt.length > 4096)) invalid();
-  if (kind === "ask" && !prompt?.trim()) invalid();
+  if (kind === "ask" && !prompt?.trim() && value.tool === undefined) invalid();
   if (requestId !== undefined) {
     if (typeof requestId !== "string") invalid();
     checkRecordId(requestId);
   }
   const base = { kind, prompt, requestId, expectedDriverId: expectedDriver(expectedDriverId) } satisfies TurnRequest;
   const keys = Object.keys(base);
+  if (kind === "ask" && value.tools === true) {
+    only(value, [...keys, "tools", "tool", "settingsRevision"]);
+    if (!requestId || !base.expectedDriverId || typeof settingsRevision !== "string" || !/^[a-f0-9]{64}$/.test(settingsRevision)) invalid();
+    const request: TurnRequest = { ...base, tools: true, settingsRevision };
+    if (value.tool !== undefined) {
+      if (!value.tool || typeof value.tool !== "object" || Array.isArray(value.tool)) invalid();
+      const tool = value.tool as Body;
+      only(tool, ["name", "input"]);
+      if (!isToolName(tool.name)) invalid();
+      try {
+        request.tool = { name: tool.name, input: validateToolInput(tool.name, tool.input) };
+      } catch { invalid(); }
+    }
+    return request;
+  }
   if (kind !== "plan") {
     only(value, keys);
     return base;
@@ -271,12 +296,17 @@ export function turnInput(value: Body): TurnRequest {
 }
 
 export function decisionInput(value: Body): DecisionRequest {
-  only(value, ["decision", "reason", "actionDigest"]);
-  const { decision, reason, actionDigest } = value;
+  only(value, ["decision", "reason", "actionDigest", "fields"]);
+  const { decision, reason, actionDigest, fields } = value;
   if (decision !== "approve" && decision !== "reject") invalid();
   if (reason !== undefined && (decision !== "reject" || typeof reason !== "string" || reason.length > 500)) invalid();
   if (typeof actionDigest !== "string" || !/^sha256:[a-f0-9]{64}$/.test(actionDigest)) {
     throw new AgentError(409, "Review the current action before deciding.");
+  }
+  if (fields !== undefined) {
+    if (decision !== "approve" || !fields || typeof fields !== "object" || Array.isArray(fields)
+      || Object.keys(fields).length !== 1 || Object.values(fields).some(v => typeof v !== "string" || !v.length || v.length > 16384)) invalid();
+    return { decision, reason, actionDigest, fields: fields as Record<string, string> };
   }
   return { decision, reason, actionDigest };
 }

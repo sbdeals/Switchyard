@@ -103,7 +103,7 @@ describe("Agent workspace", () => {
 
   it("separates health, deployments and access without starting a chat", () => {
     const html = render({ session: null, driverId: "builtin" });
-    expect(ui.chat).toHaveBeenCalledWith({ projectId: "p", environmentId: undefined }, { live: true });
+    expect(ui.chat).toHaveBeenCalledWith({ projectId: "p", environmentId: undefined }, { live: true, settingsRevision: settings.revision });
     expect(html).toContain("Ask Scout about Store");
     for (const text of ["Ask first", "Payments", "Stopped", "Completed", "Choose driver", "Agent actions", "Chat history", "New chat"]) {
       expect(html).toContain(text);
@@ -111,6 +111,15 @@ describe("Agent workspace", () => {
     expect(html).not.toContain("after the last deployment");
     expect(html).not.toContain("may receive");
     expect(html).not.toContain("Approve");
+  });
+
+  it("labels overrides as custom even when the underlying preset is read only", () => {
+    ui.preferences.mockReturnValueOnce({ settings: { ...settings, access: "read", toolRules: { app_power: "ask" } } });
+    const html = render({ session: null });
+    expect(html).toContain("Store / All environments · Local Ollama · Custom");
+    expect(html).toContain(">Custom</span>");
+    ui.preferences.mockReturnValueOnce({ settings: { ...settings, toolRules: {} } });
+    expect(render({ session: null })).toContain(">Ask first</span>");
   });
 
   it("ties the approval to the response, discloses fallback and escapes model text", () => {
@@ -151,6 +160,13 @@ describe("Agent workspace", () => {
     const diagnosed = { ...session, approvals: [], turns: [turn] };
     expect(render({ session: diagnosed })).toContain("Review restart");
     expect(render({ session: { ...diagnosed, approvals: [approval] } })).not.toContain("Review restart");
+    const pending = { ...turn, id: "earlier", kind: "ask", tools: [{
+      id: "tool", name: "app_power", mode: "ask", status: "pending_approval", graphRevision: "g", settingsRevision: "r",
+      preview: "Start Payments", createdAt: time, expiresAt: approval.expiresAt, actionDigest: "digest",
+    }] };
+    expect(render({ session: { ...diagnosed, turns: [pending, turn] } })).not.toContain("Review restart");
+    const executed = { ...pending, tools: [{ ...pending.tools[0], status: "executed" }] };
+    expect(render({ session: { ...diagnosed, turns: [executed] } })).not.toContain("Review restart");
     expect(render({ session: { ...diagnosed, turns: [{ ...turn, artifact: { ...turn.artifact, graphRevision: "old" } }] } }))
       .not.toContain("Review restart");
   });

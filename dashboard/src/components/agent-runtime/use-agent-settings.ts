@@ -3,7 +3,7 @@ import { ApiError } from "@/lib/api-client";
 import { SESSION_EXPIRED_MESSAGE } from "@/lib/action-call";
 import { isSessionExpired, subscribeSessionExpiry } from "@/lib/session-expiry";
 import {
-  isAgentAccess, normalizeAgentName, type AgentAccess, type AgentSettings,
+  isAgentAccess, isToolRules, normalizeAgentName, sameToolRules, type AgentAccess, type AgentSettings, type ToolRules,
 } from "@/lib/agent-runtime/preferences-types";
 import { request } from "./agent-transport";
 
@@ -15,13 +15,19 @@ interface State {
 }
 
 function checked(value: AgentSettings): AgentSettings {
-  const { name, access, revision, canEdit } = value;
+  const { name, access, revision, canEdit, toolRules = {}, reviewFullAccess } = value;
   if (typeof name !== "string" || normalizeAgentName(name) !== name || !isAgentAccess(access)
     || typeof revision !== "string" || !/^[a-f0-9]{64}$/.test(revision)
-    || typeof canEdit !== "boolean" || (!canEdit && access !== "read")) {
+    || !isToolRules(toolRules) || (access === "full" && value.toolRules === undefined) || typeof canEdit !== "boolean"
+    || (!canEdit && (access !== "read" || Object.keys(toolRules).length))
+    || (reviewFullAccess !== undefined && (reviewFullAccess !== true || access !== "ask" || Object.keys(toolRules).length))) {
     throw new Error("Invalid agent settings.");
   }
-  return { name, access, revision, canEdit };
+  return {
+    name, access, revision, canEdit,
+    ...(value.toolRules ? { toolRules } : {}),
+    ...(reviewFullAccess ? { reviewFullAccess } : {}),
+  };
 }
 
 function message(cause: unknown, fallback: string) {
@@ -76,10 +82,11 @@ export function useAgentSettings(projectId: string) {
     setGeneration((current) => current + 1);
   }
 
-  async function save(name: string, access: AgentAccess): Promise<boolean> {
+  async function save(name: string, access: AgentAccess, toolRules: ToolRules = settings?.toolRules ?? {}): Promise<boolean> {
     if (active.current || !settings || verified.current !== settings || isSessionExpired()) return false;
     const normalized = normalizeAgentName(name);
-    if (!normalized || !isAgentAccess(access) || (!settings.canEdit && access !== "read")) {
+    if (!normalized || !isAgentAccess(access) || !isToolRules(toolRules)
+      || (!settings.canEdit && (access !== "read" || Object.keys(toolRules).length))) {
       setState({ scope, settings, loading: false, error: normalized
         ? "You cannot select this access level." : "Use a name with 1 to 24 visible characters." });
       return false;
@@ -89,10 +96,11 @@ export function useAgentSettings(projectId: string) {
     setState({ scope, settings, loading: true, error: "" });
     try {
       const result = checked(await request<AgentSettings>("/api/agent-settings", controller.signal, {
-        projectId, name: normalized, access, revision: settings.revision,
+        projectId, name: normalized, access, revision: settings.revision, toolRules,
       }));
       controller.signal.throwIfAborted();
-      if (result.name !== normalized || result.access !== access) throw new Error("Unconfirmed settings.");
+      if (result.name !== normalized || result.access !== access || result.canEdit !== settings.canEdit
+        || result.reviewFullAccess || !sameToolRules(result.toolRules, toolRules)) throw new Error("Unconfirmed settings.");
       verified.current = result;
       setState({ scope, settings: result, loading: false, error: "" });
       return true;

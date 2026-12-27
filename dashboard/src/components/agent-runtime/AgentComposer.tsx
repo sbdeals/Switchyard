@@ -1,8 +1,9 @@
 import { useId, useRef, useState } from "react";
-import { ArrowRight, ArrowUp, Blocks, Ellipsis, ListTree, Rocket, RotateCw, Square, Stethoscope } from "lucide-react";
-import type { AgentSettings } from "@/lib/agent-runtime/preferences-types";
-import type { MutationKind, TurnRequest } from "@/lib/agent-runtime/types";
+import { ArrowRight, ArrowUp, Blocks, Ellipsis, ListTree, Rocket, RotateCw, Square, Stethoscope, Wrench } from "lucide-react";
+import { legacyToolName, toolPermission, type AgentSettings } from "@/lib/agent-runtime/preferences-types";
+import type { AgentDriverId, MutationKind, TurnRequest } from "@/lib/agent-runtime/types";
 import type { UnifiedContextSnapshot } from "@/lib/context-graph/types";
+import { AgentToolPicker } from "./AgentToolPicker";
 import { actionRequest, canChange, sharedVariables, targetService, templateIdPattern, variableNamePattern } from "./agent-composer-actions";
 
 interface Props {
@@ -10,6 +11,7 @@ interface Props {
   projectName: string;
   environmentLabel: (id: string) => string;
   settings: AgentSettings;
+  driverId?: AgentDriverId;
   disabled: boolean;
   onTurn: (request: TurnRequest) => Promise<boolean>;
   onStop?: () => void;
@@ -36,25 +38,29 @@ const operations = {
 };
 
 const secondary = "sy-button border-border-strong bg-surface-hover text-[13px] hover:bg-border disabled:opacity-50";
-type Panel = { action?: MutationKind; target?: string; context?: string };
+type Panel = { tools?: true; action?: MutationKind; target?: string; context?: string };
 
-export function AgentComposer({ graph, settings, projectName, environmentLabel, disabled, suggestedServiceIds, onStop, onTurn }: Props) {
+export function AgentComposer({ graph, settings, driverId, projectName, environmentLabel, disabled, suggestedServiceIds, onStop, onTurn }: Props) {
   const [draft, setDraft] = useState("");
   const [panel, setPanel] = useState<Panel | null>(null);
   const actionsButton = useRef<HTMLButtonElement>(null);
+  const toolsButton = useRef<HTMLButtonElement>(null);
   const sending = useRef(false);
   const panelId = useId();
   const locked = disabled || !!onStop;
-  const writable = canChange(settings);
-  const full = settings.access === "full";
-  const suggested = writable && suggestedServiceIds?.length === 1 ? targetService(graph, suggestedServiceIds[0]) : undefined;
+  const actions = (Object.keys(operations) as MutationKind[]).filter(kind => canChange(settings, kind));
+  const immediateRestart = toolPermission(settings, legacyToolName("service.restart")) === "allow";
+  const suggested = actions.includes("service.restart") && suggestedServiceIds?.length === 1
+    ? targetService(graph, suggestedServiceIds[0]) : undefined;
   // Never promote a draft opened for review into an immediate action after settings change.
-  const context = JSON.stringify([graph.scope, graph.graphRevision, settings.access, settings.revision]);
-  const action = writable && panel?.context === context ? panel.action : undefined;
+  const context = JSON.stringify([graph.scope, graph.graphRevision, driverId, settings.access, settings.canEdit, settings.revision, settings.toolRules]);
+  const action = panel?.context === context && panel.action && actions.includes(panel.action) ? panel.action : undefined;
 
   function closeActions() {
     setPanel(null);
-    actionsButton.current?.focus();
+    // The picker replaces the disabled chat controls on narrow screens.
+    const button = (panel?.tools ? toolsButton : actionsButton).current;
+    if (button) requestAnimationFrame(() => button.focus());
   }
 
   async function send(request: TurnRequest) {
@@ -62,7 +68,7 @@ export function AgentComposer({ graph, settings, projectName, environmentLabel, 
     sending.current = true;
     try {
       if (await onTurn(request)) {
-        if (request.kind === "ask") setDraft("");
+        if (request.kind === "ask" && !request.tool) setDraft("");
         setPanel(null);
       }
     } finally {
@@ -83,19 +89,23 @@ export function AgentComposer({ graph, settings, projectName, environmentLabel, 
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-sm">
           <button type="button" className={secondary + " min-w-0 max-w-full"} onClick={() => {
             const selection = { action: "service.restart", serviceId: suggested.serviceId } as const;
-            if (full) return setPanel({ action: selection.action, target: selection.serviceId, context });
+            if (immediateRestart) return setPanel({ action: selection.action, target: selection.serviceId, context });
             const request = actionRequest(graph, settings, selection);
             if (request) void send(request);
           }}>
-            {full ? <>Restart <bdi className="truncate">{suggested.name || suggested.serviceId}</bdi>…</> : "Review restart"}
+            {immediateRestart ? <>Restart <bdi className="truncate">{suggested.name || suggested.serviceId}</bdi>…</> : "Review restart"}
             <ArrowRight aria-hidden className="size-4 shrink-0" />
           </button>
           <span className="min-w-0 max-w-full truncate text-xs text-fg-muted">
-            {!full && <><bdi>{suggested.name || suggested.serviceId}</bdi> · </>}<bdi>{environmentLabel(suggested.environmentId)}</bdi>
+            {!immediateRestart && <><bdi>{suggested.name || suggested.serviceId}</bdi> · </>}<bdi>{environmentLabel(suggested.environmentId)}</bdi>
           </span>
         </div>
       )}
-      {panel && (
+      {panel?.tools && (
+        <AgentToolPicker key={context} id={panelId} graph={graph} settings={settings} projectName={projectName}
+          environmentLabel={environmentLabel} disabled={locked} close={closeActions} send={send} />
+      )}
+      {panel && !panel.tools && (
         <fieldset id={panelId} key={action ?? "actions"} disabled={locked} aria-label="Agent actions"
           className="max-h-[min(45dvh,calc(100cqh-16rem))] min-w-0 space-y-2 overflow-y-auto overscroll-contain rounded-2xl border border-border-strong bg-surface p-3 text-sm wrap-anywhere">
           <div className="flex items-center justify-between gap-2">
@@ -112,7 +122,7 @@ export function AgentComposer({ graph, settings, projectName, environmentLabel, 
                 <button type="button" className={secondary} onClick={() => void send({ kind: "diagnose" })}>
                   <Stethoscope aria-hidden className="size-4" /> Diagnose issues
                 </button>
-                {writable && (Object.keys(operations) as MutationKind[]).map(kind => {
+                {actions.map(kind => {
                   const { label, icon: Icon } = operations[kind];
                   return (
                     <button type="button" className={secondary} key={kind} onClick={() => setPanel({ action: kind, context })}
@@ -122,12 +132,14 @@ export function AgentComposer({ graph, settings, projectName, environmentLabel, 
                   );
                 })}
               </div>
-              {writable && !graph.scope.environmentId && <p className="text-xs text-fg-muted">Choose one environment to add a template.</p>}
+              {actions.includes("blueprint.apply") && !graph.scope.environmentId &&
+                <p className="text-xs text-fg-muted">Choose one environment to add a template.</p>}
             </>
           )}
         </fieldset>
       )}
-      <form autoComplete="off" className="flex min-h-[58px] min-w-0 items-center gap-1 rounded-2xl border border-border-control bg-surface-hover py-2 pr-3 pl-3 focus-within:border-brand sm:min-h-16 sm:gap-2 sm:pl-[18px]"
+      <form autoComplete="off" data-picker={panel?.tools && !onStop ? true : undefined}
+        className="flex min-h-[58px] min-w-0 items-center gap-1 rounded-2xl border border-border-control bg-surface-hover py-2 pr-3 pl-3 focus-within:border-brand max-sm:data-[picker]:hidden sm:min-h-16 sm:gap-2 sm:pl-[18px]"
         onSubmit={event => {
           event.preventDefault();
           const prompt = draft.trim();
@@ -141,8 +153,15 @@ export function AgentComposer({ graph, settings, projectName, environmentLabel, 
             event.preventDefault();
             if (!event.repeat) event.currentTarget.form?.requestSubmit();
           }} />
+        <button type="button" ref={toolsButton} title="Browse tools" aria-label="Agent tools"
+          aria-controls={panel?.tools ? panelId : undefined} aria-expanded={!!panel?.tools} disabled={locked}
+          onClick={() => setPanel(panel?.tools ? null : { tools: true })}
+          className="flex h-10 min-w-10 shrink-0 items-center justify-center gap-1.5 rounded-lg text-sm font-medium text-fg-muted hover:bg-border hover:text-fg aria-expanded:bg-border aria-expanded:text-fg sm:px-2">
+          <Wrench aria-hidden className="size-4" /><span className="hidden sm:inline">Tools</span>
+        </button>
         <button type="button" ref={actionsButton} title="Agent actions" aria-label="Agent actions"
-          aria-controls={panel ? panelId : undefined} aria-expanded={!!panel} disabled={locked} onClick={() => setPanel(panel ? null : {})}
+          aria-controls={panel && !panel.tools ? panelId : undefined} aria-expanded={!!panel && !panel.tools} disabled={locked}
+          onClick={() => setPanel(panel && !panel.tools ? null : {})}
           className="grid size-10 shrink-0 place-items-center rounded-lg text-fg-muted hover:bg-border hover:text-fg aria-expanded:bg-border">
           <Ellipsis aria-hidden className="size-5" />
         </button>
@@ -179,7 +198,7 @@ function ActionEditor({ graph, projectName, environmentLabel, settings, action, 
   const environmentId = template ? graph.scope.environmentId : service?.environmentId;
   const { impact, review, run } = operations[action];
   const request = actionRequest(graph, settings, { action, serviceId, envKey, reference, templateId });
-  const full = settings.access === "full";
+  const immediate = toolPermission(settings, legacyToolName(action)) === "allow";
   const invalidTemplate = !!templateId && !templateIdPattern.test(templateId);
   const invalidVariable = !!envKey && !variableNamePattern.test(envKey);
   const target = template ? request?.templateId : service?.name || service?.serviceId;
@@ -220,11 +239,11 @@ function ActionEditor({ graph, projectName, environmentLabel, settings, action, 
         </p>
       )}
       <p className="text-[13px] leading-5">{impact}{" "}
-        {full ? <strong className="text-warn">Runs immediately.</strong> : "You’ll review the change before it runs."}
+        {immediate ? <strong className="text-warn">Runs immediately.</strong> : "You’ll review the change before it runs."}
       </p>
       <button type="button" disabled={!request} onClick={() => request && send(request)}
-        className={full ? "sy-button max-w-full border-warn bg-warn-soft text-warn" : "sy-primary"}>
-        {full ? target ? <>{run} <bdi>{target}</bdi></> : operations[action].label : review}
+        className={immediate ? "sy-button max-w-full border-warn bg-warn-soft text-warn" : "sy-primary"}>
+        {immediate ? target ? <>{run} <bdi>{target}</bdi></> : operations[action].label : review}
       </button>
     </>
   );

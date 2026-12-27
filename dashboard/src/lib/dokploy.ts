@@ -523,7 +523,7 @@ async function userCookie(): Promise<string> {
   return session.dokployCookie;
 }
 
-type ReqInit = { method?: "GET" | "POST"; body?: unknown; signal?: AbortSignal };
+type ReqInit = { method?: "GET" | "POST"; body?: unknown; signal?: AbortSignal; sourceZip?: Buffer };
 
 /**
  * User-serving Dokploy request. Threads the per-user cookie via next/headers so
@@ -536,7 +536,9 @@ type ReqInit = { method?: "GET" | "POST"; body?: unknown; signal?: AbortSignal }
  * logic. Prefer the typed helpers where they exist.
  */
 export async function request<T>(path: string, init: ReqInit = {}): Promise<T> {
-  const variables = /^(application|compose|postgres|mysql|mariadb|mongo|redis)\.(saveEnvironment|deploy|redeploy)$/.exec(path);
+  const variables = /^(application|compose|postgres|mysql|mariadb|mongo|redis)\.(saveEnvironment|deploy|redeploy)$/.exec(
+    path === "application.dropDeployment" ? "application.deploy" : path,
+  );
   if (variables && init.method === "POST") {
     const type = variables[1] as MountServiceType;
     const body = init.body as Record<string, unknown> | undefined;
@@ -680,7 +682,19 @@ function dokployProcedureUrl(path: string): string {
 /** Explicit credentials: API authorization never consults the collector context. */
 async function fetchDokploy<T>(cookie: string, path: string, init: ReqInit = {}): Promise<T> {
   const url = dokployProcedureUrl(path);
-  const timeoutMs = STARTS_DATABASE.test(path) ? DATABASE_TIMEOUT_MS : DOKPLOY_TIMEOUT_MS;
+  let upload: FormData | undefined;
+  if (init.sourceZip) {
+    const id = (init.body as { applicationId?: unknown })?.applicationId;
+    if (path !== "application.dropDeployment" || init.method !== "POST" || typeof id !== "string" || !CONTEXT_ID.test(id)) {
+      throw new Error("Invalid upload request.");
+    }
+    upload = new FormData();
+    upload.set("applicationId", id);
+    upload.set("zip", new Blob([new Uint8Array(init.sourceZip)], { type: "application/zip" }), "source.zip");
+    upload.set("dropBuildPath", "");
+  }
+  const timeoutMs = upload ? Math.max(DOKPLOY_TIMEOUT_MS, 120_000)
+    : STARTS_DATABASE.test(path) ? DATABASE_TIMEOUT_MS : DOKPLOY_TIMEOUT_MS;
   let res: Response;
   try {
     // Walk the origin candidates like authFetch: after a dashboard restart the
@@ -691,11 +705,11 @@ async function fetchDokploy<T>(cookie: string, path: string, init: ReqInit = {})
       attempt = await fetch(url, {
         method: init.method ?? "GET",
         headers: {
-          "Content-Type": "application/json",
+          ...(upload ? {} : { "Content-Type": "application/json" }),
           Origin: origin,
           Cookie: cookie,
         },
-        body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+        body: upload ?? (init.body !== undefined ? JSON.stringify(init.body) : undefined),
         // Both authorization reads and secret-bearing writes must stay on
         // the configured API. A redirected response cannot establish access.
         redirect: "error",
@@ -707,7 +721,7 @@ async function fetchDokploy<T>(cookie: string, path: string, init: ReqInit = {})
           : AbortSignal.timeout(timeoutMs),
       });
       // Origin discovery is safe on reads. Never retry an agent mutation.
-      if ((!requestSession.getStore() || init.method !== "POST") && await isInvalidOrigin(attempt)) continue;
+      if (!upload && (!requestSession.getStore() || init.method !== "POST") && await isInvalidOrigin(attempt)) continue;
       workingOrigin = origin;
       break;
     }
@@ -727,6 +741,12 @@ async function fetchDokploy<T>(cookie: string, path: string, init: ReqInit = {})
       throw Object.assign(new Error(NOT_ALLOWED), { status: 403 });
     }
     throw Object.assign(new Error("Dokploy session expired."), { status: 401 });
+  }
+  if (upload) {
+    // Upload errors can contain submitted source. Never return or log that body.
+    await res.body?.cancel().catch(() => {});
+    if (!res.ok) throw Object.assign(new Error("Dokploy did not accept the upload."), { status: res.status });
+    return undefined as T;
   }
   if (!res.ok) {
     const body = await res.text();
@@ -2060,9 +2080,9 @@ function applicationPortEnvironment(detail: RawApplicationDetail, env: string, p
   return withManagedAppPort(env, resolveAppPort({ port: known, env }));
 }
 
-async function readApplicationPortSettings(id: string): Promise<RawApplicationDetail> {
+async function readApplicationPortSettings(id: string, expected?: Pick<Scope, "projectId" | "environmentId">): Promise<RawApplicationDetail> {
   try {
-    const scope = await requireServiceOwnership("application", id);
+    const scope = await requireServiceOwnership("application", id, expected);
     const detail = await request<RawApplicationDetail>(`application.one?applicationId=${encodeURIComponent(id)}`);
     if (!detail || typeof detail !== "object" || Array.isArray(detail)) throw new Error();
     checkServiceDetail("application", id, scope, detail);
@@ -2213,19 +2233,42 @@ async function saveSwarmRules(id: string, current: RawApplicationDetail, wanted:
 }
 
 /** Get an app ready for its next deployment, which `now` says is starting. */
-async function syncApplicationSettings(id: string, current: RawApplicationDetail, now = false): Promise<void> {
+async function syncApplicationSettings(id: string, current: RawApplicationDetail, now = false, port?: number): Promise<void> {
   const holds = holdsServerPort(current.ports);
   // Docker can't be asked about another server.
   const taken = holds && current.appName && current.serverId === null
     ? await findPortOwner(current.appName, (current.ports ?? []).filter((port) => holdsServerPort([port]))).catch(() => null) : null;
   // With our rules the old version would stop for a new one that never gets the port.
   if (taken && now) throw new ReferenceVariableError(`Port ${taken.port} of the server is used by another service (${taken.owner}). Stop that one, or choose another port under Networking.`);
-  await syncApplicationPort(id, current);
+  await syncApplicationPort(id, current, port);
   if (holds && !taken) await saveSwarmRules(id, current, true);
 }
 
 async function ensureApplicationPort(id: string, now = false): Promise<void> {
   await withApplicationPortLock(id, async () => syncApplicationSettings(id, await readApplicationPortSettings(id), now));
+}
+
+/** The multipart upload queues its own deployment. Recheck the scoped application,
+ * builder and visibility under the same lock as an ordinary deployment. */
+export async function deployUpload(
+  id: string, archive: Buffer, scope: Pick<Scope, "projectId" | "environmentId">,
+  options: { buildType: string; private?: boolean; port?: number; signal?: AbortSignal },
+): Promise<void> {
+  await withApplicationPortLock(id, async () => {
+    options.signal?.throwIfAborted();
+    const current = await readApplicationPortSettings(id, scope);
+    const latest = newestDeployment((current.deployments ?? []).map(row => ({ status: row.status, createdAt: row.createdAt ?? "" })));
+    if (current.sourceType !== "drop" || !current.buildType || current.buildType !== options.buildType ||
+        latest?.status === "running" || latest?.status === "queued" ||
+        (options.private && (current.domains?.length !== 0 || current.ports?.length !== 0))) {
+      throw new Error("Application settings changed. Review the upload again.");
+    }
+    await syncApplicationSettings(id, current, true, options.port);
+    options.signal?.throwIfAborted();
+    await request("application.dropDeployment", {
+      method: "POST", body: { applicationId: id }, sourceZip: archive, signal: options.signal,
+    });
+  });
 }
 
 export async function saveApplicationEnvironment(

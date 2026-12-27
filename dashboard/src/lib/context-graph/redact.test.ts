@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { envShapes, MAX_LOG_BYTES, MAX_LOG_LINES, redactText, sanitizeLogExcerpt } from "./redact";
+import { envShapes, MAX_LOG_BYTES, MAX_LOG_LINES, redactText, sanitizeLogExcerpt, toolRedactor } from "./redact";
 
 describe("context redaction", () => {
   it("drops credentials accidentally pasted into the key position", () => {
@@ -123,5 +123,33 @@ describe("context redaction", () => {
       expect(redactText(value, ['"' + value])).toBeTypeOf("string");
     }
     expect(performance.now() - started).toBeLessThan(2_000);
+  });
+});
+
+describe("tool redaction", () => {
+  it.each([
+    "Authorization: Bearer canary", "X-API-Key: 'canary hidden'", "X-Session-ID: canary",
+    "Cookie: x=canary; y=canary", "Bearer\n  canary", "Basic canary==",
+    "export DB_PASSWORD='canary one\ncanary two'", 'some-tool --password "canary hidden"',
+    "curl -u owner:canary https://example.test", "https://canary@host/path",
+    "postgres://user:canary?odd#part@host/db", "redis://:canary@host",
+    "postgres%3a%2f%2fuser%3acanary%40host", "Bearer%2520canary", '- "TOKEN=value canary"',
+    "https://test/api/deploy/canary", "https://test/path?X-Amz-Signature=canary&mode=full",
+    "sk-proj-canary", "sk_live_canary", "github_pat_canary", "ghp_canary", "AKIAcanary",
+    "eyJhbGciOiJIUzI1NiJ9.e30.canary", "sy_team_canary1234567890",
+    "# switchyard:reference-source:v1:canary", "switchyard-ai-key:canary", "switchyard-ai-saved:canary",
+    '{"mode":"live", "dbPassword":"canary \\"canary\\""}',
+    "-----BEGIN OPENSSH PRIVATE KEY-----\ncanary\n-----END OPENSSH PRIVATE KEY-----",
+  ])("masks credential patterns in %s", text => {
+    expect(toolRedactor([])(text)).not.toContain("canary");
+  });
+
+  it("masks literals, JSON, URL and control-split echoes before display", () => {
+    const value = 'canary : "test"';
+    const mask = toolRedactor([value, "*", "0"]);
+    for (const echo of [value, JSON.stringify(value), encodeURIComponent(value), 'canary\u202e : "test"', 'canary\u001b[32m : "test"']) {
+      expect(mask("display " + echo)).not.toContain("canary");
+    }
+    expect(mask("echo 0 svc-0 ***")).toBe("echo [REDACTED] svc-0 [REDACTED]");
   });
 });

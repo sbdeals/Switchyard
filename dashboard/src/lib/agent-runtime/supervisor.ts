@@ -10,7 +10,11 @@ import { errorLines, runDriverTurn } from "./drivers";
 import { AgentError, conflict, forbidden } from "./errors";
 import { digest, handoffSessionDriver, readContext, sessionSummary } from "./handoff";
 import { readAgentSettings, withAgentSettings } from "./preferences";
-import type { AgentSettings } from "./preferences-types";
+import { legacyToolName, toolPermission, type AgentSettings } from "./preferences-types";
+import { decideTool, requestTool } from "./tools/runtime";
+import { getTool } from "./tools/catalog";
+import type { ProjectNode } from "../dokploy";
+import type { AgentTurn, DriverInput, DriverResult, ToolCallRecord } from "./types";
 import type { ActionReceipt } from "./receipts";
 import type { AgentSessionStore } from "./store";
 import type {
@@ -19,6 +23,9 @@ import type {
 } from "./types";
 
 const APPROVAL_TTL_MS = 15 * 60_000;
+function changesInventory(call: { name: string; status: string }) {
+  return call.status === "executed" && /^(?:delete_app|delete_project|make_project|add_(?:app|database|stack|from_catalogue)|publish_(?:page|folder)|deploy_folder)$/.test(call.name);
+}
 const readActions: Record<TurnKind, ReadAction> = {
   ask: "context.read", diagnose: "diagnosis.run", plan: "plan.propose",
 };
@@ -67,9 +74,9 @@ function checkApproval(session: AgentSession, record: ApprovalRecord | undefined
     || intentDigest(session, record) !== expected || !(Date.parse(record.expiresAt) > Date.now())) conflict();
 }
 
-function allowChange(settings: AgentSettings, input?: TurnRequest) {
-  if (!settings.canEdit || (settings.access !== "ask" && settings.access !== "full")) forbidden();
-  if (input?.runNow && settings.access !== "full") forbidden();
+function allowChange(settings: AgentSettings, input?: TurnRequest, kind = input?.action) {
+  const mode = kind ? toolPermission(settings, legacyToolName(kind)) : settings.access === "read" ? "deny" : "ask";
+  if (!settings.canEdit || mode === "deny" || (input?.runNow && mode !== "allow")) forbidden();
   if ((input?.runNow || input?.settingsRevision !== undefined) && input.settingsRevision !== settings.revision) {
     throw new AgentError(409, "Agent settings changed. Refresh and try again.");
   }
@@ -90,6 +97,7 @@ function checkDriver(session: AgentSession, expected?: AgentDriverId) {
 }
 
 export interface DecisionRequest {
+  fields?: Record<string, string>;
   decision: ApprovalDecision;
   actionDigest: string;
   reason?: string;
@@ -101,23 +109,29 @@ export class AgentSupervisor {
     private readonly store: AgentSessionStore,
     private readonly hasAccess: (scope: AgentScope, resources?: AgentSession["resources"]) => boolean,
     private readonly canEdit: boolean,
-    private readonly revalidate: (session: AgentSession, requireEdit: boolean) => Promise<ActionReceipt["role"]>,
+    private readonly revalidate: (session: AgentSession, requireEdit: boolean, removedProject?: boolean) => Promise<ActionReceipt["role"]>,
     private readonly actorId?: string,
     private readonly secrets: readonly string[] = [],
     private readonly organization: (projectId: string) => string | undefined = () => undefined,
     private readonly connectionOrg?: string,
     private readonly role: ActionReceipt["role"] = "unknown",
+    private readonly project: (id: string) => ProjectNode | undefined = () => undefined,
+    private readonly organizationId?: string,
   ) {}
 
   private async observe(scope: AgentScope, includeLogs = false) {
     const { projectId, environmentId } = scope;
     let redact: ((text: string) => string) | undefined;
-    const snapshot = await buildContextGraph({ projectId, environmentId, includeLogs }, (fn) => { redact = fn; }, this.secrets);
+    let toolRedact: ((text: string) => string) | undefined;
+    const snapshot = await buildContextGraph({ projectId, environmentId, includeLogs }, (fn, tools) => {
+      redact = fn;
+      toolRedact = tools;
+    }, this.secrets);
     if (!redact || snapshot.scope.projectId !== projectId || snapshot.scope.environmentId !== environmentId
       || !this.hasAccess(scope, snapshot.services.map((s) => ({
         serviceId: s.serviceId, environmentId: s.environmentId, type: serviceType(s),
       })))) forbidden();
-    return { snapshot, redact };
+    return { snapshot, redact, toolRedact: toolRedact ?? redact };
   }
 
   private authorize = (session: AgentSession) => {
@@ -174,7 +188,7 @@ export class AgentSupervisor {
       if (entry.actorId !== (this.actorId ?? null) || entry.organizationId !== organizationId
         || entry.projectId !== scope.projectId || (scope.environmentId && entry.environmentId !== scope.environmentId)) return false;
       const { projectId, environmentId, targetId, targetType } = entry;
-      return this.hasAccess({ projectId, environmentId }, targetType === "template"
+      return this.hasAccess({ projectId, environmentId }, targetType === "template" || targetType === "project"
         ? [] : [{ serviceId: targetId, environmentId, type: targetType }]);
     });
   }
@@ -239,7 +253,7 @@ export class AgentSupervisor {
       }
       guard();
       progress?.("context");
-      const { snapshot, redact } = await this.observe(session, input.kind === "diagnose");
+      const { snapshot, redact, toolRedact } = await this.observe(session, input.kind === "diagnose");
       guard();
       if (previous) {
         // A replay returns the journal plus a current view, without updating
@@ -253,7 +267,14 @@ export class AgentSupervisor {
       }
       attach(session, snapshot);
       this.authorize(session);
-      const prompt = redact(input.prompt?.trim() ?? "");
+      if (input.tools || input.tool) {
+        if (input.kind !== "ask" || input.tools !== true || !input.requestId || !input.expectedDriverId
+          || !input.settingsRevision) throw new AgentError(400, "Choose a session and tool settings.");
+        const settings = await readAgentSettings(this.store, session.projectId, this.canEdit);
+        if (input.settingsRevision !== settings.revision) conflict();
+      }
+      const mask = input.tools ? toolRedact : redact;
+      const prompt = input.tool ? getTool(input.tool.name).title : mask(input.prompt?.trim() ?? "");
       const action = input.kind === "plan"
         ? (await prepareAction(snapshot, input, randomUUID(), redact)).action : undefined;
       if (this.canEdit && session.activeDriver !== "builtin") await this.revalidate(session, true);
@@ -261,20 +282,42 @@ export class AgentSupervisor {
       progress?.("driver");
       const org = this.connectionOrg;
       const { focus, readFocus } = readContext(session, snapshot, input.kind, prompt);
-      const result = await runDriverTurn(session.activeDriver, {
-        kind: input.kind, snapshot, prompt, focus, history: focus ? [] : sessionSummary(session),
+      // Only this model's own recent tool results may accompany its next
+      // question. Never forward the user's manually executed tool output.
+      const recent = session.turns.at(-1);
+      const prior = input.tools && recent?.source === "external" && recent.driverId === session.activeDriver
+        && recent.cursor.policyRevision === snapshot.policyRevision
+        && (!session.handoffs.length || session.handoffs.at(-1)!.createdAt < recent.createdAt)
+        ? recent.tools?.filter(call => call.settingsRevision === input.settingsRevision &&
+          (call.status === "executed" || call.status === "failed") && call.output)
+          .map(call => ({ name: call.name, ok: call.status === "executed", text: call.output! })) : undefined;
+      const infer = (current: UnifiedContextSnapshot, observations?: DriverInput["observations"]) => runDriverTurn(session.activeDriver, {
+        kind: input.kind, snapshot: current, prompt, focus, history: focus ? [] : sessionSummary(session),
+        tools: input.tools, observations: prior?.length ? [...prior, ...(observations ?? [])] : observations,
         plan: action && { kind: action.kind, targetName: action.targetName, risk: action.risk },
-      }, this.actorId, redact, this.canEdit, org
-        ? (driver, instructions, prompt, signal) => runSelected(org, session.projectId, driver, instructions, prompt, signal)
+      }, this.actorId, mask, this.canEdit, org
+        ? (driver, instructions, prompt, signal, tools) => runSelected(org, session.projectId, driver, instructions, prompt, signal, tools)
         : undefined, signal, progress && (characters => progress("driver", characters)));
       guard();
+      const result: DriverResult = input.tool ? { source: "builtin", text: "", call: input.tool } : await infer(snapshot);
+      guard();
       const record = action && stage(session, action, input.runNow);
-      session.turns.push({
+      const turn: AgentTurn = {
+        manual: input.tool ? true : undefined,
         id: randomUUID(), requestId, requestFingerprint, createdAt: new Date().toISOString(),
         kind: input.kind, driverId: session.activeDriver, cursor: snapshot.cursor, prompt, response: result.text,
         source: result.source, readFocus, artifact: finding(snapshot, input.kind), approvalIds: record ? [record.id] : [],
-      });
-      if (!record) {
+      };
+      session.turns.push(turn);
+      if (result.call && input.tools && input.settingsRevision) {
+        const runtime = this.tools(session, async () => {
+          await checkpoint();
+          claimed = true;
+        }, signal);
+        await this.useTools(runtime, turn, input, result, snapshot, infer);
+        await this.verifyResult(session, turn.tools?.at(-1), turn.source === "external");
+        progress?.("saving");
+      } else if (!record) {
         await this.revalidate(session, result.source === "external");
         guard();
         progress?.("saving");
@@ -297,9 +340,67 @@ export class AgentSupervisor {
     }, guard);
   }
 
+  private async verifyResult(session: AgentSession, call: ToolCallRecord | undefined, model: boolean) {
+    const completed = call?.status === "executed";
+    const changed = completed && getTool(call.name).risk !== "look";
+    // Deleting a target removes it from the next tree. Check every remaining
+    // membership without relaxing access to the stored conversation on reload.
+    const scope = completed && call.name === "delete_app" && call.removedServiceId ?
+      { ...session, resources: session.resources.filter(r => r.serviceId !== call.removedServiceId) } : session;
+    await this.revalidate(scope, model || changed, completed && call.name === "delete_project");
+  }
+
+  private async useTools(
+    runtime: ReturnType<AgentSupervisor["tools"]>, turn: AgentTurn, input: TurnRequest, result: DriverResult,
+    snapshot: UnifiedContextSnapshot, infer: (graph: UnifiedContextSnapshot, results: DriverInput["observations"]) => Promise<DriverResult>,
+  ) {
+    const { session, signal } = runtime;
+    const seen = new Set<string>();
+    const observations: NonNullable<DriverInput["observations"]>[number][] = [];
+    while (result.call && input.settingsRevision && !signal?.aborted) {
+      const key = digest(result.call);
+      if (seen.has(key) && getTool(result.call.name).risk !== "look") {
+        turn.response = "The model repeated the same change. Check its result before requesting it again.";
+        return;
+      }
+      if (observations.length >= 12) {
+        turn.response = "This turn reached 12 tool calls. Review the results and continue in chat.";
+        return;
+      }
+      seen.add(key);
+      const review = await requestTool(runtime, turn, result.call, input.settingsRevision, snapshot.graphRevision);
+      if (input.tool || review.status !== "executed" || signal?.aborted || changesInventory(review)) return;
+      observations.push({ name: review.name, ok: true, text: review.output ?? "" });
+      const fresh = await runtime.observe();
+      snapshot = fresh.snapshot;
+      attach(session, snapshot);
+      await this.revalidate(session, true);
+      if (signal?.aborted) return;
+      result = await infer(snapshot, observations);
+      turn.response = fresh.toolRedact(result.text);
+      turn.source = result.source;
+    }
+  }
+
+  private tools(session: AgentSession, checkpoint: () => Promise<void>, signal?: AbortSignal) {
+    const { store, project, actorId, organizationId, canEdit, revalidate } = this;
+    return {
+      store, project, session, actorId, organizationId, canEdit, revalidate, checkpoint, signal,
+      observe: () => this.observe(session),
+    };
+  }
+
   decide(id: string, approvalId: string, input: DecisionRequest) {
     return this.store.update(id, async (session, checkpoint, unchanged) => {
       this.authorize(session);
+      const tool = session.turns.flatMap(turn => turn.tools ?? []).find(item => item.id === approvalId);
+      if (tool) {
+        await decideTool(this.tools(session, checkpoint), tool, input);
+        await this.verifyResult(session, tool, false);
+        unchanged();
+        return { session };
+      }
+      if (input.fields) throw new AgentError(400, "Unexpected form fields.");
       const record = session.approvals.find((item) => item.id === approvalId);
       checkApproval(session, record, input.actionDigest);
 
@@ -314,7 +415,7 @@ export class AgentSupervisor {
         return { session };
       }
       if (input.decision !== "approve" || record.runNow) conflict();
-      allowChange(await readAgentSettings(this.store, session.projectId, this.canEdit));
+      allowChange(await readAgentSettings(this.store, session.projectId, this.canEdit), undefined, record.action.kind);
       await this.execute(session, record, checkpoint);
       return { session };
     });
@@ -339,7 +440,7 @@ export class AgentSupervisor {
     if (digest(prepared.action) !== digest(action)) conflict();
 
     await withAgentSettings(this.store, session.projectId, this.canEdit, async settings => {
-      allowChange(settings, immediate);
+      allowChange(settings, immediate, record.action.kind);
       const role = await this.revalidate(session, true);
       checkApproval(session, record, record.actionDigest);
       record.status = "approved";

@@ -124,7 +124,8 @@ function Chat({ scope, preferences, settings }: {
   settings: AgentSettings;
 }) {
   const { project, environmentId } = scope;
-  const state = useAgentSession({ projectId: project.projectId, environmentId: environmentId || undefined }, { live: true });
+  const state = useAgentSession({ projectId: project.projectId, environmentId: environmentId || undefined },
+    { live: true, settingsRevision: settings.revision });
   const { data, session, busy, driverId, error, refresh } = state;
   const [panel, setPanel] = useState<Panel>();
   const [conversation, setConversation] = useState(0);
@@ -140,11 +141,15 @@ function Chat({ scope, preferences, settings }: {
   const environmentLabel = (id: string) => project.environments.find(item => item.environmentId === id)?.name ?? id;
   const context = project.name + " / " + (environmentId ? environmentLabel(environmentId) : "All environments");
   const model = driver?.name ?? "Former connection";
+  const custom = Object.keys(settings.toolRules ?? {}).length > 0;
+  const access = custom ? "Custom" : accessNames[settings.access];
   const disabled = !!busy || preferences.loading;
   const handoff = !!session && session.activeDriver !== driverId;
   const last = session?.turns.at(-1);
-  const suggestedServiceIds = last && last.kind !== "plan" && last.artifact?.graphRevision === data.graph.graphRevision
-    && !session?.approvals.some(item => item.status === "pending_approval") ? last.artifact.serviceIds : undefined;
+  const suggestedServiceIds = last && last.kind !== "plan" && !last.tools?.length && last.artifact?.graphRevision === data.graph.graphRevision
+    && !session?.approvals.some(item => item.status === "pending_approval")
+    && !session?.turns.some(turn => turn.tools?.some(tool => tool.status === "pending_approval"))
+    ? last.artifact.serviceIds : undefined;
   const sidebar = <AgentContext scope={{ ...scope, disabled }} graph={data.graph} environmentLabel={environmentLabel} refresh={refresh} />;
 
   function turn(input: TurnRequest) {
@@ -180,14 +185,14 @@ function Chat({ scope, preferences, settings }: {
             <button type="button" title="Rename Agent" aria-label="Rename Agent" aria-haspopup="dialog" disabled={disabled}
               className={icon} onClick={() => setPanel("settings")}><Pencil aria-hidden className="size-4" /></button>
           </div>
-          <button type="button" aria-label="Choose driver" title={`${context} · ${model} · ${accessNames[settings.access]}`}
+          <button type="button" aria-label="Choose driver" title={`${context} · ${model} · ${access}`}
             onClick={() => setPanel("driver")} aria-haspopup="dialog" disabled={disabled}
             className="order-last flex min-h-8 w-full min-w-0 items-center gap-1.5 rounded-lg px-1 text-xs text-fg-muted hover:bg-surface-hover disabled:opacity-70 sm:text-[13px] md:order-none md:ml-2 md:w-auto md:min-w-40 md:px-2">
             <CircleDot aria-hidden className="size-3.5 shrink-0 text-brand max-[360px]:hidden" />
             <bdi className="truncate">{project.name} / {environmentId ? environmentLabel(environmentId) : <>All<span className="max-sm:sr-only"> environments</span></>}</bdi>
             <span aria-hidden>·</span><bdi className="max-w-[44%] shrink-0 truncate font-medium text-fg">{model}</bdi>
             <ChevronDown aria-hidden className="size-3 shrink-0" />
-            <span className={settings.access === "full" ? "shrink-0 font-medium text-warn" : "shrink-0"}>{accessNames[settings.access]}</span>
+            <span className={custom || settings.access === "full" ? "shrink-0 font-medium text-warn" : "shrink-0"}>{access}</span>
           </button>
           <button type="button" title="Project context" aria-label="Project context" aria-haspopup="dialog"
             className={icon + " lg:hidden"} onClick={() => setPanel("context")}><PanelRight aria-hidden className="size-4" /></button>
@@ -207,7 +212,11 @@ function Chat({ scope, preferences, settings }: {
           {error && <p role="alert" className="py-1 text-sm wrap-anywhere text-danger">{error}{" "}
             <button type="button" disabled={disabled} onClick={preferences.reload} className={link}>Reload session</button>
           </p>}
-          {stopped && !error && !busy && <p role="status" className="pb-1">Stopped waiting for the reply.</p>}
+          {stopped && !error && !busy && <p role="status" className="pb-1">Stopped waiting for the reply.{" "}
+            <button type="button" className={link} disabled={disabled} onClick={() => { setStopped(false); refresh(); }}>
+              Refresh history
+            </button>{" "}before repeating a tool request.
+          </p>}
           {handoff ? (
             <p role="status" className="py-1 text-warn">Switch drivers before sending.{" "}
               <button type="button" className={link} disabled={disabled} onClick={() => setPanel("driver")}>Review switch</button>
@@ -215,12 +224,12 @@ function Chat({ scope, preferences, settings }: {
           ) : driverId !== "builtin" && (
             <p className="pb-1 wrap-anywhere">
               {!driver?.available && <span className="text-warn">Connection unconfirmed. </span>}
-              <bdi>{model}</bdi> may receive your redacted question, project details and session summaries. Keep secrets out.
+              <bdi>{model}</bdi> may receive your redacted question, project details, tool results and session summaries. Keep secrets out.
             </p>
           )}
         </div>
         <AgentComposer key={"draft-" + conversation} graph={data.graph} projectName={project.name} environmentLabel={environmentLabel}
-          settings={settings} disabled={disabled || handoff} suggestedServiceIds={suggestedServiceIds}
+          settings={settings} driverId={driverId} disabled={disabled || handoff} suggestedServiceIds={suggestedServiceIds}
           onTurn={turn} onStop={state.canStop ? stop : undefined} />
       </div>
 

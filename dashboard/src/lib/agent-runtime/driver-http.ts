@@ -1,6 +1,6 @@
 import "server-only";
 import { isIP } from "node:net";
-import { completionText, PROBE_TOKENS, type CompletionPurpose } from "../ai-completion";
+import { completionText, IncompleteCompletion, PROBE_TOKENS, TOOL_TIMEOUT_MS, TOOL_TOKENS, type DirectCompletionPurpose } from "../ai-completion";
 import type { AgentDriverId } from "./types";
 
 type EndpointId = Extract<AgentDriverId, "local-ollama" | "openai-compatible">;
@@ -57,16 +57,18 @@ function ollamaFrames(onProgress: (characters: number) => void) {
         || !record(frame.message) || (frame.message.role !== undefined && frame.message.role !== "assistant")
         || typeof frame.message.content !== "string") throw new Error("Invalid model stream.");
       frames.push(frame);
+      if (frames.length > TOOL_TOKENS * 2) throw new IncompleteCompletion();
       if (frame.done) terminal = frame;
       const part = frame.message.content;
       if (part) {
         content += part;
+        if (content.length > 64_000) throw new IncompleteCompletion();
         characters += Array.from(part).length;
         onProgress(characters);
       }
     },
     result() {
-      if (!terminal) throw new Error("Incomplete model stream.");
+      if (!terminal) throw new IncompleteCompletion();
       return { done: true, done_reason: terminal.done_reason, message: { content }, frames };
     },
   };
@@ -74,16 +76,20 @@ function ollamaFrames(onProgress: (characters: number) => void) {
 
 // No ambient cookies, auth forwarding or automatic redirects.
 async function request(
-  id: EndpointId, caller?: AbortSignal, chat?: { instructions: string; prompt: string; purpose: CompletionPurpose },
+  id: EndpointId, caller?: AbortSignal, chat?: { instructions: string; prompt: string; purpose: DirectCompletionPurpose },
   onProgress?: (characters: number) => void,
 ): Promise<Record<string, unknown>> {
   caller?.throwIfAborted();
   const { ollama, url, model } = config(id);
   const key = !ollama && process.env.SWITCHYARD_OPENAI_API_KEY;
   const discovery = chat === undefined;
-  const tokens = chat?.purpose === "probe" ? PROBE_TOKENS : 1024;
-  const stream = ollama && chat?.purpose === "answer" && onProgress ? ollamaFrames(onProgress) : undefined;
-  const deadline = AbortSignal.timeout(discovery ? 2000 : 45_000);
+  const tools = chat?.purpose === "tools";
+  const tokens = chat?.purpose === "probe" ? PROBE_TOKENS : tools ? TOOL_TOKENS : 1024;
+  const stream = ollama && (chat?.purpose === "answer" || tools) && onProgress ? ollamaFrames(onProgress) : undefined;
+  // Ollama wraps each generated token in a JSON frame. Keep the final text
+  // bounded separately so framing overhead doesn't cut off a complete page.
+  const maxBytes = tools && stream ? 4 * 1024 * 1024 : 128 * 1024;
+  const deadline = AbortSignal.timeout(discovery ? 2000 : tools ? TOOL_TIMEOUT_MS : 45_000);
   const signal = caller ? AbortSignal.any([caller, deadline]) : deadline;
   url.pathname = ollama ? (discovery ? "/api/tags" : "/api/chat") : (discovery ? "/v1/models" : "/v1/chat/completions");
   const response = await fetch(url, {
@@ -115,7 +121,7 @@ async function request(
       signal.throwIfAborted();
       if (done) break;
       bytes += value.byteLength;
-      if (bytes > 128 * 1024) throw new Error("Model output too large.");
+      if (bytes > maxBytes) throw new IncompleteCompletion();
       const chunk = decoder.decode(value, { stream: true });
       pending += chunk;
       if (stream && chunk.includes("\n")) {
@@ -137,6 +143,7 @@ async function request(
     return result;
   } catch (error) {
     cancel();
+    if (tools && (deadline.aborted || error instanceof SyntaxError)) throw new IncompleteCompletion();
     throw error;
   } finally {
     signal.removeEventListener("abort", cancel);
@@ -153,7 +160,7 @@ export async function probeModel(id: EndpointId, signal?: AbortSignal): Promise<
 }
 
 export async function runModel(
-  id: EndpointId, instructions: string, prompt: string, purpose: CompletionPurpose = "answer",
+  id: EndpointId, instructions: string, prompt: string, purpose: DirectCompletionPurpose = "answer",
   signal?: AbortSignal, onProgress?: (characters: number) => void,
 ): Promise<string> {
   const result = await request(id, signal, { instructions, prompt, purpose }, onProgress);

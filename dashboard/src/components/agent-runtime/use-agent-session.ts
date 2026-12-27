@@ -1,14 +1,17 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { ApiError } from "@/lib/api-client";
 import { SESSION_EXPIRED_MESSAGE } from "@/lib/action-call";
+import { getTool } from "@/lib/agent-runtime/tools/catalog";
 import { builtinDriver, isAgentDriver } from "@/lib/agent-runtime/types";
-import type { AgentDriverId, AgentScope, AgentSession, ApprovalDecision, ApprovalRecord, TurnRequest } from "@/lib/agent-runtime/types";
+import type {
+  AgentDriverId, AgentScope, AgentSession, ApprovalDecision, ApprovalRecord, ToolCallRecord, TurnRequest,
+} from "@/lib/agent-runtime/types";
 import type { UnifiedContextSnapshot } from "@/lib/context-graph/types";
 import { isSessionExpired, subscribeSessionExpiry } from "@/lib/session-expiry";
 import { refreshWorkspace } from "@/lib/workspace-refresh";
 import type { DriverOption } from "./DriverPicker";
 import { checked, checkSession, confirmedTurn, identifier, turnBody } from "./agent-session-data";
-import { deleteSession, request, streamTurn, TransportInterrupted } from "./agent-transport";
+import { deleteSession, request, streamTurn, submitDecision, TransportInterrupted } from "./agent-transport";
 
 interface WorkbenchData {
   drivers: DriverOption[];
@@ -19,6 +22,7 @@ interface WorkbenchData {
 
 type SessionResult = { session: AgentSession; snapshot?: UnifiedContextSnapshot; replayed?: true };
 type Pending = { controller: AbortController; prompt: string; progress: string };
+type Options = { live?: false } | { live: true; settingsRevision: string };
 
 function errorMessage(cause: unknown, fallback: string) {
   // A proxy or upstream outage can return arbitrary diagnostic text.
@@ -35,7 +39,9 @@ function requestId() {
 }
 
 /** A fresh instance is mounted for each project/environment. No prompts go to browser storage. */
-export function useAgentSession({ projectId, environmentId }: AgentScope, { live = false }: { live?: boolean } = {}) {
+export function useAgentSession({ projectId, environmentId }: AgentScope, options: Options = {}) {
+  const live = !!options.live;
+  const settingsRevision = options.live ? options.settingsRevision : undefined;
   const expired = useSyncExternalStore(subscribeSessionExpiry, isSessionExpired, () => false);
   const valid = identifier(projectId) && (environmentId === undefined || identifier(environmentId));
   const scope = JSON.stringify([projectId, environmentId, live, expired]);
@@ -52,6 +58,7 @@ export function useAgentSession({ projectId, environmentId }: AgentScope, { live
   const verified = useRef<string | null>(null);
   const retry = useRef<{ key: string; id: string; sessionId: string } | null>(null);
   const removed = useRef(new Set<string>());
+  const decided = useRef(new Set<string>());
   const session = data?.sessions.find((item) => item.id === sessionId) ?? null;
   const driverId = choice ?? session?.activeDriver ?? data?.defaultId ?? (live ? "builtin" : "codex-cli");
   const graphUrl = `/api/projects/${encodeURIComponent(projectId)}/context-graph`
@@ -129,6 +136,7 @@ export function useAgentSession({ projectId, environmentId }: AgentScope, { live
   useEffect(() => () => {
     retry.current = null;
     removed.current = new Set();
+    decided.current = new Set();
   }, [scope]);
 
   function accept({ session, snapshot }: SessionResult, expected: AgentSession | undefined, expectedDriver: AgentDriverId) {
@@ -192,7 +200,8 @@ export function useAgentSession({ projectId, environmentId }: AgentScope, { live
     setBusy("");
   }
 
-  async function afterExecution(signal: AbortSignal) {
+  async function afterExecution(signal: AbortSignal, tool = false) {
+    const recorded = tool ? "Tool request recorded." : "Change recorded.";
     try {
       const [snapshot, refreshed] = await Promise.all([
         request<UnifiedContextSnapshot>(graphUrl, signal), refreshWorkspace(),
@@ -200,28 +209,33 @@ export function useAgentSession({ projectId, environmentId }: AgentScope, { live
       signal.throwIfAborted();
       const graph = checked(snapshot, { projectId, environmentId });
       setData((old) => old && { ...old, graph });
-      if (refreshed === false) setError("Change recorded. The workspace could not refresh.");
+      if (refreshed === false) setError(`${recorded} The workspace could not refresh.`);
     } catch (cause) {
       // The decision was recorded. A failed readback must never re-enable its submit button.
       if (signal.aborted) return;
       verified.current = null;
       setData(null);
-      setError(errorMessage(cause, "Change recorded. Reload to check the service before requesting another change."));
+      setError(errorMessage(cause, `${recorded} Reload to check the outcome before requesting another change.`));
     }
   }
 
   function turn(input: TurnRequest) {
     if (!data || (session && session.activeDriver !== driverId)) return Promise.resolve(false);
-    const read = live && (input.kind === "ask" || input.kind === "diagnose");
-    const label = read ? (session ? "Reading project context…" : "Starting chat…")
+    const conversational = live && ((input.kind === "ask" && !input.tool) || input.kind === "diagnose");
+    const label = conversational ? (session ? "Reading project context…" : "Starting chat…")
+      : input.tool ? "Requesting tool…"
       : !live ? "Analyzing project…" : input.runNow ? "Running change…" : "Preparing change…";
     return run(label, async (signal) => {
-      const body = turnBody(input, driverId, data.graph, live);
+      const body = turnBody(input, driverId, data.graph, live, settingsRevision);
       const current = session ?? accept(await request<SessionResult>("/api/agent-sessions", signal, {
         projectId, environmentId, driverId,
       }), undefined, driverId);
       signal.throwIfAborted();
-      if (live) {
+      if (body.tool) {
+        // Direct input may include a file or source code. Keep it out of retry state.
+        retry.current = null;
+        body.requestId = requestId();
+      } else if (live) {
         const key = JSON.stringify([scope, current.id, body]);
         if (retry.current?.key !== key) retry.current = { key, id: requestId(), sessionId: current.id };
         body.requestId = retry.current.id;
@@ -238,11 +252,15 @@ export function useAgentSession({ projectId, environmentId }: AgentScope, { live
         : await request<SessionResult>(`/api/agent-sessions/${current.id}/turns`, signal, body);
       signal.throwIfAborted();
       if (live && !result.snapshot) throw new Error("Missing snapshot.");
-      const record = live ? confirmedTurn(result.session, body, data.graph, result.replayed) : undefined;
+      const refreshNeeded = live && confirmedTurn(result.session, body, data.graph, result.replayed);
       accept(result, current, driverId);
       retry.current = null;
-      if (record?.runNow) await afterExecution(signal);
-    }, read ? input.prompt || "Diagnose issues" : undefined);
+      if (refreshNeeded) {
+        setPending(null);
+        setBusy("Refreshing context…");
+        await afterExecution(signal, body.tools);
+      }
+    }, conversational ? input.prompt || "Diagnose issues" : undefined);
   }
 
   function handoff() {
@@ -254,20 +272,35 @@ export function useAgentSession({ projectId, environmentId }: AgentScope, { live
     });
   }
 
-  function decide(approval: ApprovalRecord, decision: ApprovalDecision) {
-    if (!session || !session.approvals.some((item) => item.id === approval.id && item.status === "pending_approval"
-      && item.actionDigest === approval.actionDigest)) return;
-    void run(decision === "approve" ? "Executing approved change…" : "Rejecting change…", async (signal) => {
-      const result = await request<SessionResult>(`/api/agent-sessions/${session.id}/approvals/${approval.id}`, signal, {
-        actionDigest: approval.actionDigest, decision,
-      });
-      const decided = result.session.approvals.find((item) => item.id === approval.id);
-      if (!decided || decided.actionDigest !== approval.actionDigest || (decision === "reject"
-        ? decided.status !== "rejected" : !["approved", "executed", "failed"].includes(decided.status))) {
+  function decide(approval: ApprovalRecord | ToolCallRecord, decision: ApprovalDecision, fields?: Record<string, string>) {
+    if (!session || decided.current.has(approval.id) || (decision !== "approve" && decision !== "reject")) return;
+    const toolTurn = session.turns.find(turn => turn.tools?.some(tool => tool.id === approval.id));
+    const review = toolTurn ? toolTurn.tools?.find(tool => tool.id === approval.id)
+      : session.approvals.find(item => item.id === approval.id);
+    if (!review || review.status !== "pending_approval" || review.actionDigest !== approval.actionDigest
+      || ("name" in review ? !("name" in approval) || review.name !== approval.name : "name" in approval)) return;
+    if ("name" in review) {
+      if (!live || driverId !== session.activeDriver || Date.parse(review.expiresAt) <= Date.now()) return;
+      const handoff = session.handoffs.at(-1);
+      if (decision === "approve" && (review.settingsRevision !== settingsRevision || review.graphRevision !== data?.graph.graphRevision
+        || toolTurn?.driverId !== session.activeDriver || (handoff && Date.parse(handoff.createdAt) > Date.parse(review.createdAt)))) return;
+    }
+    void run(decision === "approve" ? "Sending approval…" : "Rejecting request…", async (signal) => {
+      const result = await submitDecision(session.id, review, decision, signal, fields);
+      const outcome = toolTurn
+        ? result.session.turns.find(turn => turn.id === toolTurn.id)?.tools?.find(tool => tool.id === review.id)
+        : result.session.approvals.find(item => item.id === review.id);
+      if (!outcome || outcome.actionDigest !== review.actionDigest
+        || ("name" in review && (!("name" in outcome) || outcome.name !== review.name
+          || outcome.settingsRevision !== review.settingsRevision || outcome.graphRevision !== review.graphRevision))
+        || (decision === "reject" ? outcome.status !== "rejected" : !["approved", "executed", "failed"].includes(outcome.status))) {
         throw new Error("Unconfirmed approval decision.");
       }
       accept(result, session, session.activeDriver);
-      if (decision === "approve") await afterExecution(signal);
+      decided.current.add(review.id);
+      if (decision === "approve" && (!("name" in review) || getTool(review.name).risk !== "look")) {
+        await afterExecution(signal, !!toolTurn);
+      }
     });
   }
 

@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough, Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GET as graph } from "@/app/api/projects/[projectId]/context-graph/route";
 import { GET as drivers } from "@/app/api/agent-drivers/route";
@@ -12,15 +14,27 @@ import { POST as turn } from "@/app/api/agent-sessions/[id]/turns/route";
 import { POST as handoff } from "@/app/api/agent-sessions/[id]/handoff/route";
 import { POST as decide } from "@/app/api/agent-sessions/[id]/approvals/[approvalId]/route";
 import { sealSession } from "../session";
-import { AgentSessionStore } from "./store";
+import { AgentSessionStore, toolDrafts } from "./store";
 import { readAgentSettings, writeAgentSettings } from "./preferences";
-import type { AgentAccess } from "./preferences-types";
-import type { AgentSession, AgentTurnEvent, ApprovalRecord } from "./types";
+import type { AgentAccess, ToolRules } from "./preferences-types";
+import { toolCatalog } from "./tools/catalog";
+import type { AgentSession, AgentTurnEvent, ApprovalRecord, ToolCallRecord, ToolRequest } from "./types";
 
-const state = vi.hoisted(() => ({ token: "", logs: vi.fn() }));
+const state = vi.hoisted(() => ({
+  token: "", logs: vi.fn(), runtime: vi.fn(), spawn: vi.fn(),
+  listContainers: vi.fn(), getContainer: vi.fn(), exec: vi.fn(),
+}));
 vi.mock("server-only", () => ({}));
 vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => ({ value: state.token }) }) }));
-vi.mock("../docker", () => ({ listRuntimeStates: async () => { throw new Error("no docker"); }, readDeploymentRuntimeLogs: state.logs }));
+vi.mock("node:child_process", () => ({ spawn: state.spawn }));
+vi.mock("dockerode", () => ({ default: class {
+  listContainers = state.listContainers;
+  getContainer = state.getContainer;
+} }));
+vi.mock("../docker", async importOriginal => ({
+  ...await importOriginal<typeof import("../docker")>(),
+  listRuntimeStates: state.runtime, readDeploymentRuntimeLogs: state.logs,
+}));
 
 const scope = { projectId: "p", environmentId: "e" };
 const initial = { ...scope, driverId: "codex-cli" };
@@ -50,6 +64,11 @@ function req(method = "GET", data?: unknown, query = "", headers: Record<string,
   });
 }
 
+function live(id: string, input: object, signal?: AbortSignal) {
+  const request = req("POST", input, "", { origin, accept: "application/x-ndjson" });
+  return turn(signal ? new Request(request, { signal }) : request, params(id));
+}
+
 async function read(response: Response, status = 200) {
   expect(response.headers.get("Cache-Control")).toBe("no-store");
   const text = await response.text();
@@ -72,15 +91,15 @@ async function plan(id: string, fields: Record<string, string> = { action: "serv
   return approval;
 }
 
-function approve(id: string, entry: ApprovalRecord) {
+function approve(id: string, entry: ApprovalRecord | ToolCallRecord) {
   return decide(req("POST", { decision: "approve", actionDigest: entry.actionDigest }), params(id, entry.id));
 }
 
 const journal = () => new AgentSessionStore("user:owner");
-async function access(mode: AgentAccess, name = "Agent") {
+async function access(mode: AgentAccess, name = "Agent", toolRules: ToolRules = {}) {
   const store = journal();
   const { revision } = await readAgentSettings(store, scope.projectId, true);
-  return writeAgentSettings(store, scope.projectId, true, { revision, name, access: mode });
+  return writeAgentSettings(store, scope.projectId, true, { revision, name, access: mode, toolRules });
 }
 
 async function ollama(run: (init: RequestInit) => Promise<Response>) {
@@ -103,6 +122,11 @@ beforeEach(async () => {
   vi.stubEnv("SWITCHYARD_OLLAMA_URL", "");
   state.token = sealSession({ email: "same@example.test", dokployCookie: "dokploy=canary" });
   state.logs.mockReset().mockResolvedValue({ lines: [{ text: "failure env-canary Bearer logs-canary" }] });
+  state.runtime.mockReset().mockRejectedValue(new Error("no docker"));
+  state.spawn.mockReset();
+  state.listContainers.mockReset();
+  state.getContainer.mockReset();
+  state.exec.mockReset();
   actor = "owner";
   role = "owner";
   organizationId = projectOrganization = undefined;
@@ -397,6 +421,34 @@ describe("provider-independent agent permissions", () => {
     expect(writes).toEqual([]);
   });
 
+  it("applies tool rules to the older plan, immediate execution and pending approval paths", async () => {
+    const { id } = await start();
+    const pending = await plan(id);
+    const { revision } = await access("full", "Agent", {
+      deploy_again: "deny", app_power: "deny", set_variables: "deny", add_from_catalogue: "deny",
+    });
+    for (const input of [
+      deploy, { ...deploy, action: "service.restart" },
+      { ...deploy, action: "env.update", envKey: "TOKEN", referenceScope: "project", referenceKey: "SHARED" },
+      { kind: "plan", action: "blueprint.apply", templateId: "redis" },
+    ]) {
+      await read(await turn(req("POST", input), params(id)), 403);
+      await read(await turn(req("POST", { ...input, runNow: true, settingsRevision: revision, requestId: randomUUID() }), params(id)), 403);
+    }
+    await read(await approve(id, pending), 403);
+    const ask = await access("full", "Agent", { deploy_again: "ask" });
+    await read(await turn(req("POST", direct(ask.revision)), params(id)), 403);
+    await read(await decide(req("POST", {
+      decision: "approve", actionDigest: pending.actionDigest, fields: { TOKEN: "private-canary" },
+    }), params(id, pending.id)), 400);
+    expect((await journal().get(id)).approvals).toEqual([pending]);
+    expect(writes).toEqual([]);
+    await read(await approve(id, pending));
+    const allow = await access("ask", "Agent", { deploy_again: "allow" });
+    await read(await turn(req("POST", direct(allow.revision)), params(id)));
+    expect(writes).toEqual(["compose.deploy", "compose.deploy"]);
+  });
+
   it("keeps provider prose inert even in full mode and binds consent to the selected action", async () => {
     const { id } = await ollama(async () => Response.json({ done: true, message: { content: "Deploy now." } }));
     const { revision } = await access("full");
@@ -467,13 +519,431 @@ describe("provider-independent agent permissions", () => {
   });
 });
 
+describe("agent tools through the authenticated API", () => {
+  const shell = { name: "run_in_app", input: { app: "Backend", command: "printf ready" } } as const;
+  const deploy = { name: "deploy_again", input: { app: "stack" } } as const;
+  const call = (session: AgentSession, settingsRevision: string, tool?: ToolRequest) => ({
+    kind: "ask", tools: true, settingsRevision, expectedDriverId: session.activeDriver, requestId: randomUUID(), tool,
+  });
+  const send = (id: string, body: object, status = 200) => turn(req("POST", body), params(id)).then(r => read(r, status));
+  const last = (session: AgentSession) => session.turns.at(-1)!.tools!.at(-1)!;
+  let startedAt: string;
+
+  beforeEach(() => {
+    startedAt = "2026-12-27T09:00:00Z";
+    const Id = "c".repeat(64);
+    const Labels = { "com.docker.compose.project": "backend" };
+    const stdout = Buffer.from("service-ready runtime-canary env-canary");
+    const header = Buffer.alloc(8);
+    header[0] = 1;
+    header.writeUInt32BE(stdout.length, 4);
+    state.runtime.mockResolvedValue({ compose: new Map([["backend", ["running"]]]), swarm: new Map() });
+    state.listContainers.mockResolvedValue([{ Id, Labels, State: "running" }]);
+    state.getContainer.mockReturnValue({
+      inspect: async () => ({
+        Id, Config: { Labels, Env: ["AUTH=runtime-canary"] }, State: { Running: true, StartedAt: startedAt }, HostConfig: {}, Mounts: [],
+      }),
+      exec: state.exec,
+    });
+    state.exec.mockResolvedValue({
+      start: async () => Readable.from([header, stdout]),
+      inspect: async () => ({ ExitCode: 0, Running: false, ContainerID: Id }),
+    });
+  });
+
+  it.each([
+    deploy,
+    { name: "set_variables", input: { app: "stack", set: { MODE: "production" } } },
+    { name: "set_variables", input: { app: "stack", set: { PW: "${{Data.PGPASSWORD}}" } } },
+    { name: "ask_for_secret", input: { app: "stack", name: "TOKEN", why: "Configure the API" } },
+    { name: "connect", input: { app: "stack", database: "Data" } },
+  ] as const)("rejects $name if a resolved database credential rotates without changing the graph (#%#)", async tool => {
+    databasePassword = "original-canary";
+    const newReference = tool.name === "connect" || (tool.name === "set_variables" && "PW" in tool.input.set);
+    overrides = { env: newReference ? "" : "PW=${{Data.PGPASSWORD}}" };
+    const session = await start();
+    const request = call(session, (await access("ask")).revision, tool);
+    const entry = last((await send(session.id, request)).session);
+    expect(entry.status).toBe("pending_approval");
+    databasePassword = "rotated-canary";
+    const snapshot = await read(await graph(req("GET", undefined, "?environmentId=e"), project()));
+    expect(snapshot.graphRevision).toBe(entry.graphRevision);
+    await read(await decide(req("POST", {
+      decision: "approve", actionDigest: entry.actionDigest,
+      ...(entry.secretField ? { fields: { TOKEN: "private-canary" } } : {}),
+    }), params(session.id, entry.id)), 409);
+    expect(writes).toEqual([]);
+    expect(last(await journal().get(session.id)).status).toBe("pending_approval");
+  });
+
+  it("rejects a database power request if its own credentials change without a graph change", async () => {
+    databasePassword = "original-canary";
+    const session = await start();
+    const request = call(session, (await access("ask")).revision, {
+      name: "app_power", input: { app: "Data", action: "restart" },
+    });
+    const entry = last((await send(session.id, request)).session);
+    databasePassword = "rotated-canary";
+    const snapshot = await read(await graph(req("GET", undefined, "?environmentId=e"), project()));
+    expect(snapshot.graphRevision).toBe(entry.graphRevision);
+    await read(await approve(session.id, entry), 409);
+    expect(writes).toEqual([]);
+  });
+
+  it("checks references again after claiming an approved private edit", async () => {
+    databasePassword = "original-canary";
+    overrides = { env: "PW=${{Data.PGPASSWORD}}" };
+    const session = await start();
+    const request = call(session, (await access("ask")).revision, {
+      name: "ask_for_secret", input: { app: "stack", name: "TOKEN", why: "Configure the app" },
+    });
+    const entry = last((await send(session.id, request)).session);
+    const remote = network.getMockImplementation()!;
+    network.mockImplementation(async (url, init) => {
+      if (String(url).endsWith("compose.one?composeId=stack") && last(await journal().get(session.id)).status === "approved") {
+        databasePassword = "rotated-canary";
+      }
+      return remote(url, init);
+    });
+    const result = await read(await decide(req("POST", {
+      decision: "approve", actionDigest: entry.actionDigest, fields: { TOKEN: "private-canary" },
+    }), params(session.id, entry.id)));
+    expect(last(result.session).status).toBe("failed");
+    expect(databasePassword).toBe("rotated-canary");
+    expect(writes).toEqual([]);
+  });
+
+  it("requires opt-in, current driver and settings, a retry ID and an exact catalog input", async () => {
+    const session = await start();
+    const input = call(session, (await access("full")).revision, shell);
+    for (const change of [
+      { tools: undefined }, { tools: false }, { tool: undefined }, { tool: null }, { tool: [] }, { kind: "diagnose" },
+      { requestId: undefined }, { requestId: "no" }, { expectedDriverId: undefined }, { settingsRevision: undefined },
+      { settingsRevision: "bad" }, { runNow: true }, { fields: { TOKEN: "private-canary" } },
+      { tool: { ...shell, name: "constructor" } }, { tool: { ...shell, mode: "allow" } },
+      { tool: { ...shell, input: { app: "stack" } } }, { tool: { ...shell, input: { ...shell.input, container: "other" } } },
+      { tool: { ...shell, input: { ...shell.input, command: "x".repeat(2001) } } },
+    ]) await send(session.id, { ...input, ...change }, 400);
+    await send(session.id, { ...input, expectedDriverId: "gemini-cli" }, 409);
+    await access("full", "Renamed");
+    await send(session.id, input, 409);
+    expect((await journal().get(session.id)).turns).toEqual([]);
+    expect(state.exec).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+  });
+
+  it("applies the Read preset and its exceptions in both directions", async () => {
+    const session = await start();
+    const listApps = { name: "list_apps", input: {} } as const;
+    const { revision } = await access("read");
+    const inspect = async (revision: string, tool: ToolRequest) =>
+      last((await send(session.id, call(session, revision, tool))).session);
+    expect(await inspect(revision, listApps)).toMatchObject({
+      mode: "allow", status: "executed", output: expect.stringContaining("Backend"),
+    });
+    expect(await inspect(revision, shell)).toMatchObject({ mode: "deny", status: "denied" });
+    expect(state.listContainers).not.toHaveBeenCalled();
+    const custom = await access("read", "Agent", { list_apps: "deny", run_in_app: "allow" });
+    expect(await inspect(custom.revision, listApps)).toMatchObject({ mode: "deny", status: "denied" });
+    expect(await inspect(custom.revision, shell)).toMatchObject({ mode: "allow", status: "executed" });
+    expect(state.exec).toHaveBeenCalledOnce();
+  });
+
+  it.each([0, 500])("claims an explicit Allow once before dispatch, including on ambiguous failure (%i)", async status => {
+    const session = await start();
+    const { revision } = await access("ask", "Agent", { deploy_again: "allow" });
+    const request = call(session, revision, deploy);
+    let claimed: ToolCallRecord | undefined;
+    onWrite = async () => { claimed = last(await journal().get(session.id)); };
+    failureStatus = status;
+    const results = await Promise.all([send(session.id, request), send(session.id, request)]);
+    expect(claimed).toMatchObject({ name: deploy.name, status: "approved" });
+    expect(results.filter(r => r.replayed)).toHaveLength(1);
+    expect(results[0].session).toEqual(results[1].session);
+    const saved = await journal().get(session.id);
+    expect(saved.turns).toHaveLength(1);
+    expect(last(saved)).toMatchObject({ id: claimed?.id, status: status ? "failed" : "executed", mode: "allow" });
+    expect(toolDrafts(saved)).toEqual({});
+    expect(await journal().readReceipts()).toMatchObject([{
+      ...scope, operation: deploy.name, approvalId: claimed?.id, decision: "direct", outcome: status ? "failed" : "acknowledged",
+    }]);
+    const history = await read(await receipts(req("GET", undefined, "?projectId=p&environmentId=e")));
+    expect(history.receipts).toEqual(await journal().readReceipts());
+    expect(JSON.stringify(history)).not.toMatch(/stack|input|preview|output|actionDigest/);
+    await read(await approve(session.id, last(saved)), 409);
+    await send(session.id, { ...request, tool: shell }, 409);
+    expect(writes).toEqual(["compose.deploy"]);
+    expect(state.exec).not.toHaveBeenCalled();
+  });
+
+  it("recovers a streamed request cancelled during dispatch without sending the write again", async () => {
+    const session = await start();
+    const request = call(session, (await access("full")).revision, deploy);
+    const stop = new AbortController();
+    onWrite = async () => stop.abort("client-canary");
+    const response = await live(session.id, request, stop.signal);
+    expect(await response.text()).not.toMatch(/canary|"result"/);
+    expect(stop.signal.aborted).toBe(true);
+    const replay = await send(session.id, request);
+    expect(replay.replayed).toBe(true);
+    expect(last(replay.session)).toMatchObject({ status: "executed", name: deploy.name });
+    expect(writes).toEqual(["compose.deploy"]);
+  });
+
+  it("binds Ask to the exact request, keeps drafts private and makes rejection final", async () => {
+    const session = await start();
+    const input = { ...shell.input, command: "TOKEN=env-canary printf ready" };
+    const request = call(session, (await access("ask")).revision, { ...shell, input });
+    const result = await send(session.id, request);
+    const entry = last(result.session);
+    expect(entry).toMatchObject({ name: shell.name, mode: "ask", status: "pending_approval" });
+    expect(entry).not.toHaveProperty("input");
+    expect(toolDrafts(await journal().get(session.id))[entry.id].input).toEqual(input);
+    expect(JSON.stringify(await read(await detail(req(), params(session.id))))).not.toContain("pendingInputs");
+    await send(session.id, { ...request, tool: shell }, 409);
+    await read(await approve(session.id, { ...entry, actionDigest: "sha256:" + "0".repeat(64) }), 409);
+    const route = params(session.id, entry.id);
+    const actionDigest = entry.actionDigest;
+    await read(await decide(req("POST", { decision: "approve", actionDigest, input: deploy.input }), route), 400);
+    await read(await decide(req("POST", { decision: "approve", actionDigest, fields: { TOKEN: "canary" } }), route), 400);
+    await read(await decide(req("POST", { decision: "reject", actionDigest }), route));
+    await read(await approve(session.id, entry), 409);
+    const replay = await send(session.id, request);
+    expect(replay.replayed).toBe(true);
+    expect(last(replay.session)).toMatchObject({ id: entry.id, status: "rejected" });
+    expect(toolDrafts(await journal().get(session.id))).toEqual({});
+    expect(await journal().readReceipts()).toMatchObject([{
+      ...scope, operation: shell.name, decision: "rejected", outcome: "not_sent",
+    }]);
+    expect(state.exec).not.toHaveBeenCalled();
+  });
+
+  it.each(["settings", "graph", "container", "driver", "role", "expiry"] as const)(
+    "rechecks %s on approval before running a reviewed shell command", async change => {
+      const session = await start();
+      const request = call(session, (await access("ask")).revision, shell);
+      const entry = last((await send(session.id, request)).session);
+      if (change === "settings") await access("ask", "Renamed");
+      if (change === "graph") overrides = { name: "Other" };
+      if (change === "container") startedAt = "2026-12-27T10:00:00Z";
+      if (change === "driver") {
+        // Returning to the same provider must not revive an old review.
+        for (const driverId of ["local-ollama", session.activeDriver]) {
+          await read(await handoff(req("POST", { driverId }), params(session.id)));
+        }
+      }
+      if (change === "role") role = "viewer";
+      if (change === "expiry") {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(Date.parse(entry.expiresAt) + 1);
+      }
+      await read(await approve(session.id, entry), 409);
+      expect(state.exec).not.toHaveBeenCalled();
+      expect(writes).toEqual([]);
+    },
+  );
+
+  it("requires private entry even under Full and keeps its value out of the journal, receipts and model", async () => {
+    const prompts: string[] = [];
+    const session = await model("local-ollama", prompt => { prompts.push(prompt); return "Settings checked."; });
+    const { revision } = await access("full");
+    const input = { app: "Backend", name: "API_TOKEN", why: "Connect the app" };
+    const request = call(session, revision, { name: "ask_for_secret", input });
+    const value = "private-answer-canary";
+    await send(session.id, { ...request, tool: { ...request.tool, input: { ...input, value } } }, 400);
+    const entry = last((await send(session.id, request)).session);
+    expect(entry).toMatchObject({ name: "ask_for_secret", secretField: input.name, status: "pending_approval" });
+    const submit = (fields?: object) => decide(req("POST", {
+      decision: "approve", actionDigest: entry.actionDigest, fields,
+    }), params(session.id, entry.id));
+    for (const invalid of [undefined, {}, { OTHER: value }, { API_TOKEN: "" }, { API_TOKEN: value, OTHER: value }]) {
+      await read(await submit(invalid), 400);
+    }
+    expect(writes).toEqual([]);
+    const fields = { [entry.secretField!]: value };
+    const checkpoints: string[] = [];
+    onWrite = async () => {
+      const claimed = await journal().get(session.id);
+      checkpoints.push(JSON.stringify([claimed, toolDrafts(claimed), await journal().readReceipts()]));
+    };
+    const approved = await read(await submit(fields));
+    expect(last(approved.session)).toMatchObject({ id: entry.id, status: "executed" });
+    await read(await submit(fields), 409);
+    expect(writes).toEqual(["compose.saveEnvironment", "compose.deploy"]);
+    expect(checkpoints).toHaveLength(2);
+    expect(checkpoints.join("")).not.toContain(value);
+    const destinations = network.mock.calls.filter(([, init]) => String(init?.body).includes(value)).map(([url]) => String(url));
+    expect(destinations).toEqual([expect.stringContaining("compose.saveEnvironment")]);
+    await send(session.id, { ...call(session, revision), prompt: "Check Backend" });
+    expect(prompts.length).toBeGreaterThan(0);
+    expect(prompts.join("")).not.toContain(value);
+    const saved = await journal().get(session.id);
+    expect(toolDrafts(saved)).toEqual({});
+    expect(JSON.stringify([saved, await journal().readReceipts()])).not.toContain(value);
+  });
+
+  it.each(["settings", "role", "graph"] as const)("rechecks %s between model output and dispatch", async change => {
+    const session = await ollama(async () => {
+      if (change === "settings") await access("full", "Renamed");
+      if (change === "role") role = "viewer";
+      if (change === "graph") overrides = { appName: "other-backend" };
+      return Response.json({ done: true, message: { content: JSON.stringify({ tool: deploy.name, input: deploy.input }) } });
+    });
+    const { revision } = await access("full");
+    await send(session.id, { ...call(session, revision), prompt: "Deploy Backend" }, change === "role" ? 403 : 409);
+    expect(writes).toEqual([]);
+  });
+
+  // Drive both real adapters. Only the CLI process and Ollama HTTP response are synthetic.
+  async function model(driver: "local-ollama" | "codex-cli", answer: (prompt: string) => string) {
+    if (driver === "local-ollama") return ollama(async init =>
+      Response.json({ done: true, message: { content: answer(String(init.body)) } }));
+    vi.stubEnv("SWITCHYARD_AGENT_CLI_DIR", root);
+    vi.stubEnv("SWITCHYARD_AGENT_CLI_USER_ID", actor);
+    state.spawn.mockImplementation(() => {
+      const cli = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough() });
+      let prompt = "";
+      cli.stdin.on("data", chunk => { prompt += chunk; });
+      cli.stdin.on("finish", () => {
+        const item = { type: "agent_message", text: answer(prompt) };
+        cli.stdout.end(JSON.stringify({ type: "item.completed", item }) + '\n{"type":"turn.completed"}');
+        cli.emit("close", 0);
+      });
+      return cli;
+    });
+    return start();
+  }
+
+  describe.each(["local-ollama", "codex-cli"] as const)("%s", driver => {
+    it("rechecks membership while the model is reporting the result", async () => {
+      let count = 0;
+      const session = await model(driver, () => {
+        if (!count++) return JSON.stringify({ tool: shell.name, input: shell.input });
+        role = "viewer";
+        return "The app is ready.";
+      });
+      await send(session.id, { ...call(session, (await access("full")).revision), prompt: "Check Backend" }, 403);
+      expect(state.exec).toHaveBeenCalledOnce();
+      expect(last(await journal().get(session.id)).status).toBe("executed");
+    });
+
+    it("keeps code and URLs and sends reviewed results on follow-up without manual output", async () => {
+      const prompts: string[] = [];
+      const session = await model(driver, prompt => {
+        prompts.push(prompt);
+        return prompts.length === 1 ? JSON.stringify({ tool: shell.name, input: shell.input }) : "Checked.";
+      });
+      const { revision } = await access("ask");
+      const ask = (prompt: string) => send(session.id, { ...call(session, revision), prompt });
+      const proposed = last((await ask("See https://example.test/build then check PORT=8080 on Backend. TOKEN=env-canary")).session);
+      expect(prompts[0]).toContain("https://example.test/build");
+      expect(prompts[0]).toContain("PORT=8080");
+      expect(prompts[0]).not.toContain("env-canary");
+      await read(await approve(session.id, proposed));
+      expect(prompts).toHaveLength(1);
+      await ask("What did it report?");
+      expect(prompts[1]).toContain("service-ready");
+      expect(prompts[1]).not.toContain("canary");
+      const manual = last((await send(session.id, call(session, revision, shell))).session);
+      await read(await approve(session.id, manual));
+      await ask("What is the status?");
+      expect(prompts[2]).not.toContain("service-ready");
+    });
+
+    it("advertises all 57 tools and returns a redacted shell observation to the model under Full", async () => {
+      const prompts: string[] = [];
+      const session = await model(driver, prompt => {
+        prompts.push(prompt);
+        return prompts.length === 1 ? JSON.stringify({ tool: shell.name, input: shell.input }) : "The app is ready.";
+      });
+      const input = { ...call(session, (await access("full")).revision), prompt: "Check Backend with a command" };
+      const response = await live(session.id, input);
+      expect(response.headers.get("content-type")).toContain("application/x-ndjson");
+      const wire = await response.text();
+      expect(wire).not.toMatch(/canary|dokploy=|pendingInputs/);
+      const events = wire.trim().split("\n").map(line => JSON.parse(line));
+      const result = events.at(-1);
+      expect(result).toMatchObject({ type: "result", requestId: input.requestId, sessionId: session.id });
+      expect(prompts).toHaveLength(2);
+      expect(toolCatalog).toHaveLength(57);
+      for (const { name } of toolCatalog) expect(prompts[0]).toContain(name + "(");
+      const record = last(result.session);
+      expect(record).toMatchObject({
+        name: shell.name, status: "executed", mode: "allow", output: expect.stringContaining("service-ready"),
+      });
+      expect(result.session.turns[0]).toMatchObject({
+        driverId: driver, source: "external", response: "The app is ready.", approvalIds: [],
+      });
+      expect(prompts[1]).toContain("service-ready");
+      expect(prompts.join("")).not.toMatch(/canary|dokploy=|actionDigest/);
+      expect(prompts[1]).not.toContain(record.actionDigest);
+      expect(prompts[1]).not.toContain(record.id);
+      expect((await send(session.id, input)).replayed).toBe(true);
+      expect(prompts).toHaveLength(2);
+      expect(state.exec).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        Cmd: ["sh", "-c", expect.any(String), "sh", shell.input.command], Privileged: false,
+      }));
+      expect(writes).toEqual([]);
+    });
+
+    it.each(["ask", "deny"] as const)("honors a shell %s override even under Full", async mode => {
+      const session = await model(driver, () => JSON.stringify({ tool: shell.name, input: shell.input }));
+      const { revision } = await access("full", "Agent", { run_in_app: mode });
+      const result = await send(session.id, { ...call(session, revision), prompt: "Check Backend with a command" });
+      const record = last(result.session);
+      expect(record).toMatchObject({ mode, name: shell.name, status: mode === "ask" ? "pending_approval" : "denied" });
+      expect(state.exec).not.toHaveBeenCalled();
+      if (mode === "deny") {
+        await read(await approve(session.id, record), 409);
+        expect(state.exec).not.toHaveBeenCalled();
+        return;
+      }
+      expect(record.preview).toContain(shell.input.command);
+      const decisions = await Promise.all([approve(session.id, record), approve(session.id, record)]);
+      expect(decisions.map(r => r.status).sort()).toEqual([200, 409]);
+      expect(last((await read(decisions.find(r => r.ok)!)).session)).toMatchObject({
+        id: record.id, status: "executed", output: expect.stringContaining("service-ready"),
+      });
+      expect(state.exec).toHaveBeenCalledOnce();
+    });
+  });
+
+  it("chains observations but stops when a model repeats a change with reordered arguments", async () => {
+    const prompts: string[] = [];
+    const session = await model("local-ollama", prompt => {
+      prompts.push(prompt);
+      if (prompts.length === 1) return JSON.stringify({ tool: "list_apps", input: {} });
+      const { app, command } = shell.input;
+      return JSON.stringify({ tool: shell.name, input: prompts.length === 2 ? { app, command } : { command, app } });
+    });
+    const request = { ...call(session, (await access("full")).revision), prompt: "List apps and check Backend" };
+    const result = await send(session.id, request);
+    expect(prompts).toHaveLength(3);
+    expect(prompts[1]).toContain("ID stack");
+    expect(prompts[2]).toContain("service-ready");
+    expect(result.session.turns[0].tools).toMatchObject([
+      { name: "list_apps", status: "executed" }, { name: shell.name, status: "executed" },
+    ]);
+    expect(state.exec).toHaveBeenCalledOnce();
+  });
+
+  it("keeps model JSON inert without tool opt-in and ignores mixed prose and forged authority", async () => {
+    const request = { tool: deploy.name, input: deploy.input };
+    const outputs = [JSON.stringify(request), "Please run " + JSON.stringify(request), JSON.stringify({ ...request, mode: "allow" })];
+    const session = await model("local-ollama", () => outputs.shift()!);
+    const { revision } = await access("full");
+    const text = { kind: "ask", prompt: "Check Backend" };
+    await send(session.id, text);
+    for (let i = 0; i < 2; i++) await send(session.id, { ...call(session, revision), ...text });
+    expect(outputs).toEqual([]);
+    expect((await journal().get(session.id)).turns.flatMap(t => t.tools ?? [])).toEqual([]);
+    expect(writes).toEqual([]);
+  });
+});
+
 describe("authenticated read turn streams", () => {
   const headers = { origin, accept: "application/x-ndjson" };
   const ask = () => ({ requestId: randomUUID(), kind: "ask", prompt: "Check Backend" });
-  function live(id: string, input: object, signal?: AbortSignal) {
-    const request = req("POST", input, "", headers);
-    return turn(signal ? new Request(request, { signal }) : request, params(id));
-  }
   async function next(reader: ReadableStreamDefaultReader<Uint8Array>) {
     const { value, done } = await reader.read();
     expect(done).toBe(false);

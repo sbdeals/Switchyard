@@ -1,4 +1,5 @@
 import "server-only";
+import { TASK_NAMESPACE, runDueTasks } from "../agent-runtime/tools/tasks";
 import { RECOVERY_NAMESPACE, runDueBackups } from "../dr-backups";
 import { backupAdapter } from "../dr-backups/adapter";
 import { runDueWorkflows, WORKFLOW_NAMESPACE } from "../workflows";
@@ -48,9 +49,11 @@ export function startSchedules() {
   if (runtime.__switchyardSchedules) return;
   const workflows = queue(WORKFLOW_NAMESPACE, runDueWorkflows);
   const backups = queue(RECOVERY_NAMESPACE, scope => runDueBackups(scope, backupAdapter));
+  const tasks = queue(TASK_NAMESPACE, runDueTasks);
   function run() {
     void workflows();
     void backups();
+    void tasks();
   }
   runtime.__switchyardSchedules = setInterval(run, 15_000);
   runtime.__switchyardSchedules.unref?.();

@@ -2,26 +2,33 @@ import { useEffect, useId, useState } from "react";
 import { Check, X } from "lucide-react";
 import type { ApprovalDecision, ApprovalRecord } from "@/lib/agent-runtime/types";
 
-export function ApprovalCard({ approval, environmentName, disabled, stale, onDecision, inChat = false }: {
+export function useReviewExpiry(expiresAt: string) {
+  const [expired, setExpired] = useState(() => !(Date.parse(expiresAt) > Date.now()));
+  useEffect(() => {
+    const timer = window.setTimeout(() => setExpired(true), Date.parse(expiresAt) - Date.now());
+    return () => window.clearTimeout(timer);
+  }, [expiresAt]);
+  // A background tab can delay the timer until after the next click.
+  return { expired, stillValid: () => !expired && Date.parse(expiresAt) > Date.now() };
+}
+
+export function ApprovalCard({ approval, environmentName, disabled, stale, blocked, onDecision, inChat = false }: {
   approval: ApprovalRecord;
   environmentName: string;
   disabled: boolean;
   stale: boolean;
+  blocked?: string;
   inChat?: boolean;
   onDecision: (decision: ApprovalDecision) => void;
 }) {
   const { action, expiresAt } = approval;
   const target = useId();
   const changes = useId();
-  const [expired, setExpired] = useState(() => !(Date.parse(expiresAt) > Date.now()));
-  useEffect(() => {
-    const timer = window.setTimeout(() => setExpired(true), Date.parse(expiresAt) - Date.now());
-    return () => window.clearTimeout(timer);
-  }, [expiresAt]);
+  const { expired, stillValid } = useReviewExpiry(expiresAt);
   const pending = approval.status === "pending_approval" && !expired;
+  const warning = blocked || (stale && "The project changed. Review a new plan before executing.");
   function decide(decision: ApprovalDecision) {
-    // Background tabs can delay expiry timers until after the next click.
-    if (disabled || !pending || (decision === "approve" && stale) || !(Date.parse(expiresAt) > Date.now())) return;
+    if (disabled || !pending || (decision === "approve" && warning) || !stillValid()) return;
     onDecision(decision);
   }
   const information = <>
@@ -52,15 +59,15 @@ export function ApprovalCard({ approval, environmentName, disabled, stale, onDec
       {!restart && diff}
       {expired ? (
         <p className="text-[var(--color-warn)]">Expired. Request a new plan.</p>
-      ) : stale ? (
-        <p className="text-[var(--color-warn)]">The project changed. Review a new plan before executing.</p>
+      ) : warning ? (
+        <p className="text-[var(--color-warn)]">{warning}</p>
       ) : (
         <p className="text-[var(--color-fg-muted)]">Expires <time dateTime={expiresAt}>{new Date(expiresAt).toLocaleString()}</time></p>
       )}
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
-          disabled={disabled || !pending || stale}
+          disabled={disabled || !pending || !!warning}
           aria-describedby={`${target} ${changes}`}
           onClick={() => decide("approve")}
           className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--color-brand-strong)] px-3 py-2.5 font-medium text-white hover:bg-[var(--color-brand-deep)] disabled:opacity-50"

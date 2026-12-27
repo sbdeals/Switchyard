@@ -247,6 +247,10 @@ describe("logoutAction", () => {
 
   it.each(["unreachable", "500", "timeout"])("still clears and redirects on %s without logging secrets", async (failure) => {
     ctx.token = sealed();
+    const tasks = await import("@/lib/agent-runtime/tools/task-sessions");
+    const request = new Request("https://dashboard.test/", { headers: { cookie: session.SESSION_COOKIE + "=" + ctx.token } });
+    tasks.rememberTaskSession("user", "org", request);
+    expect(tasks.taskSessionCurrent("user", "org", request)).toBe(true);
     const sensitive = `${dokployCookie} ${ctx.token} synthetic-response-secret`;
     signOut = (init) => {
       if (failure === "500") return new Response(sensitive, { status: 500 });
@@ -267,11 +271,13 @@ describe("logoutAction", () => {
     if (failure === "timeout") {
       await vi.advanceTimersByTimeAsync(2_999);
       expect(ctx.set).not.toHaveBeenCalled();
+      expect(tasks.taskSessionCurrent("user", "org", request)).toBe(false);
       await vi.advanceTimersByTimeAsync(1);
       expect(AbortSignal.timeout).toHaveBeenCalledExactlyOnceWith(3_000);
     }
     expect(await result).toBe("/login");
     expectCleared();
+    expect(tasks.taskSessionCurrent("user", "org", request)).toBe(false);
     expect(console.warn).toHaveBeenCalledExactlyOnceWith("[logout] Dokploy sign-out failed; clearing the local session anyway.");
     for (const method of [console.log, console.info, console.warn, console.error, console.debug]) {
       const messages = JSON.stringify(vi.mocked(method).mock.calls);

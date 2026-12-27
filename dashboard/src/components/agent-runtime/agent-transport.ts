@@ -1,7 +1,9 @@
 import { ApiError, apiFetch } from "@/lib/api-client";
 import { SESSION_EXPIRED_MESSAGE } from "@/lib/action-call";
 import { setSessionExpired } from "@/lib/session-expiry";
-import type { AgentScope, AgentTurnEvent, TurnRequest } from "@/lib/agent-runtime/types";
+import type {
+  AgentScope, AgentSession, AgentTurnEvent, ApprovalDecision, ApprovalRecord, ToolCallRecord, TurnRequest,
+} from "@/lib/agent-runtime/types";
 
 const options = { cache: "no-store", mode: "same-origin", redirect: "error" } as const;
 const ndjson = "application/x-ndjson";
@@ -31,6 +33,29 @@ export async function request<T>(url: string, signal: AbortSignal, body?: object
   return data;
 }
 
+/** Only the reviewed private field can accompany approval. Never retain or echo the answer. */
+export async function submitDecision(
+  sessionId: string, approval: ApprovalRecord | ToolCallRecord, decision: ApprovalDecision,
+  signal: AbortSignal, fields?: Record<string, string>,
+) {
+  const url = `/api/agent-sessions/${sessionId}/approvals/${approval.id}`;
+  const body = { decision, actionDigest: approval.actionDigest };
+  if (decision !== "approve" || !("name" in approval) || approval.name !== "ask_for_secret" || !approval.secretField) {
+    return request<{ session: AgentSession }>(url, signal, body);
+  }
+  const key = approval.secretField;
+  const value = fields && Object.hasOwn(fields, key) ? fields[key] : undefined;
+  if (typeof value !== "string" || !value.trim()) throw new ApiError("Enter the private value to approve.", 400);
+  if (value.length > 16_384) throw new ApiError("Enter at most 16,384 characters.", 400);
+  try {
+    return await request<{ session: AgentSession }>(url, signal, { ...body, fields: { [key]: value } });
+  } catch (cause) {
+    if (cause instanceof ApiError && cause.status === 401) throw cause;
+    if (cause instanceof ApiError && cause.status === 400) throw new ApiError("Check the private value.", 400);
+    throw new Error("Unconfirmed private input.");
+  }
+}
+
 /** A dropped acknowledgement can follow a successful unlink. Probe the exact record, never repeat the DELETE. */
 export async function deleteSession(id: string, signal: AbortSignal) {
   const url = `/api/agent-sessions/${id}`;
@@ -55,12 +80,27 @@ export async function deleteSession(id: string, signal: AbortSignal) {
   throw unconfirmed();
 }
 
-type ReadRequest = TurnRequest & { kind: "ask" | "diagnose"; requestId: string };
+type StreamRequest = TurnRequest & { kind: "ask" | "diagnose"; requestId: string };
 type Phase = Extract<AgentTurnEvent, { type: "phase" }>;
 
-/** Never render upstream fragments. Only a persisted, redacted result supplies answer text. */
 export async function streamTurn(
-  scope: AgentScope, sessionId: string, input: ReadRequest, signal: AbortSignal,
+  scope: AgentScope, sessionId: string, input: StreamRequest, signal: AbortSignal,
+  onPhase: (phase: Phase) => void,
+) {
+  try {
+    return await receiveTurn(scope, sessionId, input, signal, onPhase);
+  } catch (cause) {
+    // A tool may already have changed the workspace. Do not offer a blind retry.
+    if (input.tools && (cause instanceof TransportInterrupted || (cause instanceof ApiError && cause.status >= 500))) {
+      throw new Error("Unconfirmed tool request.");
+    }
+    throw cause;
+  }
+}
+
+/** Never render upstream fragments. Only a persisted, redacted result supplies answer text. */
+async function receiveTurn(
+  scope: AgentScope, sessionId: string, input: StreamRequest, signal: AbortSignal,
   onPhase: (phase: Phase) => void,
 ) {
   const url = `/api/agent-sessions/${sessionId}/turns`;
@@ -111,6 +151,8 @@ export async function streamTurn(
             setSessionExpired(true);
             throw new ApiError(SESSION_EXPIRED_MESSAGE, 401, "unauthenticated");
           }
+          // Later calls in a turn can fail validation after earlier calls have run.
+          if (input.tools && event.status === 400) throw new Error("Unconfirmed tool request.");
           throw new ApiError(event.error, event.status, event.code);
         } else {
           throw new Error("Invalid turn event.");

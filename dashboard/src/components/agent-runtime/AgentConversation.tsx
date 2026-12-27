@@ -1,12 +1,14 @@
 import { useLayoutEffect, useRef } from "react";
-import { Check, Loader2 } from "lucide-react";
+import { Check, Loader2, Wrench } from "lucide-react";
 import type { AgentSettings } from "@/lib/agent-runtime/preferences-types";
-import type { AgentSession, AgentTurn, ApprovalDecision, ApprovalRecord, TurnRequest } from "@/lib/agent-runtime/types";
+import { getTool } from "@/lib/agent-runtime/tools/catalog";
+import type { AgentSession, AgentTurn, ApprovalDecision, ApprovalRecord, ToolCallRecord, TurnRequest } from "@/lib/agent-runtime/types";
 import type { UnifiedContextSnapshot } from "@/lib/context-graph/types";
 import { ActionOutcome } from "./ActionOutcome";
 import { AgentWelcome } from "./AgentContext";
 import { ApprovalCard } from "./ApprovalCard";
 import type { DriverOption } from "./DriverPicker";
+import { ToolReview } from "./ToolReview";
 import { canChange } from "./agent-composer-actions";
 
 interface ReviewProps {
@@ -15,13 +17,14 @@ interface ReviewProps {
   environmentLabel: (id: string) => string;
   settings: AgentSettings;
   disabled: boolean;
-  decide: (approval: ApprovalRecord, decision: ApprovalDecision) => void;
+  decide: (approval: ApprovalRecord | ToolCallRecord, decision: ApprovalDecision, fields?: Record<string, string>) => void;
   refresh: () => void;
 }
 
 const verbs = {
   "service.restart": "Restart", "service.deploy": "Deploy", "blueprint.apply": "Add template", "env.update": "Change variables for",
 };
+const turnKinds = { diagnose: "Health check", plan: "Change request", ask: "Project context" };
 
 function Review({ approval, graph, settings, projectName, environmentLabel, disabled, decide, refresh }: ReviewProps & {
   approval: ApprovalRecord;
@@ -32,6 +35,8 @@ function Review({ approval, graph, settings, projectName, environmentLabel, disa
   }
   const { action } = approval;
   const environment = environmentLabel(action.environmentId);
+  const blocked = canChange(settings, action.kind) ? undefined
+    : settings.canEdit ? "This action is disabled in Agent settings." : "Read only. Changes are disabled.";
   return (
     <div data-agent-review className="rounded-2xl border border-warn/35 bg-warn-soft p-3.5 sm:p-4 [&>article]:mt-3 [&>article]:border-0 [&>article]:bg-transparent [&>article]:p-0">
       <h3 className="text-base font-semibold tracking-tight">
@@ -41,15 +46,15 @@ function Review({ approval, graph, settings, projectName, environmentLabel, disa
         <bdi>{projectName}</bdi>
         {action.kind === "service.restart" && " · The service will stop and start. Users may briefly lose access."}
       </p>
-      {!canChange(settings) && <p className="mt-2 text-sm text-warn">Read only. Changes are disabled.</p>}
       <ApprovalCard inChat approval={approval} environmentName={environment}
-        disabled={disabled || !canChange(settings)} stale={action.graphRevision !== graph.graphRevision}
+        disabled={disabled} blocked={blocked} stale={action.graphRevision !== graph.graphRevision}
         onDecision={decision => decide(approval, decision)} />
     </div>
   );
 }
 
 function source(turn: AgentTurn, drivers: DriverOption[]) {
+  if (turn.manual) return "Manual request";
   if (turn.driverId === "builtin") return "Built-in analyzer";
   const name = drivers.find(item => item.id === turn.driverId)?.name ?? "Former connection";
   return turn.source === "builtin" ? `Built-in analyzer · Fallback for ${name}` : name;
@@ -57,6 +62,7 @@ function source(turn: AgentTurn, drivers: DriverOption[]) {
 
 export function turnLabel(turn: AgentTurn, approvals: ApprovalRecord[]) {
   if (turn.prompt) return turn.prompt;
+  if (turn.tools?.length) return getTool(turn.tools[0].name).title;
   const request = approvals.find(item => turn.approvalIds.includes(item.id));
   if (!request) return turn.kind === "plan" ? "Review change" : "Check service health";
   const { action } = request;
@@ -103,6 +109,9 @@ export function AgentConversation({ session, drivers, pendingPrompt, progress, p
 
   const turns = session?.turns ?? [];
   const approvals = session?.approvals ?? [];
+  const environment = review.graph.scope.environmentId;
+  // Switching away and back cannot make a request from the old driver current.
+  const lastHandoff = Date.parse(session?.handoffs.at(-1)?.createdAt ?? "");
   // Older sessions can contain a review without a corresponding turn.
   const orphaned = approvals.filter(approval => !turns.some(item => item.approvalIds.includes(approval.id)));
   return (
@@ -119,10 +128,17 @@ export function AgentConversation({ session, drivers, pendingPrompt, progress, p
         <div key={item.id} className="space-y-4">
           <Prompt text={turnLabel(item, approvals)} />
           <p className="flex items-center gap-2 text-[13px] text-fg-muted">
-            <Check aria-hidden className="size-4 shrink-0 text-ok" />
-            <span><bdi>{source(item, drivers)}</bdi> · {item.kind === "diagnose" ? "Health check" : item.kind === "plan" ? "Change request" : "Project context"}</span>
+            {item.tools?.length ? <Wrench aria-hidden className="size-4 shrink-0" /> : <Check aria-hidden className="size-4 shrink-0 text-ok" />}
+            <span><bdi>{source(item, drivers)}</bdi> · {item.tools?.length ? "Tools" : turnKinds[item.kind]}</span>
           </p>
           <p dir="auto" className="max-w-prose whitespace-pre-wrap">{item.response}</p>
+          {item.tools?.map(call => (
+            <ToolReview key={call.id + ":" + call.actionDigest} call={call} settings={review.settings}
+              projectName={review.projectName} environmentName={environment ? review.environmentLabel(environment) : "All environments"}
+              graphRevision={review.graph.graphRevision}
+              driverChanged={session?.activeDriver !== item.driverId || lastHandoff > Date.parse(call.createdAt)}
+              disabled={review.disabled} decide={review.decide} />
+          ))}
           {approvals.filter(approval => item.approvalIds.includes(approval.id)).map(approval => (
             <Review key={approval.id} {...review} approval={approval} />
           ))}

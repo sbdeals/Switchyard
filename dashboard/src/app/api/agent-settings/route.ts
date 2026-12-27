@@ -16,7 +16,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   return agentApi(request, async principal => {
-    const input = await body(request, ["projectId", "name", "access", "revision"]);
+    const input = await body(request, ["projectId", "name", "access", "revision", "toolRules"]);
     const { projectId } = checkedScope(principal, input);
     const account = await identity(principal);
     if (!account.active) forbidden();

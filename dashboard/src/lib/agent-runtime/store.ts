@@ -9,6 +9,20 @@ import { actionReceipt, receiptHistory, type ActionReceipt } from "./receipts";
 import { RECEIPT_LIMIT } from "./types";
 import type { AgentScope, AgentSession } from "./types";
 
+/** Keep the exact pending arguments inside the encrypted journal, separate from
+ * the public chat. JSON serialization of a session (including stream and list)
+ * cannot include this table. Private form answers never enter it. */
+interface Draft { input: Record<string, unknown>; stamp?: string; binding: string }
+const drafts = new WeakMap<AgentSession, Record<string, Draft>>();
+export function toolDrafts(session: AgentSession): Record<string, Draft> {
+  let table = drafts.get(session);
+  if (!table) {
+    table = Object.create(null) as Record<string, Draft>;
+    drafts.set(session, table);
+  }
+  return table;
+}
+
 const runtime = globalThis as typeof globalThis & { switchyardSessionLocks?: Map<string, Promise<void>> };
 const locks = runtime.switchyardSessionLocks ??= new Map();
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -195,7 +209,11 @@ export class AgentSessionStore {
 
   async get(id: string): Promise<AgentSession> {
     return this.readRecord(this.file(id), id, (value, record) => {
-      const session = value as AgentSession;
+      const session = value as AgentSession & { pendingInputs?: Record<string, Draft> };
+      if (session.pendingInputs) {
+        drafts.set(session, Object.assign(Object.create(null), session.pendingInputs));
+        delete session.pendingInputs;
+      }
       if (session.id !== id || session.projectId !== record.projectId || session.environmentId !== record.environmentId
         || ![session.resources, session.snapshots, session.turns, session.approvals, session.handoffs].every(Array.isArray)) {
         throw new InvalidRecord();
@@ -282,7 +300,17 @@ export class AgentSessionStore {
       const checkpoint = async () => {
         if (session.id !== id) throw new InvalidRecord();
         session.updatedAt = new Date().toISOString();
-        await this.persist(file, session, session, beforeCommit);
+        const pendingInputs = toolDrafts(session);
+        // Keep decision metadata after expiry and discard raw arguments.
+        for (const turn of session.turns) {
+          for (const call of turn.tools ?? []) {
+            if (call.status === "pending_approval" && !(Date.parse(call.expiresAt) > Date.now())) {
+              delete pendingInputs[call.id];
+              call.preview = "";
+            }
+          }
+        }
+        await this.persist(file, session, Object.keys(pendingInputs).length ? { ...session, pendingInputs } : session, beforeCommit);
       };
       let changed = true;
       const result = await operation(session, checkpoint, () => { changed = false; });

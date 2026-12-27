@@ -48,8 +48,11 @@ view. In either mode, **More tools** (`Cmd+K` or `Ctrl+K`) finds pages and
 actions. Short transitions follow your system's reduced-motion setting.
 
 - In **Workspace**, inspect connections on the canvas, investigate incidents in
-  [Replay](docs/astra-creation.md), chat and review changes in [Agent](dashboard/AGENT_RUNTIME.md)
-  and inspect private message routing in [Wire Bus](dashboard/README.md#wire-bus-and-compute-routing).
+  [Replay](docs/astra-creation.md) and inspect private message routing in
+  [Wire Bus](dashboard/README.md#wire-bus-and-compute-routing).
+- In [Agent](dashboard/AGENT_RUNTIME.md), ask a connected model to use tools
+  or pick one of 57 tools yourself. Set approvals per project and tool,
+  including for shell commands inside running app containers.
 - In **Automations → Agents**, check a connection and draft a workflow with
   Claude Code, OpenAI Codex or a saved provider. You can also copy the prompt
   and paste your agent's reply for review.

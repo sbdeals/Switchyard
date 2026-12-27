@@ -1,4 +1,5 @@
 import type { ContextCursor, ServiceContextNode, UnifiedContextSnapshot } from "../context-graph/types";
+import type { ToolName } from "./tools/catalog";
 
 export const DRIVER_IDS = ["codex-cli", "claude-code", "gemini-cli", "local-ollama", "openai-compatible"] as const;
 export type RegistryDriverId = typeof DRIVER_IDS[number];
@@ -42,6 +43,8 @@ export const builtinDriver: AgentDriverSpec & DriverAvailability = {
 type ServiceObservation = Pick<ServiceContextNode, "status" | "health">;
 
 export interface DriverInput {
+  tools?: true;
+  observations?: readonly { name: ToolName; text: string; ok: boolean }[];
   kind: TurnKind;
   prompt: string;
   snapshot: UnifiedContextSnapshot;
@@ -51,6 +54,7 @@ export interface DriverInput {
 }
 
 export interface DriverResult {
+  call?: ToolRequest;
   text: string;
   source: "builtin" | "external";
 }
@@ -62,6 +66,8 @@ export interface AgentScope {
 
 export type MutationKind = "service.deploy" | "service.restart" | "env.update" | "blueprint.apply";
 export type TurnRequest = {
+  tools?: true;
+  tool?: ToolRequest;
   expectedDriverId?: AgentDriverId;
   /** Client-generated UUID, reused only for retries of this exact request. */
   requestId?: string;
@@ -86,6 +92,8 @@ export interface DiagnosisArtifact {
 }
 
 export interface AgentTurn {
+  manual?: true;
+  tools?: ToolCallRecord[];
   id: string;
   requestId?: string;
   /** Keyed fingerprint, including fields hidden by prompt redaction. */
@@ -119,6 +127,30 @@ export type ProposedAction = {
 );
 
 export type ApprovalDecision = "approve" | "reject";
+export interface ToolRequest {
+  name: ToolName;
+  input: Record<string, unknown>;
+}
+
+export interface ToolCallRecord {
+  /** ID resolved on the server for a successful delete_app request. */
+  removedServiceId?: string;
+  id: string;
+  name: ToolName;
+  status: ApprovalRecord["status"] | "denied";
+  mode: "ask" | "allow" | "deny";
+  /** Redacted review text. The execution payload is never read back from the client. */
+  preview: string;
+  actionDigest: string;
+  graphRevision: string;
+  settingsRevision: string;
+  createdAt: string;
+  expiresAt: string;
+  decidedAt?: string;
+  completedAt?: string;
+  output?: string;
+  secretField?: string;
+}
 export const RECEIPT_LIMIT = 100;
 export interface ApprovalRecord {
   id: string;
