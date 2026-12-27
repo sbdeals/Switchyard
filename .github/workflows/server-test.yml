@@ -75,6 +75,8 @@ jobs:
         run: scripts/ci/new-server.sh ${{ matrix.ubuntu }} "$RUNNER_TEMP"
 
       - name: Install Switchyard and use it
+        env:
+          SWITCHYARD_CHECK_DEVICES: ${{ matrix.ubuntu == '24.04' && !matrix.machine && matrix.scenario == 'fresh' && '1' || '0' }}
         run: >
           node scripts/ci/server-test.mjs ${{ matrix.scenario }}
           --server ubuntu@10.9.0.2 --key "$RUNNER_TEMP/key"
