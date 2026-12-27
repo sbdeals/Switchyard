@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { ArrowUpRight, Box, Send, Sparkles } from "lucide-react";
 import type { DeviceAction, DeviceSnapshot, Job, Task } from "@/lib/devices/types";
 import { CopyValue, Dialog, errorMessage, request } from "./shared";
@@ -9,6 +9,7 @@ function PreviewLink({ url, host, job }: { url: string; host: string; job: Job }
   const [confirm, setConfirm] = useState(false);
   const [checking, setChecking] = useState(false);
   const [notice, setNotice] = useState("");
+  const trigger = useRef<HTMLButtonElement>(null);
   const local = new URL(url).hostname === "127.0.0.1";
   async function check() {
     setChecking(true);
@@ -20,17 +21,41 @@ function PreviewLink({ url, host, job }: { url: string; host: string; job: Job }
       if (!current.jobs.some(item => item.id === job.id && item.status === "ready" &&
         item.url === url && item.deviceId === job.deviceId)) {
         setNotice("The preview moved or stopped. Check Recent work for the latest link.");
-        return;
+        return false;
       }
-      setConfirm(true);
+      // Polling unmounts this control if the host or address changes.
+      return !!trigger.current?.isConnected;
     } catch (error) {
       setNotice(errorMessage(error));
+      return false;
     } finally {
       setChecking(false);
     }
   }
+  async function open() {
+    setConfirm(false);
+    // Reserve the tab during the click so popup blockers don't prevent a
+    // slow check. Never navigate to a port just because it was ready when
+    // the confirmation dialog opened.
+    const tab = window.open("about:blank", "_blank");
+    if (!tab) {
+      setNotice("Allow pop-ups for Switchyard to open the preview.");
+      return;
+    }
+    tab.opener = null;
+    tab.document.title = "Checking preview…";
+    tab.document.body.textContent = "Checking that the preview is still on " + host + "…";
+    const link = tab.document.createElement("a");
+    link.href = url;
+    link.rel = "noopener noreferrer";
+    link.referrerPolicy = "no-referrer";
+    if (await check()) link.click();
+    else tab.close();
+  }
   return <>
-    <button className="sy-primary" disabled={checking} onClick={check}>
+    <button ref={trigger} className="sy-primary" disabled={checking} onClick={async () => {
+      if (await check()) setConfirm(true);
+    }}>
       {checking ? "Checking link…" : "Preview on " + host}
     </button>
     {notice && <p role="status" className="sy-muted">{notice}</p>}
@@ -41,8 +66,7 @@ function PreviewLink({ url, host, job }: { url: string; host: string; job: Job }
       <CopyValue value={url} label="preview link" />
       <div className="mt-4 flex flex-wrap justify-end gap-2">
         <button className="sy-button" onClick={() => setConfirm(false)}>Close</button>
-        <a href={url} target="_blank" rel="noopener noreferrer" className="sy-primary"
-          onClick={() => setConfirm(false)}>Open preview <ArrowUpRight size={16} /></a>
+        <button className="sy-primary" onClick={open}>Open preview <ArrowUpRight size={16} /></button>
       </div>
     </Dialog>}
   </>;

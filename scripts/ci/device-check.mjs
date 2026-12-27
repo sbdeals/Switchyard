@@ -53,21 +53,24 @@ export async function checkDevices(page) {
     await admin({ action: "approve", roles, projectIds: [projectId], deviceId: device.id, ttlHours: 1 });
     return device.id;
   }
-  async function openOn(deviceId, name) {
-    const job = await waitFor("a healthy, assigned preview", async () => {
+  async function readyOn(deviceId) {
+    return waitFor("a healthy, assigned preview", async () => {
       const current = (await admin()).jobs.find(j => j.id === jobId);
       assert.notEqual(current?.status, "failed", "Docker preview failed");
       return current?.status === "ready" && current.deviceId === deviceId && current;
     }, 180);
+  }
+  const open = page.getByRole("button", { name: "Open preview", exact: true });
+  async function openOn(deviceId, name) {
+    const job = await readyOn(deviceId);
     assert.match(job.url, /^http:\/\/127\.0\.0\.1:\d+$/);
     await page.getByRole("button", { name: "Preview on " + name, exact: true }).click();
-    const link = page.getByRole("link", { name: "Open preview" });
-    assert.equal(await link.getAttribute("href"), job.url);
-    const opened = page.waitForEvent("popup");
-    await link.click();
-    const preview = await opened;
+    await page.getByRole("dialog").getByText(job.url, { exact: true }).waitFor();
+    const [preview] = await Promise.all([page.waitForEvent("popup"), open.click()]);
     try {
       await preview.getByText(/Hostname:/).first().waitFor();
+      assert.equal(preview.url(), job.url + "/");
+      assert.equal(await preview.evaluate(() => window.opener === null && !document.referrer), true);
     } finally {
       await preview.close();
     }
@@ -79,7 +82,26 @@ export async function checkDevices(page) {
     assert.match(response.headers.get("content-security-policy") ?? "", /sandbox/);
   }
 
+  async function drainWithDialogOpen(primary, backup) {
+    await page.getByRole("button", { name: "Preview on Test-primary", exact: true }).click();
+    await open.waitFor();
+    // Pause only browser timers while the real workers hand off the job.
+    // This keeps the old dialog visible until the user acts on it.
+    await page.clock.pauseAt(new Date(Date.now() + 1000));
+    try {
+      await admin({ action: "drain", deviceId: primary });
+      await readyOn(backup);
+      const [tab] = await Promise.all([page.waitForEvent("popup"), open.click()]);
+      await waitFor("the obsolete preview tab to close", () => tab.isClosed(), 15);
+      assert.equal(tab.url(), "about:blank");
+      await page.getByText(/The preview moved or stopped/).waitFor();
+    } finally {
+      await page.clock.resume();
+    }
+  }
+
   try {
+    await page.clock.install();
     await page.goto(origin + "/devices");
     await page.getByRole("heading", { name: "Devices & AI" }).waitFor();
     const { projectId } = (await admin()).projects[0];
@@ -91,7 +113,7 @@ export async function checkDevices(page) {
     jobId = job.id;
     await page.getByRole("link", { name: "Work", exact: true }).click();
     await openOn(primary, "Test-primary");
-    await admin({ action: "drain", deviceId: primary });
+    await drainWithDialogOpen(primary, backup);
     await openOn(backup, "Test-backup");
     await admin({ action: "cancel", jobId });
     jobId = undefined;
