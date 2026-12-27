@@ -25,7 +25,7 @@ interface State {
 function fileFor(org: string) {
   const directory = metadataDirectory("ai-connections");
   const id = createHash("sha256").update(JSON.stringify([process.env.DOKPLOY_URL, org])).digest("hex");
-  return join(directory, id + ".json");
+  return join(/* turbopackIgnore: true */ directory, id + ".json");
 }
 
 const context = (org: string) => JSON.stringify(["ai-connections", 1, org]);

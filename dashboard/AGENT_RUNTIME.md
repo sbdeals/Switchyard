@@ -115,6 +115,9 @@ commands without another prompt.
   for continuing processes and partial changes after a timeout or disconnect.
 - Docker capture is limited to 200,000 bytes including framing. Chat retains
   up to 24,000 characters of redacted tool output. The model may see less.
+- Expand **Request details** in chat to inspect the redacted command, even
+  when Full access ran it automatically. The command stays out of the
+  separate receipt list.
 
 ### Shared folders and coding
 

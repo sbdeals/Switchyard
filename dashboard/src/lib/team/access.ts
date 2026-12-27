@@ -59,7 +59,7 @@ async function load(file: string): Promise<Ledger> {
 type Operation<T> = (state: Ledger, save: () => Promise<void>) => Promise<T>;
 async function locked<T>(handle: Operation<T>): Promise<T> {
   const dir = metadataDirectory("team");
-  const file = join(dir, hash(process.env.DOKPLOY_URL ?? "").toString("hex") + ".json");
+  const file = join(/* turbopackIgnore: true */ dir, hash(process.env.DOKPLOY_URL ?? "").toString("hex") + ".json");
   return exclusive(file, async () => {
     await mkdir(dir, { recursive: true, mode: 0o700 });
     const lock = await open(file + ".lock", "wx", 0o600);

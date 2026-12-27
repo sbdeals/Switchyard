@@ -131,9 +131,10 @@ export function AgentConversation({ session, drivers, pendingPrompt, progress, p
             {item.tools?.length ? <Wrench aria-hidden className="size-4 shrink-0" /> : <Check aria-hidden className="size-4 shrink-0 text-ok" />}
             <span><bdi>{source(item, drivers)}</bdi> · {item.tools?.length ? "Tools" : turnKinds[item.kind]}</span>
           </p>
-          <p dir="auto" className="max-w-prose whitespace-pre-wrap">{item.response}</p>
+          {item.response && <p dir="auto" className="max-w-prose whitespace-pre-wrap">{item.response}</p>}
           {item.tools?.map(call => (
             <ToolReview key={call.id + ":" + call.actionDigest} call={call} settings={review.settings}
+              services={review.graph.services}
               projectName={review.projectName} environmentName={environment ? review.environmentLabel(environment) : "All environments"}
               graphRevision={review.graph.graphRevision}
               driverChanged={session?.activeDriver !== item.driverId || lastHandoff > Date.parse(call.createdAt)}

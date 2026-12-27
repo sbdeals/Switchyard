@@ -3,6 +3,7 @@ import { Check, X } from "lucide-react";
 import { toolPermission, type AgentSettings } from "@/lib/agent-runtime/preferences-types";
 import { getTool } from "@/lib/agent-runtime/tools/catalog";
 import type { ApprovalDecision, ToolCallRecord } from "@/lib/agent-runtime/types";
+import type { ServiceContextNode } from "@/lib/context-graph/types";
 import { useReviewExpiry } from "./ApprovalCard";
 
 const risk = { look: "Read only", change: "Makes changes", danger: "High risk" };
@@ -15,6 +16,7 @@ const code = "max-h-52 overflow-auto rounded-lg bg-code-bg p-3 text-xs leading-r
 
 interface ReviewProps {
   call: ToolCallRecord;
+  services?: ServiceContextNode[];
   settings: AgentSettings;
   graphRevision: string;
   driverChanged: boolean;
@@ -87,6 +89,32 @@ function Decision(props: ReviewProps & { context: string }) {
   </>;
 }
 
+function ToolInput({ call, services }: Pick<ReviewProps, "call" | "services">) {
+  if (!call.preview) return null;
+  const raw = <pre tabIndex={0} aria-label="Tool input" dir="ltr" className={code}>{call.preview}</pre>;
+  if (call.name !== "run_in_app") return raw;
+  let input: unknown;
+  try { input = JSON.parse(call.preview); } catch { return raw; }
+  if (!input || typeof input !== "object" || !("app" in input) || !("command" in input)) return raw;
+  const { app, command } = input;
+  if (typeof app !== "string" || typeof command !== "string" ||
+      /[\p{Cf}\p{Zl}\p{Zp}]/u.test(command + app)) return raw;
+  const name = services?.find(service => service.serviceId === app)?.name;
+  return (
+    <div className="overflow-hidden rounded-lg bg-code-bg">
+      <div className="border-b border-border px-3 py-2 text-xs text-fg-muted">
+        App · <bdi className="font-medium text-fg">{name || app}</bdi>
+        {name && name !== app && <> · <bdi>{app}</bdi></>}
+      </div>
+      <pre tabIndex={0} aria-label="Shell command" dir="ltr" className={code}>{command}</pre>
+      <details className="px-3 pb-2 text-xs text-fg-muted">
+        <summary className="cursor-pointer hover:text-fg">Request data</summary>
+        {raw}
+      </details>
+    </div>
+  );
+}
+
 export function ToolReview({ projectName, environmentName, ...props }: ReviewProps & {
   projectName: string;
   environmentName: string;
@@ -96,7 +124,7 @@ export function ToolReview({ projectName, environmentName, ...props }: ReviewPro
   const pending = call.status === "pending_approval";
   const warning = call.status === "failed" || call.status === "approved";
   const context = useId();
-  const preview = call.preview && <pre tabIndex={0} aria-label="Tool input" dir="ltr" className={code}>{call.preview}</pre>;
+  const preview = <ToolInput call={call} services={props.services} />;
   return (
     <article data-agent-review={pending || undefined} data-tool-status={call.status}
       className={`space-y-2.5 rounded-2xl border p-3.5 text-sm sm:p-4 ${pending ? "border-warn/35 bg-warn-soft" : "border-border-strong"}`}>

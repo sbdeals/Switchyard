@@ -118,7 +118,7 @@ function indexFor(access: Access) {
 export async function transaction<T>(access: Access, fn: (state: Ledger, now: number) => T | Promise<T>): Promise<T> {
   const index = indexFor(access);
   const directory = metadataDirectory("devices");
-  const file = join(directory, digest(index) + ".json");
+  const file = join(/* turbopackIgnore: true */ directory, digest(index) + ".json");
   const context = `devices/v1/${index}`;
   return exclusive(file, async () => {
     if ("organizationId" in access) await mkdir(directory, { recursive: true, mode: 0o700 });

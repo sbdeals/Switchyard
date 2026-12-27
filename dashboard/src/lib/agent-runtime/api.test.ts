@@ -690,6 +690,34 @@ describe("agent tools through the authenticated API", () => {
     expect(writes).toEqual(["compose.deploy"]);
   });
 
+  it("forgets an expired payload on the next journal save and keeps the decision ID", async () => {
+    const session = await start();
+    const { revision } = await access("ask");
+    const record = last((await send(session.id, call(session, revision, shell))).session);
+    expect(toolDrafts(await journal().get(session.id))[record.id]).toBeDefined();
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(Date.parse(record.expiresAt) + 1);
+    await journal().update(session.id, async () => {});
+    const saved = await journal().get(session.id);
+    expect(last(saved)).toMatchObject({ id: record.id, preview: "" });
+    expect(toolDrafts(saved)).toEqual({});
+    await read(await approve(session.id, record), 409);
+    expect(state.exec).not.toHaveBeenCalled();
+  });
+
+  it("propagates an authorization change after the durable tool claim without dispatching", async () => {
+    const session = await start();
+    const record = last((await send(session.id, call(session, (await access("ask")).revision, shell))).session);
+    const remote = network.getMockImplementation()!;
+    network.mockImplementation(async (url, init) => {
+      if (String(url).endsWith("user.get") && last(await journal().get(session.id)).status === "approved") role = "viewer";
+      return remote(url, init);
+    });
+    await read(await approve(session.id, record), 403);
+    expect(last(await journal().get(session.id)).status).toBe("failed");
+    expect(state.exec).not.toHaveBeenCalled();
+  });
+
   it("binds Ask to the exact request, keeps drafts private and makes rejection final", async () => {
     const session = await start();
     const input = { ...shell.input, command: "TOKEN=env-canary printf ready" };
@@ -877,6 +905,7 @@ describe("agent tools through the authenticated API", () => {
       expect(prompts[1]).toContain("service-ready");
       expect(prompts.join("")).not.toMatch(/canary|dokploy=|actionDigest/);
       expect(prompts[1]).not.toContain(record.actionDigest);
+      expect(JSON.parse(record.preview)).toEqual(shell.input);
       expect(prompts[1]).not.toContain(record.id);
       expect((await send(session.id, input)).replayed).toBe(true);
       expect(prompts).toHaveLength(2);

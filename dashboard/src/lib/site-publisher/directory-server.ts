@@ -24,7 +24,7 @@ function parseUpdate(value: unknown): SiteUpdate {
   return { id, visibility, teams: teams.filter(team => selected.includes(team)) };
 }
 
-const fileFor = (id: string) => join(metadataDirectory("site-access"), id + ".json");
+const fileFor = (id: string) => join(/* turbopackIgnore: true */ metadataDirectory("site-access"), id + ".json");
 
 async function readAccess(id: string, fallback: SiteAccess): Promise<SiteAccess> {
   try {

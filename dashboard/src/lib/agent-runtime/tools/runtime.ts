@@ -125,7 +125,9 @@ async function claimAndRun(runtime: Runtime, record: ToolCallRecord, call: ToolR
   record.status = "approved";
   record.decidedAt = new Date().toISOString();
   delete toolDrafts(session)[record.id];
-  record.preview = "";
+  // Keep the redacted command inspectable even for automatic runs. The
+  // separate cross-chat receipt contains neither arguments nor output.
+  record.preview = call.name === "run_in_app" ? toolPreview(call, ctx.redact) : "";
   await checkpoint();
   await receipt(runtime, record, ctx.role);
   try {

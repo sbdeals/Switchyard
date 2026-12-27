@@ -110,7 +110,7 @@ export class AgentSessionStore {
 
   private file(id: string) {
     checkRecordId(id);
-    return join(this.directory, `${id}.json`);
+    return join(/* turbopackIgnore: true */ this.directory, `${id}.json`);
   }
 
   private async checkDirectory(create = false) {
@@ -228,7 +228,7 @@ export class AgentSessionStore {
   }
 
   private async readAuxiliary(id: typeof SETTINGS_ID | typeof RECEIPTS_ID): Promise<unknown> {
-    const file = join(this.directory, id + ".json");
+    const file = join(/* turbopackIgnore: true */ this.directory, id + ".json");
     return this.readRecord(file, id, (value, record) => {
       if (record.projectId !== undefined || record.environmentId !== undefined) throw new InvalidRecord();
       return value;
@@ -252,7 +252,7 @@ export class AgentSessionStore {
   async saveReceipt(receipt: Omit<ActionReceipt, "targetType"> & { targetType?: string }) {
     const entry = actionReceipt.safeParse(receipt);
     if (!entry.success) throw new InvalidRecord();
-    const file = join(this.directory, RECEIPTS_ID + ".json");
+    const file = join(/* turbopackIgnore: true */ this.directory, RECEIPTS_ID + ".json");
     await this.checkDirectory(true);
     await exclusive(file, async () => {
       const previous = await this.readReceipts();
@@ -263,7 +263,7 @@ export class AgentSessionStore {
 
   /** Hold the same lock across a settings change or a permission-dependent operation. */
   async withSettings<T>(operation: (value: unknown, save: (value: unknown) => Promise<void>) => Promise<T>) {
-    const file = join(this.directory, SETTINGS_ID + ".json");
+    const file = join(/* turbopackIgnore: true */ this.directory, SETTINGS_ID + ".json");
     await this.checkDirectory(true);
     return exclusive(file, async () => operation(await this.readSettings(),
       value => this.persist(file, { id: SETTINGS_ID }, value)));
