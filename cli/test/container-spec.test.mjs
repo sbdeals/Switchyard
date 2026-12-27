@@ -114,7 +114,17 @@ test("legacy HTTP logs mount only access.log, never the dynamic directory contai
   assert.ok(!plan.runArgs.some((arg) => arg.includes("source=/etc/dokploy/traefik/dynamic,")));
   const dedicated = renderContainer({ ...cfg, httpLogsSource: "/etc/dokploy/traefik/dynamic/switchyard-access/access.log" }, "1.0.0");
   assert.notEqual(plan.hash, dedicated.hash);
-  assert.equal(plan.hash, renderContainer({ ...cfg, platform: "docker-desktop" }, "1.0.0").hash);
+  // Desktop declares its inactive HTTP listener even with legacy Linux
+  // settings. All other arguments, including the file-only bind, must match.
+  const desktop = renderContainer({ ...cfg, platform: "docker-desktop" }, "1.0.0");
+  assert.notEqual(plan.hash, desktop.hash);
+  const expected = [...plan.runArgs];
+  expected.splice(expected.indexOf("SWITCHYARD_NETWORK_LOGS=1") - 1, 0, "-e", "SWITCHYARD_LOCAL_HTTP_PORT=0");
+  expected[expected.indexOf("switchyard.config-hash=" + plan.hash)] = "switchyard.config-hash=" + desktop.hash;
+  assert.deepEqual(desktop.runArgs, expected);
+  const proxy = { ...cfg, localIngress: true };
+  assert.equal(renderContainer(proxy, "1.0.0").hash,
+    renderContainer({ ...proxy, platform: "docker-desktop" }, "1.0.0").hash);
 });
 
 test("replacing a legacy log file recreates its bind while dedicated directory hashes stay stable", () => {
