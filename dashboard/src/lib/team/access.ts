@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { openAiSecret, sealAiSecret } from "../ai-secret";
 import { containsSwitchyardCredential } from "../credential-pattern";
-import { reconcileProjects, retireProject } from "../devices/cluster";
+import { reconcileProjects, restoreProject, retireProject } from "../devices/cluster";
 import { isDeviceTransport, secureDashboardRequest } from "../device-transport";
 import { exclusive, metadataDirectory, writeMetadata } from "../metadata-file";
 import { json, platformRoute, readJson } from "../platform/api";
@@ -24,7 +24,12 @@ const member = invite.omit({ action: true, ttlHours: true }).extend({
 const audit = z.strictObject({
   organizationId: resource, actor: z.string(), target: z.string(), action: z.string(), at: z.number().int(),
 });
-const schema = z.strictObject({ version: z.literal(1), members: z.array(member), audit: z.array(audit) });
+const inventory = z.strictObject({
+  organizationId: resource, verifiedAt: z.number().int(), projectIds: z.array(resource), retired: z.array(resource),
+});
+const schema = z.strictObject({
+  version: z.literal(1), members: z.array(member), audit: z.array(audit), inventories: z.array(inventory).default([]),
+});
 type Ledger = z.infer<typeof schema>;
 type Grant = Pick<z.infer<typeof member>, "organizationId" | "projectId" | "role" | "expiresAt"> & { actor: string };
 export interface TeamSnapshot {
@@ -42,7 +47,7 @@ async function load(file: string): Promise<Ledger> {
     if (e.code === "ENOENT") return null;
     throw e;
   });
-  if (raw === null) return { version: 1, members: [], audit: [] };
+  if (raw === null) return { version: 1, members: [], audit: [], inventories: [] };
   return schema.parse(JSON.parse(openAiSecret(JSON.parse(raw), purpose)));
 }
 
@@ -73,44 +78,91 @@ function log(state: Ledger, organizationId: string, actor: string, action: strin
 
 // Acquire locks in the same order as a team request. Fence work even when
 // there are no team grants, and fail closed if either ledger is unavailable.
-async function invalidateProjects(organizationId: string, removed: (id: string) => boolean, fence: () => Promise<void>) {
+type Change = { action: "sync"; projectIds: string[]; verifiedAt: number }
+  | { action: "retire" | "restore"; projectId: string };
+
+async function changeInventory(organizationId: string, change: Change) {
   if (!resource.safeParse(organizationId).success) throw new Error("Cannot verify the project organization.");
   const result = await transact(async (state, save) => {
     const now = Date.now();
-    let changed = false;
+    let record = state.inventories.find(item => item.organizationId === organizationId);
+    if (!record) {
+      record = { organizationId, projectIds: [], retired: [], verifiedAt: 0 };
+      state.inventories.push(record);
+    }
+    if (change.action === "sync") {
+      // Date the snapshot before querying Dokploy. A delayed read cannot
+      // supersede a newer inventory or undo a deletion in progress.
+      if (change.verifiedAt > now || now - change.verifiedAt > 60_000) return denied();
+      const visible = new Set(change.projectIds);
+      const retired = new Set(record.retired);
+      if (change.verifiedAt < record.verifiedAt) {
+        // Overlapping tabs often finish in reverse order. A matching older
+        // view may use the newer one, but it cannot mutate it or extend it.
+        const same = record.projectIds.length === visible.size && record.projectIds.every(id => visible.has(id));
+        return same ? json({ ok: true }) : denied();
+      }
+      for (const id of record.projectIds) if (!visible.has(id)) retired.add(id);
+      record.retired = [...retired];
+      record.projectIds = change.projectIds.filter(id => !retired.has(id));
+      record.verifiedAt = change.verifiedAt;
+    } else {
+      if (!resource.safeParse(change.projectId).success) return denied();
+      if (change.action === "retire") {
+        record.retired = [...new Set([...record.retired, change.projectId])];
+        record.projectIds = record.projectIds.filter(id => id !== change.projectId);
+      } else {
+        record.retired = record.retired.filter(id => id !== change.projectId);
+        await restoreProject(organizationId, change.projectId);
+      }
+      // A single-project operation cannot refresh other grants.
+    }
+    const allowed = new Set(record.projectIds);
     for (const grant of state.members) {
-      if (grant.organizationId !== organizationId || grant.revokedAt || !removed(grant.projectId)) continue;
+      if (grant.organizationId !== organizationId || grant.revokedAt) continue;
+      const removed = change.action === "sync" ? !allowed.has(grant.projectId)
+        : change.action === "retire" && grant.projectId === change.projectId;
+      if (!removed) continue;
       grant.revokedAt = now;
       log(state, organizationId, "system", "project removed", grant.id);
-      changed = true;
     }
-    if (changed) await save();
-    await fence();
+    await save();
+    if (change.action === "sync") await reconcileProjects(organizationId, record.projectIds, change.verifiedAt);
+    if (change.action === "retire") await retireProject(organizationId, change.projectId);
     return json({ ok: true });
   });
-  if (!result.ok) throw new Error("Could not close project access. Retry when device storage is available.");
+  if (!result.ok) throw new Error("Could not verify project access. Retry when device storage is available.");
 }
 
 export function retireTeamProject(organizationId: string, projectId: string) {
-  return invalidateProjects(organizationId, id => id === projectId, () => retireProject(organizationId, projectId));
+  return changeInventory(organizationId, { action: "retire", projectId });
+}
+
+export function restoreTeamProject(organizationId: string, projectId: string) {
+  return changeInventory(organizationId, { action: "restore", projectId });
 }
 
 /** Only pass a complete inventory from a verified owner or admin. */
-export function reconcileTeamProjects(organizationId: string, projectIds: string[]) {
-  const current = new Set(projectIds);
-  return invalidateProjects(organizationId, id => !current.has(id), () => reconcileProjects(organizationId, projectIds));
+export function reconcileTeamProjects(organizationId: string, projectIds: string[], verifiedAt: number) {
+  return changeInventory(organizationId, { action: "sync", projectIds, verifiedAt });
+}
+
+function activeProject(state: Ledger, organizationId: string, projectId: string, now: number) {
+  const record = state.inventories.find(item => item.organizationId === organizationId);
+  return record && now >= record.verifiedAt && now - record.verifiedAt < 86_400_000 && record.projectIds.includes(projectId);
 }
 
 export async function manageTeam(request: Request) {
   if (request.method !== "GET" && !secureDashboardRequest(request)) return denied();
   if (request.headers.has("authorization")) return denied();
+  const verifiedAt = Date.now();
   return platformRoute(request, "manage", async (_, organizationId, { userId, tree }) => {
     if (!resource.safeParse(organizationId).success) return denied();
     const ids = tree.map(project => project.projectId);
     if (ids.some(id => !resource.safeParse(id).success) || new Set(ids).size !== ids.length) return denied();
-    await reconcileTeamProjects(organizationId, ids);
     const admin = "admin:" + userId;
     if (request.method === "GET") {
+      await reconcileTeamProjects(organizationId, ids, verifiedAt);
       return transact(async state => {
         const snapshot: TeamSnapshot = {
           members: state.members.filter(m => m.organizationId === organizationId)
@@ -125,7 +177,10 @@ export async function manageTeam(request: Request) {
     const result = command.safeParse(await readJson(request));
     if (!result.success) return json({ error: "Choose a name, project, role and duration from 1 to 720 hours." }, 400);
     const input = result.data;
-    if (input.action === "invite" && tree.filter(p => p.projectId === input.projectId).length !== 1) return denied();
+    if (input.action === "invite") {
+      if (!ids.includes(input.projectId)) return denied();
+      await reconcileTeamProjects(organizationId, ids, verifiedAt);
+    }
     return transact(async (state, save) => {
       const now = Date.now();
       if (input.action === "revoke") {
@@ -139,6 +194,7 @@ export async function manageTeam(request: Request) {
         return json({ ok: true });
       }
       const { projectId, role, name, ttlHours } = input;
+      if (!activeProject(state, organizationId, projectId, now)) return denied();
       const current = state.members.filter(m => m.organizationId === organizationId && !m.revokedAt && m.expiresAt > now);
       if (current.length >= 500) return json({ error: "Revoke an unused invitation first." }, 409);
       const token = "sy_team_" + randomBytes(32).toString("base64url");
@@ -167,6 +223,7 @@ export async function withTeamAccess(
     const matches = state.members.filter(m => timingSafeEqual(digest, Buffer.from(m.digest, "hex")));
     if (matches.length !== 1 || matches[0].revokedAt || matches[0].expiresAt <= Date.now()) return denied();
     const { organizationId, projectId, role, id, expiresAt } = matches[0];
+    if (!activeProject(state, organizationId, projectId, Date.now())) return denied();
     const actor = "team:" + id;
     const action = input && typeof input === "object" && "action" in input ? input.action : undefined;
     const write = request.method === "POST";

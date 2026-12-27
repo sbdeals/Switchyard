@@ -1,6 +1,6 @@
 import "server-only";
 import { credential, digest, event, matches, newId, transaction, type Ledger, type Work } from "./ledger";
-import { acceptReports, DRAIN_MS, finish, HEARTBEAT_MS, reconcile, renew, submit } from "./scheduler";
+import { acceptReports, currentInventory, DRAIN_MS, finish, HEARTBEAT_MS, reconcile, renew, submit } from "./scheduler";
 import type { Device, DeviceAction, DeviceSnapshot, Job, PollResponse, WorkerAction } from "./types";
 import { denied, DeviceError, invalidCredential, scopeId } from "./validation";
 
@@ -13,39 +13,59 @@ type Principal = { actor: string; organizationId: string } & (
 );
 
 /** Strip grants, fence all placements and erase private payloads under the
- * same lock used by polls. Only audit records survive project retirement. */
-function updateProjects(organizationId: string, remove: (id: string) => boolean, inventory?: string[]) {
-  return transaction({ organizationId }, (state, now) => {
-    state.projectIds = inventory ?? state.projectIds.filter(id => !remove(id));
-    const retired = new Set<string>();
-    for (const { device } of state.members) {
-      device.projectIds = device.projectIds.filter(id => {
-        if (!remove(id)) return true;
-        retired.add(id);
-        return false;
-      });
-    }
-    state.jobs = state.jobs.filter(work => {
-      if (!remove(work.job.projectId)) return true;
-      retired.add(work.job.projectId);
-      if (work.task) finish(state, work, now, "cancelled", "system");
-      return false;
-    });
-    for (const id of retired) event(state, now, "system", "retired project", id);
-    if (retired.size) reconcile(state, now);
+ * same lock used by polls. A later stale listing cannot re-enable an ID. */
+function retire(state: Ledger, now: number, removed: Set<string>) {
+  if (!removed.size) return;
+  const keep = (id: string) => !removed.has(id);
+  state.projectIds = state.projectIds.filter(keep);
+  state.pausedProjectIds = state.pausedProjectIds?.filter(keep);
+  for (const { device } of state.members) device.projectIds = device.projectIds.filter(keep);
+  state.jobs = state.jobs.filter(work => {
+    if (keep(work.job.projectId)) return true;
+    if (work.task) finish(state, work, now, "cancelled", "system");
+    return false;
   });
+  const retired = new Set(state.retiredProjectIds);
+  for (const id of removed) {
+    if (!retired.has(id)) event(state, now, "system", "retired project", id);
+    retired.add(id);
+  }
+  state.retiredProjectIds = [...retired];
+  reconcile(state, now);
 }
 
 export async function retireProject(organizationId: string, projectId: string): Promise<void> {
   if (!scopeId.safeParse(projectId).success) throw denied();
-  await updateProjects(organizationId, id => id === projectId);
+  await transaction({ organizationId }, (state, now) => retire(state, now, new Set([projectId])));
+}
+
+/** A reverified failed deletion can release the marker only. A new verified
+ * inventory and explicit device grants are still required to resume work. */
+export async function restoreProject(organizationId: string, projectId: string): Promise<void> {
+  if (!scopeId.safeParse(projectId).success) throw denied();
+  await transaction({ organizationId }, state => {
+    state.retiredProjectIds = state.retiredProjectIds.filter(id => id !== projectId);
+  });
 }
 
 /** The caller supplies the complete, validated admin inventory for this org. */
-export async function reconcileProjects(organizationId: string, projectIds: string[]): Promise<void> {
+export async function reconcileProjects(organizationId: string, projectIds: string[], verifiedAt: number): Promise<void> {
   const inventory = new Set(projectIds);
-  if (inventory.size !== projectIds.length || projectIds.some(id => !scopeId.safeParse(id).success)) throw denied();
-  await updateProjects(organizationId, id => !inventory.has(id), [...inventory].sort());
+  if (inventory.size !== projectIds.length || [...inventory].some(id => !scopeId.safeParse(id).success)) throw denied();
+  await transaction({ organizationId }, (state, now) => {
+    if (!Number.isSafeInteger(verifiedAt) || verifiedAt < (state.verifiedAt ?? 0) ||
+        verifiedAt > now || now - verifiedAt > 60_000) throw denied();
+    // Even if no worker polled during a lapse, an admin refresh must never
+    // resurrect old work that crossed the previous verification deadline.
+    if (!currentInventory(state, now)) reconcile(state, now);
+    const previous = state.pausedProjectIds ?? state.projectIds;
+    const removed = new Set(previous.filter(id => !inventory.has(id)));
+    retire(state, now, removed);
+    for (const id of state.retiredProjectIds) inventory.delete(id);
+    state.projectIds = [...inventory].sort();
+    state.verifiedAt = verifiedAt;
+    delete state.pausedProjectIds;
+  });
 }
 
 function publicJob(job: Job, actor: string, caller: Principal): Job {
@@ -58,23 +78,27 @@ function publicJob(job: Job, actor: string, caller: Principal): Job {
 export function manage(caller: Principal, input?: DeviceAction) {
   const admin = caller.role === "admin";
   const projects = new Set(admin ? caller.projects.map(p => p.projectId) : [caller.projectId]);
-  const visible = (work: Work) => !work.workbench && projects.has(work.job.projectId);
   const { organizationId, actor } = caller;
   return transaction({ organizationId }, (state, now) => {
+    reconcile(state, now);
+    // Check both the caller's scope and current inventory under the device
+    // lock. Retirement can race even a freshly authenticated admin request.
+    const active = new Set(state.projectIds.filter(id => projects.has(id)));
+    const visible = (work: Work) => !work.workbench && active.has(work.job.projectId);
     // Team authentication can precede a wait for this organization's lock.
     if (!admin && (!Number.isSafeInteger(caller.expiresAt) || caller.expiresAt <= now ||
-        !state.projectIds.includes(caller.projectId))) throw denied();
-    reconcile(state, now);
+        !active.has(caller.projectId))) throw denied();
     if (!input) {
       const jobs = state.jobs.filter(visible).reverse().map(w => publicJob(w.job, w.actor, caller));
       if (!admin) return { jobs, projectId: caller.projectId, role: caller.role };
       return {
-        devices: state.members.map(m => m.device), jobs, audit: state.audit, projects: caller.projects,
+        devices: state.members.map(m => m.device), jobs, audit: state.audit,
+        projects: caller.projects.filter(project => active.has(project.projectId)),
       } satisfies DeviceSnapshot;
     }
     if (caller.role === "viewer") throw denied();
     if (input.action === "run") {
-      if (!projects.has(input.projectId) || (!admin && input.deviceId)) throw denied();
+      if (!active.has(input.projectId) || (!admin && input.deviceId)) throw denied();
       const job = submit(state, now, actor, input.projectId, input.task, input.deviceId);
       return { job: publicJob(job, actor, caller) };
     }
@@ -114,7 +138,7 @@ export function manage(caller: Principal, input?: DeviceAction) {
         if ((input.action === "approve") !== (device.status === "pending")) {
           throw new DeviceError("This membership changed. Refresh and try again.", 409);
         }
-        if (input.projectIds.some(id => !projects.has(id) || !state.projectIds.includes(id))) throw denied();
+        if (input.projectIds.some(id => !active.has(id))) throw denied();
         device.projectIds = [...new Set(input.projectIds)];
         device.roles = [...new Set(input.roles)];
         if (input.action === "approve" || !input.keepExpiry) {

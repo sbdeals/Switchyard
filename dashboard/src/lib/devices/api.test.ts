@@ -7,7 +7,7 @@ import { POST as worker } from "@/app/api/devices/worker/route";
 import { GET as teamGet, POST as teamPost } from "@/app/api/team/route";
 import { exclusive } from "../metadata-file";
 import { sealSession } from "../session";
-import { manage, reconcileProjects, retireProject } from "./cluster";
+import { manage, reconcileProjects, restoreProject, retireProject } from "./cluster";
 import { deviceModels, runDeviceModel } from "./inference";
 import { AI_MS, DRAIN_MS, HEARTBEAT_MS } from "./scheduler";
 import type { DeviceSnapshot, Lease, Machine, PollResponse, Report, Role } from "./types";
@@ -216,6 +216,16 @@ describe("device authority", () => {
     expect((await snapshot()).devices[0]).not.toHaveProperty("expiresAt");
   });
 
+  it("can revoke compute when the separate team ledger is busy", async () => {
+    const device = await pair(["pool"]);
+    const teamDir = join(directory, "team");
+    const [entry] = await readdir(teamDir);
+    await writeFile(join(teamDir, entry + ".lock"), "busy", { flag: "wx" });
+    await admin(invite, 503);
+    await admin({ action: "revoke", deviceId: device.deviceId });
+    await work(device.token, heartbeat, 403);
+  });
+
   it("rejects mixed authority, unsafe payloads and credential echoes without reflecting them", async () => {
     const device = await pair(["host", "pool"]);
     for (const header of ["origin", "cookie", "next-action", "referer", "sec-fetch-site"]) {
@@ -266,6 +276,7 @@ describe("project retirement", () => {
     await expect(manage({ role: "admin", actor: "admin:alice", organizationId: "org", projects }, {
       action: "configure", roles: ["pool"], projectIds: ["a"], deviceId: device.deviceId,
     })).rejects.toMatchObject({ status: 403 });
+    now++;
     tree = [projects[1]];
     const view = await snapshot();
     expect(view.devices[0].projectIds).toEqual(["b"]);
@@ -280,17 +291,97 @@ describe("project retirement", () => {
     await admin(run(ai));
     const [lease] = (await poll(device)).leases;
     for (const malformed of [["a", "a"], ["bad/id"]]) {
-      await expect(reconcileProjects("org", malformed)).rejects.toMatchObject({ status: 403 });
+      await expect(reconcileProjects("org", malformed, now)).rejects.toMatchObject({ status: 403 });
     }
     expect((await poll(device)).leases).toEqual([lease]);
+    now++;
     tree = [];
     expect((await snapshot()).devices[0].projectIds).toEqual([]);
     expect((await poll(device, [done(lease, "retired")])).leases).toEqual([]);
     await team(viewer, undefined, 403);
+    now++;
     tree = projects;
     expect((await snapshot()).jobs).toEqual([]);
     await team(viewer, undefined, 403);
+    await admin(run(ai), 403);
+  });
+
+  it("keeps an explicit retirement in force until a failed deletion is verified and grants are replaced", async () => {
+    const device = await pair(["pool"]);
+    await admin(run(ai));
+    await retireProject("org", "a");
+    now++;
+    const configure = { action: "configure", deviceId: device.deviceId, roles: ["pool"], projectIds: ["a"] } as const;
+    expect((await snapshot()).projects.map(p => p.projectId)).toEqual(["b"]);
+    await admin(configure, 403);
+    await restoreProject("org", "a");
+    expect(await deviceModels("org", "a")).toEqual([]);
+    now++;
+    const view = await snapshot();
+    expect(view.projects.map(p => p.projectId)).toEqual(["a", "b"]);
+    expect(view.devices[0].projectIds).toEqual([]);
+    expect(view.jobs).toEqual([]);
     await admin(run(ai), 409);
+    await admin(configure);
+    await admin(run(ai));
+  });
+
+  it("refuses delayed project reads before they can discard a newer grant or job", async () => {
+    const device = await pair(["pool"]);
+    const earlier = now;
+    let release!: (value: Response) => void;
+    const delayed = new Promise<Response>(resolve => { release = resolve; });
+    let started!: () => void;
+    const waiting = new Promise<void>(resolve => { started = resolve; });
+    vi.mocked(fetch).mockImplementationOnce(() => {
+      started();
+      return delayed;
+    });
+    const slow = send("devices");
+    await waiting;
+    now++;
+    await admin(run(ai));
+    release(Response.json([projects[1]]));
+    expect((await slow).ok).toBe(false);
+    for (const bad of [earlier, now + 1, NaN]) {
+      await expect(reconcileProjects("org", ["b"], bad)).rejects.toMatchObject({ status: 403 });
+    }
+    expect((await poll(device)).leases).toHaveLength(1);
+    expect((await snapshot()).devices[0].projectIds).toEqual(["a"]);
+  });
+
+  it("bounds detached leases to 24 hours from verification while keeping health active", async () => {
+    const device = await pair(["pool", "host"]);
+    const { token } = await read(send("team", { ...invite, name: "Operator", role: "operator", projectId: "a", ttlHours: 48 }));
+    const cutoff = now + 24 * hour;
+    now = cutoff - 5000;
+    await poll(device);
+    await team(token, run(app));
+    await team(token, run(ai));
+    const [lease] = (await poll(device)).leases;
+    expect(lease).toMatchObject({ expiresAt: cutoff, ttlMs: 5000 });
+    await poll(device, [ready(lease)]);
+    now = cutoff;
+    expect(await poll(device, [ready(lease)])).toMatchObject({ status: "online", leases: [] });
+    expect(await deviceModels("org", "a")).toEqual([]);
+    await team(token, undefined, 403);
+    const refreshed = await snapshot();
+    expect(refreshed.jobs.map(job => job.status)).toEqual(["cancelled", "cancelled"]);
+    expect(refreshed.jobs[1]).not.toHaveProperty("url");
+    await team(token, run(ai));
+    expect((await poll(device)).leases).toMatchObject([{ task: ai }]);
+  });
+
+  it("cannot revive old work when the admin refresh is the first request after a lapse", async () => {
+    const device = await pair(["pool", "host"]);
+    await admin(run(app));
+    const [lease] = (await poll(device)).leases;
+    await poll(device, [ready(lease)]);
+    now += 24 * hour;
+    expect((await snapshot()).jobs[0].status).toBe("cancelled");
+    expect((await poll(device, [ready(lease)])).leases).toEqual([]);
+    await admin(run(app));
+    expect((await poll(device)).leases[0].leaseId).not.toBe(lease.leaseId);
   });
 });
 

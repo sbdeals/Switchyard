@@ -13,8 +13,11 @@ const { request, listRuntimeStates } = vi.hoisted(() => ({
   listRuntimeStates: vi.fn<() => Promise<{ swarm: Map<string, string[]>; compose: Map<string, string[]> }>>(),
 }));
 
-const retireTeamProject = vi.hoisted(() => vi.fn());
-vi.mock("./team/access", () => ({ retireTeamProject }));
+const { retireTeamProject, restoreTeamProject } = vi.hoisted(() => ({
+  retireTeamProject: vi.fn<(organizationId: string, projectId: string) => Promise<void>>(),
+  restoreTeamProject: vi.fn<(organizationId: string, projectId: string) => Promise<void>>(),
+}));
+vi.mock("./team/access", () => ({ retireTeamProject, restoreTeamProject }));
 vi.mock("server-only", () => ({}));
 vi.mock("./dokploy", () => ({ request }));
 vi.mock("./docker", () => ({ listRuntimeStates }));
@@ -29,6 +32,7 @@ type RawEnvironment = {
 } & Partial<Record<Collection, RawResource[]>>;
 type RawProject = {
   projectId: string;
+  organizationId?: string;
   name: string;
   description: string | null;
   environments: RawEnvironment[];
@@ -67,15 +71,18 @@ let reviewedInventory: string;
 
 function mockApi({
   inventories = [project()], ownership, role = "owner", failAt,
+  members = [{ organizationId: "organization" }],
 }: {
   inventories?: RawProject[];
   ownership?: RawProject[][];
+  members?: { organizationId?: string; activeOrganizationId?: string; role?: string }[];
   role?: string;
   failAt?: string;
 } = {}) {
   reviewedInventory = inventoryKey(inventories[0]);
   let inventoryRead = 0;
   let ownershipRead = 0;
+  let memberRead = 0;
   request.mockImplementation(async (path) => {
     if (path === failAt) throw new Error("Dokploy cleanup failed");
     if (path === "project.all") {
@@ -85,7 +92,7 @@ function mockApi({
     if (path.startsWith("project.one?projectId=")) {
       return inventories[Math.min(inventoryRead++, inventories.length - 1)];
     }
-    if (path === "user.get") return { role, organizationId: "organization" };
+    if (path === "user.get") return { role, ...members[Math.min(memberRead++, members.length - 1)] };
     return {};
   });
 }
@@ -96,6 +103,8 @@ function mutations() {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  retireTeamProject.mockResolvedValue(undefined);
+  restoreTeamProject.mockResolvedValue(undefined);
   listRuntimeStates.mockResolvedValue({ swarm: new Map(), compose: new Map() });
 });
 
@@ -334,6 +343,46 @@ describe("project deletion", () => {
     expect(request.mock.calls).toEqual([["project.all"]]);
   });
 
+  it.each([
+    { reason: "missing membership", member: {} },
+    { reason: "active organization without membership", member: { activeOrganizationId: "organization" } },
+    { reason: "invalid membership", member: { organizationId: "invalid id" } },
+    { reason: "different active organization", member: { organizationId: "organization", activeOrganizationId: "other" } },
+    { reason: "different project.all organization", member: { organizationId: "organization" }, listed: "other" },
+    { reason: "different project.one organization", member: { organizationId: "organization" }, detail: "other" },
+  ])("rejects $reason before retiring access or removing services", async ({ member, listed, detail }) => {
+    const data = project({ applications: [service()] });
+    mockApi({
+      inventories: [{ ...data, organizationId: detail }],
+      ownership: [[{ ...data, organizationId: listed }]],
+      members: [member],
+    });
+    await expect(deleteProjectSettings("project-1", data.name, data.projectId, true, reviewedInventory))
+      .rejects.toThrow("Cannot verify the project organization.");
+    expect(mutations()).toEqual([]);
+    expect(retireTeamProject).not.toHaveBeenCalled();
+    expect(restoreTeamProject).not.toHaveBeenCalled();
+  });
+
+  it("rejects mismatched project details before retiring access or removing services", async () => {
+    const data = project({ applications: [service()] });
+    mockApi({ inventories: [{ ...data, projectId: "other" }], ownership: [[data]] });
+    await expect(deleteProjectSettings("project-1", data.name, data.projectId, true, reviewedInventory))
+      .rejects.toThrow("Project not found or access denied.");
+    expect(mutations()).toEqual([]);
+    expect(retireTeamProject).not.toHaveBeenCalled();
+  });
+
+  it("keeps all services when access retirement fails and preserves the first error", async () => {
+    mockApi({ inventories: [project({ applications: [service()] })] });
+    retireTeamProject.mockRejectedValueOnce(new Error("Storage unavailable"));
+    restoreTeamProject.mockRejectedValueOnce(new Error("Still unavailable"));
+    await expect(deleteProjectSettings("project-1", "Settings proof", "project-1", true, reviewedInventory))
+      .rejects.toThrow("Storage unavailable");
+    expect(mutations()).toEqual([]);
+    expect(restoreTeamProject).toHaveBeenCalledExactlyOnceWith("organization", "project-1");
+  });
+
   it.each(["settings proof", "Settings proof ", "Old project name"])("rejects an inexact or stale confirmation: %s", async (name) => {
     mockApi({ inventories: [project({ applications: [service()] })] });
     await expect(deleteProjectSettings("project-1", name, "project-1", true, reviewedInventory)).rejects.toThrow("exact project name");
@@ -380,6 +429,7 @@ describe("project deletion", () => {
 
     expect(mutations()).toEqual([]);
     expect(request.mock.calls.filter(([path]) => path === "project.all")).toHaveLength(1);
+    expect(retireTeamProject).not.toHaveBeenCalled();
   });
 
   it("accepts a reviewed inventory whose service and environment order changed", async () => {
@@ -396,11 +446,11 @@ describe("project deletion", () => {
   });
 
   it("cleans all eight resource kinds through Dokploy before a second fresh empty inventory permits project.remove", async () => {
-    const data = project();
+    const data = { ...project(), organizationId: "organization" };
     for (const collection of collections) {
       data.environments[0][collection] = [service(collection === "applications" ? "application" : collection)];
     }
-    mockApi({ inventories: [data, project()] });
+    mockApi({ inventories: [data, { ...project(), organizationId: "organization" }] });
     listRuntimeStates.mockResolvedValue({ swarm: new Map([["application-runtime", ["running"]]]), compose: new Map() });
 
     await deleteProjectSettings("project-1", data.name, data.projectId, true, reviewedInventory);
@@ -417,7 +467,9 @@ describe("project deletion", () => {
       ["project.remove", { method: "POST", body: { projectId: "project-1" } }],
     ]);
     expect(retireTeamProject).toHaveBeenCalledExactlyOnceWith("organization", "project-1");
-    expect(retireTeamProject.mock.invocationCallOrder[0]).toBeLessThan(request.mock.invocationCallOrder.at(-1)!);
+    const firstMutation = request.mock.calls.findIndex(([, options]) => options?.method === "POST");
+    expect(retireTeamProject.mock.invocationCallOrder[0]).toBeLessThan(request.mock.invocationCallOrder[firstMutation]);
+    expect(restoreTeamProject).not.toHaveBeenCalled();
     expect(request.mock.calls.slice(-4)).toEqual([
       ["project.all"], ["project.one?projectId=project-1"], ["user.get"],
       ["project.remove", { method: "POST", body: { projectId: "project-1" } }],
@@ -468,6 +520,41 @@ describe("project deletion", () => {
       .rejects.toThrow("Project not found or access denied.");
     expect(mutations().map(([path]) => path)).toEqual(["application.delete"]);
     expect(request.mock.calls.at(-1)).toEqual(["project.all"]);
+    expect(restoreTeamProject).not.toHaveBeenCalled();
+  });
+
+  it("refuses to remove or reactivate a project transferred during cleanup", async () => {
+    const data = { ...project({ applications: [service()] }), organizationId: "organization" };
+    const moved = { ...project(), organizationId: "other" };
+    mockApi({
+      inventories: [data, moved],
+      ownership: [[data], [moved]],
+      members: [{ organizationId: "organization" }, { organizationId: "other" }],
+    });
+    await expect(deleteProjectSettings("project-1", data.name, data.projectId, true, reviewedInventory))
+      .rejects.toThrow("Cannot verify the project organization.");
+    expect(mutations().map(([path]) => path)).toEqual(["application.delete"]);
+    expect(restoreTeamProject).not.toHaveBeenCalled();
+  });
+
+  it("keeps access closed after a failed project.remove response if the project is gone", async () => {
+    const data = project();
+    mockApi({ ownership: [[data], [data], []], failAt: "project.remove" });
+    await expect(deleteProjectSettings("project-1", data.name, data.projectId, true, reviewedInventory))
+      .rejects.toThrow("Dokploy cleanup failed");
+    expect(request.mock.calls.at(-1)).toEqual(["project.all"]);
+    expect(restoreTeamProject).not.toHaveBeenCalled();
+  });
+
+  it("reactivates the project after a failed project.remove only after checking fresh membership", async () => {
+    mockApi({ failAt: "project.remove" });
+    await expect(deleteProjectSettings("project-1", "Settings proof", "project-1", true, reviewedInventory))
+      .rejects.toThrow("Dokploy cleanup failed");
+    expect(request.mock.calls.slice(-4).map(([path]) => path)).toEqual([
+      "project.remove", "project.all", "project.one?projectId=project-1", "user.get",
+    ]);
+    expect(restoreTeamProject).toHaveBeenCalledExactlyOnceWith("organization", "project-1");
+    expect(restoreTeamProject.mock.invocationCallOrder[0]).toBeGreaterThan(request.mock.invocationCallOrder.at(-1)!);
   });
 
   it("stops the cascade on cleanup failure without deleting the project", async () => {
@@ -478,6 +565,7 @@ describe("project deletion", () => {
     await expect(deleteProjectSettings("project-1", "Settings proof", "project-1", true, reviewedInventory))
       .rejects.toThrow("Dokploy cleanup failed");
     expect(mutations().map(([path]) => path)).toEqual(["application.delete"]);
-    expect(request.mock.calls.filter(([path]) => path === "project.all")).toHaveLength(1);
+    expect(request.mock.calls.filter(([path]) => path === "project.all")).toHaveLength(2);
+    expect(restoreTeamProject).toHaveBeenCalledExactlyOnceWith("organization", "project-1");
   });
 });

@@ -9,6 +9,16 @@ export const HEARTBEAT_MS = 30_000;
 export const DRAIN_MS = 60_000;
 const START_MS = 5 * 60_000;
 export const AI_MS = 120_000;
+const INVENTORY_MS = 24 * 60 * 60_000;
+
+function inventoryDeadline(state: Ledger, now: number): number {
+  const verified = state.verifiedAt;
+  return verified !== undefined && Number.isSafeInteger(verified) && verified <= now ? verified + INVENTORY_MS : 0;
+}
+
+export function currentInventory(state: Ledger, now: number): boolean {
+  return inventoryDeadline(state, now) > now && state.pausedProjectIds === undefined;
+}
 
 function permitted(device: Device, work: Work, backup: boolean): boolean {
   if (!device.projectIds.includes(work.job.projectId)) return false;
@@ -60,7 +70,7 @@ function checkCapacity(state: Ledger, work: Work) {
 
 export function submit(state: Ledger, now: number, actor: string, projectId: string,
   task: Task, preferredId?: string, workbench = false): Job {
-  if (!state.projectIds.includes(projectId)) throw denied();
+  if (!currentInventory(state, now) || !state.projectIds.includes(projectId)) throw denied();
   const job: Job = {
     id: newId(), projectId, kind: task.kind, label: task.kind === "app" ? task.image : task.model,
     status: "queued", createdAt: now,
@@ -178,6 +188,13 @@ function assign(state: Ledger, work: Work, used: Map<string, number>, now: numbe
  * Never revive an expired lease by first updating its worker's lastSeenAt. */
 export function reconcile(state: Ledger, now: number) {
   state.invitations = state.invitations.filter(invite => invite.expiresAt > now);
+  // Health and pairing remain available while project access is paused.
+  // The normal cancellation path below withdraws old links and placements.
+  if (!currentInventory(state, now) && state.projectIds.length) {
+    state.pausedProjectIds = state.projectIds;
+    state.projectIds = [];
+    event(state, now, "system", "project access paused", "inventory");
+  }
   const projects = new Set(state.projectIds);
   const members = new Map<string, Member>();
   for (const member of state.members) {
@@ -231,7 +248,7 @@ export function reconcile(state: Ledger, now: number) {
   // Keep all active jobs. Private inference results have a much shorter life
   // and are removed immediately after the originating request consumes them.
   let history = 0;
-  state.jobs = state.jobs.reverse().filter(w => w.workbench ? (w.deadline ?? 0) > now :
+  state.jobs = state.jobs.reverse().filter(w => w.workbench ? projects.has(w.job.projectId) && (w.deadline ?? 0) > now :
     !!w.task || ++history <= 50).reverse();
 }
 
@@ -292,11 +309,12 @@ export function acceptReports(state: Ledger, member: Member, reports: Report[], 
 
 export function renew(state: Ledger, member: Member, now: number): Lease[] {
   const leases: Lease[] = [];
+  if (!currentInventory(state, now)) return leases;
   for (const work of state.jobs) {
     if (!work.task) continue;
     for (const placement of [work.lease, work.retiring]) {
       if (placement?.deviceId !== member.device.id || !stillValid(member, work, placement, now)) continue;
-      const expiresAt = until(member, work, now);
+      const expiresAt = Math.min(until(member, work, now), inventoryDeadline(state, now));
       placement.expiresAt = expiresAt;
       placement.issued = true;
       leases.push({ jobId: work.job.id, leaseId: placement.id, task: work.task, expiresAt, ttlMs: expiresAt - now });

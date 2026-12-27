@@ -41,6 +41,10 @@ export interface Ledger {
   organizationId: string;
   /** Last authenticated project inventory. Detached workers cannot add to it. */
   projectIds: string[];
+  verifiedAt?: number;
+  retiredProjectIds: string[];
+  /** Expired scopes are retained solely to detect omissions at the next sync. */
+  pausedProjectIds?: string[];
   invitations: { hash: string; expiresAt: number }[];
   members: Member[];
   jobs: Work[];
@@ -117,13 +121,15 @@ export async function transaction<T>(access: Access, fn: (state: Ledger, now: nu
       if (raw === undefined) {
         if ("token" in access) throw invalidCredential();
         previous = JSON.stringify({
-          organizationId: access.organizationId, projectIds: [], invitations: [], members: [], jobs: [], audit: [],
+          organizationId: access.organizationId, projectIds: [], retiredProjectIds: [],
+          invitations: [], members: [], jobs: [], audit: [],
         } satisfies Ledger);
       } else {
         previous = openAiSecret(JSON.parse(raw), context);
       }
       const state: Ledger = JSON.parse(previous);
       state.projectIds ??= [];
+      state.retiredProjectIds ??= [];
       if (locator(state.organizationId) !== index ||
           ("organizationId" in access && access.organizationId !== state.organizationId)) throw denied();
       const result = fn(state, Date.now());

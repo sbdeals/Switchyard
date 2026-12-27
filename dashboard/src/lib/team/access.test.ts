@@ -1,11 +1,11 @@
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { proxy } from "@/proxy";
 import { sealSession } from "../session";
-import { manageTeam, retireTeamProject, withTeamAccess } from "./access";
+import { manageTeam, reconcileTeamProjects, restoreTeamProject, retireTeamProject, withTeamAccess } from "./access";
 
 vi.mock("server-only", () => ({}));
 vi.mock("../docker", () => ({}));
@@ -80,11 +80,35 @@ describe("project invitations", () => {
     await retireTeamProject("one", "project");
     const use = vi.fn(async () => Response.json({ ok: true }));
     expect((await withTeamAccess(api(first, true), use, { action: "run" })).status).toBe(403);
+    expect((await admin(invite)).status).toBe(403);
+    await restoreTeamProject("one", "project");
     const second = await issue();
+    expect(typeof second).toBe("string");
     vi.stubGlobal("fetch", async (url: string) => Response.json(url.endsWith("project.all") ? [] : account));
     expect((await admin()).status).toBe(200);
     expect((await withTeamAccess(api(second, true), use, { action: "run" })).status).toBe(403);
     expect(use).not.toHaveBeenCalled();
+  });
+  it("refuses delayed inventory and expires a detached snapshot without losing membership", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const { token } = await (await admin({ ...invite, ttlHours: 48 })).json();
+    const use = vi.fn(async () => Response.json({ ok: true }));
+    await expect(reconcileTeamProjects("one", [], Date.now() - 10)).rejects.toThrow();
+    expect((await withTeamAccess(api(token), use)).status).toBe(200);
+    vi.setSystemTime(Date.now() + 86_400_000);
+    expect((await withTeamAccess(api(token), use)).status).toBe(403);
+    expect((await admin()).status).toBe(200);
+    expect((await withTeamAccess(api(token), use)).status).toBe(200);
+  });
+  it("revokes a grant even when the device ledger is locked", async () => {
+    const { token } = await (await admin(invite)).json();
+    const { members } = await (await admin()).json();
+    const devices = join(dir, "devices");
+    const file = (await readdir(devices)).find(f => f.endsWith(".json"));
+    expect(file).toBeTruthy();
+    await writeFile(join(devices, file + ".lock"), "");
+    expect((await admin({ action: "revoke", id: members[0].id })).status).toBe(200);
+    expect((await withTeamAccess(api(token), vi.fn())).status).toBe(403);
   });
   it("rejects remote HTTP before creating storage or returning a grant", async () => {
     const response = await manageTeam(new Request("http://dashboard.test/api/team", {

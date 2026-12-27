@@ -29,6 +29,7 @@ export async function deviceRoute(request: Request) {
     catch { return json({ error: "Invalid device request." }, 400); }
     return withTeamAccess(request, grant => response(() => manage(grant, input)), input);
   }
+  const verifiedAt = Date.now();
   return platformRoute(request, "manage", async (_, organizationId, { userId, tree }) => response(async () => {
     if (!scopeId.safeParse(userId).success || !scopeId.safeParse(organizationId).success) throw denied();
     const ids = new Set<string>();
@@ -44,15 +45,17 @@ export async function deviceRoute(request: Request) {
       return { projectId, name: typeof name === "string" && name.trim() && !containsSwitchyardCredential(name) ? name : projectId };
     });
     const input = request.method === "POST" ? await parseInput(request, deviceAction) : undefined;
-    await reconcileTeamProjects(organizationId, [...ids]);
+    // Revoking compute must remain possible if the independent team ledger
+    // is unavailable. It never adds a scope or refreshes the inventory.
+    if (input?.action !== "revoke") await reconcileTeamProjects(organizationId, [...ids], verifiedAt);
     return manage({ actor: "admin:" + userId, role: "admin", organizationId, projects }, input);
   }));
 }
 
 export function workerRoute(request: Request) {
   return response(async () => {
-    if (!secureDashboardRequest(request)) throw denied();
     if (!isDeviceTransport(request) || new URL(request.url).pathname !== "/api/devices/worker") throw invalidCredential();
+    if (!secureDashboardRequest(request)) throw denied();
     return worker(request.headers.get("authorization")!.slice(7), await parseInput(request, workerAction));
   });
 }
