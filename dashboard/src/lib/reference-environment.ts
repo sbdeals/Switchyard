@@ -1,4 +1,4 @@
-import crypto from "node:crypto";
+import * as crypto from "node:crypto";
 import { setVariable, variableValues } from "./shared-variables.ts";
 
 const MARKER_PREFIX = "# switchyard:reference-source:v1:";

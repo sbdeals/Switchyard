@@ -1,4 +1,4 @@
-import crypto, { randomBytes } from "node:crypto";
+import * as crypto from "node:crypto";
 import { UserError } from "./errors.js";
 
 /** Byte-compatible content checksum for Docker labels, never a password verifier. */
@@ -25,14 +25,14 @@ export function isStrongPassword(password: string): boolean {
 export function generatePassword(): string {
   const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789_";
   for (;;) {
-    const password = Array.from(randomBytes(24), (byte) => alphabet[byte % alphabet.length]).join("");
+    const password = Array.from(crypto.randomBytes(24), (byte) => alphabet[byte % alphabet.length]).join("");
     if (isStrongPassword(password)) return password;
   }
 }
 
 /** Random hex string for Swarm secrets (mirrors the GUID the docs pipe in). */
 export function randomSecret(): string {
-  return randomBytes(24).toString("hex");
+  return crypto.randomBytes(24).toString("hex");
 }
 
 /** Dokploy's own rule. It refuses admin@localhost and umlauts, for example. */
