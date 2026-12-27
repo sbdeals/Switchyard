@@ -23,9 +23,14 @@ access Docker directly can bypass MCP permissions.
 
 ## Dashboard jobs and AI
 
-**Project access.** In **Devices**, invite a person or agent to a project.
-Choose viewer or operator and an expiry. Deliver the token once through a
-private channel. Give the agent's MCP process `SWITCHYARD_TEAM_TOKEN` through
+**Project access.** Open **Devices → Access → Invite** and name the person
+or agent. Choose one project, a role and an expiry. The default is
+**Viewer** for one day.
+Choose **Review access → Create access token**. Copy the token before
+closing the dialog and share it privately. Expand **Connect an MCP client**
+for the command with your dashboard address.
+
+Give the agent's MCP process `SWITCHYARD_TEAM_TOKEN` through
 its secret store. Set the stdio command to `switchyard` and the arguments to
 `["mcp", "team", "--url", "https://dashboard.example"]`, using the trusted
 origin of your dashboard. HTTP works only on loopback. Keep tokens out of
@@ -33,7 +38,8 @@ chat, command arguments and checked-in configuration.
 
 The server opens no listening port. It uses the dashboard directly and
 authenticates every operation, including reads. The dashboard records
-access in team history. Revoke a token in **Devices** or with
+access under **Devices → Access → History**. Choose **Revoke** beside the
+token in **Access** or run
 `switchyard team --url https://dashboard.example revoke MEMBER_ID` as an admin.
 If `SWITCHYARD_DASHBOARD_URL` is set, it must match the supplied origin.
 Check the job state after an interrupted

@@ -70,9 +70,9 @@ export const sections = [
   ["/backups", "rotations", "Key rotation", "Replace a signing key"],
   ["/backups", "audit", "Backup audit log", "Check the history of changes"],
   ["/devices", "machines", "Pair a computer", "Devices, health, failover and shared compute"],
-  ["/devices", "ai", "AI connections", "Discover local models and choose defaults"],
-  ["/devices", "work", "Send work", "Run a container or send an AI request"],
-  ["/devices", "members", "Invite a teammate", "Project permissions and audit history"],
+  ["/devices", "ai", "Models", "AI connections and project defaults"],
+  ["/devices", "work", "Jobs", "Send work to a computer or run an AI request"],
+  ["/devices", "members", "Access", "Invite a teammate and review project permissions"],
   ["/stacks", "ai-catalog", "Local AI catalog", "Models, memory, privacy, voice and computer use"],
   ...Object.entries(stackNames).map(([id, name]) =>
     ["/stacks", "setup-" + id, name, "Stack setup · guide and Compose preview"] as const),

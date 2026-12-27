@@ -300,7 +300,7 @@ export async function manageTeam(request: Request) {
         (!m.revokedAt && m.expiresAt > now) || ++archived <= 500);
       log(state, organizationId, admin, "invited " + role, id);
       await save();
-      return json({ token, expiresAt });
+      return json({ id, token, expiresAt });
     });
   });
 }

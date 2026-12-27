@@ -19,9 +19,9 @@ function size(bytes: number) {
 }
 
 export function SavedData({ job }: { job: Job }) {
-  if (!job.savedAt) return null;
+  if (!job.savedAt) return <p className="text-xs text-fg-muted">No save yet</p>;
   return <p className="flex items-center gap-1.5 text-xs text-fg-muted">
-    <Database size={14} aria-hidden />
+    <Database size={14} className="shrink-0" aria-hidden />
     <span>Saved <code>/data</code> · <time title={new Date(job.savedAt).toLocaleString()}>
       {new Date(job.savedAt).toLocaleString(undefined, { dateStyle: "short", timeStyle: "short" })}</time>
       {job.savedBytes !== undefined && " · " + size(job.savedBytes) + " compressed"}</span>
@@ -43,7 +43,7 @@ export function MoveDialog({ job, data, busy, submit, close }: Props & { close: 
   const canPool = job.pooled && candidates.some(device => device.roles.includes("pool"));
   const available = pool ? canPool : candidates.some(device => device.id === choice);
   return <Dialog title={"Move " + job.label} close={close}>
-    <p className="sy-muted mb-4">The app pauses briefly while Switchyard saves its files and databases in <code>/data</code>.
+    <p className="sy-muted mb-4">The app pauses while Switchyard saves its files and databases in <code>/data</code>.
       The new computer will receive that data. Your link stays the same.</p>
     {candidates.length ? <form className="space-y-4" onSubmit={event => {
       event.preventDefault();
@@ -52,7 +52,7 @@ export function MoveDialog({ job, data, busy, submit, close }: Props & { close: 
       void submit({ action: "move", jobId: job.id, ...(pool ? {} : { deviceId: choice }) });
     }}>
       <label className="block text-sm">Destination
-        <select required value={choice} onChange={event => setChoice(event.target.value)} className="sy-field mt-1">
+        <select required value={choice} onChange={event => setChoice(event.target.value)} className="sy-field mt-1 min-h-11">
           {!job.pooled && <option value="">Choose a computer</option>}
           {job.pooled && <option value="pool" disabled={!canPool}>
             {canPool ? "Another computer in the shared pool" : "No other pool host available"}
@@ -63,37 +63,46 @@ export function MoveDialog({ job, data, busy, submit, close }: Props & { close: 
           {choice && !pool && !available && <option value={choice} disabled>Device unavailable</option>}
         </select>
       </label>
+      {!available && <p className="sy-muted" role="status">Choose an available computer to move this app.</p>}
       {job.pooled && !pool && <p className="text-sm text-warn">Choosing a computer takes this app out of the pool.
-        Project operators will lose access to send requests, move or stop it.</p>}
-      <button className="sy-primary w-full" disabled={busy || !available}><ArrowRightLeft size={16} />Move app</button>
+        Project operators will lose access to send requests, move, resume or stop it.</p>}
+      <button className="sy-primary min-h-11 w-full bg-brand font-semibold text-bg enabled:hover:bg-brand/90"
+        disabled={busy || !available}><ArrowRightLeft size={16} aria-hidden />Move app</button>
     </form> : <div className="space-y-4">
       <p className="sy-muted">No other compatible computer is available. Free a slot or enable Host apps for this project on another portable Docker host.</p>
-      <a href="#machines" className="sy-button" onClick={close}>Manage computers</a>
+      <a href="#machines" className="sy-button min-h-11" onClick={close}>Manage computers</a>
     </div>}
   </Dialog>;
 }
 
-export function PortableApp({ path, ...props }: Props & { path: string }) {
+export function MoveApp(props: Props) {
   const { job, busy } = props;
   const [move, setMove] = useState(false);
-  const [copied, setCopied] = useState<"idle" | "copied" | "failed">("idle");
-  const ready = job.status === "ready" && !job.moving;
+  if (job.status !== "ready" || job.moving) return null;
   return <>
-    <a href={path} className="sy-primary hover:bg-brand-deep" target="_blank" rel="noopener noreferrer" title="Requires dashboard access">
+    <button className="sy-button min-h-11" disabled={busy} onClick={() => setMove(true)}>
+      <ArrowRightLeft size={16} aria-hidden />Move
+    </button>
+    {move && <MoveDialog {...props} close={() => setMove(false)} />}
+  </>;
+}
+
+export function PortableApp({ path }: { path: string }) {
+  const [copied, setCopied] = useState<"idle" | "copied" | "failed">("idle");
+  return <>
+    <a href={path} className="sy-primary min-h-11 border border-border-strong bg-surface text-fg hover:bg-surface-hover"
+      target="_blank" rel="noopener noreferrer" title="Requires dashboard access">
       Open app <ArrowUpRight size={16} aria-hidden />
     </a>
-    <button className="sy-button px-2" aria-label="Copy app link" title="Copy app link" onClick={async () => {
+    <button className="sy-button min-h-11 min-w-11 border-transparent bg-transparent px-2 text-fg-muted"
+      aria-label="Copy app link" title="Copy app link" onClick={async () => {
       try { await navigator.clipboard.writeText(window.location.origin + path); setCopied("copied"); }
       catch { setCopied("failed"); }
     }}>
       {copied === "copied" ? <Check size={16} className="text-ok" /> : <Copy size={16} />}
     </button>
-    {ready && <button className="sy-button" disabled={busy} onClick={() => setMove(true)}>
-      <ArrowRightLeft size={16} aria-hidden />Move
-    </button>}
     {copied !== "idle" && <p role="status" className="sy-muted order-last basis-full">{copied === "copied"
       ? "Link copied. Open it while signed in to Switchyard."
       : "Clipboard unavailable. Copy the link from Open app."}</p>}
-    {ready && move && <MoveDialog {...props} close={() => setMove(false)} />}
   </>;
 }

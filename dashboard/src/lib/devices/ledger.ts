@@ -59,7 +59,8 @@ export interface Ledger {
   pendingCleanup?: string[];
   /** Expired scopes are retained solely to detect omissions at the next sync. */
   pausedProjectIds?: string[];
-  invitations: { hash: string; expiresAt: number }[];
+  /** Only codes issued before ID reservation lack a deviceId. */
+  invitations: { hash: string; expiresAt: number; deviceId?: string }[];
   members: Member[];
   jobs: Work[];
   audit: Audit[];
