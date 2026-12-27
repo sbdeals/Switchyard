@@ -75,6 +75,9 @@ describe("wire health from endpoint evidence", () => {
     expect(remote.wires[0]).toMatchObject({ health: "idle", reason: expect.stringContaining("live status unknown") });
     expect(remote.issues).toEqual([]);
     expect(remote.counts).toEqual({ healthy: 1, idle: 1, degraded: 0, error: 0 });
+    const vanished = pair({ runtime: { health: "running", running: 0, total: 1 }, status: "done" });
+    expect(vanished.wires[0]).toMatchObject({ health: "error", reason: expect.stringContaining("Not running") });
+    expect(vanished.counts).toMatchObject({ healthy: 0, degraded: 1, error: 1 });
     expect(pair({ runtime: undefined, status: "idle" }).wires[0].health).toBe("idle");
     const stopped = pair({ runtime: { health: "not-running", running: 0, total: 0, desired: 0 } });
     expect(stopped.wires[0]).toMatchObject({ health: "idle", reason: expect.stringContaining("Stopped") });

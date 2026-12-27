@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppDeployment, Service } from "./dokploy";
 import type { ServiceLifecycleAction, ServiceLifecycleEvent } from "./service-lifecycle";
 import { mergeServiceSnapshot, startWorkspacePolling, type ServiceSnapshot, type WorkspaceData } from "./workspace-polling";
+import { resolveServiceState } from "./service-meta";
 const deployment = (status: string, id = "old") => ({ deploymentId: id, status, createdAt: id === "old" ? "2026-01-01" : "2026-01-02" }) as AppDeployment;
 const service = (patch: Partial<Service> = {}) => ({
   id: "app", projectId: "one", kind: "application", status: "done",
@@ -34,6 +35,21 @@ beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date("2026-01-01"));
 afterEach(() => vi.useRealTimers());
 
 describe("shared workspace polling", () => {
+  it("never restores a duplicate name's runtime through a single-service refresh", () => {
+    const current = workspace([service({ appName: "one", serverId: null }),
+      service({ id: "other", projectId: "two", appName: "same", runtimeObservedAt: 20, serverId: null })]);
+    const update = service({ appName: "same", serverId: null, runtimeObservedAt: 30 });
+    const next = mergeServiceSnapshot(current, { serviceIds: ["app"], services: [update] });
+    expect(next.services).toHaveLength(2);
+    for (const item of next.services) {
+      expect(item.runtime).toBeUndefined();
+      expect(item.runtimeObservedAt).toBeUndefined();
+    }
+    const remote = workspace([current.services[0], service({ ...current.services[1], serverId: "remote" })]);
+    expect(mergeServiceSnapshot(remote, { serviceIds: ["app"], services: [update] }).services[0].runtime?.health).toBe("running");
+    expect(current.services[1].runtimeObservedAt).toBe(20);
+  });
+
   it("refreshes idle services slowly and never overlaps a slow request", async () => {
     const { requests, load, poller } = setup();
     await vi.advanceTimersByTimeAsync(19_999);
@@ -180,6 +196,35 @@ describe("shared workspace polling", () => {
     expect(requests).toHaveLength(3);
     poller.close();
   });
+  it("clears stale runtime after an outage, retains history and recovers with the next poll", async () => {
+    const { requests, onData, poller } = setup();
+    await vi.advanceTimersByTimeAsync(20_000);
+    requests[0].reject(new Error("offline"));
+    await vi.advanceTimersByTimeAsync(0);
+    const current = (): Service => onData.mock.lastCall?.[0].services[0];
+    expect(current().deployments).toEqual([deployment("done")]);
+    expect(resolveServiceState(current().status, current().runtime, current())).toBe("unknown");
+    await vi.advanceTimersByTimeAsync(40_000);
+    requests[1].resolve(workspace());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(resolveServiceState(current().status, current().runtime, current())).toBe("running");
+    poller.close();
+  });
+
+  it("clears only the services covered by a failed partial refresh", async () => {
+    const { requests, onData, poller } = setup(workspace([
+      service({ deployments: [deployment("running")] }), service({ id: "other" }),
+    ]));
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(requests[0].ids).toEqual(["app"]);
+    requests[0].reject(new Error("offline"));
+    await vi.advanceTimersByTimeAsync(0);
+    const services = onData.mock.lastCall?.[0].services;
+    expect(services[0].runtime).toBeUndefined();
+    expect(services[1].runtime.running).toBe(1);
+    poller.close();
+  });
+
   it("removes deleted services only after the server confirms absence", async () => {
     const { action, poller, requests, onData } = setup();
     action("delete");
@@ -211,6 +256,7 @@ describe("shared workspace polling", () => {
     expect(onData.mock.lastCall?.[0].services[0].pendingAction).toBe(kind);
     await vi.advanceTimersByTimeAsync(20_000);
     expect(onData.mock.lastCall?.[0].services[0].pendingAction).toBeUndefined();
+    expect(onData.mock.lastCall?.[0].services[0].runtime).toBeUndefined();
     poller.close();
   });
   it("preserves unrelated services and prunes deleted graph edges", () => {
@@ -225,6 +271,28 @@ describe("shared workspace polling", () => {
 });
 
 describe("deployment and runtime reconciliation", () => {
+  it.each([
+    { health: "not-running", running: 0, total: 0 },
+    { health: "checking", running: 1, total: 1 },
+    { health: "degraded", running: 1, total: 2 },
+    { health: "running", running: 0, total: 1 },
+  ] as const)("watches Compose startup after completion with %j", async (runtime) => {
+    const { action, requests, onData, poller } = setup();
+    action("deploy");
+    action("deploy", "success");
+    await vi.advanceTimersByTimeAsync(0);
+    const stack = service({ kind: "compose", deployments: [deployment("done", "new")], runtime });
+    requests[0].resolve({ serviceIds: ["app"], services: [stack] });
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(onData.mock.lastCall?.[0].services[0].pendingAction).toBe("deploy");
+    requests[1].resolve({ serviceIds: ["app"], services: [
+      service({ ...stack, runtime: { health: "running", running: 1, total: 2 } }),
+    ] });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onData.mock.lastCall?.[0].services[0].pendingAction).toBeUndefined();
+    poller.close();
+  });
+
   it("keeps polling after deploy completion until Swarm replicas converge", async () => {
     const { action, requests, onData, poller } = setup();
     action("deploy");

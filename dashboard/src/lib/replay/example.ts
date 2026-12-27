@@ -72,7 +72,7 @@ export const exampleReplay: ReplayInput = {
 export const exampleChapters: { index: number; id: string; title: string; detail: string }[] = [
   {
     index: 12, id: "api", title: "New release",
-    detail: "The Orders API deploy succeeds. Both copies are running and the shop shows no errors.",
+    detail: "The Orders API deployment completes. Both copies are running and the shop shows no errors.",
   },
   {
     index: 24, id: "postgres", title: "Memory climbs",

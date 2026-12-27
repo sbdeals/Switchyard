@@ -403,13 +403,17 @@ describe("Blueprint dialog", () => {
     await settle();
     expect(render()).toContain("Create Postgres");
     expect(button("Close blueprint").disabled).toBe(true);
-    const data = JSON.stringify({ type: "done", result });
+    const data = JSON.stringify({ type: "done", result: { ...result, steps: [
+      { action: "deploy", label: "Deploy Postgres", resourceId: "pg", status: "success" },
+    ] } });
     stream.enqueue(encoder.encode(data.slice(0, 10)));
     stream.enqueue(encoder.encode(data.slice(10)));
     stream.close();
     await settle();
     const html = render();
     expect(html).toContain("Deployment requested");
+    expect(html).toContain("Requested");
+    expect(html).not.toMatch(/>success<|color-ok/);
     expect(html).toContain("Check DNS.");
     expect(html).not.toContain("Deploy Blueprint");
     expect(ui.store).toHaveBeenCalledWith(CANVAS_POSITIONS_KEY, JSON.stringify({ existing: { x: 5, y: 10 }, ...result.positions }));

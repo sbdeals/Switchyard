@@ -7,6 +7,7 @@ export const SERVICE_FILTERS = [
   { value: "deploying", label: "Deploying" },
   { value: "error", label: "Error" },
   { value: "stopped", label: "Stopped" },
+  { value: "unknown", label: "Unverified" },
 ] as const;
 
 export type ServiceFilterStatus = (typeof SERVICE_FILTERS)[number]["value"];
@@ -36,6 +37,7 @@ export function serviceFilterUrl(href: string, filter: ServiceFilter): string {
 function serviceStatus(service: Service): Exclude<ServiceFilterStatus, "all"> {
   switch (resolveServiceState(service.status, service.runtime, service)) {
     case "running": return "running";
+    case "unknown": return "unknown";
     case "error":
     case "degraded":
     case "not-running": return "error";
@@ -51,7 +53,7 @@ export function filterServices(services: Service[], filter: ServiceFilter): {
 } {
   const tokens = filter.q.toLowerCase().trim().split(/\s+/).filter(Boolean);
   const counts: Record<ServiceFilterStatus, number> = {
-    all: 0, running: 0, deploying: 0, error: 0, stopped: 0,
+    all: 0, running: 0, deploying: 0, error: 0, stopped: 0, unknown: 0,
   };
   const matches: Service[] = [];
   for (const service of services) {

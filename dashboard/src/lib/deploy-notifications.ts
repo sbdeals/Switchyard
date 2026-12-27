@@ -1,3 +1,5 @@
+import type { ServiceRuntime } from "./dokploy";
+
 export type DeploymentStatus = "done" | "error" | "cancelled";
 
 export interface DeploymentSnapshot {
@@ -15,6 +17,7 @@ export interface DeploymentServiceSnapshot {
   kind: string;
   createdAt?: string | null;
   deployments?: DeploymentSnapshot[];
+  runtime?: ServiceRuntime;
 }
 
 export interface DeploymentEvent {
@@ -133,12 +136,14 @@ export function eventsForProject(events: DeploymentEvent[], projectId: string | 
   return projectId === null ? events : events.filter((event) => event.projectId === projectId);
 }
 
-/** Stored activity is only visible while its service remains accessible. */
-export function visibleActivity(events: DeploymentEvent[], services: DeploymentServiceSnapshot[]): DeploymentEvent[] {
+export type VisibleDeploymentEvent = DeploymentEvent & { runtime?: ServiceRuntime };
+
+/** Join current observations at render time. Never trust a stored runtime snapshot. */
+export function visibleActivity(events: DeploymentEvent[], services: DeploymentServiceSnapshot[]): VisibleDeploymentEvent[] {
   const accessible = new Map(services.map((service) => [serviceKey(service.projectId, service.kind, service.id), service]));
   return events.flatMap((event) => {
     const service = accessible.get(serviceKey(event.projectId, event.serviceKind, event.serviceId));
-    return service ? [{ ...event, serviceName: service.name }] : [];
+    return service ? [{ ...event, serviceName: service.name, runtime: service.runtime }] : [];
   });
 }
 
@@ -162,10 +167,6 @@ export function parseStoredActivity(value: string | null): DeploymentEvent[] {
   } catch {
     return [];
   }
-}
-
-export function deploymentStatusLabel(status: DeploymentStatus): string {
-  return { done: "Succeeded", error: "Failed", cancelled: "Cancelled" }[status];
 }
 
 export function formatDeploymentDuration(durationMs: number | null): string {

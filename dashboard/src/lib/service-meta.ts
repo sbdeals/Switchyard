@@ -50,7 +50,7 @@ export interface StatusDisplay {
 
 /** Display metadata for each lifecycle status (shared by badge and canvas). */
 export const STATUS_META: Record<string, StatusDisplay> = {
-  done: { label: "Running", color: "var(--color-ok)", soft: "var(--color-ok-soft)" },
+  done: { label: "Completed", color: "var(--color-idle)", soft: "var(--color-idle-soft)" },
   running: {
     label: "Deploying",
     color: "var(--color-warn)",
@@ -84,15 +84,19 @@ export const RUNTIME_META: Record<ServiceRuntime["health"], StatusDisplay> = {
   },
 };
 
-/** Deploy-verdict wording for the drawer's "Last deploy" line. */
-export const LAST_DEPLOY_LABEL: Record<string, string> = {
-  done: "Succeeded",
-  running: "In progress",
-  error: "Failed",
-  idle: "Never deployed",
-  queued: "Queued",
-  cancelled: "Cancelled",
-};
+/** A deployment record describes a job. It cannot attest to the service's health. */
+export function deploymentStatusLabel(status: string): string {
+  switch (status) {
+    case "done": return STATUS_META.done.label;
+    case "running": return "In progress";
+    case "queued": return "Queued";
+    case "error":
+    case "failed": return "Failed";
+    case "cancelled":
+    case "canceled": return "Cancelled";
+    default: return "Unknown";
+  }
+}
 
 export interface ServiceStatusContext {
   deployments?: readonly AppDeployment[];
@@ -128,7 +132,22 @@ export function resolveLastDeployLabel(status: string, context?: ServiceStatusCo
   // Dokploy keeps no deployments of databases, and Stop sets their status to idle.
   if (status === "idle" && !context?.deployments && context?.runtime?.desired !== undefined) return null;
   const latest = latestDeploymentStatus(status, context);
-  return LAST_DEPLOY_LABEL[latest] ?? latest;
+  return latest === "idle" ? "Never deployed" : deploymentStatusLabel(latest);
+}
+
+/** A lifecycle result is never evidence of a running container. Reconcile
+ * contradictory counts too, including during a Swarm scale transition.
+ * Compose's total may include completed one-shot jobs, so only compare desired. */
+export function resolveRuntimeHealth(runtime?: ServiceRuntime): ServiceRuntime["health"] | undefined {
+  if (!runtime) return undefined;
+  const { running, total, desired, health } = runtime;
+  if (!Object.hasOwn(RUNTIME_META, health)
+    || ![running, total, desired ?? 0].every(count => Number.isSafeInteger(count) && count >= 0)) return undefined;
+  if (desired === 0) return running === 0 ? "not-running" : "degraded";
+  if (health === "checking") return "checking";
+  if (running === 0) return "not-running";
+  if (health === "running" && (total === 0 || (desired !== undefined && running < desired))) return "degraded";
+  return health;
 }
 
 /** Runtime truth shared by badges and lifecycle controls. */
@@ -137,17 +156,18 @@ export function resolveServiceState(status: string, runtime?: ServiceRuntime, co
   const deployment = latestDeploymentStatus(status, context);
   if (deployment === "running") return "deploying";
   if (deployment === "queued") return "queued";
-  if (!runtime) {
+  const health = resolveRuntimeHealth(runtime);
+  if (!runtime || !health) {
     // Stop changes the current lifecycle status without replacing the last
     // successful deployment. Remote services have no local runtime evidence.
     if (status === "idle" && context?.deployments?.length) return "stopped";
-    return deployment === "done" ? "running" : deployment === "error" ? "error" : "idle";
+    if (deployment === "error" || deployment === "failed") return "error";
+    return deployment === "idle" ? "idle" : "unknown";
   }
   // A completed/failed deployment says nothing about whether an existing
   // container is still serving traffic. Runtime wins once deployment settles.
-  if (runtime.health === "running" || runtime.health === "degraded") return runtime.health;
+  if (health !== "not-running") return health;
   if (runtime.desired === 0) return "stopped";
-  if (runtime.health === "checking") return "checking";
   if (runtime.desired !== undefined && runtime.desired > 0) return "not-running";
   // An empty runtime on a never-deployed service remains idle. Dokploy's Stop sets
   // the status to idle; without that, missing containers are a failure.
@@ -166,7 +186,9 @@ export function resolveServiceAction(status: ServiceStatus, runtime?: ServiceRun
   if (state in TRANSITION_LABELS) return null;
   // No containers at all (never deployed, or removed): Start has nothing to
   // start, so offer a fresh deploy instead.
-  if (state === "idle" || (runtime?.total === 0 && runtime.desired === undefined)) return "deploy";
+  if (state === "idle" || (runtime?.total === 0 && runtime.running === 0 && runtime.desired === undefined)) return "deploy";
+  // Keep the remote Stop control available without counting the service as running.
+  if (state === "unknown") return "stop";
   if (state === "running" || state === "degraded" || state === "checking") return "stop";
   return "start";
 }
@@ -182,10 +204,12 @@ export function resolveServiceDisplay(status: string, runtime?: ServiceRuntime, 
   if (state === "idle" || state === "error") return STATUS_META[state];
   if (state === "stopped") return { ...STATUS_META.idle, label: "Stopped" };
   // On another server, or without an answer from Docker, only the last deployment is known.
-  if (!runtime) return { ...STATUS_META.idle, label: "Deployed", detail: "live status unknown", attention: true };
+  if (state === "unknown" || !runtime) return { ...STATUS_META.idle, label: "Unverified", detail: "live status unknown", attention: true };
   const meta = RUNTIME_META[state as ServiceRuntime["health"]];
   if (state === "running" || state === "checking") return meta;
   if (runtime.total > 0) return { ...meta, detail: `${runtime.running}/${runtime.total} containers running` };
+  if (runtime.running > 0) return { ...meta, detail: "inconsistent container counts" };
   // Without a successful deployment there may never have been containers.
-  return { ...meta, detail: latestDeploymentStatus(status, context) === "error" ? "deployment failed" : "containers are gone" };
+  const latest = latestDeploymentStatus(status, context);
+  return { ...meta, detail: latest === "error" || latest === "failed" ? "deployment failed" : "containers are gone" };
 }

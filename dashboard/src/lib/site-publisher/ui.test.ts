@@ -78,7 +78,8 @@ describe("website publisher", () => {
     vi.stubGlobal("window", { confirm });
     const send = vi.fn();
     const html = renderToStaticMarkup(createElement(Releases, { app, send }));
-    expect(html).toContain("Current");
+    expect(html).toContain(">Latest completed build</span>");
+    expect(html).not.toMatch(/success|succeed|color-ok|>Current</i);
     expect(html).toContain("One day ago");
     expect(buttons).toHaveLength(1);
     expect(buttons[0]["aria-label"]).toContain("Roll back to release");

@@ -10,12 +10,12 @@ import { projectInventoryKey, projectResources, requiresRunningConfirmation } fr
 
 const { request, listRuntimeStates } = vi.hoisted(() => ({
   request: vi.fn<(path: string, options?: { method: string; body: Record<string, unknown> }) => Promise<unknown>>(),
-  listRuntimeStates: vi.fn<() => Promise<{ swarm: Map<string, string[]>; compose: Map<string, string[]> }>>(),
+  listRuntimeStates: vi.fn<typeof import("./docker").listRuntimeStates>(),
 }));
 
 vi.mock("server-only", () => ({}));
 vi.mock("./dokploy", () => ({ request }));
-vi.mock("./docker", () => ({ listRuntimeStates }));
+vi.mock("./docker", async (original) => ({ ...await original<typeof import("./docker")>(), listRuntimeStates }));
 
 const collections = ["applications", "compose", "postgres", "mysql", "mariadb", "mongo", "redis", "libsql"] as const;
 type Collection = (typeof collections)[number];
@@ -94,7 +94,7 @@ function mutations() {
 
 beforeEach(() => {
   vi.resetAllMocks();
-  listRuntimeStates.mockResolvedValue({ swarm: new Map(), compose: new Map() });
+  listRuntimeStates.mockResolvedValue({ swarm: new Map(), compose: new Map(), stack: new Map() });
 });
 
 describe("project settings metadata", () => {
@@ -159,6 +159,7 @@ describe("project settings metadata", () => {
     mockApi({ inventories: [data] });
     listRuntimeStates.mockResolvedValue({
       swarm: new Map([["application-runtime", ["running"]], ["compose-runtime", ["running"]]]),
+      stack: new Map(),
       compose: new Map([["compose-runtime", ["exited"]]]),
     });
 
@@ -347,7 +348,17 @@ describe("project deletion", () => {
 
   it("rejects an unacknowledged selected project with a running service", async () => {
     mockApi({ inventories: [project({ compose: [service("compose")] })] });
-    listRuntimeStates.mockResolvedValue({ swarm: new Map(), compose: new Map([["compose-runtime", ["running"]]]) });
+    listRuntimeStates.mockResolvedValue({ swarm: new Map(), compose: new Map([["compose-runtime", ["running"]]]), stack: new Map() });
+    await expect(deleteProjectSettings("project-1", "Settings proof", "project-1", false, reviewedInventory))
+      .rejects.toThrow("Confirm that running services will be stopped.");
+    expect(mutations()).toEqual([]);
+  });
+
+  it.each(["running", "unhealthy", "checking"])("requires confirmation for a %s stack even after a failed deploy", async (state) => {
+    mockApi({ inventories: [project({ compose: [service("compose", { composeType: "stack" })] })] });
+    listRuntimeStates.mockResolvedValue({
+      swarm: new Map(), compose: new Map([["compose-runtime", ["exited"]]]), stack: new Map([["compose-runtime", [state]]]),
+    });
     await expect(deleteProjectSettings("project-1", "Settings proof", "project-1", false, reviewedInventory))
       .rejects.toThrow("Confirm that running services will be stopped.");
     expect(mutations()).toEqual([]);
@@ -399,7 +410,7 @@ describe("project deletion", () => {
       data.environments[0][collection] = [service(collection === "applications" ? "application" : collection)];
     }
     mockApi({ inventories: [data, project()] });
-    listRuntimeStates.mockResolvedValue({ swarm: new Map([["application-runtime", ["running"]]]), compose: new Map() });
+    listRuntimeStates.mockResolvedValue({ swarm: new Map([["application-runtime", ["running"]]]), compose: new Map(), stack: new Map() });
 
     await deleteProjectSettings("project-1", data.name, data.projectId, true, reviewedInventory);
 
@@ -424,7 +435,7 @@ describe("project deletion", () => {
 
   it("permits deletion of an unselected running project without acknowledgement", async () => {
     mockApi({ inventories: [project({ applications: [service()] }), project()] });
-    listRuntimeStates.mockResolvedValue({ swarm: new Map([["application-runtime", ["running"]]]), compose: new Map() });
+    listRuntimeStates.mockResolvedValue({ swarm: new Map([["application-runtime", ["running"]]]), compose: new Map(), stack: new Map() });
     await deleteProjectSettings("project-1", "Settings proof", "other-project", false, reviewedInventory);
     expect(mutations().map(([path]) => path)).toEqual(["application.delete", "project.remove"]);
   });

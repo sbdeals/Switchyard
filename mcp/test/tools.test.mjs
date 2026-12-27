@@ -22,7 +22,9 @@ const BLUEPRINT = JSON.stringify({
 
 const MINIMAL_ARGS = {
   get_access: {},
+  get_runtime: { service: "web" },
   get_service: { service: "web" },
+  get_service_diagnostics: { service: "web" },
   list_deployments: { service: "web" },
   get_environment_health: { projectId: "project-1", environmentId: "env-1" },
   plan_blueprint: {}, // Exactly one of prompt or blueprint is checked by the handler.
@@ -55,9 +57,13 @@ test("every tool has a title, description, and object input schema", () => {
   }
 });
 
-test("service_action is annotated destructive", () => {
+test("service_action advertises restart as destructive and agrees with the owner grant", async () => {
   const sa = TOOLS.find((t) => t.name === "service_action");
   assert.ok(sa?.annotations?.destructiveHint, "service_action should be destructiveHint");
+  const access = await TOOLS.find(t => t.name === "get_access").handler({});
+  const actions = JSON.parse(access.content[0].text).serviceActions;
+  assert.deepEqual([...actions].sort(), ["deploy", "remove", "restart", "start", "stop"]);
+  assert.deepEqual(sa.inputSchema.action.options, actions);
 });
 
 test("all registrations use strict Zod objects, including tools without arguments", () => {
@@ -182,6 +188,9 @@ test("stdio server rejects invalid arguments before sign-in and handles missing 
     ["get_project_context_graph", { projectId: "../diagnostic-canary" }],
     ["get_project_context_graph", { projectId: "test", environmentId: " " }],
     ["get_project_context_graph", { projectId: "test", includeLogs: "true" }],
+    ["get_runtime", { service: " diagnostic-canary " }],
+    ["get_service_diagnostics", { service: "../diagnostic-canary" }],
+    ["service_action", { service: "web", action: "restart", containerId: "diagnostic-canary" }],
     ["list_projects", { "diagnostic-canary": true }],
     ["deploy_image", { image: "nginx", environmentId: " " }],
     ["deploy_image", { image: "https://side.test/tag" }],

@@ -83,7 +83,7 @@ describe("status filtering and counts", () => {
   const expected: Record<ServiceStatus, ServiceFilterStatus[]> = {
     idle: ["stopped", "running", "error", "stopped", "deploying"],
     running: ["deploying", "deploying", "deploying", "deploying", "deploying"],
-    done: ["running", "running", "error", "error", "deploying"],
+    done: ["unknown", "running", "error", "error", "deploying"],
     error: ["error", "running", "error", "error", "deploying"],
   };
 
@@ -104,7 +104,7 @@ describe("status filtering and counts", () => {
 
   it("counts text matches before status selection and keeps original order", () => {
     const services = [
-      application({ id: "running", status: "done" }),
+      application({ id: "running", status: "done", runtime: { health: "running", running: 1, total: 1 } }),
       application({ id: "deploying", status: "running" }),
       application({ id: "error", status: "error" }),
       application({ id: "stopped", status: "idle" }),
@@ -112,7 +112,7 @@ describe("status filtering and counts", () => {
     ];
     const result = filterServices(services, { q: "commerce", status: "error" });
     expect(result.matches.map((service) => service.id)).toEqual(["error"]);
-    expect(result.counts).toEqual({ all: 4, running: 1, deploying: 1, error: 1, stopped: 1 });
+    expect(result.counts).toEqual({ all: 4, running: 1, deploying: 1, error: 1, stopped: 1, unknown: 0 });
     expect(filterServices(services, { q: "commerce", status: "all" }).matches).toEqual(services.slice(0, 4));
     expect(services.map((service) => service.id)).toEqual(["running", "deploying", "error", "stopped", "excluded"]);
   });
@@ -120,7 +120,7 @@ describe("status filtering and counts", () => {
   it("returns no matches and zero counts for an empty result or workspace", () => {
     for (const services of [[], [application()]]) {
       expect(filterServices(services, { q: "no-such-service", status: "all" })).toEqual({
-        matches: [], counts: { all: 0, running: 0, deploying: 0, error: 0, stopped: 0 },
+        matches: [], counts: { all: 0, running: 0, deploying: 0, error: 0, stopped: 0, unknown: 0 },
       });
     }
   });

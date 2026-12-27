@@ -6,6 +6,7 @@ vi.mock("dockerode", () => ({
   default: class {
     listContainers = mocks.containers;
     listServices = mocks.services;
+    getContainer = () => ({ inspect: mocks.inspect });
     getService = () => ({ inspect: mocks.inspect, update: mocks.update });
   },
 }));
@@ -94,6 +95,99 @@ describe("ports of the server", () => {
   });
 });
 
+describe("current Docker runtime evidence", () => {
+  it("ages warming containers from their last start, including restarts of older Compose containers", async () => {
+    const Id = "a".repeat(64);
+    const now = Date.now();
+    const row = { Id, State: "running", Status: "Up 10s (health: starting)", Created: Math.floor(now / 1000) - 86400,
+      Labels: { "com.docker.compose.project": "app" } };
+    mocks.containers.mockResolvedValue([row]);
+    const inspected = (ago: number) => ({ Id, State: { Running: true, StartedAt: new Date(now - ago).toISOString() } });
+    mocks.inspect.mockResolvedValueOnce(inspected(10_000)).mockResolvedValueOnce(inspected(601_000)).mockRejectedValueOnce(new Error());
+    const { listRuntimeStates, deriveComposeRuntime } = await import("./docker");
+    const state = async () => deriveComposeRuntime((await listRuntimeStates()).compose.get("app")!).health;
+    expect(await state()).toBe("checking");
+    expect(await state()).toBe("degraded");
+    expect(await state()).toBe("checking");
+    mocks.containers.mockResolvedValue([{ ...row, Created: Math.floor(now / 1000) - 10 }]);
+    expect(await state()).toBe("checking");
+    expect(mocks.inspect).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([[0, "running"], [1, "degraded"], [137, "degraded"]])("respects a Compose sibling's exit code %s", async (exit, health) => {
+    const Labels = { "com.docker.compose.project": "app" };
+    mocks.containers.mockResolvedValue([
+      { State: "running", Labels },
+      { State: "exited", Status: `Exited (${exit}) 1 hour ago`, Labels },
+    ]);
+    const { listRuntimeStates, deriveComposeRuntime } = await import("./docker");
+    expect(deriveComposeRuntime((await listRuntimeStates()).compose.get("app")!).health).toBe(health);
+  });
+
+  it("never substitutes a second copy of a live stack member for an absent sibling", async () => {
+    const namespace = { "com.docker.stack.namespace": "shop" };
+    const api = { State: "running", Labels: { ...namespace, "com.docker.swarm.service.name": "shop_api" } };
+    mocks.containers.mockResolvedValue([api, api]);
+    mocks.services.mockResolvedValue(["shop_api", "shop_database"].map((Name) => ({
+      Spec: { Name, Labels: namespace }, ServiceStatus: { RunningTasks: 1, DesiredTasks: 1 },
+    })));
+    const { listRuntimeStates, deriveSwarmRuntime } = await import("./docker");
+    const states = await listRuntimeStates();
+    expect(deriveSwarmRuntime(states.stack.get("shop")!, states.stackReplicas?.get("shop")))
+      .toEqual({ health: "degraded", running: 1, total: 2, desired: 2 });
+  });
+
+  it("does not let one-off runs, other namespaces or replaced services supply evidence", async () => {
+    const task = { "com.docker.swarm.service.name": "app", "com.docker.swarm.service.id": "current" };
+    mocks.containers.mockResolvedValue([
+      { State: "running", Labels: { "com.docker.compose.project": "app", "com.docker.compose.oneoff": "True" } },
+      { State: "running", Labels: { ...task, "com.docker.swarm.service.id": "old" } },
+      { State: "running", Labels: { ...task, "com.docker.stack.namespace": "app" } },
+      { State: "running", Labels: { "com.docker.swarm.service.name": "app" } },
+      { State: "exited", Labels: task },
+    ]);
+    mocks.services.mockResolvedValue([{ ID: "current", Spec: { Name: "app" }, ServiceStatus: { RunningTasks: 1, DesiredTasks: 1 } }]);
+    const { listRuntimeStates, deriveSwarmRuntime } = await import("./docker");
+    const states = await listRuntimeStates();
+    expect(states.compose.size).toBe(0);
+    expect(states.stack.size).toBe(0);
+    expect(states.swarm.get("app")).toEqual(["exited"]);
+    expect(deriveSwarmRuntime([], states.swarmReplicas?.get("app")).running).toBe(0);
+  });
+
+  it("requires local replicas and keeps old exited tasks separate from Compose startup failures", async () => {
+    const { deriveComposeRuntime, deriveSwarmRuntime } = await import("./docker");
+    const states = ["running", "exited", "dead"];
+    expect(deriveComposeRuntime(states).health).toBe("degraded");
+    expect(deriveComposeRuntime(["running", "exited"]).health).toBe("running");
+    expect(deriveSwarmRuntime(states, { running: 2, desired: 2 })).toEqual({ health: "degraded", running: 1, total: 2, desired: 2 });
+    expect(deriveSwarmRuntime(states, { running: 1, desired: 1 }).health).toBe("running");
+  });
+
+  it.each([
+    { state: "running", status: "Up 20s (healthy)", health: "running" },
+    { state: "running", status: "Up 20s (unhealthy)", health: "degraded" },
+    { state: "running", status: "Up 20s (health: starting)", health: "checking" },
+    { state: "exited", status: "Exited (0)", health: "not-running" },
+    { state: "dead", status: "Dead", health: "not-running" },
+    { state: "created", status: "Created", health: "not-running" },
+    { state: "restarting", status: "Restarting", health: "not-running" },
+    { state: "paused", status: "Up 20s (Paused)", health: "not-running" },
+  ])("respects $status despite positive manager counts", async ({ state, status, health }) => {
+    const c = { State: state, Status: status, Created: Math.floor(Date.now() / 1000) - 20 };
+    mocks.containers.mockResolvedValue([
+      { ...c, Labels: { "com.docker.compose.project": "app" } },
+      { ...c, Labels: { "com.docker.swarm.service.name": "app", "com.docker.swarm.service.id": "current" } },
+    ]);
+    mocks.services.mockResolvedValue([{ ID: "current", Spec: { Name: "app" }, ServiceStatus: { RunningTasks: 1, DesiredTasks: 1 } }]);
+    const { listRuntimeStates, deriveComposeRuntime, deriveSwarmRuntime } = await import("./docker");
+    const states = await listRuntimeStates();
+    const result = { health, running: state === "running" ? 1 : 0, total: 1 };
+    expect(deriveComposeRuntime(states.compose.get("app")!)).toEqual(result);
+    expect(deriveSwarmRuntime(states.swarm.get("app")!, states.swarmReplicas?.get("app"))).toEqual({ ...result, desired: 1 });
+  });
+});
+
 describe("Swarm runtime replicas", () => {
   it("does not assign one container to contradictory Compose and Swarm owners", async () => {
     mocks.containers.mockResolvedValue([{ State: "running", Labels: {
@@ -113,7 +207,7 @@ describe("Swarm runtime replicas", () => {
     { running: 3, desired: 2, health: "running" },
   ])("derives $health from $running/$desired replicas, ignoring historical local tasks", async ({ running, desired, health }) => {
     const { deriveSwarmRuntime } = await import("./docker");
-    expect(deriveSwarmRuntime(["running", "running", "exited", "dead"], { running, desired }))
+    expect(deriveSwarmRuntime(["running", "running", "running", "exited", "dead"], { running, desired }))
       .toEqual({ health, running, total: desired, desired });
   });
 
@@ -157,9 +251,10 @@ describe("Swarm runtime replicas", () => {
     ]);
     const { listRuntimeStates } = await import("./docker");
     const runtime = await listRuntimeStates();
-    expect(runtime.stackReplicas?.get("stack")).toEqual({ running: 3, desired: 4 });
-    expect(runtime.stackReplicas?.get("stack-other")).toEqual({ running: 5, desired: 5 });
-    expect(runtime.compose.get("stack")).toEqual(["exited"]);
+    expect(runtime.stackReplicas?.get("stack")).toEqual({ running: 3, desired: 4, verified: 0 });
+    expect(runtime.stackReplicas?.get("stack-other")).toEqual({ running: 5, desired: 5, verified: 0 });
+    expect(runtime.compose.has("stack")).toBe(false);
+    expect(runtime.stack.has("stack")).toBe(false);
     expect(runtime.swarmReplicas?.get("stack_api")).toEqual({ running: 2, desired: 3 });
   });
 
@@ -196,10 +291,10 @@ describe("Swarm runtime replicas", () => {
     const container = (created: number, Status: string, name = "app") => ({
       State: Status.startsWith("Up") ? "running" : Status.startsWith("Exited") ? "exited" : "created",
       Status, Created: seconds(created),
-      Labels: { "com.docker.swarm.service.name": name, "com.docker.stack.namespace": "stack" },
+      Labels: { "com.docker.swarm.service.name": "stack_" + name, "com.docker.stack.namespace": "stack" },
     });
     const service = (changed: number, Name = "app", RunningTasks = 0) => ({
-      Spec: { Name, Labels: { "com.docker.stack.namespace": "stack" } }, UpdatedAt: new Date(now - changed * 1000).toISOString(),
+      Spec: { Name: "stack_" + Name, Labels: { "com.docker.stack.namespace": "stack" } }, UpdatedAt: new Date(now - changed * 1000).toISOString(),
       ServiceStatus: { RunningTasks, DesiredTasks: 1 },
     });
     async function health(containers: unknown[], services: unknown[]) {
@@ -207,8 +302,9 @@ describe("Swarm runtime replicas", () => {
       mocks.services.mockResolvedValue(services);
       const { deriveSwarmRuntime, listRuntimeStates } = await import("./docker");
       const runtime = await listRuntimeStates();
-      return [runtime.swarmReplicas?.get("app"), runtime.stackReplicas?.get("stack")]
-        .map((replicas) => deriveSwarmRuntime([], replicas).health);
+      const states = runtime.stack.get("stack") ?? [];
+      return [runtime.swarmReplicas?.get("stack_app"), runtime.stackReplicas?.get("stack")]
+        .map((replicas) => deriveSwarmRuntime(states, replicas).health);
     }
 
     it.each([
@@ -232,7 +328,19 @@ describe("Swarm runtime replicas", () => {
 
     it("is starting for ten minutes at most", async () => {
       expect(await health([container(590, "Up 9 minutes (health: starting)")], [service(591)])).toEqual(["checking", "checking"]);
-      expect(await health([container(601, "Up 10 minutes (health: starting)")], [service(602)])).toEqual(["not-running", "not-running"]);
+      const Id = "c".repeat(64);
+      const row = { ...container(601, "Up 10 minutes (health: starting)"), Id };
+      mocks.inspect.mockResolvedValueOnce({ Id, State: { Running: true, StartedAt: new Date(now - 601_000).toISOString() } });
+      expect(await health([row], [service(602)])).toEqual(["not-running", "not-running"]);
+      mocks.inspect.mockRejectedValueOnce(new Error());
+      expect(await health([row], [service(602)])).toEqual(["checking", "checking"]);
+    });
+
+    it("recognizes a new start after the service update even when the task was created earlier", async () => {
+      const Id = "b".repeat(64);
+      const row = { ...container(86400, "Up 10 seconds (health: starting)"), Id };
+      mocks.inspect.mockResolvedValue({ Id, State: { Running: true, StartedAt: new Date(now - 10_000).toISOString() } });
+      expect(await health([row], [service(40)])).toEqual(["checking", "checking"]);
     });
 
     it("does not hide that another service of the same stack crashed or runs", async () => {

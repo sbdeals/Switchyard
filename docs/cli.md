@@ -146,11 +146,12 @@ Starting the dashboard leaves any key saved by the former built-in chat untouche
 | `switchyard claude [args...]` | Launch Claude Code (installs it first if needed) |
 | `switchyard codex [args...]` | Launch OpenAI Codex in the current directory |
 | `switchyard mcp --client codex\|claude\|cursor [--dry-run]` | Register full account access with one client |
-| `switchyard mcp serve [--read-only]` | Local stdio with the configured account. Use `--read-only` to exclude writes, logs and Docker |
+| `switchyard mcp serve [--read-only]` | Local stdio with the configured account. Read-only includes live container health and metrics but excludes writes, logs and diagnostics |
 | `switchyard mcp grant --name NAME --project ID [--environment ID] [--role viewer\|operator] [--ttl-hours N]` | Print a new token once. Defaults to viewer for 24 hours |
 | `switchyard mcp grants` / `switchyard mcp revoke --id ID` | Review grants or invalidate a token |
 | `switchyard mcp gateway [--port 3741]` | Run the owner’s loopback MCP gateway |
 | `switchyard mcp connect [--url http://127.0.0.1:3741/mcp]` | Connect a stdio client using only its `SWITCHYARD_MCP_TOKEN` |
+| `switchyard mcp docker-gateway --profile PROFILE_ID` | Run a separate [Docker MCP Toolkit profile](../mcp/README.md#docker-mcp-toolkit) over stdio for a trusted local owner. Switchyard grants do not apply |
 
 `down --purge` verifies that `switchyard-data` was removed and reports a failure
 if Docker cannot remove it (for example, another container still uses it).
@@ -162,6 +163,11 @@ For collaborators or agents on separate accounts, follow the
 [scoped setup](../mcp/README.md#share-one-project). For read-only access to
 your own projects in Codex, run
 `codex mcp add switchyard -- switchyard mcp serve --read-only`.
+
+Viewers can call `get_runtime` with an exact service ID from `list_services`.
+Operators can also inspect container diagnostics and restart running containers.
+Set `SWITCHYARD_MCP_DISABLE_DOCKER=1` on the server process to disable these
+[Docker capabilities](../mcp/README.md#live-container-health).
 
 The following setup gives an agent full access to the configured account.
 Install `switchyard-cli` globally so the client can find `switchyard` on its

@@ -5,6 +5,7 @@ import Docker from "dockerode";
 process.env.DOKPLOY_URL = "http://localhost:3000";
 process.env.DOKPLOY_EMAIL = "test@example.com";
 process.env.DOKPLOY_PASSWORD = "canary-password";
+process.env.SWITCHYARD_MCP_DISABLE_DOCKER = "1";
 const { inspectionTools } = await import("../dist/inspection.js");
 const scope = { projectId: "shop", environmentId: "dev" };
 const service = { service: "api" };
@@ -86,7 +87,7 @@ test("service inspection uses the same redaction rules for trusted and delegated
     const app = await read(tools(grant).get_service, query);
     assert.deepEqual(app, {
       trust: "data-only", asOf: app.asOf, ...scope, serviceId: "api",
-      name: "Frontend", appName: "shop-web", kind: "application", status: "done", runtimeHealth: "unavailable",
+      name: "Frontend", appName: "shop-web", kind: "application", status: "unknown", runtimeHealth: "unavailable",
       sourceType: "docker", dockerImage: "vendor/web:1", domains: ["shop.test"], variableKeys: ["API_KEY", "CERT", "PORT"],
     });
   }
@@ -111,7 +112,8 @@ test("history returns at most five normalized, newest-first deployment summaries
     status: "error", createdAt: "2026-10-08T01:02:03.000Z", startedAt: null, finishedAt: null,
   });
   const recent = await read(list_deployments, { ...service, limit: 2 });
-  assert.deepEqual(recent.deployments.map(d => d.status), ["error", "done"]);
+  assert.deepEqual(recent.deployments.map(d => d.status), ["error", "completed"]);
+  assert.equal(recent.runtimeHealth, "unavailable");
   changes.deployments = [{ status: "canary-status", createdAt: "canary-time" }];
   assert.deepEqual((await read(list_deployments, service)).deployments, [
     { status: "unknown", createdAt: null, startedAt: null, finishedAt: null },
@@ -124,10 +126,11 @@ test("environment triage separates deployment failures from lifecycle state and 
   const health = await read(tools(scope).get_environment_health, scope);
   assert.equal(health.total, 3);
   assert.equal(health.runtimeHealth, "unavailable");
-  assert.deepEqual(health.counts, { done: 1, running: 1, idle: 0, error: 0, unknown: 1, cancelled: 0 });
+  assert.deepEqual(health.counts, { done: 0, running: 1, idle: 0, error: 0, unknown: 2, cancelled: 0,
+    "not-running": 0, degraded: 0, checking: 0 });
   assert.equal(health.needsAttention, 2);
   assert.deepEqual(health.services.map(s => [s.serviceId, s.status, s.latestDeployment, s.attention]), [
-    ["api", "done", "error", ["latest-deployment-failed"]],
+    ["api", "unknown", "error", ["service-unknown", "latest-deployment-failed"]],
     ["db", "unknown", null, ["service-unknown"]],
     ["worker", "running", null, []],
   ]);

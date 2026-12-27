@@ -34,7 +34,7 @@ function tree(owner = "alice") {
 }
 
 function runtime(swarmReplicas?: RuntimeStates["swarmReplicas"], swarm = new Map<string, string[]>()) {
-  mocks.runtime.mockResolvedValue({ compose: new Map(), swarm, swarmReplicas } satisfies RuntimeStates);
+  mocks.runtime.mockResolvedValue({ compose: new Map(), stack: new Map(), swarm, swarmReplicas } satisfies RuntimeStates);
 }
 
 beforeEach(() => {
@@ -121,6 +121,85 @@ describe("scoped workspace status snapshots", () => {
 });
 
 describe("workspace runtime truth", () => {
+  it("keeps a locally observed Swarm health check while the manager counts zero ready replicas", async () => {
+    runtime(new Map([["alice-app", { running: 0, desired: 1, checking: true }]]), new Map([["alice-app", ["checking"]]]));
+    const load = async () => (await loadWorkspace({ serviceIds: ["alice-app"] })).services[0].runtime;
+    expect(await load()).toEqual({ health: "checking", running: 0, desired: 1, total: 1 });
+    runtime(new Map([["alice-app", { running: 0, desired: 1, checking: true }]]));
+    expect((await load())?.health).toBe("not-running");
+  });
+
+  it.each(["app", "database", "compose"])("keeps a stale positive %s summary unverified without current containers", async (kind) => {
+    const id = "alice-" + kind;
+    mocks.fetch.mockImplementation(async (url: string) => url.endsWith("project.all")
+      ? Response.json(tree())
+      : Response.json({ name: id, serverId: null, appName: id, composeType: "stack", applicationStatus: "done", composeStatus: "done" }));
+    const counts = new Map([[id, { running: 1, desired: 1 }]]);
+    const history = new Map([[id, ["exited", "dead"]]]);
+    mocks.runtime.mockResolvedValue({
+      compose: new Map([[id, ["running"]]]), stack: history, swarm: history,
+      swarmReplicas: counts, stackReplicas: counts,
+    } satisfies RuntimeStates);
+    const [service] = (await loadWorkspace({ serviceIds: [id] })).services;
+    expect(service.runtime).toBeUndefined();
+    expect(service.runtimeObservedAt).toBeUndefined();
+  });
+
+  it("does not use an old successful deploy as runtime evidence after Docker disappears", async () => {
+    runtime(undefined, new Map([["alice-app", ["running"]]]));
+    const load = async () => (await loadWorkspace({ serviceIds: ["alice-app"] })).services[0];
+    expect((await load()).runtime?.health).toBe("running");
+    mocks.runtime.mockRejectedValueOnce(new Error("Docker unavailable"));
+    const service = await load();
+    expect(service.status).toBe("done");
+    expect(service.runtime).toBeUndefined();
+    expect(service.runtimeObservedAt).toBeUndefined();
+  });
+
+  it("leaves ambiguous local ownership unverified even for a live name", async () => {
+    mocks.fetch.mockImplementation(async (url: string) => url.endsWith("project.all")
+      ? Response.json(tree())
+      : Response.json({ serverId: null, appName: "same", applicationStatus: "done" }));
+    runtime(undefined, new Map([["same", ["running"]]]));
+    const { services } = await loadWorkspace({ serviceIds: ["alice-app", "alice-other"] });
+    expect(services.map((s) => s.runtime)).toEqual([undefined, undefined]);
+  });
+
+  it.each([
+    ["shared", "shared", false], [undefined, "shared", false], ["changed", "unique", false], ["shared", "unique", true],
+  ] as const)("checks compact inventory names during a partial poll (%s, %s)", async (listed, other, live) => {
+    const inventory = [...tree(), ...tree("bob")];
+    Object.assign(inventory[0].environments[0].applications[0], { appName: listed });
+    Object.assign(inventory[1].environments[0].compose[0], { appName: other });
+    mocks.fetch.mockImplementation(async (url: string) => url.endsWith("project.all")
+      ? Response.json(inventory)
+      : Response.json({ serverId: null, appName: "shared", applicationStatus: "done" }));
+    runtime(undefined, new Map([["shared", ["running"]]]));
+    const { services } = await loadWorkspace({ serviceIds: ["alice-app"], scope: { projectId: "alice-project" } });
+    expect(services[0].runtime?.health).toBe(live ? "running" : undefined);
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+    expect(mocks.fetch.mock.calls[1][0]).toContain("applicationId=alice-app");
+  });
+
+  it("observes an empty Compose project even if the last deployment finished", async () => {
+    mocks.fetch.mockImplementation(async (url: string) => url.endsWith("project.all")
+      ? Response.json(tree())
+      : Response.json({ serverId: null, appName: "alice-compose", composeStatus: "done" }));
+    const { services } = await loadWorkspace({ serviceIds: ["alice-compose"] });
+    expect(services[0]).toMatchObject({ status: "done", runtime: { health: "not-running", running: 0, total: 0 } });
+  });
+
+  it("keeps unsupported Compose layouts unverified even when their names match a local project", async () => {
+    mocks.fetch.mockImplementation(async (url: string) => url.endsWith("project.all")
+      ? Response.json(tree())
+      : Response.json({ serverId: null, appName: "alice-compose", composeType: "unknown", composeStatus: "done" }));
+    mocks.runtime.mockResolvedValue({
+      compose: new Map([["alice-compose", ["running"]]]), stack: new Map(), swarm: new Map(),
+    } satisfies RuntimeStates);
+    const { services } = await loadWorkspace({ serviceIds: ["alice-compose"] });
+    expect(services[0].runtime).toBeUndefined();
+  });
+
   it.each([
     { running: 2, desired: 3, health: "degraded" },
     { running: 3, desired: 3, health: "running" },
@@ -130,7 +209,8 @@ describe("workspace runtime truth", () => {
       ? Response.json(tree())
       : Response.json({ name: "stack", serverId: null, appName: "alice-compose", composeType: "stack", composeStatus: "done" }));
     mocks.runtime.mockResolvedValue({
-      compose: new Map([["alice-compose", ["exited"]]]), swarm: new Map(), swarmReplicas: new Map(),
+      compose: new Map(), stack: new Map([["alice-compose", ["exited", ...Array(running).fill("running")]]]),
+      swarm: new Map(), swarmReplicas: new Map(),
       stackReplicas: new Map([["alice-compose", { running, desired }]]),
     } satisfies RuntimeStates);
     expect((await loadWorkspace({ serviceIds: ["alice-compose"] })).services[0].runtime)
@@ -149,7 +229,7 @@ describe("workspace runtime truth", () => {
     runtime(new Map([["alice-app", { running: 0, desired: 0 }]]), new Map([["alice-app", ["running", "exited"]]]));
     expect((await loadWorkspace({ serviceIds: ["alice-app"] })).services[0].runtime)
       .toEqual({ health: "not-running", running: 0, total: 0, desired: 0 });
-    runtime(new Map([["alice-app", { running: 1, desired: 1 }]]));
+    runtime(new Map([["alice-app", { running: 1, desired: 1 }]]), new Map([["alice-app", ["running", "exited"]]]));
     expect((await loadWorkspace({ serviceIds: ["alice-app"] })).services[0].runtime)
       .toEqual({ health: "running", running: 1, total: 1, desired: 1 });
   });

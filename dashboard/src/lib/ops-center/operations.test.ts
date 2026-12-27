@@ -23,7 +23,7 @@ const shop = {
   kind: "application", id: "shop", name: "Shop", appName: "managed-shop", sourceType: "git",
   projectId: "retail", environmentId: "live", serverId: null,
   status: "done", memoryLimit: "536870912", env: "SECRET=secret-123", command: "show secret-123",
-  runtime: { health: "running" },
+  runtime: { health: "running", running: 1, total: 1 },
   deployments: [
     { createdAt: "2026-01-01", status: "done", rollbackId: "old" },
     { createdAt: "2026-01-04", status: "error", rollbackId: "failed" },
@@ -69,6 +69,16 @@ describe("strict command validation", () => {
 });
 
 describe("account-scoped operations telemetry", () => {
+  it("requires running containers and a settled rollout for a green card", async () => {
+    expect((await getOpsCenter(scope)).cards[0].health).toBe("green");
+    backend.loadWorkspace.mockResolvedValue({ services: [{ ...shop, runtime: { ...shop.runtime, running: 0 } }] });
+    expect((await getOpsCenter(scope)).cards[0]).toMatchObject({ health: "red", status: "Stopped" });
+    backend.loadWorkspace.mockResolvedValue({ services: [{ ...shop, deployments: [
+      ...shop.deployments, { createdAt: "2026-01-06", status: "queued" },
+    ] }] });
+    expect((await getOpsCenter(scope)).cards[0]).toMatchObject({ health: "amber", status: "Queued" });
+  });
+
   it("combines current runtime, fresh samples, probes, traffic and fixed diagnoses", async () => {
     history.getProbeHistory.mockResolvedValue([
       { serviceId: "shop", at: Date.now(), ok: true, latencyMs: 100 },

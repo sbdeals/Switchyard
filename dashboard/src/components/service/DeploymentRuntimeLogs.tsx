@@ -102,7 +102,7 @@ function RuntimeLogView({ service, deploymentId }: { service: Service; deploymen
       </div>
       <p className="text-xs text-[var(--color-fg-subtle)]">
         Containers created during this deployment · latest {DEPLOYMENT_RUNTIME_LINE_LIMIT.toLocaleString()} retained lines.
-        {result?.until ? " Ends at the deployment's finish or the next successful deployment." : ""}
+        {result?.until ? " Ends at the deployment's finish or the next completed deployment." : ""}
       </p>
       <div role="status" className="text-xs text-[var(--color-fg-muted)]">
         {error ? follow ? "Disconnected · tries again every 3 seconds" : "Disconnected" : !result ? "Connecting…" : result.live ? follow ? "Live · refreshes every 3 seconds" : "Follow paused" : "Historical snapshot"}

@@ -105,9 +105,10 @@ describe("publish presets", () => {
 });
 
 describe("release snapshots", () => {
-  it("freezes successful build summaries without mutating service data or echoing deployment messages", async () => {
+  it("freezes completed build summaries without claiming a live release or echoing deployment messages", async () => {
     const result = await getPublisher(scope);
     expect(result.apps[0].releases.map(r => r.id)).toEqual(["second", "first"]);
+    expect(result.apps[0].releases[0].diff).not.toMatch(/success|succeed|live release/i);
     expect(Object.isFrozen(result.apps[0].releases[0])).toBe(true);
     expect(app.deployments[0].deploymentId).toBe("first");
     expect(JSON.stringify(result)).not.toMatch(/handle_|private-info/);

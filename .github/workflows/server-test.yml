@@ -14,6 +14,7 @@ on:
       - "install.sh"
       - "scripts/**"
       - "cli/**"
+      - "mcp/**"
       - "dashboard/**"
       - "desktop/**"
       - ".github/workflows/server-test.yml"
@@ -154,7 +155,13 @@ jobs:
           'require("node:http").createServer((_, page) => page.end("hello from a folder")).listen(process.env.PORT);' > server.js
           npx --yes --package "$env:RUNNER_TEMP/cli.tgz" switchyard deploy
           while ((docker service ls --filter name=node-app --format '{{.Replicas}}') -ne '1/1') { Start-Sleep 2 }
-          node "$env:GITHUB_WORKSPACE/scripts/ci/windows-mcp.mjs" "$env:RUNNER_TEMP/mcp/node_modules/switchyard-cli/dist/cli.js"
+          $cli = "$env:RUNNER_TEMP/mcp/node_modules/switchyard-cli/dist/cli.js"
+          node "$env:GITHUB_WORKSPACE/scripts/ci/windows-mcp.mjs" $cli running
+          # Leave the completed deployment intact while removing its running replica.
+          $fixture = @(docker service ls --filter name=node-app --format '{{.ID}}')
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $fixture.Count -ne 1) { throw 'Expected one disposable node-app service' }
+          docker service scale --detach=false "$($fixture[0])=0"
+          node "$env:GITHUB_WORKSPACE/scripts/ci/windows-mcp.mjs" $cli not-running
           npx --yes --package "$env:RUNNER_TEMP/cli.tgz" switchyard down --yes
           npx --yes --package "$env:RUNNER_TEMP/cli.tgz" switchyard up --headless
           npx --yes --package "$env:RUNNER_TEMP/cli.tgz" switchyard status

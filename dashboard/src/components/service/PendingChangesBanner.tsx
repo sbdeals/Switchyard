@@ -4,11 +4,12 @@ import { useEffect, useRef, useState, useTransition } from "react";
 import { Rocket } from "lucide-react";
 import type { Service } from "@/lib/dokploy";
 import { appLifecycleAction, composeLifecycleAction } from "@/lib/client-actions";
+import { resolveServiceState } from "@/lib/service-meta";
 import { cn } from "@/lib/utils";
 
 const focusClass = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-brand)]";
 
-/** Saved changes remain visible until the server observes a successful deploy. */
+/** Saved changes remain visible until the server observes a completed deploy job. */
 export function PendingChangesBanner({ service, compact = false, className }: {
   service: Service;
   compact?: boolean;
@@ -25,10 +26,10 @@ export function PendingChangesBanner({ service, compact = false, className }: {
     service.status,
     service.deployments?.map(({ deploymentId, status }) => [deploymentId, status]),
   ]);
-  const deploying = service.status === "running"
-    || Boolean(service.deployments?.some(({ status }) => status === "running" || status === "queued"));
-  const queued = requested?.scope === scope && requested.snapshot === snapshot;
-  const busy = pending || deploying || queued;
+  const state = resolveServiceState(service.status, service.runtime, service);
+  const deploying = state === "deploying";
+  const queued = state === "queued" || (requested?.scope === scope && requested.snapshot === snapshot);
+  const busy = pending || deploying || queued || !!service.pendingAction;
 
   // The action can return before Dokploy exposes its queue entry. Bridge that
   // polling gap, but allow retry if a host never provides deployment history.
@@ -110,7 +111,7 @@ export function PendingChangesBanner({ service, compact = false, className }: {
           </div>
         )}
       </div>
-      {!compact && !collapsed && <p className="mt-1.5 text-xs text-[var(--color-fg-muted)]">Deploys saved changes. Changes remain pending until deployment succeeds.</p>}
+      {!compact && !collapsed && <p className="mt-1.5 text-xs text-[var(--color-fg-muted)]">Changes remain pending until the deploy job completes. Check service status to confirm startup.</p>}
       {error && <p role="alert" className="mt-2 text-xs text-[var(--color-danger)]">{error}</p>}
     </div>
   );

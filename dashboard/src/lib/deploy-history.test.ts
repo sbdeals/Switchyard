@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AppDeployment } from "./dokploy";
+import type { AppDeployment, ServiceRuntime } from "./dokploy";
 
 const lifecycle = vi.hoisted(() => ({
   seedClock: false,
@@ -60,10 +60,10 @@ const deployment = (patch: Partial<AppDeployment> = {}): AppDeployment => ({
   ...patch,
 });
 
-function render(deployments: AppDeployment[], onOpenDeployment?: (id: string) => void) {
+function render(deployments: AppDeployment[], onOpenDeployment?: (id: string) => void, runtime?: ServiceRuntime) {
   lifecycle.seedClock = true;
   lifecycle.effects = [];
-  return renderToStaticMarkup(createElement(DeploymentHistory, { deployments, serviceId: "app-1", serviceKind: "application", onNavigate: () => {}, onOpenDeployment }));
+  return renderToStaticMarkup(createElement(DeploymentHistory, { deployments, runtime, serviceId: "app-1", serviceKind: "application", onNavigate: () => {}, onOpenDeployment }));
 }
 
 beforeEach(() => {
@@ -78,9 +78,25 @@ afterEach(() => {
 });
 
 describe("deployment history presentation", () => {
-  it.each(["done", "error"])("offers a keyboard-accessible drawer entry for a %s deployment", (status) => {
+  it.each([
+    [undefined, "Unavailable"],
+    [{ health: "not-running", running: 0, total: 0 }, "Not running (0/0)"],
+    [{ health: "running", running: 0, total: 1 }, "Not running (0/1)"],
+    [{ health: "checking", running: 0, total: 1 }, "Starting... (0/1)"],
+    [{ health: "degraded", running: 1, total: 2 }, "Degraded (1/2)"],
+    [{ health: "running", running: 1, total: 1 }, "Running (1/1)"],
+  ] as const)("keeps a completed job distinct from runtime %j", (runtime, label) => {
+    const html = render([deployment()], undefined, runtime);
+    expect(html).toContain(`Runtime now · ${label}`);
+    expect(html).toContain(">Completed</span>");
+    expect(html).toContain(">Job completion</dt>");
+    expect(html).toContain(">Last completion</dt>");
+    expect(html).not.toMatch(/success|succeed|color-ok/i);
+  });
+
+  it.each([["done", "Completed"], ["error", "Failed"]])("offers a keyboard-accessible drawer entry for a %s deployment", (status, label) => {
     const html = render([deployment({ status, rollbackId: "rollback-one" })], vi.fn());
-    expect(html).toContain(`<button type="button" aria-label="Open deployment: Deploy one (${status})"`);
+    expect(html).toContain(`<button type="button" aria-label="Open deployment: Deploy one (${label})"`);
     expect(html).toContain("View deployment →");
     expect(html).toContain("Roll back</button>");
   });
@@ -102,13 +118,13 @@ describe("deployment history presentation", () => {
     expect(html).toContain("Median duration");
     expect(html).toContain("p90 duration");
     expect(html).toContain(">1m 12s</dd>");
-    expect(html).toContain("1 completed duration sample");
+    expect(html).toContain("1 duration sample");
     expect(html).toContain('title="duration unavailable" aria-label="duration unavailable"');
     expect(html).toContain("1 deployment is missing timing data.");
-    expect(html).toContain("Missing timing: error, duration unavailable.");
+    expect(html).toContain("Missing timing: Failed, duration unavailable.");
   });
 
-  it("shows relative creation time, absolute tooltips, last successful finish and rollback", () => {
+  it("shows relative creation time, absolute tooltips, last completed finish and rollback", () => {
     const html = render([deployment({ rollbackId: "rollback-one" })]);
     expect(html).toContain("Last 1 deployment</h3>");
     expect(html).not.toContain("missing timing data");
@@ -118,7 +134,7 @@ describe("deployment history presentation", () => {
     expect(html).toContain('title="2026-10-26 12:01:12.000 UTC"');
     expect(html).toContain('title="Roll back to this deployment"');
     expect(html).toContain("Roll back</button>");
-    expect(html).toContain('class="sr-only">done</span>');
+    expect(html).toContain('class="sr-only">Completed</span>');
   });
 
   it("does not describe a valid running or queued deployment as missing timing", () => {
@@ -139,7 +155,7 @@ describe("deployment history presentation", () => {
     expect(html).toContain("2 deployments are missing timing data.");
   });
 
-  it("falls back to successful creation time and handles an invalid row timestamp", () => {
+  it("falls back to creation time and handles an invalid row timestamp", () => {
     const html = render([
       deployment({ finishedAt: null }),
       deployment({ deploymentId: "invalid", status: "error", createdAt: "invalid", startedAt: null }),
@@ -158,11 +174,11 @@ describe("deployment history presentation", () => {
     const svg = html.slice(html.indexOf("<svg"), html.indexOf("</svg>"));
     expect(svg).toContain('role="img"');
     expect(svg).toContain("Dashes: duration unavailable.");
-    expect(svg.indexOf("Short: error")).toBeLessThan(svg.indexOf("Long: done"));
+    expect(svg.indexOf("Short: Failed")).toBeLessThan(svg.indexOf("Long: Completed"));
     expect(svg).toContain('height="16" rx="1" fill="var(--color-danger)"');
-    expect(svg).toContain('height="32" rx="1" fill="var(--color-ok)"');
+    expect(svg).toContain('height="32" rx="1" fill="var(--color-fg-muted)"');
     expect(svg).toContain('stroke="var(--color-idle)"');
-    expect(svg).toContain("Queued: queued, duration unavailable.");
+    expect(svg).toContain("Queued: Queued, duration unavailable.");
   });
 
   it("preserves real zero duration without inventing bar height", () => {

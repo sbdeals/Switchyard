@@ -33,7 +33,7 @@ if docker info >/dev/null 2>&1; then
   if docker info 2>/dev/null | grep "mirror.gcr.io" >/dev/null; then pass "registry mirror configured"; else info "registry mirror not set (Docker Hub rate limits may apply)"; fi
   state=$(docker info 2>/dev/null | awk -F': ' '/Swarm:/{print $2}')
   info "swarm: ${state:-unknown}"
-  if docker service inspect dokploy >/dev/null 2>&1; then pass "dokploy service deployed"; else info "dokploy not deployed yet (run: make up)"; fi
+  if docker service inspect dokploy >/dev/null 2>&1; then info "dokploy service registered (run make status to check its containers)"; else info "dokploy not deployed yet (run: make up)"; fi
 else
   info "docker daemon not running (run: make up)"
 fi

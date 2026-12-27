@@ -81,8 +81,32 @@ describe("replay intervals", () => {
     expect(frames[0].readings.get("api")).toMatchObject({ severity: "unknown", health: "unknown" });
     expect(frames[1].readings.get("api")).toMatchObject({ severity: "danger", health: "running" });
     expect(frames[1].readings.get("api")?.deploys.map((d) => d.mark)).toEqual(["started", "failed"]);
+    expect(replayEvents(frames).filter((e) => e.title.startsWith("Deploy")).map((e) => [e.title, e.severity])).toEqual([
+      ["Deploy failed", "danger"], ["Deploy started", "unknown"], ["Deploy completed", "unknown"],
+    ]);
     expect(interrupted(frames[1])).toEqual(new Set());
     expect(frames[2].severity).toBe("unknown");
+  });
+
+  it.each([
+    ["not-running", 0, 1, "not-running", "danger"],
+    ["scaled", 0, 0, "scaled", "unknown"],
+    ["checking", 0, 1, "checking", "warn"],
+    ["degraded", 1, 2, "degraded", "warn"],
+    ["running", 0, 1, "not-running", "danger"],
+    ["running", 1, 0, "degraded", "warn"],
+    ["running", null, null, "unknown", "unknown"],
+    ["running", 2, 2, "running", "ok"],
+  ] as const)("keeps deploy completion neutral alongside %s (%s/%s)", (health, running, total, expected, severity) => {
+    const frames = replayFrames({
+      ...input, observations: [observation(start + 1, { health, running, total })],
+      deploys: [{ id: "api", ts: start + 2, mark: "succeeded" }],
+    });
+    expect(frames[0].readings.get("api")).toMatchObject({ health: expected, running, total });
+    expect(frames[0].severity).toBe(severity);
+    expect(replayEvents(frames).filter((e) => e.title.startsWith("Deploy"))).toEqual([
+      { id: "api", ts: start + 2, index: 0, title: "Deploy completed", severity: "unknown" },
+    ]);
   });
 
   it("focuses on missing replicas and seeds impact only from interruptions", () => {

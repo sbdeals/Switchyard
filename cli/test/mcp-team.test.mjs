@@ -100,8 +100,11 @@ test("two agents share a bundled gateway with isolated tools, data, actions and 
 
   const viewer = JSON.parse(await owner("grant", "--name", "Observer", "--project", "blue"));
   const operator = JSON.parse(await owner("grant", "--name", "On call", "--project", "green", "--environment", "stage", "--role", "operator"));
+  assert.equal(viewer.runtime, true);
+  assert.equal(operator.runtime, true);
   const grants = await owner("grants");
   assert.doesNotMatch(grants, canary);
+  assert.ok(JSON.parse(grants).every(g => g.runtime === true));
   assert.deepEqual(JSON.parse(grants).map((g) => g.id).sort(), [viewer.id, operator.id].sort());
 
   const reservation = createServer();
@@ -133,10 +136,10 @@ test("two agents share a bundled gateway with isolated tools, data, actions and 
     await client.connect(transport);
     const listing = await client.listTools();
     assert.doesNotMatch(JSON.stringify(listing), canary);
-    const expected = ["get_access", "get_environment_health", "get_project_context_graph", "get_service",
+    const expected = ["get_access", "get_environment_health", "get_project_context_graph", "get_runtime", "get_service",
       "list_deployments", "list_projects", "list_services", "manage_env"];
-    if (grant.role === "operator") expected.push("service_action");
-    assert.deepEqual(listing.tools.map((tool) => tool.name).sort(), expected);
+    if (grant.role === "operator") expected.push("get_service_diagnostics", "service_action");
+    assert.deepEqual(listing.tools.map((tool) => tool.name).sort(), expected.sort());
     assert.ok(listing.tools.every((tool) => tool.inputSchema.additionalProperties === false));
     return async (name, args = {}, denied = false, options) => {
       const result = await client.callTool({ name, arguments: args }, undefined, options);
@@ -155,7 +158,7 @@ test("two agents share a bundled gateway with isolated tools, data, actions and 
   });
   assert.deepEqual(await operate("get_access"), {
     role: "operator", scope: { projectId: "green", environmentId: "stage" },
-    serviceActions: ["start", "stop"], expiresAt: operator.expiresAt,
+    serviceActions: ["start", "stop", "restart"], expiresAt: operator.expiresAt,
   });
   assert.equal(calls.length, 0);
 
@@ -167,24 +170,49 @@ test("two agents share a bundled gateway with isolated tools, data, actions and 
     const projects = await call("list_projects");
     assert.deepEqual(projects.map((p) => p.projectId), [projectId]);
     assert.deepEqual(projects[0].environments.map((e) => e.environmentId), [environmentId]);
-    assert.deepEqual((await call("list_services")).map((s) => s.id), [service]);
+    // This gateway explicitly disables Docker. No surface may claim success
+    // based only on a historical "done" or infer that the service is down.
+    const services = await call("list_services");
+    assert.deepEqual(services.map((s) => [s.id, s.status]), [[service, "unknown"]]);
     assert.deepEqual((await call("manage_env", { service, mode: "read" })).keys, ["API_KEY"]);
+    const snapshot = await call("get_runtime", { service });
+    assert.equal(snapshot.projectId, projectId);
+    assert.equal(snapshot.environmentId, environmentId);
+    assert.equal(snapshot.serviceId, service);
+    assert.equal(snapshot.health, "unavailable");
+    for (const key of ["running", "total", "desired", "uptimeSeconds", "metrics"]) assert.equal(snapshot[key], null, key);
     const graph = await call("get_project_context_graph", scope);
     assert.deepEqual(graph.scope, scope);
-    assert.deepEqual(graph.services.map((s) => s.serviceId), [service]);
+    assert.deepEqual(graph.services.map((s) => [s.serviceId, s.status, s.health]), [[service, "unknown", "unavailable"]]);
     assert.deepEqual(graph.logs, []);
-    assert.equal((await call("get_service", { service })).serviceId, service);
-    assert.equal((await call("list_deployments", { service })).deployments[0].status, "done");
-    assert.deepEqual((await call("get_environment_health", scope)).services.map((s) => s.serviceId), [service]);
+    const detail = await call("get_service", { service });
+    assert.equal(detail.serviceId, service);
+    assert.equal(detail.status, "unknown");
+    assert.equal(detail.runtimeHealth, "unavailable");
+    assert.equal((await call("list_deployments", { service })).deployments[0].status, "completed");
+    const health = await call("get_environment_health", scope);
+    assert.equal(health.counts.done, 0);
+    assert.deepEqual(health.services.map((s) => [s.serviceId, s.status]), [[service, "unknown"]]);
   }));
 
   const writes = () => calls.filter(({ method, path }) => method === "POST" && path !== "/api/auth/sign-in/email")
     .map(({ path, body }) => [path, body]);
   await read("service_action", { service: "app-dev", action: "stop" }, true);
+  await read("service_action", { service: "app-dev", action: "restart" }, true);
+  await read("get_service_diagnostics", { service: "app-dev" }, true);
+  await read("get_runtime", { service: "app-stage" }, true);
+  await read("get_runtime", { service: "worker" }, true);
   await read("get_service", { service: "app-stage" }, true);
   await read("get_environment_health", { projectId: "green", environmentId: "stage" }, true);
   await operate("service_action", { service: "app-dev", action: "stop" }, true);
   await operate("service_action", { service: "app-hidden-prod", action: "start" }, true);
+  for (const service of ["app-hidden-prod", "app-dev", "worker", " app-stage ", "app-stage"]) {
+    // Even an in-scope operator must fail closed when Docker is disabled.
+    await operate("get_service_diagnostics", { service }, true);
+    await operate("service_action", { service, action: "restart" }, true);
+  }
+  await operate("get_runtime", { service: "app-hidden-prod" }, true);
+  await operate("get_runtime", { service: "app-stage", containerId: "private-fixture-input" }, true);
   await operate("service_action", { service: "worker", action: "stop" }, true);
   await operate("service_action", { service: " app-stage ", action: "stop" }, true);
   await operate("service_action", { service: "app-stage", action: "remove" }, true);
@@ -230,6 +258,9 @@ test("two agents share a bundled gateway with isolated tools, data, actions and 
   assert.equal(writes().length, 2);
   const previous = calls.length;
   await assert.rejects(operate("service_action", { service: "app-stage", action: "stop" }), denied);
+  await assert.rejects(operate("service_action", { service: "app-stage", action: "restart" }), denied);
+  await assert.rejects(operate("get_runtime", { service: "app-stage" }), denied);
+  await assert.rejects(operate("get_service_diagnostics", { service: "app-stage" }), denied);
   assert.equal(calls.length, previous);
   assert.deepEqual((await read("list_services")).map((s) => s.id), ["app-dev"]);
 });

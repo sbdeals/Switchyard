@@ -24,8 +24,8 @@ describe("Investigation brief", () => {
     expect(text).toContain("Configured routes on S1");
     expect(text).toContain("Actual impact is unconfirmed");
     expect(text).toContain("Check replica state");
-    expect(text).not.toMatch(/Rehearsal|deploy succeeded|97%/);
-    expect(investigationBrief(example(12))).toContain("deploy succeeded");
+    expect(text).not.toMatch(/Rehearsal|deploy completed|97%/);
+    expect(investigationBrief(example(12))).toContain("deploy completed");
     expect(investigationBrief(example(24))).toContain("peak memory 97%");
   });
 

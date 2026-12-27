@@ -1,7 +1,7 @@
 import "server-only";
 
 import { request } from "./dokploy";
-import { listRuntimeStates } from "./docker";
+import { isLiveContainerState, listRuntimeStates } from "./docker";
 import {
   projectInventoryKey,
   projectResources,
@@ -79,11 +79,15 @@ export async function getProjectSettings(projectId: string): Promise<ProjectSett
   ));
   try {
     const runtime = await listRuntimeStates();
+    const stacks = new Set(project.environments.flatMap((environment) =>
+      (environment.compose ?? []).filter((s) => s.composeType === "stack").map((s) => s.composeId)));
     for (const environment of result.environments) {
       for (const service of environment.services) {
         if (!service.appName || remoteServices.has(service.appName)) continue;
-        const states = service.kind === "compose" ? runtime.compose : runtime.swarm;
-        if (states.has(service.appName)) service.running = states.get(service.appName)!.includes("running");
+        const states = service.kind !== "compose" ? runtime.swarm : stacks.has(service.id) ? runtime.stack : runtime.compose;
+        // Deletion stops a live container even when its health check is pending or failing.
+        const containers = states.get(service.appName);
+        if (containers) service.running = containers.some(isLiveContainerState);
       }
     }
   } catch {

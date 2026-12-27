@@ -44,7 +44,7 @@ export interface ContextService extends ReferenceService {
   engine?: ServiceContextNode["engine"];
   status: string;
   serverId?: string | null;
-  runtime?: { health: string };
+  runtime?: { health: string; running?: number | null };
   domains?: { host: string }[];
   dockerImage?: string | null;
   sourceType?: string | null;
@@ -76,12 +76,34 @@ function timestamp(input?: string | null): string | null {
 
 function status(value?: string): DeploymentStatusSummary["status"] {
   switch (value) {
-    case "done": case "idle": case "running": case "error": case "cancelled": return value;
+    case "idle": case "running": case "error": case "cancelled": return value;
     case "failed": return "error";
-    case "success": return "done";
+    case "done": case "success": case "completed": return "completed";
     case "canceled": return "cancelled";
     default: return "unknown";
   }
+}
+
+/** An old deployment can finish even when its last container has exited.
+ * Require a positive observation for a live success on every discovery path. */
+export function serviceState(service: Pick<ContextService, "runtime" | "serverId" | "status">):
+  Pick<ServiceContextNode, "status" | "health"> {
+  const runtime = service.serverId === null ? service.runtime : undefined;
+  const count = runtime?.running;
+  let health: ServiceContextNode["health"] = "unavailable";
+  // A warming Swarm task can be observed locally before the manager
+  // counts it as ready. It cannot establish a successful deployment.
+  if (runtime?.health === "checking") health = "checking";
+  else if (runtime?.health === "not-running" || count === 0) health = "not-running";
+  else if (runtime?.health === "degraded") health = "degraded";
+  else if (runtime?.health === "running" && typeof count === "number" && Number.isSafeInteger(count) && count > 0) {
+    health = "running";
+  }
+  const lifecycle = status(service.status);
+  return {
+    health, status: lifecycle !== "completed" ? lifecycle
+      : health === "running" ? "done" : health === "unavailable" ? "unknown" : health,
+  };
 }
 
 function pendingSummary(value: ContextService["pendingChanges"]): PendingChangesSummary {
@@ -105,7 +127,6 @@ function summarize(services: ServiceContextNode[]): PendingChangesSummary {
 function projectService(
   service: ContextService, shared: SharedVariables, redact: (text: string) => string,
 ): ServiceContextNode {
-  const health = service.runtime?.health;
   const image = service.dockerImage;
   const source = service.sourceType;
   if ((service.deployments?.length ?? 0) > 4096 || (service.domains?.length ?? 0) > 256) {
@@ -127,9 +148,7 @@ function projectService(
     environmentId: service.environmentId,
     name: redact(service.name).replace(/[\n<>\x60]/g, " ").slice(0, 128),
     appName: /^[\w.-]{1,128}$/.test(service.appName) && redact(service.appName) === service.appName ? service.appName : "",
-    status: status(service.status),
-    health: service.serverId === null && (health === "running" || health === "degraded" || health === "checking" || health === "not-running")
-      ? health : "unavailable",
+    ...serviceState(service),
     domains: [...new Set((service.domains ?? []).map((d) => d.host)
       .filter((host) => typeof host === "string" && /^[\w.-]{1,253}$/.test(host) && redact(host) === host))].sort(),
     dockerImage: typeof image === "string" && image.length <= 255 && /^[\w./:-]+(?:@sha256:[a-f0-9]{64})?$/.test(image)

@@ -36,10 +36,10 @@ describe("bulk runner", () => {
     pending[0].resolve({ ok: true });
 
     expect(await done).toEqual([
-      { status: "ok", message: "Completed" },
+      { status: "ok", message: "Accepted" },
       { status: "failed", message: "Service was deleted" },
-      { status: "ok", message: "Completed" },
-      { status: "ok", message: "Completed" },
+      { status: "ok", message: "Accepted" },
+      { status: "ok", message: "Accepted" },
     ]);
     expect(snapshots[0].every((entry) => entry.status === "queued")).toBe(true);
     expect(snapshots[1].map((entry) => entry.status)).toEqual(["running", "queued", "queued", "queued"]);
@@ -57,7 +57,7 @@ describe("bulk runner", () => {
     const result = await runBulkAction([0, 1, 2, 3, 4], execute, () => {});
     expect(execute).toHaveBeenCalledTimes(5);
     expect(result.map((entry) => entry.message)).toEqual([
-      "Synchronous failure", "Rejected request", "Not owned", "Offline", "Completed",
+      "Synchronous failure", "Rejected request", "Not owned", "Offline", "Accepted",
     ]);
     expect(result.map((entry) => entry.status)).toEqual(["failed", "failed", "failed", "failed", "ok"]);
   });
@@ -83,7 +83,7 @@ describe("bulk runner", () => {
       progress[0].status = "failed";
       progress.pop();
     });
-    expect(result).toEqual([{ status: "ok", message: "Completed" }]);
+    expect(result).toEqual([{ status: "ok", message: "Accepted" }]);
   });
 
   it("handles an empty batch without executing anything", async () => {

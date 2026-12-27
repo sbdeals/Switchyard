@@ -126,7 +126,7 @@ export function plansFor(service: Service): Plan[] {
       deployments.filter(row => row.rollbackId === snapshot).length === 1) plans.push({
       option: {
         id: "rollback", label: "Restore previous version",
-        description: "Restore the last successful saved version before the latest update. Database changes will stay in place.",
+        description: "Restore the last saved image before the latest update. Database changes will stay in place.",
       },
       run: async () => {
         await rollbackToDeployment(snapshot);

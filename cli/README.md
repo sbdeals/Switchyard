@@ -25,8 +25,9 @@ http://127.0.0.1:3001.
 | `switchyard logs` | Shows the dashboard's logs, or Dokploy's with `switchyard logs dokploy` |
 | `switchyard doctor` | Checks that your computer has what it needs |
 | `switchyard codex` or `switchyard claude` | Launches OpenAI Codex or Claude Code here |
-| `switchyard mcp serve --read-only` | Inspect the configured account over stdio |
+| `switchyard mcp serve --read-only` | Inspect the configured account and live container health over stdio |
 | `switchyard mcp gateway` | Start the loopback gateway for [scoped grants](https://github.com/sbdeals/Switchyard/blob/main/mcp/README.md#share-one-project) |
+| `switchyard mcp docker-gateway --profile PROFILE_ID` | Run a separate [Docker MCP Toolkit profile](https://github.com/sbdeals/Switchyard/blob/main/mcp/README.md#docker-mcp-toolkit) for a trusted local owner |
 | `switchyard mcp --client codex` | Connect Codex with full account access. Also accepts `claude` or `cursor` |
 | `switchyard backup schedules` or `switchyard dr rotations` | Lists scheduled backups or managed key rotation stages |
 | `switchyard backup pitr --dry-run < manifest.json` | Checks a restore manifest without restoring data |

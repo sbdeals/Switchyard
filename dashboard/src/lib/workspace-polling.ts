@@ -3,6 +3,8 @@ import type { ServiceReferenceGraph } from "./service-references";
 import type { ServiceLifecycleEvent } from "./service-lifecycle";
 import { newestDeployment } from "./deployment-commit";
 import { pollingDelay, serviceNeedsFastRefresh } from "./deploy-polling";
+import { resolveRuntimeHealth } from "./service-meta";
+import { ambiguousRuntimeNames } from "./context-graph/ownership";
 
 export interface WorkspaceData {
   services: Service[];
@@ -28,7 +30,7 @@ const ACTION_TIMEOUT_MS = 120_000;
 // How long a finished deployment waits for its app to be up. After that the
 // real state is shown: the app may crash at every start.
 const START_TIMEOUT_MS = 15_000;
-const terminal = (status?: string) => !!status && ["done", "error", "cancelled", "canceled"].includes(status);
+const terminal = (status?: string) => !!status && ["done", "error", "failed", "cancelled", "canceled"].includes(status);
 
 export function mergeServiceSnapshot(current: WorkspaceData, next: ServiceSnapshot): WorkspaceData {
   const requested = new Set(next.serviceIds);
@@ -40,8 +42,12 @@ export function mergeServiceSnapshot(current: WorkspaceData, next: ServiceSnapsh
     return update ? [update] : [];
   });
   services.push(...updates.values());
+  // A fast poll sees only the selected details. Recheck the name against
+  // every visible owner, including names absent from Dokploy's compact tree.
+  const conflicts = ambiguousRuntimeNames(services);
   const ids = new Set(services.map((service) => service.id));
-  return { ...current, services, graph: {
+  return { ...current, services: services.map(service =>
+    conflicts.has(service.appName) ? { ...service, runtime: undefined, runtimeObservedAt: undefined } : service), graph: {
     edges: current.graph.edges.filter((edge) => ids.has(edge.source) && ids.has(edge.target)),
     warnings: Object.fromEntries(Object.entries(current.graph.warnings).filter(([id]) => ids.has(id))),
   } };
@@ -85,7 +91,14 @@ export function startWorkspacePolling(options: {
 
   function replicasSettled(service: Service) {
     const runtime = service.runtime;
-    return !runtime || runtime.desired === undefined || runtime.running === runtime.desired;
+    // Remote/unobservable services should show Unverified immediately.
+    if (!runtime) return true;
+    if (runtime.desired === 0) return runtime.running === 0;
+    if (runtime.desired === undefined && service.status === "idle") return true;
+    // Compose has no desired count. Still watch its startup, including when
+    // no containers have appeared yet or a health check is pending.
+    return resolveRuntimeHealth(runtime) === "running"
+      && (runtime.desired === undefined || runtime.running === runtime.desired);
   }
   function trackConvergence() {
     for (const service of snapshot.services) {
@@ -154,11 +167,11 @@ export function startWorkspacePolling(options: {
           settled = runtime ? runtime.running === 0 && (runtime.desired === undefined || runtime.desired === 0) : service.status === "idle";
           break;
         case "start":
-          settled = runtime ? runtime.health === "running" : service.status === "done" && elapsed >= 5000;
+          settled = runtime ? resolveRuntimeHealth(runtime) === "running" : service.status === "done" && elapsed >= 5000;
           break;
         case "restart":
           // Restart endpoints may leave the previous deployment row unchanged.
-          settled = !busy && (observedBusy || elapsed >= 10_000) && (runtime ? runtime.health === "running" : service.status === "done");
+          settled = !busy && (observedBusy || elapsed >= 10_000) && (runtime ? resolveRuntimeHealth(runtime) === "running" : service.status === "done");
           break;
         case "deploy":
         case "redeploy":
@@ -223,9 +236,13 @@ export function startWorkspacePolling(options: {
     } catch (error) {
       if (!closed && !controller.signal.aborted && version === revision) {
         failures = Math.min(8, failures + 1);
-        const waiting = pending.size;
+        // Keep forms and history mounted, but a failed refresh cannot keep
+        // affirming the last poll's running state as a current observation.
+        const stale = serviceIds && new Set(serviceIds);
+        snapshot = { ...snapshot, services: snapshot.services.map(service =>
+          service.runtime && (!stale || stale.has(service.id)) ? { ...service, runtime: undefined } : service) };
         expireActions();
-        if (pending.size < waiting) options.onData(data());
+        options.onData(data());
         options.onError(error);
         if (serviceIds === null) {
           recheck ||= asked.length > 0;

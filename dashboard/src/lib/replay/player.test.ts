@@ -67,6 +67,19 @@ afterEach(() => {
 });
 
 describe("Replay player", () => {
+  it("shows completion separately from zero running replicas across the inspector, map, events and brief", () => {
+    const { nodes, until, range } = exampleReplay;
+    const id = nodes[0].id;
+    const html = renderToStaticMarkup(createElement(ReplayPlayer, { onOpen: vi.fn(), input: {
+      nodes: [nodes[0]], edges: [], until, range,
+      observations: [{ id, ts: until, health: "not-running", running: 0, total: 1, samples: 1, cpu: null, memory: null, errors: null }],
+      deploys: [{ id, ts: until - 1, mark: "succeeded" }],
+    } }));
+    expect(html).toContain("Not running, 0/1 running, deploy completed");
+    expect(html.split('aria-label="Selected service"')[1].split("</section>")[0]).toContain("Deploy completed");
+    expect(html).not.toMatch(/succeed|success/i);
+  });
+
   it("compares a pinned chapter with the later outage without opening any real services", () => {
     render();
     click(exampleChapters[1].title);

@@ -49,7 +49,7 @@ export async function runBulkAction<T>(
   execute: (item: T) => Promise<BulkActionResult>,
   onProgress: (progress: BulkProgress[]) => void
 ): Promise<BulkProgress[]> {
-  const progress: BulkProgress[] = items.map(() => ({ status: "queued", message: "Waiting" }));
+  const progress: BulkProgress[] = items.map(() => ({ status: "queued", message: "Queued" }));
   const snapshot = () => progress.map((entry) => ({ ...entry }));
   const publish = () => onProgress(snapshot());
   let nextIndex = 0;
@@ -58,12 +58,12 @@ export async function runBulkAction<T>(
   async function worker() {
     while (nextIndex < items.length) {
       const index = nextIndex++;
-      progress[index] = { status: "running", message: "Running" };
+      progress[index] = { status: "running", message: "Sending…" };
       publish();
       try {
         const result = await execute(items[index]);
         progress[index] = result.ok
-          ? { status: "ok", message: "Completed" }
+          ? { status: "ok", message: "Accepted" }
           : { status: "failed", message: redactErrorMessage(result.error, "Service action failed") };
       } catch (error) {
         progress[index] = {

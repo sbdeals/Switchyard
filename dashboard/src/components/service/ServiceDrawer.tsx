@@ -405,7 +405,8 @@ export function ServiceDrawer({
               tabIndex={0}
               className="min-h-0 min-w-0 flex-1 overflow-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))] pl-[max(1rem,env(safe-area-inset-left))] pr-[max(1rem,env(safe-area-inset-right))] sm:p-5 sm:pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:pl-[max(1.25rem,env(safe-area-inset-left))] sm:pr-[max(1.25rem,env(safe-area-inset-right))]"
             >
-              {tab === "overview" && service.kind === "application" && service.status === "done" && service.domains.length > 0 && (
+              {tab === "overview" && service.kind === "application" && service.domains.length > 0 &&
+                (service.runtime?.running ?? 0) > 0 && !isServiceTransitioning(service.status, service.runtime, service) && (
                 <RuntimePortDiagnosisCard
                   key={service.id}
                   applicationId={service.id}
@@ -454,7 +455,7 @@ export function ServiceDrawer({
                 <DeploymentsTab key={service.id} app={service} onNavigate={openTab} onOpenDeployment={setSelectedDeploymentId} />
               )}
               {tab === "deployments" && service.kind === "compose" && (
-                <DeploymentHistory deployments={service.deployments} serviceId={service.id} busy={isServiceTransitioning(service.status, service.runtime, service)} serviceKind="compose" onNavigate={openTab} onOpenDeployment={setSelectedDeploymentId} />
+                <DeploymentHistory deployments={service.deployments} runtime={service.runtime} serviceId={service.id} busy={isServiceTransitioning(service.status, service.runtime, service)} serviceKind="compose" onNavigate={openTab} onOpenDeployment={setSelectedDeploymentId} />
               )}
               {tab === "schedules" && service.kind === "application" && (
                 <SchedulesTab app={service} />

@@ -25,7 +25,7 @@ describe("pending changes banner", () => {
     expect(html).toContain("2 changes not deployed");
     expect(html).toContain("Deploy changes");
     expect(html).toContain("Later");
-    expect(html).toContain("Changes remain pending until deployment succeeds.");
+    expect(html).toContain("Check service status to confirm startup.");
     expect(html).not.toContain('disabled=""');
     for (const action of Object.values(actions)) expect(action).not.toHaveBeenCalled();
   });
@@ -65,7 +65,22 @@ describe("pending changes banner", () => {
       },
     }));
     expect(html).toContain("2 changes not deployed");
-    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>[\s\S]*?Deploying…<\/button>/);
+    expect(html).toContain('disabled=""');
+    expect(html).toContain(status === "queued" ? "Deployment queued…" : "Deploying…");
     expect(html).not.toContain("Deploy changes");
+  });
+
+  it("lets a stopped service retry after an old in-progress job has finished", () => {
+    const html = renderToStaticMarkup(createElement(PendingChangesBanner, {
+      service: {
+        ...service, status: "running", runtime: { health: "not-running", running: 0, total: 0 },
+        deployments: [
+          { deploymentId: "new", status: "done", createdAt: "2026-01-02T00:00:00Z" },
+          { deploymentId: "old", status: "running", createdAt: "2026-01-01T00:00:00Z" },
+        ],
+      },
+    }));
+    expect(html).toContain("Deploy changes");
+    expect(html).not.toContain('disabled=""');
   });
 });

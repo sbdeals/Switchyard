@@ -1,4 +1,4 @@
-import type { RuntimeHealth, ServiceStatus } from "@/lib/dokploy";
+import type { RuntimeHealth } from "@/lib/dokploy";
 import type { Budgets, DailyDigest, HealthCard, PlaybookOption, SlaAlert } from "./model";
 
 export type Probe = { serviceId: string; at: number; ok: boolean; latencyMs: number };
@@ -6,7 +6,7 @@ export type Probe = { serviceId: string; at: number; ok: boolean; latencyMs: num
 export interface Telemetry {
   serviceId: string;
   name: string;
-  deployment: ServiceStatus;
+  deployment: string;
   runtime?: RuntimeHealth;
   memoryPct: number | null;
   cpuPct: number | null;
@@ -62,11 +62,13 @@ export function healthCard(data: Telemetry, budgets: Budgets): HealthCard {
   const diagnosis = rootCause(data.logs);
   const latest = [...data.checks].sort((a, b) => b.at - a.at);
   const down = data.runtime === "not-running";
+  const failed = data.deployment === "error" || data.deployment === "failed";
+  const deploying = data.deployment === "running" || data.deployment === "queued";
   const failedChecks = latest.length >= 2 && !latest[0].ok && !latest[1].ok;
-  if (down || failedChecks || (data.deployment === "error" && !data.runtime)) {
+  if ((down && !deploying) || failedChecks || (failed && !data.runtime)) {
     return {
       ...metrics, health: "red",
-      status: down ? "Stopped" : failedChecks ? "Site checks failed" : "Update failed",
+      status: failedChecks ? "Site checks failed" : down ? "Stopped" : "Update failed",
       ...(diagnosis ?? {
         cause: failedChecks ? "The last two checks could not reach a working page." : "The service may be unavailable to customers.",
         nextStep: "Check the website and review the last update before restarting.",
@@ -83,8 +85,9 @@ export function healthCard(data: Telemetry, budgets: Budgets): HealthCard {
     };
   }
   if (diagnosis) return warning("Recent problem", diagnosis.cause, diagnosis.nextStep);
-  if (data.deployment === "error") return warning("Update failed", "An older version may still be serving customers.", "Review the last update before trying again.");
-  if (data.runtime === "degraded") return warning("Partly available", "Only some copies are working.", "Check which copies stopped before restarting.");
+  if (failed) return warning("Update failed", "An older version may still be serving customers.", "Review the last update before trying again.");
+  if (deploying) return warning(data.deployment === "queued" ? "Queued" : "Deploying", "An update is pending.", "Check the service again after the update finishes.");
+  if (data.runtime === "degraded") return warning("Degraded", "Some containers are missing or unhealthy.", "Check the logs and container health checks before restarting.");
   if (latest[0]?.ok === false || (uptimePct !== null && uptimePct < budgets.uptimePct)) {
     return warning("Some checks failed", "The site was unavailable during one or more checks.", "Check the website and repeat the site check.");
   }
@@ -94,7 +97,7 @@ export function healthCard(data: Telemetry, budgets: Budgets): HealthCard {
   if (memoryPct !== null && memoryPct >= 85) return warning("Memory nearly full", "There is little memory left for more work.", "Review the memory suggestion before the next busy period.");
   if (cpuPct !== null && cpuPct >= 90) return warning("Busy processor", "The service is using most of a processor.", "Check for a spike in visitors or a large background task.");
   if (data.runtime === "checking") return warning("Starting", "The service is still warming up.", "Check again in a few minutes.");
-  if (!data.runtime && !latest[0]?.ok) return warning("Waiting for a check", "Current availability is unknown.", "Check that the service has started and run a site check.");
+  if (!data.runtime) return warning("Waiting for a check", "Live container status is unknown.", "Check that Docker is reachable on the server.");
   return {
     ...metrics, health: "green", status: "Working",
     cause: "The latest signs look good.", nextStep: "No action needed.",

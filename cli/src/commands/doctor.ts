@@ -54,11 +54,13 @@ export async function doctorCommand(): Promise<void> {
       if (await serviceExists("dokploy")) {
         const pub = await servicePublishedPort("dokploy");
         const port = pub?.PublishedPort;
-        print("ok", "dokploy service", port ? `published on :${port} (${pub!.PublishMode})` : "deployed");
         if (port) {
+          print("ok", "dokploy port", `published on :${port} (${pub!.PublishMode})`);
           const answers = await httpReady(`http://localhost:${port}`);
           if (answers) print("ok", "dokploy http", `http://localhost:${port} answers`);
           else fail("dokploy http", `no answer on http://localhost:${port}`);
+        } else {
+          print("warn", "dokploy service", "registered with no verified published port. Runtime unverified.");
         }
         // Traefik serves every site. On older Linux installs it's a service, on Windows and a Mac there is none.
         const traefik = await docker(["container", "inspect", "dokploy-traefik", "--format", "{{.State.Status}}"]);

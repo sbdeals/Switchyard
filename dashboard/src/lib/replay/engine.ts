@@ -1,11 +1,17 @@
+import { resolveRuntimeHealth } from "../service-meta";
 import {
-  FRAME_COUNT, HEALTH_ORDER, REPLAY_RANGES, type ImpactPath, type Observation, type ReplayFrame, type ReplayGraph,
+  FRAME_COUNT, HEALTH_ORDER, REPLAY_RANGES, type DeployMark, type ImpactPath, type Observation, type ReplayFrame, type ReplayGraph,
   type ReplayHealth, type ReplayInput, type ReplayReading, type Severity,
 } from "./types";
 
 export const HEALTH_LABELS: Record<ReplayHealth, string> = {
   running: "Running", degraded: "Degraded", checking: "Checking",
   "not-running": "Not running", scaled: "Scaled to zero", idle: "Idle", unknown: "Unknown",
+};
+
+// The legacy "succeeded" mark records a finished deploy, independent of runtime.
+export const DEPLOY_LABELS: Record<DeployMark, string> = {
+  queued: "queued", started: "started", succeeded: "completed", failed: "failed", cancelled: "cancelled",
 };
 
 const healthRank = (health: ReplayHealth) => HEALTH_ORDER.length - HEALTH_ORDER.indexOf(health);
@@ -23,13 +29,18 @@ function peak(a: number | null, b: number | null) {
   return a === null ? b : b === null ? a : Math.max(a, b);
 }
 
-/** Fold in actual dashboard observations using the same ordering as the store.
- * A successful deploy never becomes a running replica, even in an empty frame. */
+/** Fold in dashboard observations using the same ordering as the store.
+ * Check historical running labels against the recorded counts too. */
 function merge(reading: ReplayReading, observation: Observation) {
-  const difference = healthRank(observation.health) - healthRank(reading.health);
+  let health = observation.health;
+  if (health === "running") {
+    const { running, total } = observation;
+    health = running === null || total === null ? "unknown" : resolveRuntimeHealth({ health, running, total }) ?? "unknown";
+  }
+  const difference = healthRank(health) - healthRank(reading.health);
   if (difference > 0 || (difference === 0 && observation.ts >= reading.ts)) {
     reading.ts = observation.ts;
-    reading.health = observation.health;
+    reading.health = health;
     reading.running = observation.running;
     reading.total = observation.total;
   }
@@ -127,8 +138,8 @@ export function replayEvents(frames: ReplayFrame[]): ReplayEvent[] {
       const { id, health, ts, errors, memory } = reading;
       const previous = frames[index - 1]?.readings.get(id);
       for (const deploy of reading.deploys) {
-        events.push({ index, id, ts: deploy.ts, title: `Deploy ${deploy.mark}`,
-          severity: deploy.mark === "failed" ? "danger" : deploy.mark === "succeeded" ? "ok" : "unknown" });
+        events.push({ index, id, ts: deploy.ts, title: `Deploy ${DEPLOY_LABELS[deploy.mark]}`,
+          severity: deploy.mark === "failed" ? "danger" : "unknown" });
       }
       if (health !== "unknown" && health !== previous?.health &&
         (health !== "running" || (previous && previous.health !== "unknown"))) {

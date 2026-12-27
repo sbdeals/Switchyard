@@ -1,10 +1,48 @@
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import test from "node:test";
 
 import { collectComposeIds, defaultConfig, needsRepair, parseContainerRows, repairComposeStacks } from "../dist/lib.js";
+
+test("a finished job with zero containers reports only a queued repair", async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), "switchyard-repair-session-"));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const spawn = t.mock.method(childProcess, "spawn", (command, args) => {
+    assert.equal(command, "docker");
+    assert.equal(args[0], "ps");
+    const child = Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+    });
+    queueMicrotask(() => child.emit("close", 0));
+    return child;
+  });
+  syncBuiltinESMExports();
+  t.after(() => { spawn.mock.restore(); syncBuiltinESMExports(); });
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith("/sign-in/email")) return new Response("{}", { headers: { "set-cookie": "session=fixture; Max-Age=3600" } });
+    if (url.endsWith("/project.all")) return Response.json([{ composeId: "demo" }]);
+    if (url.endsWith("/compose.one?composeId=demo")) return Response.json({
+      serverId: null, composeStatus: "done", name: "Demo", appName: "demo-stack",
+    });
+    assert.ok(url.endsWith("/compose.redeploy"));
+    assert.equal(init.method, "POST");
+    assert.deepEqual(JSON.parse(init.body), { composeId: "demo" });
+    return Response.json({});
+  });
+  const config = { ...defaultConfig(), adminEmail: "test@example.invalid", adminPassword: "fixture-only" };
+  const output = [];
+  const result = await repairComposeStacks(config, line => output.push(line), join(directory, "config.json"));
+  assert.deepEqual(result, { checked: 1, repaired: ["Demo"], failures: [] });
+  assert.equal(spawn.mock.callCount(), 1);
+  assert.match(output.join("\n"), /redeployment queued/);
+  assert.doesNotMatch(output.join("\n"), /succeed|success|re-?deployed|healthy/i);
+});
 
 test("optional compose repair shares the session across runs without signing in again", async (t) => {
   const directory = await mkdtemp(join(tmpdir(), "switchyard-repair-session-"));

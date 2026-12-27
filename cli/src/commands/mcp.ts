@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 import { dokployBaseUrl, isLocalDokployEndpoint, loadConfig, writePrivateFile } from "../core/config.js";
+import { runDockerMcpGateway } from "../core/docker-mcp.js";
 import { UserError } from "../core/errors.js";
 import { mergeCodexConfig, mergeJsonConfig } from "../core/mcp-config.js";
 import { grantsPath, issueGrant, listGrants, revokeGrant, type GrantFlags } from "../core/mcp-grants.js";
@@ -17,6 +18,7 @@ interface McpFlags extends GrantFlags {
   port?: number;
   url?: string;
   readOnly?: boolean;
+  profile?: string;
 }
 
 function ownerConfig(required: boolean) {
@@ -41,7 +43,10 @@ async function serve({ port, readOnly }: Pick<McpFlags, "port" | "readOnly">): P
   process.env.DOKPLOY_ORIGIN = new URL(process.env.DOKPLOY_URL).origin;
   process.env.DOKPLOY_EMAIL = config.adminEmail;
   process.env.DOKPLOY_PASSWORD = config.adminPassword;
-  if (port !== undefined || readOnly || !isLocalDokployEndpoint(config)) process.env.SWITCHYARD_MCP_DISABLE_DOCKER = "1";
+  // The server applies the viewer or grant scope before reading runtime
+  // telemetry. Never pair a remote control plane with this machine's engine.
+  if (!isLocalDokployEndpoint(config)) process.env.SWITCHYARD_MCP_DISABLE_DOCKER = "1";
+  if (process.platform === "win32") process.env.DOCKER_SOCKET ??= "//./pipe/docker_engine";
   if (port !== undefined) {
     process.env.SWITCHYARD_MCP_GRANTS_FILE = grantsPath();
     process.env.SWITCHYARD_MCP_PORT = String(port);
@@ -49,7 +54,6 @@ async function serve({ port, readOnly }: Pick<McpFlags, "port" | "readOnly">): P
     return;
   }
   if (readOnly) process.env.SWITCHYARD_MCP_READ_ONLY = "1";
-  if (process.platform === "win32") process.env.DOCKER_SOCKET ??= "//./pipe/docker_engine";
   await import(new URL("./mcp-server.cjs", import.meta.url).href);
 }
 
@@ -77,6 +81,14 @@ export async function mcpCommand(action: string | undefined, flags: McpFlags): P
   }
   if (action === "gateway" && only("port")) return serve({ port: flags.port ?? 3741 });
   if (action === "serve" && only("readOnly")) return serve({ readOnly: flags.readOnly });
+  if (action === "docker-gateway" && only("profile")) {
+    if (!flags.profile) throw new UserError("Choose one existing Docker MCP Toolkit profile with --profile <id>.");
+    if (process.env.SWITCHYARD_MCP_TOKEN !== undefined || process.env.SWITCHYARD_MCP_READ_ONLY === "1" ||
+        process.env.SWITCHYARD_MCP_DISABLE_DOCKER === "1" || !isLocalDokployEndpoint(ownerConfig(true))) {
+      throw new UserError("Docker MCP Toolkit requires a trusted local owner with Docker enabled. It cannot use a Switchyard grant.");
+    }
+    return runDockerMcpGateway(flags.profile);
+  }
   if (action === "grant" && only("name", "project", "environment", "role", "ttlHours")) {
     console.log(JSON.stringify(await issueGrant(ownerConfig(true), flags)));
     return;

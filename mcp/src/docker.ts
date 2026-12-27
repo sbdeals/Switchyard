@@ -3,8 +3,8 @@
  * sample — the data plane, mirroring dashboard/src/lib/docker.ts.
  *
  * Unlike the dashboard (which streams over SSE), an MCP tool call is one-shot,
- * so these read a bounded snapshot and return. A Dokploy service's `appName` is
- * the prefix of its Swarm task container name.
+ * so these read a bounded snapshot and return. Runtime and operations reuse
+ * the same local-only Docker transport.
  *
  * Socket path defaults to /var/run/docker.sock; on Windows Docker Desktop set
  * DOCKER_SOCKET=//./pipe/docker_engine.
@@ -21,20 +21,34 @@ import { secretFragments } from "../dist/context/context-graph/secret-fragments.
 import { MAX_LOG_LINES, serverSecrets } from "../dist/context/context-graph/redact.js";
 import { ownsContextContainer } from "../dist/context/context-graph/ownership.js";
 
-const socketPath = process.env.DOCKER_SOCKET ?? "/var/run/docker.sock";
+const dockerHost = process.env.DOCKER_HOST ?? "";
+const configuredSocket = process.env.DOCKER_SOCKET;
+const socketPath = configuredSocket ?? (dockerHost.startsWith("unix://") ? dockerHost.slice(7)
+  : dockerHost.startsWith("npipe://") ? dockerHost.slice(8) : "/var/run/docker.sock");
+const localPipe = (path: string) => /^\/\/\.\/pipe\/[a-z0-9_-][a-z0-9_.-]*$/i.test(path.replaceAll("\\", "/"));
+const localSocket = (path: string) => /^\/(?!\/)[^\\?#\x00-\x1f]+$/.test(path) && !path.split("/").includes("..");
+
 function localEndpoint(): boolean {
   if (process.env.SWITCHYARD_MCP_DISABLE_DOCKER === "1") return false;
-  try {
-    const url = new URL(process.env.DOKPLOY_URL ?? "http://localhost:3000");
-    return url.protocol === "http:" && ["localhost", "localhost.", "127.0.0.1", "[::1]"].includes(url.hostname)
-      && url.pathname === "/" && !url.username && !url.password && !url.search && !url.hash;
-  } catch { return false; }
+  // docker-modem gives a TCP DOCKER_HOST priority over an explicit socket.
+  // Only the loopback bridge used by Windows/WSL and local sockets are supported.
+  if ((process.env.DOCKER_HOST ?? "") !== dockerHost || process.env.DOCKER_SOCKET !== configuredSocket ||
+      !localSocket(socketPath) && !localPipe(socketPath)) return false;
+  if (dockerHost && dockerHost !== "tcp://127.0.0.1:2375" &&
+      !(dockerHost.startsWith("unix://") && localSocket(dockerHost.slice(7))) &&
+      !(dockerHost.startsWith("npipe://") && localPipe(dockerHost.slice(8)))) return false;
+  if (dockerHost.startsWith("tcp:") && (process.env.DOCKER_PATH_PREFIX && process.env.DOCKER_PATH_PREFIX !== "/" ||
+      process.env.DOCKER_TLS_VERIFY === "1" || process.env.DOCKER_CERT_PATH)) return false;
+  // Test the raw URL before parsing can collapse a proxy path or unusual IP literal.
+  const endpoint = process.env.DOKPLOY_URL ?? "http://localhost:3000";
+  const match = /^http:\/\/(?:localhost\.?|127\.0\.0\.1|\[::1\])(?::([1-9]\d{0,4}))?\/?$/i.exec(endpoint);
+  return !!match && (!match[1] || Number(match[1]) <= 65535);
 }
 const engine = localEndpoint() ? new Docker({ socketPath, timeout: 15_000 }) : null;
 
 // A service on a remote Dokploy endpoint can share a name with a local one.
-function localDocker(): Docker {
-  if (!engine) throw new ToolError("Local Docker access is disabled for this MCP server.");
+export function localDocker(): Docker {
+  if (!engine || !localEndpoint()) throw new ToolError("Local Docker access is disabled for this MCP server.");
   return engine;
 }
 
@@ -134,7 +148,8 @@ export async function readContextLogs(appName: string) {
 async function logTail(id: string, tail: number): Promise<Buffer> {
   const path = `/containers/${encodeURIComponent(id)}/logs?stdout=1&stderr=1&timestamps=1&tail=${tail}`;
   const response = await new Promise<IncomingMessage>((resolve, reject) => {
-    get({ socketPath, path, signal: AbortSignal.timeout(15_000) }, resolve).on("error", reject);
+    const endpoint = dockerHost.startsWith("tcp:") ? { host: "127.0.0.1", port: 2375 } : { socketPath };
+    get({ ...endpoint, path, signal: AbortSignal.timeout(15_000) }, resolve).on("error", reject);
   });
   if (response.statusCode !== 200) {
     response.destroy();
@@ -189,7 +204,7 @@ export interface MetricsSample {
   memPercent: number;
 }
 
-function toSample(s: ContainerStats): Omit<MetricsSample, "running"> {
+export function toSample(s: ContainerStats): Omit<MetricsSample, "running"> {
   const cpuDelta = s.cpu_stats.cpu_usage.total_usage - s.precpu_stats.cpu_usage.total_usage;
   const sysDelta = (s.cpu_stats.system_cpu_usage ?? 0) - (s.precpu_stats.system_cpu_usage ?? 0);
   const cpus = s.cpu_stats.online_cpus || s.cpu_stats.cpu_usage.percpu_usage?.length || 1;

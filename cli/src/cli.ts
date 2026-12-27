@@ -112,15 +112,21 @@ for (const agent of ["codex", "claude"] as const) {
 program
   .command("mcp")
   .description("Connect an MCP client or manage scoped access")
-  .argument("[action]", "serve (owner), gateway, grant, grants, revoke, or connect (delegated)")
+  .argument("[action]", "serve (owner), gateway, grant, grants, revoke, connect (delegated) or docker-gateway (owner)")
   .option("--client <client>", "configure owner access for codex, claude or cursor")
   .option("--dry-run", "preview the setup without changing files")
   .option("--print", "alias for --dry-run")
-  .option("--read-only", "serve without writes, Docker or logs across all visible projects")
+  .option("--read-only", "serve with viewer access including scoped runtime status across all visible projects")
+  .option("--profile <id>", "existing Docker MCP Toolkit profile for docker-gateway (local owner only)", (id, previous) => {
+    if (previous !== undefined || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(id)) {
+      throw new UserError("Supply one Docker MCP profile ID from `docker mcp profile list`.");
+    }
+    return id;
+  })
   .option("--name <label>", "identify the person or agent receiving a grant (1–80 characters)")
   .option("--project <id>", "Dokploy project ID required for each grant")
   .option("--environment <id>", "limit a grant to one environment in the project")
-  .option("--role <role>", "grant viewer access (default) or operator access (also start and stop)")
+  .option("--role <role>", "grant viewer access (default) or operator access (also diagnostics, start, stop and restart)")
   .option("--ttl-hours <hours>", "grant lifetime in hours, 1–720 (default 24)")
   .option("--id <id>", "revoke a grant by ID from switchyard mcp grants")
   .option("--port <port>", "gateway port on 127.0.0.1 (default 3741)", parsePort)
@@ -132,7 +138,13 @@ Issue a 24-hour viewer token in another terminal.
 Save the returned token now. It is displayed only once.
 On a separate OS account or machine, set SWITCHYARD_MCP_TOKEN privately
 and configure the agent to run switchyard mcp connect.
-For remote access, forward the loopback port through SSH.`)
+For remote access, forward the loopback port through SSH.
+
+Optional Docker MCP Toolkit for trusted local owners only
+  docker mcp profile list
+  switchyard mcp docker-gateway --profile PROFILE_ID
+Use a separate stdio client entry. Review the profile's tools and permissions
+in Docker first. Switchyard grants do not restrict Docker MCP Toolkit.`)
   .action(mcpCommand);
 
 // Commander can quote a whole flag (including its value) or an unrecognized
