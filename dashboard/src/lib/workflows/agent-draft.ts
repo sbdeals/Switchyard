@@ -21,7 +21,7 @@ async function ask(connection: Connection, prompt: string): Promise<string> {
       : invokeCli(driver, actor, workflowAgentPrompt + "\n" + prompt);
   }
 
-  return chatWithNode(connection.node, connection.key, workflowAgentPrompt, prompt, true);
+  return chatWithNode(connection.node, connection.key, workflowAgentPrompt, prompt, "draft");
 }
 
 // A generated step cannot choose a real destination or opt into sharing.

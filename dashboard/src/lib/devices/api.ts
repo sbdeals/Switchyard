@@ -1,4 +1,5 @@
 import "server-only";
+import { AI_PROBE_HEADER } from "../ai-completion";
 import { containsSwitchyardCredential } from "../credential-pattern";
 import { isDeviceTransport, secureDashboardRequest } from "../device-transport";
 import { json, platformRoute } from "../platform/api";
@@ -56,6 +57,7 @@ export function workerRoute(request: Request) {
   return response(async () => {
     if (!isDeviceTransport(request) || new URL(request.url).pathname !== "/api/devices/worker") throw invalidCredential();
     if (!secureDashboardRequest(request)) throw denied();
-    return worker(request.headers.get("authorization")!.slice(7), await parseInput(request, workerAction));
+    return worker(request.headers.get("authorization")!.slice(7), await parseInput(request, workerAction),
+      request.headers.get(AI_PROBE_HEADER) === "1");
   });
 }

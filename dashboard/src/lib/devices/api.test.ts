@@ -235,7 +235,7 @@ describe("device authority", () => {
     for (const task of [
       { ...app, command: "other" }, { ...app, image: "localhost/image" }, { ...app, image: "registry.test/a" },
       { ...app, image: "--privileged" }, { ...app, port: 65536 }, { ...ai, prompt: device.token },
-      { ...ai, prompt: "x".repeat(128 * 1024) },
+      { ...ai, prompt: "x".repeat(128 * 1024) }, { ...ai, prompt: "\u200b" },
     ]) {
       expect(JSON.stringify(await admin(run(task), 400))).not.toContain(device.token);
     }
@@ -771,6 +771,28 @@ async function waitForLease(device: Pair): Promise<Lease> {
 }
 
 describe("workbench inference", () => {
+  it.each([true, false])("keeps probes internal and negotiates worker support (%s)", async (supported) => {
+    const pool = await pair(["pool"]);
+    await admin(run({ ...ai, probe: true }), 400);
+    const headers = supported ? { "X-Switchyard-AI-Probe": "1" } : {};
+    const next = (reports: Report[] = []) => read(send("devices/worker", { ...heartbeat, reports }, pool.token, headers));
+    const result = runDeviceModel("org", "a", ai.model, ai.prompt, undefined, "probe");
+    const lease = await vi.waitFor(async () => {
+      const { leases } = await next();
+      expect(leases).toHaveLength(1);
+      return leases[0];
+    });
+    expect(lease.task).toEqual(supported ? { ...ai, probe: true } : ai);
+    const changed = supported ? {} : { "X-Switchyard-AI-Probe": "1" };
+    const renewed = await read(send("devices/worker", heartbeat, pool.token, changed));
+    expect(renewed.leases[0].task).toEqual(lease.task);
+    expect((await snapshot()).jobs).toEqual([]);
+    await next([done(lease, "untrusted text")]);
+    expect(await result).toBe("OK");
+    await admin(run(ai));
+    expect((await next()).leases[0].task).toEqual(ai);
+  });
+
   it("offers only online project models and hides the prompt, job and answer from the dashboard", async () => {
     const pool = await pair(["pool"]);
     await pair(["delegate"], { machine: { models: ["direct"] } });

@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { Command } from "commander";
 import { z } from "zod";
 
+import { AI_PROBE_HEADER } from "../../../dashboard/src/lib/ai-completion.js";
 import { containsSwitchyardCredential } from "../../../dashboard/src/lib/credential-pattern.js";
 import type { WorkerAction } from "../../../dashboard/src/lib/devices/types.js";
 import { dashboardOrigin, HttpError, requestJson } from "../core/cluster-api.js";
@@ -20,6 +21,7 @@ import { detectGpu, discoverModels, localProvider, machineIp, machineSnapshot, t
 type JoinFlags = {
   name?: string;
   allowApps?: boolean;
+  dockerSocket?: string;
   allowImage?: string[];
   lan?: boolean;
   slots?: string;
@@ -74,6 +76,7 @@ async function serve(origin: string, path: string, flags: JoinFlags, signal: Abo
   const slots = Number(flags.slots ?? 1);
   if (!Number.isInteger(slots) || slots < 1 || slots > 16) throw new UserError("Use --slots with a number from 1 to 16.");
   if (flags.lan && !flags.allowApps) throw new UserError("--lan requires --allow-apps.");
+  if (flags.dockerSocket !== undefined && !flags.allowApps) throw new UserError("--docker-socket requires --allow-apps.");
   if (flags.allowImage?.length && !flags.allowApps) throw new UserError("--allow-image requires --allow-apps.");
   const name = (flags.name ?? hostname()).trim();
   if (containsSwitchyardCredential(name)) throw new UserError("Choose a device name without credentials.");
@@ -83,11 +86,12 @@ async function serve(origin: string, path: string, flags: JoinFlags, signal: Abo
   if (flags.openai !== undefined) providers.push(localProvider("openai", flags.openai));
   const snapshotIp = machineIp(!!flags.lan);
   const url = new URL("/api/devices/worker", origin);
-  const send = (token: string, body: WorkerAction) => requestJson(url, body, { Authorization: "Bearer " + token },
-    body.action === "leave" ? AbortSignal.timeout(3500) : AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
+  const send = (token: string, body: WorkerAction) => requestJson(url, body, {
+    Authorization: "Bearer " + token, ...(body.action === "poll" && { [AI_PROBE_HEADER]: "1" }),
+  }, body.action === "leave" ? AbortSignal.timeout(3500) : AbortSignal.any([signal, AbortSignal.timeout(10_000)]));
   let session = flags.pair ? undefined : savedSession(path, origin);
   let resuming = !!session;
-  const engine = flags.allowApps ? await localEngine(flags.allowImage) : undefined;
+  const engine = flags.allowApps ? await localEngine(flags.allowImage, flags.dockerSocket) : undefined;
   let leases: WorkerLeases | undefined;
   try {
     const [gpu, available] = await Promise.all([detectGpu(), discoverModels(providers, signal)]);
@@ -194,6 +198,7 @@ export function createJoinCommand() {
     .option("--name <name>", "display name when pairing (default hostname)")
     .option("--pair", "replace an existing local enrollment with a new code")
     .option("--allow-apps", "allow nginx:alpine and traefik/whoami:v1.11.0 previews on local Linux Docker")
+    .option("--docker-socket <path>", "use this local socket for --allow-apps, e.g. /Users/me/.colima/default/docker.sock")
     .option("--allow-image <image>", "also trust an exact, preloaded Docker Hub image:tag or digest (repeatable)",
       (image, images: string[] = []) => [...images, image])
     .option("--lan", "expose previews over HTTP on a private IPv4 interface")

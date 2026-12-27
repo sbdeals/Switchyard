@@ -1,5 +1,6 @@
 import "server-only";
 import { isIPv4 } from "node:net";
+import type { CompletionPurpose } from "../ai-completion";
 import { ComputeRouter, type ComputeWorker } from "../compute-router";
 import { event, newId, type Ledger, type Member, type Placement, type Work } from "./ledger";
 import type { Device, Job, Lease, Report, Task } from "./types";
@@ -69,14 +70,15 @@ function checkCapacity(state: Ledger, work: Work) {
 }
 
 export function submit(state: Ledger, now: number, actor: string, projectId: string,
-  task: Task, preferredId?: string, workbench = false): Job {
+  task: Task, preferredId?: string, purpose?: CompletionPurpose): Job {
   if (!currentInventory(state, now) || !state.projectIds.includes(projectId)) throw denied();
   const job: Job = {
     id: newId(), projectId, kind: task.kind, label: task.kind === "app" ? task.image : task.model,
     status: "queued", createdAt: now,
   };
   const work: Work = {
-    job, actor, preferredId, task, workbench, failedOn: [],
+    job, actor, preferredId, task, workbench: purpose !== undefined, failedOn: [],
+    ...(purpose === "probe" && { probe: true }),
     deadline: now + (task.kind === "app" ? START_MS : AI_MS),
   };
   const primary = state.members.filter(({ device }) => device.status !== "revoked" &&
@@ -286,7 +288,8 @@ export function acceptReports(state: Ledger, member: Member, reports: Report[], 
       event(state, now, id, "attempt failed", work.job.id);
       queue(work, now);
     } else if (report.status === "done" && work.task.kind === "ai") {
-      work.job.result = report.result;
+      // Older workers can send full replies even for a connection check.
+      work.job.result = work.probe ? "OK" : report.result;
       finish(state, work, now, "done", id);
     } else if (report.status === "ready" && work.task.kind === "app") {
       const url = appUrl(member, report.port, report.lan);
@@ -307,7 +310,7 @@ export function acceptReports(state: Ledger, member: Member, reports: Report[], 
   }
 }
 
-export function renew(state: Ledger, member: Member, now: number): Lease[] {
+export function renew(state: Ledger, member: Member, now: number, supportsProbe: boolean): Lease[] {
   const leases: Lease[] = [];
   if (!currentInventory(state, now)) return leases;
   for (const work of state.jobs) {
@@ -316,8 +319,13 @@ export function renew(state: Ledger, member: Member, now: number): Lease[] {
       if (placement?.deviceId !== member.device.id || !stillValid(member, work, placement, now)) continue;
       const expiresAt = Math.min(until(member, work, now), inventoryDeadline(state, now));
       placement.expiresAt = expiresAt;
+      // Old workers reject unknown fields. Pin the task on first issue, even
+      // if a proxy starts stripping the capability header between heartbeats.
+      if (!placement.issued && supportsProbe && work.probe) placement.probe = true;
       placement.issued = true;
-      leases.push({ jobId: work.job.id, leaseId: placement.id, task: work.task, expiresAt, ttlMs: expiresAt - now });
+      const task: Lease["task"] = placement.probe && work.task.kind === "ai"
+        ? { ...work.task, probe: true } : work.task;
+      leases.push({ jobId: work.job.id, leaseId: placement.id, task, expiresAt, ttlMs: expiresAt - now });
     }
   }
   return leases;

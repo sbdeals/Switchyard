@@ -18,7 +18,7 @@ const poll: z.ZodType<PollResponse> = z.object({
       z.object({ kind: z.literal("app"), image: z.string().refine(value => {
         try { hubImage(value); return true; } catch { return false; }
       }), port: z.number().int().min(1).max(65535) }).strict(),
-      z.object({ kind: z.literal("ai"), model: modelName, prompt: inferenceText }).strict(),
+      z.object({ kind: z.literal("ai"), model: modelName, prompt: inferenceText, probe: z.literal(true).optional() }).strict(),
     ]),
   }).strict()).max(16),
 }).strict();

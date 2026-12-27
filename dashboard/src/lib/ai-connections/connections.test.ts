@@ -218,7 +218,8 @@ describe("AI connections", () => {
     await choose(id, "other", 409);
     await choose(id, "demo");
     expect((await api({ action: "test", ...scope, id })).ok).toBe(true);
-    expect(mocks.runDeviceModel).toHaveBeenCalledExactlyOnceWith("org", "demo", "pool/model", expect.stringContaining("OK"), expect.any(AbortSignal));
+    expect(mocks.runDeviceModel).toHaveBeenCalledExactlyOnceWith("org", "demo", "pool/model",
+      expect.stringContaining("OK"), expect.any(AbortSignal), "probe");
     mocks.deviceModels.mockResolvedValue([]);
     await api({ action: "test", ...scope, id }, 409);
     expect(mocks.runDeviceModel).toHaveBeenCalledOnce();
@@ -234,6 +235,7 @@ describe("AI connections", () => {
     const ask = () => turn(request({ kind: "ask", prompt: "Status?\nTOKEN=hidden-canary", expectedDriverId: id }), params(session.id)).then(res => read(res));
     expect((await ask()).session.turns.at(-1).source).toBe("external");
     expect(mocks.runDeviceModel.mock.calls[0][3]).not.toMatch(/canary/);
+    expect(mocks.runDeviceModel.mock.calls[0][5]).toBe("answer");
     user.role = "viewer";
     expect((await sessions()).preference).toBeUndefined();
     expect((await ask()).session.turns.at(-1).source).toBe("builtin");
@@ -260,15 +262,16 @@ describe("loopback provider integration", () => {
     let content = "Test response containing " + key;
     let redirect = false;
     let tools = false;
+    let limited = false;
     const server = createServer(async (req, res) => {
       let body = "";
       for await (const chunk of req) body += chunk;
       requests.push({ url: req.url, headers: req.headers, body });
       if (redirect) return res.writeHead(307, { Location: "/other" }).end(key);
       const message = { content, tool_calls: tools ? [{ name: "run" }] : undefined };
-      const data = kind === "compatible" ? { choices: [{ message, finish_reason: "stop" }] }
-        : kind === "ollama" ? { done: true, message }
-          : { stop_reason: tools ? "tool_use" : "end_turn", content: [{ type: "text", text: content }] };
+      const data = kind === "compatible" ? { choices: [{ message, finish_reason: limited ? "length" : "stop" }] }
+        : kind === "ollama" ? { done: true, done_reason: limited ? "length" : undefined, message }
+          : { stop_reason: tools ? "tool_use" : limited ? "max_tokens" : "end_turn", content: [{ type: "text", text: content }] };
       res.setHeader("Content-Type", "application/json");
       res.end(JSON.stringify(data));
     });
@@ -290,13 +293,22 @@ describe("loopback provider integration", () => {
       content = JSON.stringify(workflow);
       const goal = { driverId: id, goal: "Check the queue on weekdays" };
       expect(await read(await draft(request(goal)))).toEqual({ workflow });
+      // A tiny local model can exhaust the budget on an OK prompt. Even
+      // syntactically valid JSON marked as truncated is never a usable draft.
+      limited = true;
+      expect(await api({ action: "test", id })).toEqual({ ok: true, latencyMs: expect.any(Number) });
+      const probe = JSON.parse(requests.at(-1)!.body);
+      expect(kind === "ollama" ? probe.options.num_predict : probe.max_tokens).toBe(64);
+      await read(await draft(request(goal)), 502);
+      const retry = await read(await turn(request({ kind: "ask", prompt: "Try again" }), params(session.id)));
+      expect(retry.session.turns.at(-1).source).toBe("builtin");
       await choose("builtin");
       await read(await draft(request(goal)), 409);
       tools = true;
       await api({ action: "test", id }, 502);
       redirect = true;
       await api({ action: "test", id }, 502);
-      expect(requests).toHaveLength(5);
+      expect(requests).toHaveLength(8);
       for (const req of requests) {
         expect(req.url).toBe(path);
         expect(req.headers.cookie).toBeUndefined();

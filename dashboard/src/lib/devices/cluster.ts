@@ -174,7 +174,7 @@ function enroll(state: Ledger, now: number, code: string, input: Extract<WorkerA
   return { token, fingerprint, deviceId: device.id };
 }
 
-export function worker(token: string, input: WorkerAction) {
+export function worker(token: string, input: WorkerAction, supportsProbe: boolean) {
   if (token.startsWith("sy_pair_") !== (input.action === "join")) throw invalidCredential();
   return transaction({ token }, (state, now) => {
     reconcile(state, now);
@@ -202,7 +202,7 @@ export function worker(token: string, input: WorkerAction) {
     acceptReports(state, member, input.reports, now);
     reconcile(state, now);
     return {
-      status: device.status, fingerprint: device.fingerprint, leases: renew(state, member, now), pollAfterMs: 3000,
+      status: device.status, fingerprint: device.fingerprint, leases: renew(state, member, now, supportsProbe), pollAfterMs: 3000,
     } satisfies PollResponse;
   });
 }

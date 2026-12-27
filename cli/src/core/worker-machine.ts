@@ -3,8 +3,9 @@ import { availableParallelism, freemem, homedir, networkInterfaces, totalmem } f
 import { isIPv4 } from "node:net";
 import { z } from "zod";
 
+import { completionText, PROBE_TOKENS, validInferenceText } from "../../../dashboard/src/lib/ai-completion.js";
 import { containsSwitchyardCredential } from "../../../dashboard/src/lib/credential-pattern.js";
-import type { Machine, Task } from "../../../dashboard/src/lib/devices/types.js";
+import type { Lease, Machine } from "../../../dashboard/src/lib/devices/types.js";
 import { dashboardOrigin, requestJson } from "./cluster-api.js";
 import { run } from "./docker.js";
 import { UserError } from "./errors.js";
@@ -12,8 +13,7 @@ import { UserError } from "./errors.js";
 export type Provider = { kind: "ollama" | "openai"; base: string };
 export const modelName = z.string().min(1).max(200)
   .refine(value => value.trim() === value && !/[\p{Cc}\p{Cf}\p{Cs}]/u.test(value) && !containsSwitchyardCredential(value));
-export const inferenceText = z.string().max(64_000).refine(text =>
-  !!text.trim() && !/[\p{Cc}\p{Cs}]/u.test(text.replace(/[\r\n\t]/g, "")) && !containsSwitchyardCredential(text));
+export const inferenceText = z.string().refine(validInferenceText);
 
 export function localProvider(kind: Provider["kind"], raw: string): Provider {
   const base = dashboardOrigin(kind === "openai" ? raw.replace(/\/v1\/?$/, "") : raw);
@@ -49,30 +49,15 @@ export async function discoverModels(providers: Provider[], signal: AbortSignal)
   return models;
 }
 
-// Only accept an unambiguous text completion. A partial answer must never
-// be mistaken for the complete result of a job or a Workbench action.
-const noTools = {
-  tool_calls: z.array(z.never()).max(0).nullish(), function_call: z.null().optional(),
-  refusal: z.null().optional(), error: z.null().optional(),
-};
-const message = z.object({ ...noTools, role: z.literal("assistant").optional(), content: inferenceText });
-const ollamaReply = z.object({ ...noTools, done: z.literal(true), done_reason: z.literal("stop"), message });
-const compatibleReply = z.object({
-  ...noTools, choices: z.tuple([z.object({ ...noTools, finish_reason: z.literal("stop"), message })]),
-});
-
-export async function inferLocal(provider: Provider, task: Extract<Task, { kind: "ai" }>, signal: AbortSignal) {
+export async function inferLocal(provider: Provider, task: Extract<Lease["task"], { kind: "ai" }>, signal: AbortSignal) {
   if (!modelName.safeParse(task.model).success || !inferenceText.safeParse(task.prompt).success) throw new Error("Invalid request.");
   const ollama = provider.kind === "ollama";
+  const tokens = task.probe === true ? PROBE_TOKENS : 2048;
   const request = { model: task.model, stream: false, messages: [{ role: "user", content: task.prompt }],
-    ...(ollama ? { options: { num_predict: 2048 } } : { max_tokens: 2048 }) };
+    ...(ollama ? { options: { num_predict: tokens } } : { max_tokens: tokens }) };
   const data = await requestJson(new URL(provider.base + (ollama ? "/api/chat" : "/chat/completions")), request, {},
     AbortSignal.any([signal, AbortSignal.timeout(120_000)]), 128 * 1024);
-  const text = ollama ? ollamaReply.safeParse(data).data?.message.content
-    : compatibleReply.safeParse(data).data?.choices[0].message.content;
-  // Leave space in the poll for health, model names and the report envelope.
-  if (!text || Buffer.byteLength(JSON.stringify(text)) > 90 * 1024) throw new Error("Invalid completion.");
-  return text;
+  return completionText(data, provider.kind, task.probe === true ? "probe" : "answer", "worker");
 }
 
 /** Do not pass the dashboard session, pairing or team secrets to probes or Docker. */

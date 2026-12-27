@@ -18,6 +18,7 @@ export interface Member {
 
 export interface Placement {
   issued?: boolean;
+  probe?: true;
   id: string;
   deviceId: string;
   expiresAt: number;
@@ -35,6 +36,7 @@ export interface Work {
   failedOn: string[];
   deadline?: number;
   workbench?: boolean;
+  probe?: true;
 }
 
 export interface Ledger {

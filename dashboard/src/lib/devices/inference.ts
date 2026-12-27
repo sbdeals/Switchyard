@@ -1,5 +1,6 @@
 import "server-only";
 import { setTimeout as delay } from "node:timers/promises";
+import type { CompletionPurpose } from "../ai-completion";
 import { containsSwitchyardCredential } from "../credential-pattern";
 import { transaction } from "./ledger";
 import { finish, reconcile, submit } from "./scheduler";
@@ -19,7 +20,7 @@ export async function deviceModels(organizationId: string, projectId: string): P
 }
 
 export async function runDeviceModel(organizationId: string, projectId: string,
-  model: string, prompt: string, signal?: AbortSignal): Promise<string> {
+  model: string, prompt: string, signal?: AbortSignal, purpose: CompletionPurpose = "answer"): Promise<string> {
   const task = taskSchema.safeParse({ kind: "ai", model, prompt });
   const unavailable = () => new Error("The selected device pool could not complete this request.");
   if (!scopeId.safeParse(projectId).success || !task.success || signal?.aborted ||
@@ -29,7 +30,7 @@ export async function runDeviceModel(organizationId: string, projectId: string,
   const id = await transaction(access, (state, now) => {
     if (signal?.aborted) throw unavailable();
     reconcile(state, now);
-    return submit(state, now, actor, projectId, task.data, undefined, true).id;
+    return submit(state, now, actor, projectId, task.data, undefined, purpose).id;
   });
   try {
     for (;;) {

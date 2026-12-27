@@ -6,6 +6,7 @@ import { runModel } from "../agent-runtime/driver-http";
 import { listDrivers } from "../agent-runtime/drivers";
 import { builtinDriver, isRegistryDriver, type AgentDriverSpec, type ConnectedDriverId,
   type DriverAvailability, type RegistryDriverId } from "../agent-runtime/types";
+import type { CompletionPurpose } from "../ai-completion";
 import { isAiModel } from "../ai-node";
 import { chatWithNode } from "../ai-nodes/chat";
 import { probeAiNode } from "../ai-probe";
@@ -71,17 +72,18 @@ export async function resolveChoice(org: string, actor: string, id: unknown, pro
   throw new ConnectionError("Choose a connection available for this scope.", 409);
 }
 
-async function runSaved(record: RecordWithKey, instructions: string, prompt: string, signal?: AbortSignal) {
+async function runSaved(record: RecordWithKey, instructions: string, prompt: string, purpose: CompletionPurpose, signal?: AbortSignal) {
   const { key } = record;
-  const answer = await chatWithNode(asAiNode(record), key, instructions, prompt, false, signal);
+  const answer = await chatWithNode(asAiNode(record), key, instructions, prompt, purpose, signal);
   return key ? contextRedactor([key])(answer) : answer;
 }
 
-async function runPool(org: string, projectId: string, choice: PoolModel, instructions: string, prompt: string, signal?: AbortSignal) {
+async function runPool(org: string, projectId: string, choice: PoolModel, instructions: string, prompt: string,
+  purpose: CompletionPurpose, signal?: AbortSignal) {
   const body = instructions + "\n" + prompt;
   if (body.length > 64_000 || poolId(org, projectId, choice.model) !== choice.id) throw new Error();
   const { runDeviceModel } = await import("../devices/inference");
-  return runDeviceModel(org, projectId, choice.model, body, signal);
+  return runDeviceModel(org, projectId, choice.model, body, signal, purpose);
 }
 
 export async function testConnection(org: string, actor: string, id: unknown, projectId?: string, signal?: AbortSignal) {
@@ -92,21 +94,21 @@ export async function testConnection(org: string, actor: string, id: unknown, pr
     let answer: string;
     if (isRegistryDriver(id)) {
       answer = id === "local-ollama" || id === "openai-compatible"
-        ? await runModel(id, instructions, prompt)
+        ? await runModel(id, instructions, prompt, "probe")
         : await invokeCli(id, actor, instructions + "\n" + prompt);
     } else if (typeof id === "string" && id.startsWith("ai-")) {
-      answer = await runSaved(await saved(org, id), instructions, prompt, signal);
+      answer = await runSaved(await saved(org, id), instructions, prompt, "probe", signal);
     } else {
       const choice = await resolveChoice(org, actor, id, projectId);
       if (!projectId || !("model" in choice)) throw new ConnectionError("Choose a model to test.");
-      answer = await runPool(org, projectId, choice, instructions, prompt, signal);
+      answer = await runPool(org, projectId, choice, instructions, prompt, "probe", signal);
     }
     // Provider text and diagnostics stay out of the admin API and test history.
     if (!answer.trim()) throw new Error();
     return { ok: true, latencyMs: Math.round(performance.now() - started) };
   } catch (error) {
     if (error instanceof ConnectionError) throw error;
-    throw new ConnectionError("No complete reply. Check the loaded model, credentials and network access, then retry.", 502);
+    throw new ConnectionError("No valid text reply. Check the loaded model, credentials and network access, then retry.", 502);
   }
 }
 
@@ -134,7 +136,7 @@ export async function runSelected(
 ) {
   const { choice, model } = await selected(org, projectId);
   if (choice?.id !== id) throw new Error();
-  if ("model" in choice) return runPool(org, projectId, choice, instructions, prompt, signal);
+  if ("model" in choice) return runPool(org, projectId, choice, instructions, prompt, "answer", signal);
   if (!model || model.id !== id) throw new Error();
-  return runSaved(model, instructions, prompt, signal);
+  return runSaved(model, instructions, prompt, "answer", signal);
 }

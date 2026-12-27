@@ -1,6 +1,7 @@
 import "server-only";
 import { isIP } from "node:net";
 import { z } from "zod";
+import { validInferenceText } from "../ai-completion";
 import { containsSwitchyardCredential } from "../credential-pattern";
 import { readJson } from "../platform/api";
 import type { DeviceAction, Machine, Report, Task, WorkerAction } from "./types";
@@ -32,8 +33,7 @@ const machine: z.ZodType<Machine> = z.strictObject({
 const image = z.string().max(255)
   .regex(/^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)?(?::[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}|@sha256:[a-f0-9]{64})?$/)
   .refine(value => !value.includes("/") || !/^(?:localhost|[^/]*\.[^/]*)\//.test(value));
-const text = z.string().max(64_000).refine(value => !!value.trim() &&
-  noControl(value.replace(/[\r\n\t\p{Cf}]/gu, "")));
+const text = z.string().refine(validInferenceText);
 export const taskSchema: z.ZodType<Task> = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("app"), image, port: z.int().min(1).max(65535) }),
   z.strictObject({ kind: z.literal("ai"), model, prompt: text }),

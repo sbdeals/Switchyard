@@ -32,7 +32,7 @@ function message(cause: unknown) {
   if (cause instanceof ApiError) {
     if (cause.code === "insecure_origin") return "Open Switchyard over HTTPS or a loopback tunnel to manage AI.";
     if (cause.status === 403) return "You need owner or admin access to manage AI. Refresh to check your permissions.";
-    if (cause.status === 502) return "No complete reply. Check the loaded model, credentials and network access, then retry.";
+    if (cause.status === 502) return "No valid text reply. Check the loaded model, credentials and network access, then retry.";
     if ([400, 401, 409].includes(cause.status)) return cause.message;
   }
   return "Could not confirm the connection. Refresh to check before trying again.";

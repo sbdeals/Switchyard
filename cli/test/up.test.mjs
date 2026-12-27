@@ -178,6 +178,107 @@ test("--dokploy-port leaves Dokploy alone when another program uses the new port
 
 const services = (args) => args[1] === "ls" ? { stdout: ["dokploy-postgres", "dokploy-redis", "dokploy"].map((Name) => JSON.stringify({ Name, Replicas: "1/1" })).join("\n") } : undefined;
 
+function desktopEngine(t, platform, host, context) {
+  const original = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { value: platform });
+  t.after(() => Object.defineProperty(process, "platform", original));
+  for (const [key, value] of Object.entries({ DOCKER_HOST: host, DOCKER_CONTEXT: context })) {
+    const previous = process.env[key];
+    const set = v => { if (v === undefined) delete process.env[key]; else process.env[key] = v; };
+    set(value);
+    t.after(() => set(previous));
+  }
+}
+
+// Simulated macOS config writes require POSIX fchmod, unavailable on Windows.
+const macOnly = { skip: process.platform === "win32" };
+const colima = "unix:///Users/test/.colima/default/docker.sock";
+const orb = "unix:///Users/test/.orbstack/run/docker.sock";
+for (const [engine, os, hostUrl, context, endpoint, expected] of [
+  ["Colima socket", "darwin", colima, undefined, orb, "host"],
+  ["Colima profile", "darwin", orb, "colima-work", "unix:///Users/test/.colima/work/docker.sock", "host"],
+  ["OrbStack context", "darwin", colima, "orbstack", orb, "ingress"],
+  ["Mac Docker Desktop", "darwin", undefined, undefined, "unix:///Users/test/.docker/run/docker.sock", "ingress"],
+  ["Windows Docker Desktop", "win32", undefined, undefined, "npipe:////./pipe/dockerDesktopLinuxEngine", "ingress"],
+]) {
+  test(`Desktop publishes a fresh Dokploy in ${expected} mode on ${engine}`, os === "darwin" ? macOnly : {}, async t => {
+    desktopEngine(t, os, hostUrl, context);
+    let publish;
+    const { state, up } = setup(t, { platform: "docker-desktop", docker: args => {
+      if (args[0] === "node" && args[1] === "inspect") return { stdout: "10.0.0.2" };
+      if (args[0] === "service" && args[1] === "create" && args.includes("dokploy")) {
+        publish = args[args.indexOf("--publish") + 1];
+        state.ports = [expected === "host" ? host(3010) : ingress(3010)];
+      }
+      return services(args);
+    } });
+    state.context = (context ?? "desktop-linux") + " " + endpoint;
+    await assert.rejects(up({ dokployPort: 3010 }), /already has an admin/);
+    assert.equal(publish, `mode=${expected},published=3010,target=3000`);
+    assert.equal(state.updates, 0);
+  });
+}
+
+test("Colima migrates the existing ingress port once on the pinned engine and keeps other targets", macOnly, async t => {
+  desktopEngine(t, "darwin");
+  const other = { ...ingress(8080), TargetPort: 8080 };
+  const { state, up, port } = setup(t, { platform: "docker-desktop", ports: [other, ingress(3010)], docker: args => {
+    if (args[0] === "info") state.context = "orbstack " + orb;
+    return services(args);
+  } });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    state.context = "custom " + colima;
+    await assert.rejects(up(), /already has an admin/);
+    assert.deepEqual(state.ports, [other, host(3010)]);
+    assert.equal(port(), 3010);
+    assert.equal(state.updates, 1);
+    assert.deepEqual([...new Set(state.targets)], ["custom"]);
+  }
+});
+
+for (const [label, ports, message] of [
+  ["closed", [], /port is closed/],
+  ["ambiguous", [ingress(3000), ingress(3010)], /multiple ports/],
+]) {
+  test(`Colima leaves the ${label} port configuration unchanged`, macOnly, async t => {
+    desktopEngine(t, "darwin", colima);
+    const { up, state } = setup(t, { platform: "docker-desktop", ports, docker: services });
+    await assert.rejects(up(), message);
+    assert.equal(state.updates, 0);
+  });
+}
+
+test("Colima stops before HTTP checks if the mode change fails", macOnly, async t => {
+  desktopEngine(t, "darwin", colima);
+  const { state, up } = setup(t, { platform: "docker-desktop", ports: [ingress(3010)], docker: args =>
+    args[1] === "update" ? { code: 1, stderr: "private details" } : services(args) });
+  await assert.rejects(up(), /Could not switch Dokploy on :3010 to host mode/);
+  assert.deepEqual(state.requests, []);
+});
+
+test("Colima never retries publication on a failed inspection after the update", macOnly, async t => {
+  desktopEngine(t, "darwin", colima);
+  const { state, up } = setup(t, { platform: "docker-desktop", ports: [ingress(3010)], docker: args =>
+    state.updates > 0 && args[1] === "inspect" ? { code: 1 } : services(args) });
+  await assert.rejects(up(), /Could not verify Dokploy's published ports/);
+  assert.equal(state.updates, 1);
+});
+
+test("Colima restores an existing port if Docker only applied the removal", macOnly, async t => {
+  desktopEngine(t, "darwin", colima);
+  const { state, up } = setup(t, { platform: "docker-desktop", ports: [ingress(3010)], docker: args => {
+    if (args[1] === "update" && args.includes("--publish-rm")) {
+      state.ports = [];
+      state.updates++;
+      return { code: 0 };
+    }
+    return services(args);
+  } });
+  await assert.rejects(up(), /already has an admin/);
+  assert.equal(state.updates, 2);
+  assert.deepEqual(state.ports, [host(3010)]);
+});
+
 // Dokploy's own guide closes the port once Dokploy has a domain.
 test("`up` doesn't open a closed port of its own accord, and says at once how to do it", { timeout: 60_000 }, async (t) => {
   for (const [platform, dokployPort, help] of [

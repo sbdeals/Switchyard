@@ -35,9 +35,9 @@ export interface Audit {
   target: string;
 }
 
-export type Task =
-  | { kind: "app"; image: string; port: number }
-  | { kind: "ai"; model: string; prompt: string };
+type AppTask = { kind: "app"; image: string; port: number };
+type AiTask = { kind: "ai"; model: string; prompt: string };
+export type Task = AppTask | AiTask;
 
 export interface Job {
   id: string;
@@ -77,7 +77,8 @@ export type DeviceAction =
 export interface Lease {
   jobId: string;
   leaseId: string;
-  task: Task;
+  /** Only an internal connection check can set probe. Public jobs stay strict. */
+  task: AppTask | (AiTask & { probe?: true });
   expiresAt: number;
   /** Relative to the start of the poll. Workers needn't trust synchronized clocks. */
   ttlMs: number;

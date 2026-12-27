@@ -10,7 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 
 import { containsSwitchyardCredential } from "../../../dashboard/src/lib/credential-pattern.js";
 import type { Task } from "../../../dashboard/src/lib/devices/types.js";
-import { run } from "./docker.js";
+import { dockerHostUrl, run } from "./docker.js";
 import { UserError } from "./errors.js";
 import { probeEnvironment } from "./worker-machine.js";
 
@@ -52,20 +52,29 @@ function hasPullSpace(dockerRoot: string) {
   return false;
 }
 
-// No ambient SSH/TCP engine, registry or proxy credentials.
-export async function localEngine(additions: string[] = []) {
-  const allowed = previewImages(additions);
-  const env = probeEnvironment();
-  let host = process.env.DOCKER_HOST;
-  if (!host || process.env.DOCKER_CONTEXT) {
+// An isolated HOME can hide the active Docker context. An explicit socket
+// bypasses context lookup entirely, even if the daemon fails to answer.
+async function previewHost(env: NodeJS.ProcessEnv, socket?: string) {
+  let host = socket?.startsWith("/") ? dockerHostUrl(socket) : socket ?? process.env.DOCKER_HOST;
+  if (socket === undefined && (!host || process.env.DOCKER_CONTEXT)) {
     const result = await run("docker", ["context", "inspect", "--format", "{{.Endpoints.docker.Host}}"],
       { env: { ...env, DOCKER_CONTEXT: process.env.DOCKER_CONTEXT, DOCKER_CONFIG: process.env.DOCKER_CONFIG }, timeout: 5000 });
     if (result.code === 0) host = result.stdout.trim();
     else host = undefined;
   }
-  if (!host || !/^(?:unix:\/\/\/[^\r\n]+|npipe:\/\/\/\/\.\/pipe\/[\w.-]+)$/.test(host)) {
-    throw new UserError("Select a local Docker socket or Docker Desktop engine before using --allow-apps.");
+  const unix = /^unix:\/\/\/(?!\/)[^\\:?#\p{Cc}\p{Cf}\p{Cs}]+$/u;
+  const pipe = /^npipe:\/\/\/\/\.\/pipe\/[\w.-]+$/;
+  if (!host || containsSwitchyardCredential(host) || !(unix.test(host) || pipe.test(host))) {
+    throw new UserError("Select a local Docker engine or pass --docker-socket with an absolute Unix socket path or a local npipe URL.");
   }
+  return host;
+}
+
+// No ambient SSH/TCP engine, registry or proxy credentials.
+export async function localEngine(additions: string[] = [], socket?: string) {
+  const allowed = previewImages(additions);
+  const env = probeEnvironment();
+  const host = await previewHost(env, socket);
   const config = mkdtempSync(join(tmpdir(), "switchyard-preview-"));
   const args = ["--config", config, "--host", host];
   const execute = async (command: string[], timeout: number, signal?: AbortSignal) => {
@@ -101,7 +110,9 @@ export async function localEngine(additions: string[] = []) {
     if (await execute(["version", "--format", "{{.Server.Os}}"], 5000) !== "linux") throw new Error();
   } catch {
     dispose();
-    throw new UserError("Start Docker with Linux containers, then retry --allow-apps.");
+    throw new UserError(socket !== undefined
+      ? "Could not reach a Linux Docker engine through --docker-socket. Check the path and start the selected engine."
+      : "Start Docker with Linux containers, then retry --allow-apps. If HOME is isolated, pass --docker-socket with the absolute path to your engine's socket.");
   }
   try {
     for (const image of allowed) {

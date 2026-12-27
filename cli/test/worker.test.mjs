@@ -131,6 +131,7 @@ test("join pairs over stdin, polls with compute credentials only, runs a local m
   for (const { data, path, headers } of sent) {
     assert.equal(headers.cookie, undefined);
     assert.equal(headers.origin, undefined);
+    assert.equal(headers["x-switchyard-ai-probe"], data.action === "poll" ? "1" : undefined);
     assert.equal(headers.authorization, path !== "/api/devices/worker" ? undefined :
       "Bearer " + (data.action === "join" ? pair : device));
   }
@@ -259,6 +260,31 @@ test("the preview HTTP relay strips browser credentials, redirects and cookies i
   assert.doesNotMatch(JSON.stringify(forwarded), /canary/);
 });
 
+test("only an explicit probe can acknowledge a length-limited completion, without returning any model text", async t => {
+  const requests = [];
+  const origin = await listen(t, createServer(async (req, res) => {
+    requests.push(await body(req));
+    const message = { role: "assistant", content: "private canary" };
+    json(res, req.url === "/api/chat" ? { done: true, done_reason: "length", message }
+      : { choices: [{ finish_reason: "length", message }] });
+  }));
+  const models = new Map([[task.model, localProvider("openai", origin)]]);
+  const leases = new WorkerLeases({ fingerprint, slots: 2 });
+  t.after(() => leases.close());
+  const probe = { ...lease, jobId: randomUUID(), leaseId: randomUUID(), task: { ...task, probe: true } };
+  leases.accept({ ...poll, leases: [probe, lease] }, Date.now(), models);
+  for (let i = 0; i < 200 && leases.reports().length < 2; i++) await delay(10);
+  assert.deepEqual(leases.reports(), [
+    { jobId: probe.jobId, leaseId: probe.leaseId, status: "done", result: "OK" },
+    { jobId: lease.jobId, leaseId: lease.leaseId, status: "failed" },
+  ]);
+  assert.deepEqual(requests.map(req => req.max_tokens).sort((a, b) => a - b), [64, 2048]);
+  assert.throws(() => leases.accept({ ...poll, leases: [{ ...lease, task: probe.task }] }, Date.now(), models),
+    /invalid assignment/);
+  assert.equal(await inferLocal(localProvider("ollama", origin), probe.task, AbortSignal.timeout(3000)), "OK");
+  assert.equal(requests.at(-1).options.num_predict, 64);
+});
+
 test("workers refuse truncated, tool-bearing, credential-bearing and oversized completions", async t => {
   const message = { content: "partial" };
   let response;
@@ -270,6 +296,7 @@ test("workers refuse truncated, tool-bearing, credential-bearing and oversized c
   const openai = localProvider("openai", origin);
   const ollama = localProvider("ollama", origin);
   const run = provider => inferLocal(provider, task, AbortSignal.timeout(3000));
+  const probe = provider => inferLocal(provider, { ...task, probe: true }, AbortSignal.timeout(3000));
   const complete = { finish_reason: "stop", message };
   for (const choice of [
     { message }, { finish_reason: "length", message },
@@ -289,6 +316,23 @@ test("workers refuse truncated, tool-bearing, credential-bearing and oversized c
   ]) {
     response = invalid;
     await assert.rejects(run(ollama), /Invalid completion/);
+  }
+  const partial = { finish_reason: "length", message };
+  for (const bad of [
+    { choices: [partial, partial] }, { choices: [partial], error: "canary" },
+    { choices: [{ ...partial, function_call: {} }] }, { choices: [{ ...partial, finish_reason: "tool_calls" }] },
+    ...[
+      { content: "  \t" }, { content: "\u200b" }, { content: mcp }, { content: "x".repeat(64_001) }, { content: "x\n".repeat(32_000) },
+      { ...message, refusal: "denied" }, { ...message, tool_calls: [{}] }, { ...message, role: "user" },
+      { ...message, metadata: { function_call: {} } },
+    ].map(message => ({ choices: [{ ...partial, message }] })),
+  ]) {
+    response = bad;
+    await assert.rejects(probe(openai), /Invalid completion/);
+  }
+  for (const invalid of [{ done: false, done_reason: "length", message }, { done: true, message }]) {
+    response = invalid;
+    await assert.rejects(probe(ollama), /Invalid completion/);
   }
   const before = requests;
   await assert.rejects(inferLocal(openai, { ...task, prompt: mcp }, AbortSignal.timeout(3000)), /Invalid request/);
