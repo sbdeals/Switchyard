@@ -32,15 +32,16 @@ let setupOpen = false;
 async function showMcpSetup({ name, command }: typeof mcpClients[number]): Promise<void> {
   if (setupOpen) return;
   setupOpen = true;
+  const access = `Running this command gives ${name} full owner access. It can read secrets, deploy apps and remove services across your Dokploy projects.\n\n` +
+    "To limit access to one project or environment, open Connect AI agent → Scoped access in the dashboard.";
   try {
     const { response } = await dialog.showMessageBox({
-      type: "info",
+      type: "warning",
       title: "Switchyard",
-      message: `Connect ${name} to Switchyard`,
-      detail: `Run this command in a terminal with the Switchyard CLI installed, then restart ${name}.\n\n` +
-        `${command}\n\nThis lets ${name} manage services using your Dokploy account.`,
+      message: `Copy the full owner access command for ${name}?`,
+      detail: `${access}\n\nFor full access, run this command with the Switchyard CLI installed, then restart ${name}.\n\n${command}`,
       buttons: ["Copy command", "Cancel"],
-      defaultId: 0,
+      defaultId: 1,
       cancelId: 1,
       noLink: true,
     });
@@ -48,7 +49,7 @@ async function showMcpSetup({ name, command }: typeof mcpClients[number]): Promi
   } catch {
     // Native dialogs can fail during shutdown, and OS clipboard access can
     // be denied. Keep native errors out of the UI and offer a manual fallback.
-    dialog.showErrorBox("Switchyard", `Could not copy the setup command. Run it manually in a terminal.\n\n${command}`);
+    dialog.showErrorBox("Switchyard", `Could not copy the setup command.\n\n${access}\n\n${command}`);
   } finally {
     setupOpen = false;
   }
@@ -81,7 +82,7 @@ export function refreshTray(deps: TrayDeps): void {
       click: () => deps.openDokploy(),
     },
     {
-      label: "Connect AI agent (MCP)",
+      label: "Connect AI agent (MCP, full owner access)",
       submenu: mcpClients.map((client) => ({
         label: `${client.name}…`,
         click: () => void showMcpSetup(client),

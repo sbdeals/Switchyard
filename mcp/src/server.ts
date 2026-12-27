@@ -3,7 +3,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { registerTools, restrictedTools, type InspectionAccess } from "./tools.js";
 
 export const SERVER_NAME = "switchyard";
-export const SERVER_VERSION = "1.1.0";
+export const SERVER_VERSION = "1.2.0";
 
 /**
  * Construct the Switchyard MCP server with every Dokploy tool registered.

@@ -22,7 +22,11 @@ https://github.com/user-attachments/assets/60ac31d6-b5f5-452b-a597-b0219133c061
 
 ## What to expect
 
-**[Switchyard 1.1.0](CHANGELOG.md#110)** starts in **Simple**. The
+**[Switchyard 1.2.0](CHANGELOG.md#120)** lets you [connect an AI agent](mcp/README.md#share-one-project)
+to a single project or environment. Viewers can inspect services and deployments.
+Operators can also start and stop existing services.
+
+The dashboard starts in **Simple**. The
 [three-step guide](docs/dashboard-guide.md#first-run) helps you launch an app,
 connect AI or build an automation. Switch to **Pro** to keep more controls in
 view. In either mode, **More tools** (`Cmd+K` or `Ctrl+K`) finds pages and

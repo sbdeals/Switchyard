@@ -27,8 +27,31 @@ function tray() {
   const exports = {};
   runInNewContext(outputText, { exports, __dirname: ".", require: (id) => id === "electron" ? electron : path });
   exports.createTray({ getPhase: () => "ready", getOpenAtLogin: () => false });
-  return { electron, copied, notices, errors, clients: items.find((item) => item.submenu).submenu };
+  const menu = items.find((item) => item.submenu);
+  return { electron, copied, notices, errors, label: menu.label, clients: menu.submenu };
 }
+
+test("the tray warns about owner access, directs users to scoped grants and defaults to Cancel", async () => {
+  const { label, clients, electron, copied, notices } = tray();
+  assert.match(label, /full owner access/);
+  electron.dialog.showMessageBox = async (options) => {
+    notices.push(options);
+    return { response: options.defaultId };
+  };
+  for (const client of clients) {
+    client.click();
+    await setImmediate();
+  }
+  assert.equal(notices.length, 3);
+  for (const dialog of notices) {
+    assert.equal(dialog.type, "warning");
+    assert.match(dialog.message, /full owner access/);
+    assert.match(dialog.detail, /read secrets.*remove services/);
+    assert.match(dialog.detail, /Connect AI agent → Scoped access/);
+    assert.equal(dialog.buttons[dialog.defaultId], "Cancel");
+  }
+  assert.deepEqual(copied, []);
+});
 
 test("single confirmation copies only the selected fixed command and cancel leaves the clipboard alone", async () => {
   const { electron, copied, notices, clients } = tray();
@@ -58,6 +81,7 @@ test("dialog and clipboard failures have a safe fallback and release the menu fo
   assert.equal(errors.length, 2);
   assert.match(errors[0], /switchyard mcp --client claude/);
   assert.match(errors[1], /switchyard mcp --client cursor/);
+  for (const message of errors) assert.match(message, /full owner access/);
   assert.doesNotMatch(errors.join(" "), /private/);
   electron.clipboard.writeText = writeText;
   clients[2].click();

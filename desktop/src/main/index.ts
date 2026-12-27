@@ -23,6 +23,7 @@ import { loadSettings, saveSettings } from "./settings.js";
 import { createTray, refreshTray, TrayDeps } from "./tray.js";
 import { checkForUpdatesInteractive, initUpdater } from "./updater.js";
 import { isTrustedIpcSender, navigationDecision, pageAfterSignIn, permissionDecision, shouldShowStatusOnLoadFailure } from "./url-policy.js";
+import { DESKTOP_VERSION } from "./version.js";
 
 const SMOKE = process.env.SWITCHYARD_DESKTOP_SMOKE === "1";
 const SMOKE_TIMEOUT_MS = 12 * 60_000;
@@ -477,6 +478,10 @@ function runSmoke(): void {
       }
       clearTimeout(timeout);
       const ok = loggedIn && rootStatus === 200;
+      // A packaged Windows GUI process may have no stdout. Record the
+      // authenticated response so CI can distinguish a real launch from
+      // a second instance exiting successfully without running this check.
+      log(`Desktop smoke v${DESKTOP_VERSION} autologin=${loggedIn} rootStatus=${rootStatus}`);
       emit({
         result: ok ? "ready" : "ready-degraded",
         dashboardUrl: info.dashboardUrl,

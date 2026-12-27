@@ -4,6 +4,21 @@ What is new in each version, for the people who use it. The text of a version
 also opens its page under [Releases](https://github.com/sbdeals/switchyard/releases),
 where older versions are described too.
 
+## 1.2.0
+
+- Give a teammate or AI agent access to one project or environment. Open
+  **Connect AI agent** in the dashboard to choose a role and an expiry.
+  Viewer access lasts 24 hours by default. Revoke a grant at any time.
+- Viewers can inspect service details, deployment history, variable names
+  and environment health. Operators can also start and stop existing
+  services by exact ID. Both roles exclude logs, Docker and configuration changes.
+- Use `switchyard mcp serve --read-only` to inspect your configured account
+  locally. Existing owner connections keep full access. The desktop tray
+  now flags full access before you copy an owner command.
+- Install `switchyard-cli@1.2.0` to use the new MCP commands. Follow the
+  [connection guide](https://github.com/sbdeals/Switchyard/blob/v1.2.0/mcp/README.md)
+  to set up the local gateway, connect a client and check its permissions.
+
 ## 1.1.0
 
 - Desktop now waits for a working Docker Swarm manager before setting up
