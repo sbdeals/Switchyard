@@ -53,13 +53,24 @@ export async function checkDevices(page) {
     await admin({ action: "approve", roles, projectIds: [projectId], deviceId: device.id, ttlHours: 1 });
     return device.id;
   }
-  async function openOn(deviceId) {
+  async function openOn(deviceId, name) {
     const job = await waitFor("a healthy, assigned preview", async () => {
       const current = (await admin()).jobs.find(j => j.id === jobId);
       assert.notEqual(current?.status, "failed", "Docker preview failed");
       return current?.status === "ready" && current.deviceId === deviceId && current;
     }, 180);
     assert.match(job.url, /^http:\/\/127\.0\.0\.1:\d+$/);
+    await page.getByRole("button", { name: "Preview on " + name, exact: true }).click();
+    const link = page.getByRole("link", { name: "Open preview" });
+    assert.equal(await link.getAttribute("href"), job.url);
+    const opened = page.waitForEvent("popup");
+    await link.click();
+    const preview = await opened;
+    try {
+      await preview.getByText(/Hostname:/).first().waitFor();
+    } finally {
+      await preview.close();
+    }
     const response = await fetch(job.url, { redirect: "error", signal: AbortSignal.timeout(10000),
       headers: { cookie: "private=preview-canary", authorization: "Bearer preview-canary" } });
     const body = await response.text();
@@ -78,9 +89,10 @@ export async function checkDevices(page) {
     const { job } = await admin({ action: "run", projectId, deviceId: primary,
       task: { kind: "app", image: "traefik/whoami:v1.11.0", port: 80 } });
     jobId = job.id;
-    await openOn(primary);
+    await page.getByRole("link", { name: "Work", exact: true }).click();
+    await openOn(primary, "Test-primary");
     await admin({ action: "drain", deviceId: primary });
-    await openOn(backup);
+    await openOn(backup, "Test-backup");
     await admin({ action: "cancel", jobId });
     jobId = undefined;
     for (const deviceId of deviceIds) await admin({ action: "revoke", deviceId });

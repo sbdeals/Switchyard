@@ -3,21 +3,46 @@
 import { useState } from "react";
 import { ArrowUpRight, Box, Send, Sparkles } from "lucide-react";
 import type { DeviceAction, DeviceSnapshot, Job, Task } from "@/lib/devices/types";
-import { CopyValue, Dialog } from "./shared";
+import { CopyValue, Dialog, errorMessage, request } from "./shared";
 
-function PreviewLink({ url, host }: { url: string; host: string }) {
+function PreviewLink({ url, host, job }: { url: string; host: string; job: Job }) {
   const [confirm, setConfirm] = useState(false);
-  const link = <a href={url} target="_blank" rel="noopener noreferrer" className="sy-primary"
-    onClick={() => setConfirm(false)}>Open preview <ArrowUpRight size={16} /></a>;
-  if (new URL(url).hostname !== "127.0.0.1") return <>{link}<code className="self-center text-xs">{url}</code></>;
+  const [checking, setChecking] = useState(false);
+  const [notice, setNotice] = useState("");
+  const local = new URL(url).hostname === "127.0.0.1";
+  async function check() {
+    setChecking(true);
+    setNotice("");
+    try {
+      // The new host can become ready between two inventory polls. A port
+      // from a retired lease might already belong to another application.
+      const current = await request<DeviceSnapshot>("/api/devices");
+      if (!current.jobs.some(item => item.id === job.id && item.status === "ready" &&
+        item.url === url && item.deviceId === job.deviceId)) {
+        setNotice("The preview moved or stopped. Check Recent work for the latest link.");
+        return;
+      }
+      setConfirm(true);
+    } catch (error) {
+      setNotice(errorMessage(error));
+    } finally {
+      setChecking(false);
+    }
+  }
   return <>
-    <button className="sy-primary" onClick={() => setConfirm(true)}>Preview on {host}</button>
-    {confirm && <Dialog title={"Open on " + host} close={() => setConfirm(false)}>
-      <p className="sy-muted mb-3">This link only works on {host}. Copy it to that computer or open it here if you’re already there.</p>
+    <button className="sy-primary" disabled={checking} onClick={check}>
+      {checking ? "Checking link…" : "Preview on " + host}
+    </button>
+    {notice && <p role="status" className="sy-muted">{notice}</p>}
+    {confirm && <Dialog title={local ? "Open on " + host : "Open a private network preview"} close={() => setConfirm(false)}>
+      <p className="sy-muted mb-3">{local
+        ? "This link only works on " + host + ". Copy it to that computer or open it here if you’re already there."
+        : "This preview runs on " + host + ". Open it from the same trusted private network."}</p>
       <CopyValue value={url} label="preview link" />
       <div className="mt-4 flex flex-wrap justify-end gap-2">
         <button className="sy-button" onClick={() => setConfirm(false)}>Close</button>
-        {link}
+        <a href={url} target="_blank" rel="noopener noreferrer" className="sy-primary"
+          onClick={() => setConfirm(false)}>Open preview <ArrowUpRight size={16} /></a>
       </div>
     </Dialog>}
   </>;
@@ -123,7 +148,7 @@ export function Work({ data, busy, submit }: {
           "Check the port and the host’s allowed images. The app must support an unprivileged, read-only container." :
           "Check that the model is loaded on an approved device."}</p>}
         {active(job) && <div className="flex flex-wrap gap-2">
-          {job.url && job.status === "ready" && <PreviewLink key={job.url} url={job.url}
+          {job.url && job.status === "ready" && <PreviewLink key={job.deviceId + "/" + job.url} job={job} url={job.url}
             host={data.devices.find(d => d.id === job.deviceId)?.name ?? "the host computer"} />}
           <button className="sy-button ml-auto" onClick={() => setStop(job)} disabled={busy}>
             {job.status === "ready" ? "Stop preview" : "Cancel"}
