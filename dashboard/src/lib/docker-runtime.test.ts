@@ -6,6 +6,7 @@ vi.mock("dockerode", () => ({
   default: class {
     listContainers = mocks.containers;
     listServices = mocks.services;
+    getContainer = () => ({ inspect: mocks.inspect });
     getService = () => ({ inspect: mocks.inspect, update: mocks.update });
   },
 }));
@@ -95,6 +96,24 @@ describe("ports of the server", () => {
 });
 
 describe("current Docker runtime evidence", () => {
+  it("ages warming containers from their last start, including restarts of older Compose containers", async () => {
+    const Id = "a".repeat(64);
+    const now = Date.now();
+    const row = { Id, State: "running", Status: "Up 10s (health: starting)", Created: Math.floor(now / 1000) - 86400,
+      Labels: { "com.docker.compose.project": "app" } };
+    mocks.containers.mockResolvedValue([row]);
+    const inspected = (ago: number) => ({ Id, State: { Running: true, StartedAt: new Date(now - ago).toISOString() } });
+    mocks.inspect.mockResolvedValueOnce(inspected(10_000)).mockResolvedValueOnce(inspected(601_000)).mockRejectedValueOnce(new Error());
+    const { listRuntimeStates, deriveComposeRuntime } = await import("./docker");
+    const state = async () => deriveComposeRuntime((await listRuntimeStates()).compose.get("app")!).health;
+    expect(await state()).toBe("checking");
+    expect(await state()).toBe("degraded");
+    expect(await state()).toBe("checking");
+    mocks.containers.mockResolvedValue([{ ...row, Created: Math.floor(now / 1000) - 10 }]);
+    expect(await state()).toBe("checking");
+    expect(mocks.inspect).toHaveBeenCalledTimes(3);
+  });
+
   it.each([[0, "running"], [1, "degraded"], [137, "degraded"]])("respects a Compose sibling's exit code %s", async (exit, health) => {
     const Labels = { "com.docker.compose.project": "app" };
     mocks.containers.mockResolvedValue([
@@ -309,7 +328,19 @@ describe("Swarm runtime replicas", () => {
 
     it("is starting for ten minutes at most", async () => {
       expect(await health([container(590, "Up 9 minutes (health: starting)")], [service(591)])).toEqual(["checking", "checking"]);
-      expect(await health([container(601, "Up 10 minutes (health: starting)")], [service(602)])).toEqual(["not-running", "not-running"]);
+      const Id = "c".repeat(64);
+      const row = { ...container(601, "Up 10 minutes (health: starting)"), Id };
+      mocks.inspect.mockResolvedValueOnce({ Id, State: { Running: true, StartedAt: new Date(now - 601_000).toISOString() } });
+      expect(await health([row], [service(602)])).toEqual(["not-running", "not-running"]);
+      mocks.inspect.mockRejectedValueOnce(new Error());
+      expect(await health([row], [service(602)])).toEqual(["checking", "checking"]);
+    });
+
+    it("recognizes a new start after the service update even when the task was created earlier", async () => {
+      const Id = "b".repeat(64);
+      const row = { ...container(86400, "Up 10 seconds (health: starting)"), Id };
+      mocks.inspect.mockResolvedValue({ Id, State: { Running: true, StartedAt: new Date(now - 10_000).toISOString() } });
+      expect(await health([row], [service(40)])).toEqual(["checking", "checking"]);
     });
 
     it("does not hide that another service of the same stack crashed or runs", async () => {

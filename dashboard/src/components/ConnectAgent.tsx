@@ -197,6 +197,7 @@ function DockerGatewaySetup({ client }: { client: typeof clients[number] }) {
       <div className="mt-2 space-y-2">
         <p className="rounded-lg bg-[var(--color-warn-soft)] p-2.5 text-[var(--color-warn)]">
           Owner only. This separate local connection gives the agent access to the tools in your Docker profile.
+          Docker may also let the agent add servers or switch profiles, even with an empty profile.
           Switchyard grants and revocation do not apply. Keep it off teammate devices.
         </p>
         <p className="text-fg-muted">

@@ -229,6 +229,7 @@ describe("Connect AI agent", () => {
     const html = fullAccess();
     expect(html).toContain("without the Docker MCP Toolkit");
     expect(html).toContain("Owner only.");
+    expect(html).toContain("add servers or switch profiles");
     expect(html).toContain("Switchyard grants and revocation do not apply");
     expect(html).toContain("docker mcp profile list");
     expect(html).not.toContain("docker-gateway");

@@ -70,7 +70,7 @@ export async function restartService(
       for (const row of rows) {
         signal.throwIfAborted();
         if (await stillAllowed() !== true) throw new Error("Scope changed");
-        const { container, info: { State } } = await verified(target, row, signal);
+        const { container, info: { State } } = await verified(target, row, signal, true);
         if (!isRunning(State) || grantActive() !== true) throw new Error("Restart no longer allowed");
         // No awaits between the last grant check and dispatch. Docker cannot
         // atomically combine inspection and restart or recall an issued POST.

@@ -164,6 +164,13 @@ the local Docker socket or Windows named pipe. Swarm counts alone cannot
 confirm that a container is running. For diagnostics and restart of a
 Swarm workload, use a manager with the target containers on that host.
 
+While local runtime grants are active, the gateway checks the owner's
+inventory once a minute to detect conflicting Docker names across projects.
+If Dokploy omits names from its compact inventory, the gateway resolves up to
+256 missing names outside agent requests. It keeps only service bindings and
+Docker names in memory. Scoped requests still read details only within their
+grant. New or ambiguous bindings can remain unavailable until verified.
+
 Set `SWITCHYARD_MCP_DISABLE_DOCKER=1` **on the server process** to opt out.
 A remote Dokploy endpoint automatically disables local Docker access.
 In either case, runtime health is unavailable. Diagnostics, restart, logs
@@ -175,7 +182,9 @@ The context graph still works and returns an empty log list.
 **Optional, trusted local owners only.** To give a client tools from an
 existing [Docker MCP Toolkit profile](https://docs.docker.com/ai/mcp-catalog-and-toolkit/profiles/),
 first review that profile's servers, credentials and tools in Docker.
-Its permissions are independent of Switchyard. Never attach it to a client
+Its permissions are independent of Switchyard. Docker can expose built-in
+tools to add servers or switch profiles, even with an empty starting profile.
+Never attach it to a client
 that should be limited by a Switchyard grant.
 
 Run `docker mcp profile list`. Enter the reviewed ID under **Connect AI agent

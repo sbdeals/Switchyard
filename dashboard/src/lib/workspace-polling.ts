@@ -4,6 +4,7 @@ import type { ServiceLifecycleEvent } from "./service-lifecycle";
 import { newestDeployment } from "./deployment-commit";
 import { pollingDelay, serviceNeedsFastRefresh } from "./deploy-polling";
 import { resolveRuntimeHealth } from "./service-meta";
+import { ambiguousRuntimeNames } from "./context-graph/ownership";
 
 export interface WorkspaceData {
   services: Service[];
@@ -41,8 +42,12 @@ export function mergeServiceSnapshot(current: WorkspaceData, next: ServiceSnapsh
     return update ? [update] : [];
   });
   services.push(...updates.values());
+  // A fast poll sees only the selected details. Recheck the name against
+  // every visible owner, including names absent from Dokploy's compact tree.
+  const conflicts = ambiguousRuntimeNames(services);
   const ids = new Set(services.map((service) => service.id));
-  return { ...current, services, graph: {
+  return { ...current, services: services.map(service =>
+    conflicts.has(service.appName) ? { ...service, runtime: undefined, runtimeObservedAt: undefined } : service), graph: {
     edges: current.graph.edges.filter((edge) => ids.has(edge.source) && ids.has(edge.target)),
     warnings: Object.fromEntries(Object.entries(current.graph.warnings).filter(([id]) => ids.has(id))),
   } };

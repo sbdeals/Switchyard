@@ -131,6 +131,12 @@ describe("canonical context revision", () => {
     expect(first.graphRevision).not.toBe(changed.graphRevision);
   });
 
+  it("retains checking for a warming local Swarm task with zero ready replicas", async () => {
+    const services = [{ ...application("app"), runtime: { health: "checking", running: 0 } }];
+    const result = await projectContext(options, { shared, services });
+    expect(result.services[0]).toMatchObject({ health: "checking", status: "checking" });
+  });
+
   it("keeps completed jobs neutral and requires positive, local runtime evidence for done", async () => {
     const services = [undefined, null, -1, 0, 1, NaN, 0.5].map((running, i) => ({
       ...application("service-" + i), runtime: { health: "running", running },

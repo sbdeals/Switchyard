@@ -35,6 +35,21 @@ beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(new Date("2026-01-01"));
 afterEach(() => vi.useRealTimers());
 
 describe("shared workspace polling", () => {
+  it("never restores a duplicate name's runtime through a single-service refresh", () => {
+    const current = workspace([service({ appName: "one", serverId: null }),
+      service({ id: "other", projectId: "two", appName: "same", runtimeObservedAt: 20, serverId: null })]);
+    const update = service({ appName: "same", serverId: null, runtimeObservedAt: 30 });
+    const next = mergeServiceSnapshot(current, { serviceIds: ["app"], services: [update] });
+    expect(next.services).toHaveLength(2);
+    for (const item of next.services) {
+      expect(item.runtime).toBeUndefined();
+      expect(item.runtimeObservedAt).toBeUndefined();
+    }
+    const remote = workspace([current.services[0], service({ ...current.services[1], serverId: "remote" })]);
+    expect(mergeServiceSnapshot(remote, { serviceIds: ["app"], services: [update] }).services[0].runtime?.health).toBe("running");
+    expect(current.services[1].runtimeObservedAt).toBe(20);
+  });
+
   it("refreshes idle services slowly and never overlaps a slow request", async () => {
     const { requests, load, poller } = setup();
     await vi.advanceTimersByTimeAsync(19_999);

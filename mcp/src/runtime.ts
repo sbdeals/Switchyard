@@ -96,9 +96,13 @@ export async function candidates(target: RuntimeTarget, all: boolean, abortSigna
   return matches.filter((row) => matchesSwarmService(row.Labels, current));
 }
 
-export async function verified(target: RuntimeTarget, row: ContainerInfo, abortSignal: AbortSignal) {
+export async function verified(target: RuntimeTarget, row: ContainerInfo, abortSignal: AbortSignal, forRestart = false) {
   abortSignal.throwIfAborted();
   if (!isContainerId(row.Id)) throw new Error("Invalid container ID.");
+  if (forRestart && !isCompose(target)) {
+    const current = ownedSwarmServices(target, await localDocker().listServices({ abortSignal }));
+    if (!matchesSwarmService(row.Labels, current)) throw new Error("Swarm service changed");
+  }
   const container = localDocker().getContainer(row.Id);
   const info = await container.inspect({ abortSignal });
   abortSignal.throwIfAborted();

@@ -138,12 +138,16 @@ test("application and stack operations reject stale tasks and require the curren
   await restartService({ ...target, composeType: "stack" }, permit);
   assert.deepEqual(calls, [
     "list all", "list services", "inspect 2",
-    "list running", "list services", "inspect 2", "restart 2",
-    "list running", "list services", "inspect 4", "restart 4",
+    "list running", "list services", "list services", "inspect 2", "restart 2",
+    "list running", "list services", "list services", "inspect 4", "restart 4",
   ]);
   hooks.inspect = (info) => { info.Config.Labels = { ...app, "com.docker.swarm.service.id": "changed" }; };
   await assert.rejects(restartService(application, permit), /confirmed 0/);
-  hooks.services = [];
+  delete hooks.inspect;
+  await assert.rejects(restartService(application, async () => {
+    hooks.services = [];
+    return true;
+  }), /confirmed 0/);
   await assert.rejects(restartService(application, permit), /No verified running/);
   assert.equal(calls.filter((call) => call.startsWith("restart")).length, 2);
 });

@@ -51,6 +51,7 @@ import { publicRequest } from "./platform/network";
 import { storedLogSecrets } from "./log-secret-policy";
 import { secretFragments, variableSecrets, composeSecrets } from "./context-graph/secret-fragments";
 import { CONTEXT_ID, MAX_CONTEXT_SERVICES, type ContextDetail } from "./context-graph/project";
+import { ambiguousRuntimeNames } from "./context-graph/ownership";
 import { prepareReferenceDeployment, prepareReferenceEnvironment } from "./reference-variables-server";
 import { readPendingChanges, withPendingChangeTracking } from "./pending-changes-server";
 import { hasDeploySetting, PendingChangesError, type PendingChanges } from "./pending-changes";
@@ -3541,12 +3542,27 @@ export async function loadWorkspace({ includeRuntime = true, serviceIds, scope }
       listRuntimeStates().then((runtime) => ({ runtime, observedAt: Date.now() })),
       scope ? undefined : suggestImagePorts(services),
     ]);
-    const owners = new Map<string, number>();
-    for (const s of services) {
-      if (!s.serverId) owners.set(s.appName, (owners.get(s.appName) ?? 0) + 1);
+    const conflicts = ambiguousRuntimeNames(services);
+    // Some versions include the selector in project.all. Keep known owners
+    // outside a partial refresh without reading their service details.
+    const listed = new Map<string, string>();
+    const owners = new Map<string, string>();
+    for (const project of visible) for (const env of project.environments) {
+      for (const type of ["application", "compose", ...ENGINES] as const) {
+        const rows: Record<string, string>[] = env[type === "application" ? "applications" : type] ?? [];
+        for (const row of rows) {
+          if (!row.appName || row.serverId) continue;
+          const id = row[type + "Id"];
+          if (owners.has(row.appName)) conflicts.add(row.appName);
+          owners.set(row.appName, id);
+          listed.set(id, row.appName);
+        }
+      }
     }
     for (const s of services) {
-      if (s.serverId !== null || !s.appName || owners.get(s.appName) !== 1) continue;
+      if (s.serverId !== null || !s.appName || conflicts.has(s.appName)
+        || (listed.has(s.id) && listed.get(s.id) !== s.appName)
+        || (owners.has(s.appName) && owners.get(s.appName) !== s.id)) continue;
       if (s.kind === "compose" && s.composeType !== null && !["stack", "docker-compose"].includes(s.composeType)) continue;
       const stack = s.kind === "compose" && s.composeType === "stack";
       if (s.kind === "compose" && !stack) {

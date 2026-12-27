@@ -130,6 +130,7 @@ test("runtime grants reject conflicting Docker names before filtering, without q
   const state = workspace(t);
   const list = t.mock.method(Docker.prototype, "listContainers", async () => []);
   const { restrictedTools } = await import("../dist/tools.js");
+  state.prod.redis[0].appName = "cache";
   const access = { role: "operator", scope: { ...grant, runtime: true }, expiresAt: Date.now() + 60_000, stillAllowed: () => true };
   const tools = restrictedTools(access);
   const call = (name, args = { service: "api" }) => tools.find(tool => tool.name === name).handler(args);
@@ -145,6 +146,56 @@ test("runtime grants reject conflicting Docker names before filtering, without q
   assert.equal(list.mock.callCount(), 0);
   assert.ok(state.calls.every(p => p === "project.all" || p === "application.one?applicationId=api"));
   assert.deepEqual(state.writes, []);
+});
+
+test("compact trees need an independent host index and never fetch hidden details on behalf of a grant", async (t) => {
+  const state = workspace(t);
+  const { readSelectorIndex, getRuntime, getDiagnostics, restartById } = await import("../dist/dokploy.js");
+  const list = t.mock.method(Docker.prototype, "listContainers", async () => []);
+  t.mock.method(Docker.prototype, "listServices", async () => []);
+  const hidden = state.details["application.one?applicationId=hidden"];
+  state.details["redis.one?redisId=cache"].appName = "cache";
+  hidden.appName = "shop-web";
+  let index = await readSelectorIndex();
+  assert.doesNotMatch(JSON.stringify([...index]), /canary-/);
+  const scoped = { ...grant, runtime: true, selectors: async () => index };
+  state.calls.length = 0;
+  assert.equal((await getRuntime("api", scoped)).health, "unavailable");
+  await assert.rejects(getDiagnostics("api", scoped));
+  await assert.rejects(restartById("api", scoped, () => true));
+  assert.equal(list.mock.callCount(), 0);
+  assert.ok(state.calls.every(p => p === "project.all" || p === "application.one?applicationId=api"));
+  assert.equal((await getRuntime("api")).health, "unavailable");
+  hidden.appName = "other-web";
+  index = await readSelectorIndex();
+  state.calls.length = 0;
+  assert.equal((await getRuntime("api", scoped)).health, "not-running");
+  assert.equal(list.mock.callCount(), 1);
+  // New, moved or renamed services must not inherit an old selector.
+  state.foreign.applications.push({ applicationId: "new" });
+  assert.equal((await getRuntime("api", scoped)).health, "unavailable");
+  state.foreign.applications.pop();
+  state.api.appName = "renamed";
+  assert.equal((await getRuntime("api", scoped)).health, "unavailable");
+  assert.equal(list.mock.callCount(), 1);
+  assert.ok(state.calls.every(p => p === "project.all" || p === "application.one?applicationId=api"));
+});
+
+test("a newly conflicting Docker name during the final scope check stops restart", async (t) => {
+  const state = workspace(t);
+  const { restartById } = await import("../dist/dokploy.js");
+  state.prod.redis[0].appName = "cache";
+  state.foreign.applications[0].appName = "other-web";
+  state.staging.applications[0].appName = "shop-web";
+  const Labels = { "com.docker.swarm.service.name": "shop-web", "com.docker.swarm.service.id": "manager-id" };
+  t.mock.method(Docker.prototype, "listContainers", async () => [{ Id: "a".repeat(64), State: "running", Labels }]);
+  t.mock.method(Docker.prototype, "listServices", async () => [{ ID: "manager-id", Spec: { Name: "shop-web" } }]);
+  const get = t.mock.method(Docker.prototype, "getContainer", () => { throw new Error("must not inspect"); });
+  let calls = 0;
+  state.afterDetail = () => { if (++calls === 2) state.foreign.applications[0].appName = "shop-web"; };
+  await assert.rejects(restartById("api", { ...grant, runtime: true }, () => true), /confirmed 0/);
+  assert.equal(calls, 2);
+  assert.equal(get.mock.callCount(), 0);
 });
 
 test("scoped list_projects masks labels using only missing, granted environment detail", async (t) => {

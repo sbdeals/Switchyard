@@ -222,13 +222,20 @@ interface RawEnvironment {
 }
 interface RawProject {
   runtimeOwners?: Map<string, string | null>;
+  unverifiedSelectors?: boolean;
   projectId: string;
   name: string;
   env?: string | null;
   environments: RawEnvironment[];
 }
 
-export type ScopeFilter = { projectId: string; environmentId?: string; runtime?: boolean };
+export type ScopeFilter = {
+  projectId: string;
+  environmentId?: string;
+  runtime?: boolean;
+  /** Populated only by the host. Never deserialize this from tool arguments. */
+  selectors?: () => Promise<ReadonlyMap<string, string> | undefined>;
+};
 
 export function allowsRuntime(scope?: ScopeFilter) {
   return !scope || scope.runtime === true;
@@ -253,14 +260,22 @@ async function rawTree(scope?: ScopeFilter): Promise<RawProject[]> {
       new Set(environments.map((e) => e.environmentId)).size !== environments.length) {
     throw new ToolError("Dokploy returned ambiguous project metadata.");
   }
-  // Some Dokploy versions include Docker selectors in the compact tree.
-  // Index them before filtering without reading hidden service details.
+  // Match the exact current membership against the host's independent
+  // inventory. A delegate can never cause detail reads outside its grant.
   const refs = serviceRefs(projects);
+  const needsIndex = scope?.runtime && refs.some(ref => !ref.listedAppName);
+  const selectors = needsIndex ? await scope.selectors?.() : undefined;
   const owners = new Map<string, string | null>();
-  for (const { id, listedAppName } of refs) {
-    if (listedAppName) owners.set(listedAppName, owners.has(listedAppName) ? null : id);
+  let unresolved = false;
+  for (const ref of refs) {
+    const name = ref.listedAppName ?? selectors?.get(selectorKey(ref));
+    if (name) owners.set(name, owners.has(name) ? null : ref.id);
+    else unresolved = true;
   }
-  for (const p of projects) p.runtimeOwners = owners;
+  for (const p of projects) {
+    p.runtimeOwners = owners;
+    p.unverifiedSelectors = !!scope?.runtime && unresolved;
+  }
   if (scope === undefined) return projects;
 
   const project = projects.find((p) => p.projectId === scope.projectId);
@@ -277,6 +292,35 @@ async function rawTree(scope?: ScopeFilter): Promise<RawProject[]> {
     ids.add(id);
   }
   return [{ ...project, environments: selected }];
+}
+
+function selectorKey(ref: ReturnType<typeof serviceRefs>[number]) {
+  return JSON.stringify([ref.projectId, ref.environmentId, ref.kind, ref.engine, ref.id]);
+}
+
+/** Owner-side refresh for versions where project.all omits appName. The
+ * index retains only the binding and selector. Never cache a detail payload. */
+export async function readSelectorIndex() {
+  const start = performance.now();
+  const refs = serviceRefs(await rawTree());
+  const missing = refs.filter(ref => !ref.listedAppName);
+  if (missing.length > MAX_CONTEXT_SERVICES) scopeDenied();
+  const index = new Map<string, string>();
+  for (let i = 0; i < missing.length; i += 8) {
+    if (performance.now() - start > 15_000) scopeDenied();
+    await Promise.all(missing.slice(i, i + 8).map(async ref => {
+      const type = ref.kind === "database" ? ref.engine! : ref.kind;
+      const d = await detail(type, ref.id, ref, true);
+      if (d.appName) index.set(selectorKey(ref), d.appName);
+    }));
+  }
+  return index;
+}
+
+function selectorConflicts(tree: RawProject[], service: ServiceSummary, listedAppName?: string, scoped = false) {
+  const owner = tree[0]?.runtimeOwners?.get(service.appName);
+  return tree[0]?.unverifiedSelectors || (listedAppName !== undefined && listedAppName !== service.appName) ||
+    ((scoped || owner !== undefined) && owner !== service.id);
 }
 
 type Scope = Pick<
@@ -495,9 +539,7 @@ async function servicesIn(tree: RawProject[], options: { scope?: ScopeFilter; fo
         (options.scope || options.forContext ? "unknown" : "idle"),
       env: d.env ?? null, serverId: d.serverId,
     };
-    const owner = tree[0]?.runtimeOwners?.get(service.appName);
-    const conflict = (listedAppName !== undefined && listedAppName !== service.appName) ||
-      (owner !== undefined && owner !== service.id);
+    const conflict = selectorConflicts(tree, service, listedAppName, options.scope?.runtime);
     return { service, detail: d, conflict };
   });
   return records.sort((a, b) => a.service.name.localeCompare(b.service.name));
@@ -639,7 +681,16 @@ export async function findService(query: string, scope?: ScopeFilter): Promise<S
 async function dockerRecord(id: string, scope?: ScopeFilter) {
   if (!allowsRuntime(scope) || !CONTEXT_ID.test(id)) scopeDenied();
   const tree = await rawTree(scope);
-  if (serviceRefs(tree).filter(ref => ref.id === id).length !== 1) scopeDenied();
+  const refs = serviceRefs(tree);
+  if (refs.filter(ref => ref.id === id).length !== 1) scopeDenied();
+  if (!scope && refs.some(ref => !ref.listedAppName)) {
+    // Owner requests have no grant index. Resolve local aliases as we do
+    // for owner log reads before allowing direct access to a container.
+    const records = await servicesIn(tree, { forContext: true });
+    const record = records.find(r => r.service.id === id)!;
+    const duplicate = records.some(r => r !== record && r.service.appName === record.service.appName);
+    return { service: record.service, target: duplicate ? undefined : runtimeTarget(record) };
+  }
   const record = await recordIn(tree, id, scope);
   return { service: record.service, target: runtimeTarget(record) };
 }
@@ -671,8 +722,10 @@ export async function restartById(id: string, scope?: ScopeFilter, active?: () =
         fresh.target.kind !== target.kind || fresh.target.appName !== target.appName ||
         fresh.target.composeType !== target.composeType) return false;
     // A service could have moved while fetching .one.
-    const refs = serviceRefs(await rawTree(scope)).filter(ref => ref.id === id);
+    const tree = await rawTree(scope);
+    const refs = serviceRefs(tree).filter(ref => ref.id === id);
     return refs.length === 1 && refs[0]!.kind === service.kind && refs[0]!.engine === service.engine &&
+      !selectorConflicts(tree, service, refs[0]!.listedAppName, !!scope) &&
       refs[0]!.projectId === service.projectId && refs[0]!.environmentId === service.environmentId;
   }, active);
   return { ok: true, service: id, kind: service.kind, action: "restart", ...result };

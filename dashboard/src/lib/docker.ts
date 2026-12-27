@@ -314,23 +314,24 @@ const HEALTH_CHECK_LIMIT_MS = 10 * 60_000;
  * Looks at the containers since the last change to the service, such as a
  * deployment. One that has ended since then means that the app cannot start.
  */
-function waitsForHealthCheck(containers: Docker.ContainerInfo[], changedAt?: string): boolean {
+function waitsForHealthCheck(containers: Docker.ContainerInfo[], starts: Map<string, number>, changedAt?: string): boolean {
   const changed = Math.floor(Date.parse(changedAt ?? "") / 1000); // Docker creates containers with whole seconds
-  const current = containers.filter((c) => c.Created >= changed);
+  const current = containers.filter((c) => (starts.get(c.Id) ?? c.Created * 1000) >= changed * 1000);
   // Swarm takes a moment to count a replica after its health check has passed.
-  const waiting = current.filter((c) => c.State === "running" && /\((?:health: starting|healthy)\)/.test(c.Status)
-    && Date.now() - c.Created * 1000 < HEALTH_CHECK_LIMIT_MS);
+  const waiting = current.filter((c) => c.State === "running" && (runtimeState(c, starts) === "checking" ||
+    (/\(healthy\)/.test(c.Status) && Date.now() - c.Created * 1000 < HEALTH_CHECK_LIMIT_MS)));
   return waiting.length > 0 && current.every((c) => waiting.includes(c) || c.State === "created");
 }
 
 /** Docker's container list carries health separately in the status string. */
-function runtimeState(c: Docker.ContainerInfo): string {
+function runtimeState(c: Docker.ContainerInfo, starts: Map<string, number>): string {
   const state = (c.State ?? "").toLowerCase();
   if (state === "exited" && /^Exited \([1-9]\d*\)/.test(c.Status)) return "failed";
   if (state !== "running") return state;
   if (/\(unhealthy\)/.test(c.Status)) return "unhealthy";
   if (/\(health: starting\)/.test(c.Status)) {
-    return Date.now() - c.Created * 1000 >= HEALTH_CHECK_LIMIT_MS ? "unhealthy" : "checking";
+    const start = starts.get(c.Id);
+    return start !== undefined && Date.now() - start >= HEALTH_CHECK_LIMIT_MS ? "unhealthy" : "checking";
   }
   return state;
 }
@@ -338,6 +339,26 @@ function runtimeState(c: Docker.ContainerInfo): string {
 export const isLiveContainerState = (state: string) => state === "running" || state === "checking" || state === "unhealthy";
 const stackOwner = "com.docker.stack.namespace";
 const composeOwner = "com.docker.compose.project";
+
+/** A restart preserves the creation date. Only inspect warming containers
+ * old enough to have exceeded the grace period, with a bounded fan-out.
+ * If the latest start is unavailable, avoid declaring a timeout. */
+async function healthCheckStarts(containers: Docker.ContainerInfo[]): Promise<Map<string, number>> {
+  const starts = new Map<string, number>();
+  const pending = containers.filter(c => c.State === "running" && /\(health: starting\)/.test(c.Status)
+    && (c.Labels?.[composeOwner] || c.Labels?.[swarmOwner]) && c.Labels["com.docker.compose.oneoff"]?.toLowerCase() !== "true"
+    && Date.now() - c.Created * 1000 >= HEALTH_CHECK_LIMIT_MS && /^[0-9a-f]{64}$/.test(c.Id)).slice(0, 16);
+  if (!pending.length) return starts;
+  const controller = new AbortController();
+  await Promise.allSettled(pending.map(async ({ Id }) => {
+    const detail = await withTimeout(docker.getContainer(Id).inspect({ abortSignal: controller.signal }),
+      Math.min(2000, DOCKER_OP_TIMEOUT_MS), "checking container start time");
+    const start = Date.parse(detail.State.StartedAt);
+    if (detail.Id === Id && detail.State.Running && start > 0 && start <= Date.now()) starts.set(Id, start);
+  }));
+  controller.abort();
+  return starts;
+}
 
 async function readRuntimeStates(): Promise<RuntimeStates> {
   const controller = new AbortController();
@@ -347,6 +368,7 @@ async function readRuntimeStates(): Promise<RuntimeStates> {
   ]);
   controller.abort();
   if (containersResult.status === "rejected") throw containersResult.reason;
+  const starts = await healthCheckStarts(containersResult.value);
   const compose = new Map<string, string[]>();
   const swarm = new Map<string, string[]>();
   const stack = new Map<string, string[]>();
@@ -365,7 +387,7 @@ async function readRuntimeStates(): Promise<RuntimeStates> {
     const name = labels[swarmOwner];
     if (labels["com.docker.compose.oneoff"]?.toLowerCase() === "true") continue;
     if (project && namespace === undefined && name === undefined) {
-      push(compose, project, runtimeState(c));
+      push(compose, project, runtimeState(c, starts));
     }
     if (!name || !ownsContextContainer(labels, namespace ?? name)) continue;
     if (namespace ? !name.startsWith(namespace + "_") || name.length === namespace.length + 1 : project !== undefined) continue;
@@ -375,8 +397,8 @@ async function readRuntimeStates(): Promise<RuntimeStates> {
     const own = members.get(name) ?? [];
     own.push(c);
     members.set(name, own);
-    if (namespace) push(stack, namespace, runtimeState(c));
-    else push(swarm, name, runtimeState(c));
+    if (namespace) push(stack, namespace, runtimeState(c, starts));
+    else push(swarm, name, runtimeState(c, starts));
   }
   let swarmReplicas: RuntimeStates["swarmReplicas"];
   let stackReplicas: RuntimeStates["stackReplicas"];
@@ -390,7 +412,7 @@ async function readRuntimeStates(): Promise<RuntimeStates> {
         && Number.isSafeInteger(summary.DesiredTasks) && summary.DesiredTasks >= 0;
       const replicas: SwarmReplicas | undefined = valid ? { running: summary.RunningTasks, desired: summary.DesiredTasks } : undefined;
       const own = members.get(name) ?? [];
-      if (replicas?.running === 0 && replicas.desired > 0 && waitsForHealthCheck(own, service.UpdatedAt)) replicas.checking = true;
+      if (replicas?.running === 0 && replicas.desired > 0 && waitsForHealthCheck(own, starts, service.UpdatedAt)) replicas.checking = true;
       swarmReplicas.set(name, replicas);
       const namespace = service.Spec?.Labels?.[stackOwner];
       if (!namespace) continue;

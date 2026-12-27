@@ -121,6 +121,14 @@ describe("scoped workspace status snapshots", () => {
 });
 
 describe("workspace runtime truth", () => {
+  it("keeps a locally observed Swarm health check while the manager counts zero ready replicas", async () => {
+    runtime(new Map([["alice-app", { running: 0, desired: 1, checking: true }]]), new Map([["alice-app", ["checking"]]]));
+    const load = async () => (await loadWorkspace({ serviceIds: ["alice-app"] })).services[0].runtime;
+    expect(await load()).toEqual({ health: "checking", running: 0, desired: 1, total: 1 });
+    runtime(new Map([["alice-app", { running: 0, desired: 1, checking: true }]]));
+    expect((await load())?.health).toBe("not-running");
+  });
+
   it.each(["app", "database", "compose"])("keeps a stale positive %s summary unverified without current containers", async (kind) => {
     const id = "alice-" + kind;
     mocks.fetch.mockImplementation(async (url: string) => url.endsWith("project.all")
@@ -155,6 +163,22 @@ describe("workspace runtime truth", () => {
     runtime(undefined, new Map([["same", ["running"]]]));
     const { services } = await loadWorkspace({ serviceIds: ["alice-app", "alice-other"] });
     expect(services.map((s) => s.runtime)).toEqual([undefined, undefined]);
+  });
+
+  it.each([
+    ["shared", "shared", false], [undefined, "shared", false], ["changed", "unique", false], ["shared", "unique", true],
+  ] as const)("checks compact inventory names during a partial poll (%s, %s)", async (listed, other, live) => {
+    const inventory = [...tree(), ...tree("bob")];
+    Object.assign(inventory[0].environments[0].applications[0], { appName: listed });
+    Object.assign(inventory[1].environments[0].compose[0], { appName: other });
+    mocks.fetch.mockImplementation(async (url: string) => url.endsWith("project.all")
+      ? Response.json(inventory)
+      : Response.json({ serverId: null, appName: "shared", applicationStatus: "done" }));
+    runtime(undefined, new Map([["shared", ["running"]]]));
+    const { services } = await loadWorkspace({ serviceIds: ["alice-app"], scope: { projectId: "alice-project" } });
+    expect(services[0].runtime?.health).toBe(live ? "running" : undefined);
+    expect(mocks.fetch).toHaveBeenCalledTimes(2);
+    expect(mocks.fetch.mock.calls[1][0]).toContain("applicationId=alice-app");
   });
 
   it("observes an empty Compose project even if the last deployment finished", async () => {

@@ -91,8 +91,11 @@ export function serviceState(service: Pick<ContextService, "runtime" | "serverId
   const runtime = service.serverId === null ? service.runtime : undefined;
   const count = runtime?.running;
   let health: ServiceContextNode["health"] = "unavailable";
-  if (runtime?.health === "not-running" || count === 0) health = "not-running";
-  else if (runtime?.health === "degraded" || runtime?.health === "checking") health = runtime.health;
+  // A warming Swarm task can be observed locally before the manager
+  // counts it as ready. It cannot establish a successful deployment.
+  if (runtime?.health === "checking") health = "checking";
+  else if (runtime?.health === "not-running" || count === 0) health = "not-running";
+  else if (runtime?.health === "degraded") health = "degraded";
   else if (runtime?.health === "running" && typeof count === "number" && Number.isSafeInteger(count) && count > 0) {
     health = "running";
   }

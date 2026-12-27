@@ -4,7 +4,9 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { isAbsolute } from "node:path";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 
-import { authenticate, grantAudience } from "./grants.js";
+import { authenticate, grantAudience, readGrants } from "./grants.js";
+import { localDocker } from "./docker.js";
+import { readSelectorIndex } from "./dokploy.js";
 import { TOOLS } from "./tools.js";
 import { createInspectionServer } from "./server.js";
 
@@ -22,6 +24,38 @@ const host = "127.0.0.1:" + port;
 const endpoint = "http://" + host + "/mcp";
 const maxBytes = 64 * 1024;
 let active = 0;
+
+// Compact project trees can omit Docker names. Resolve those independently
+// of all bearer requests, only while a local runtime grant exists. An expired
+// index, failed refresh or new unindexed service disables Docker for delegates.
+let inventory: Promise<Map<string, string> | undefined> | undefined;
+let started = 0;
+function refreshInventory() {
+  try {
+    localDocker();
+    if (readGrants(file).grants.some(g => g.runtime && g.audience === audience && g.expiresAt > Date.now())) {
+      if (!inventory || Date.now() - started >= 60_000) {
+        started = Date.now();
+        inventory = readSelectorIndex().catch(() => undefined);
+      }
+      return;
+    }
+  } catch { /* No valid local runtime grants. */ }
+  inventory = undefined;
+}
+
+async function selectors() {
+  const pending = inventory;
+  if (!pending) return;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    const timeout = new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), 3_000); });
+    const snapshot = await Promise.race([pending, timeout]);
+    if (pending === inventory && Date.now() - started < 60_000) return snapshot;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function deny(res: ServerResponse, status: number) {
   if (status === 401) res.setHeader("WWW-Authenticate", 'Bearer realm="switchyard"');
@@ -72,7 +106,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
         current.projectId === projectId && current.environmentId === environmentId;
     };
     const server = createInspectionServer({
-      scope: { projectId, environmentId, runtime: grant.runtime === true }, role, expiresAt, stillAllowed,
+      scope: { projectId, environmentId, runtime: grant.runtime === true, selectors }, role, expiresAt, stillAllowed,
     });
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined, enableJsonResponse: true,
@@ -122,5 +156,7 @@ gateway.on("error", () => {
   process.exit(1);
 });
 gateway.listen(port, "127.0.0.1", () => {
+  refreshInventory();
+  setInterval(refreshInventory, 2_000).unref();
   process.stderr.write("[switchyard-mcp] ready at " + endpoint + "\n");
 });
