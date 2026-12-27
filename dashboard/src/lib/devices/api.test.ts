@@ -1,0 +1,537 @@
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { GET, POST } from "@/app/api/devices/route";
+import { POST as worker } from "@/app/api/devices/worker/route";
+import { GET as teamGet, POST as teamPost } from "@/app/api/team/route";
+import { sealSession } from "../session";
+import { deviceModels, runDeviceModel } from "./inference";
+import { AI_MS, DRAIN_MS, HEARTBEAT_MS } from "./scheduler";
+import type { DeviceSnapshot, Lease, Machine, PollResponse, Report, Role } from "./types";
+
+vi.mock("server-only", () => ({}));
+vi.mock("../docker", () => ({}));
+
+// Exercise real route handlers, cookie verification, team grants and encrypted
+// storage together. Only the upstream Dokploy membership RPCs are substituted.
+const origin = "https://dashboard.test";
+const machine: Machine = {
+  platform: "linux", arch: "arm64", cpus: 8, ramBytes: 8192, freeRamBytes: 4096,
+  diskBytes: 65536, freeDiskBytes: 8192, ip: "192.168.12.34", docker: true, models: ["local"], slots: 1,
+};
+const ai = { kind: "ai", model: "local", prompt: "Private test question" };
+const app = { kind: "app", image: "nginx:alpine", port: 80 };
+const invite = { action: "invite" };
+const enrollment = { action: "join", name: "Laptop", machine };
+const heartbeat = { action: "poll", machine, reports: [] };
+const hour = 3_600_000;
+const projects = ["a", "b"].map(projectId => ({
+  projectId, name: "Project " + projectId, environments: [{ projectId, environmentId: "env-" + projectId }],
+}));
+let directory: string;
+let now: number;
+let tree: typeof projects;
+let principal: { role: string; organizationId: string; userId: string };
+
+beforeEach(async () => {
+  now = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  directory = await mkdtemp(join(tmpdir(), "switchyard-devices-"));
+  vi.stubEnv("SWITCHYARD_AGENT_KEY_FILE", join(directory, "key"));
+  vi.stubEnv("SWITCHYARD_SESSION_SECRET", "test-only-devices");
+  vi.stubEnv("DOKPLOY_URL", "https://upstream.test");
+  tree = projects;
+  principal = { role: "admin", organizationId: "org", userId: "alice" };
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+    expect(new Headers(init.headers).get("cookie")).toBe("session=admin");
+    if (url.endsWith("project.all")) return Response.json(tree);
+    if (url.endsWith("user.get")) return Response.json(principal);
+    throw new Error("Unexpected network call.");
+  }));
+});
+
+afterEach(async () => {
+  vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+  await rm(directory, { recursive: true, force: true });
+});
+
+const session = () => "switchyard_session=" + sealSession({ email: "display@test.invalid", dokployCookie: "session=admin" });
+function send(path: "devices" | "devices/worker" | "team", data?: unknown, token?: string, headers = {}) {
+  const handler = path === "devices/worker" ? worker : path === "team" ? data ? teamPost : teamGet : data ? POST : GET;
+  return handler(new Request(origin + "/api/" + path, {
+    method: data ? "POST" : "GET",
+    headers: {
+      "content-type": "application/json",
+      ...(token ? { authorization: "Bearer " + token } : { cookie: session(), origin }),
+      ...headers,
+    },
+    body: JSON.stringify(data),
+  }));
+}
+
+async function read(response: Promise<Response>, status = 200) {
+  const res = await response;
+  expect(res.status).toBe(status);
+  expect(res.headers.get("cache-control")).toContain("no-store");
+  return res.json();
+}
+
+const admin = (data?: unknown, status?: number) => read(send("devices", data), status);
+const snapshot = (): Promise<DeviceSnapshot> => admin();
+const work = (token: string, data: unknown, status?: number) => read(send("devices/worker", data, token), status);
+const team = (token: string, data?: unknown, status?: number) => read(send("devices", data, token), status);
+const grant = async (role: string): Promise<string> => (await read(send("team", {
+  ...invite, name: "Member", role, projectId: "a", ttlHours: 1,
+}))).token;
+const run = (task: unknown, deviceId?: string, projectId = "a") => ({ action: "run", task, deviceId, projectId });
+const approve = (deviceId: string, roles: Role[], projectIds = ["a"], ttlHours?: number) =>
+  ({ action: "approve", deviceId, roles, projectIds, ttlHours });
+const fence = ({ jobId, leaseId }: Lease) => ({ jobId, leaseId });
+const done = (lease: Lease, result: string): Report => ({ ...fence(lease), status: "done", result });
+const ready = (lease: Lease, port = 41000, lan = false): Report => ({ ...fence(lease), status: "ready", port, lan });
+
+type Pair = { token: string; deviceId: string; fingerprint: string; machine: Machine };
+async function pair(roles?: Role[], options: { projectIds?: string[]; ttlHours?: number; machine?: Partial<Machine> } = {}): Promise<Pair> {
+  const { code } = await admin(invite);
+  const info = { ...machine, ...options.machine };
+  const device = await work(code, { ...enrollment, machine: info });
+  if (roles) await admin(approve(device.deviceId, roles, options.projectIds, options.ttlHours));
+  return { ...device, machine: info };
+}
+
+function poll(device: Pair, reports: Report[] = [], changes?: Partial<Machine>): Promise<PollResponse> {
+  return work(device.token, { action: "poll", machine: { ...device.machine, ...changes }, reports });
+}
+
+describe("device authority", () => {
+  it("requires a verified admin, matching origin and an unambiguous project tree", async () => {
+    await read(send("devices", invite, undefined, { origin: "https://other.test" }), 403);
+    await read(send("devices", invite, undefined, { cookie: "switchyard_session=invalid" }), 401);
+    expect(fetch).not.toHaveBeenCalled();
+    for (const change of [{ role: "member" }, { userId: "" }, { organizationId: "" }]) {
+      const previous = principal;
+      principal = { ...principal, ...change };
+      await admin(invite, 403);
+      principal = previous;
+    }
+    principal.role = "owner";
+    for (const malformed of [
+      [projects[0], projects[0]], [{ ...projects[0], projectId: "../a" }],
+      [projects[0], { ...projects[1], environments: projects[0].environments }],
+      [{ ...projects[0], environments: [{ projectId: "a", environmentId: "" }] }],
+    ]) {
+      tree = malformed;
+      await admin(invite, 403);
+    }
+    tree = projects;
+    const device = await pair(["pool"]);
+    expect((await snapshot()).audit).toContainEqual(expect.objectContaining({ actor: "admin:alice" }));
+    principal.organizationId = "other";
+    expect(await snapshot()).toMatchObject({ devices: [], jobs: [], audit: [] });
+    await admin({ action: "revoke", deviceId: device.deviceId }, 403);
+    expect((await poll(device)).status).toBe("online");
+  });
+
+  it("redeems a code only once under concurrency and never grants dashboard access to compute", async () => {
+    const { code } = await admin(invite);
+    const replies = await Promise.all([send("devices/worker", enrollment, code), send("devices/worker", enrollment, code)]);
+    expect(replies.map(r => r.status).sort()).toEqual([200, 401]);
+    const { token, deviceId, fingerprint } = await replies.find(r => r.ok)!.json();
+    expect(await work(token, heartbeat)).toMatchObject({ status: "pending", fingerprint, leases: [] });
+    await admin(run(ai), 409);
+    await admin({ ...approve(deviceId, ["pool"]), action: "configure" }, 409);
+    await admin(approve(deviceId, ["pool"], ["unseen"]), 403);
+    await admin(approve(deviceId, ["pool"]));
+    await admin(approve(deviceId, ["host"]), 409);
+    await work(token, invite, 400);
+    await work(token, enrollment, 401);
+    await work(code, heartbeat, 401);
+    await work(token.slice(0, -1) + (token.endsWith("x") ? "y" : "x"), heartbeat, 401);
+    await team(token, invite, 403);
+    await team(token, undefined, 403);
+    await read(send("team", invite, token), 403);
+    const view = await snapshot();
+    expect(view.devices).toMatchObject([{ id: deviceId, fingerprint, roles: ["pool"], status: "online" }]);
+    expect(JSON.stringify(view)).not.toMatch(/sy_device_|sy_pair_|tokenHash|display@test/);
+    const files = await readdir(join(directory, "devices"));
+    expect(files).toHaveLength(1);
+    const file = join(directory, "devices", files[0]);
+    expect(await readFile(file, "utf8")).not.toContain("Laptop");
+    await writeFile(file, '"invalid"');
+    await admin(invite, 503);
+    expect(await readFile(file, "utf8")).toBe('"invalid"');
+  });
+
+  it("expires invitations, pending requests and temporary grants at the exact deadline", async () => {
+    const { code, expiresAt } = await admin(invite);
+    const pending = await pair();
+    now = expiresAt;
+    await work(code, enrollment, 401);
+    await work(pending.token, heartbeat, 403);
+    await admin(approve(pending.deviceId, ["host"]), 409);
+    const device = await pair(["pool"], { ttlHours: 1 });
+    const expiry = now + hour;
+    const configure = { ...approve(device.deviceId, ["host"]), action: "configure", keepExpiry: true };
+    now += 15_000;
+    await admin({ ...configure, ttlHours: 1 }, 400);
+    await admin({ ...configure, action: "approve" }, 400);
+    await admin(configure);
+    expect((await snapshot()).devices[0]).toMatchObject({ expiresAt: expiry, roles: ["host"] });
+    now = expiry - DRAIN_MS;
+    expect((await poll(device)).status).toBe("draining");
+    await admin(run(app, device.deviceId), 409);
+    now = expiry;
+    await work(device.token, heartbeat, 403);
+    await admin(configure, 409);
+    expect((await snapshot()).devices.map(d => d.status)).toEqual(["expired", "expired"]);
+  });
+
+  it("supports explicit renewal and conversion to permanent membership", async () => {
+    const { deviceId } = await pair(["pool"], { ttlHours: 1 });
+    const configure = { ...approve(deviceId, ["pool"]), action: "configure" };
+    now += 10_000;
+    await admin({ ...configure, ttlHours: 8 });
+    expect((await snapshot()).devices[0].expiresAt).toBe(now + 8 * hour);
+    await admin(configure);
+    await admin({ ...configure, keepExpiry: true });
+    expect((await snapshot()).devices[0]).not.toHaveProperty("expiresAt");
+  });
+
+  it("rejects mixed authority, unsafe payloads and credential echoes without reflecting them", async () => {
+    const device = await pair(["host", "pool"]);
+    for (const header of ["origin", "cookie", "next-action", "referer", "sec-fetch-site"]) {
+      await read(send("devices/worker", heartbeat, device.token, { [header]: "other" }), 401);
+    }
+    for (const task of [
+      { ...app, command: "other" }, { ...app, image: "localhost/image" }, { ...app, image: "registry.test/a" },
+      { ...app, image: "--privileged" }, { ...app, port: 65536 }, { ...ai, prompt: device.token },
+      { ...ai, prompt: "x".repeat(128 * 1024) },
+    ]) {
+      expect(JSON.stringify(await admin(run(task), 400))).not.toContain(device.token);
+    }
+    for (const bad of [{ ip: "host.test" }, { slots: 17 }, { models: [device.token] }, { freeRamBytes: 99999 }]) {
+      await work(device.token, { ...heartbeat, machine: { ...machine, ...bad } }, 400);
+    }
+    expect((await snapshot()).jobs).toEqual([]);
+  });
+});
+
+describe("routing and lease ownership", () => {
+  it("enforces role, capability and project on every placement and fences withdrawn grants", async () => {
+    const host = await pair(["host"]);
+    const direct = await pair(["delegate", "failover"]);
+    const idle = await pair([]);
+    const other = await pair(["host", "delegate", "pool"], { projectIds: ["b"] });
+    await admin(run(ai, host.deviceId), 403);
+    await admin(run(app, direct.deviceId), 403);
+    await admin(run(ai, idle.deviceId), 403);
+    await admin(run(ai, other.deviceId), 403);
+    await admin(run(app), 409);
+    await admin(run(ai), 409);
+    await admin(run({ ...ai, model: "other" }, direct.deviceId), 409);
+    await admin(run(ai, direct.deviceId));
+    const [initial] = (await poll(direct)).leases;
+    expect(initial.task).toEqual(ai);
+    await admin({ ...approve(direct.deviceId, ["failover"]), action: "configure" });
+    expect((await poll(direct, [done(initial, "stale")])).leases).toEqual([]);
+    expect((await snapshot()).jobs[0].status).toBe("queued");
+    now += AI_MS;
+    expect((await snapshot()).jobs[0].status).toBe("failed");
+  });
+
+  it("keeps results private, rejects another worker's report and prevents duplicate completions", async () => {
+    const device = await pair(["pool"]);
+    const idle = await pair([]);
+    await admin(run(ai));
+    const [lease] = (await poll(device)).leases;
+    expect(lease).toMatchObject({ ttlMs: HEARTBEAT_MS, task: ai });
+    const report = done(lease, "private output");
+    await poll(idle, [report]);
+    await poll(device, [ready(lease)]);
+    expect((await snapshot()).jobs[0].status).toBe("running");
+    await poll(device, [report, done(lease, "duplicate")]);
+    const view = await snapshot();
+    expect(view.jobs[0]).toMatchObject({ status: "done", result: "private output" });
+    expect(JSON.stringify(view)).not.toContain(ai.prompt);
+    expect(JSON.stringify(view)).not.toContain(lease.leaseId);
+    expect(view.audit.filter(e => e.action === "done")).toHaveLength(1);
+    principal.userId = "bob";
+    expect((await snapshot()).jobs[0]).not.toHaveProperty("result");
+  });
+
+  it("reclaims stale capacity before a late heartbeat and fences the original worker on reconnect", async () => {
+    const primary = await pair(["delegate"]);
+    const backup = await pair(["failover"], { machine: { slots: 2 } });
+    await admin(run(ai, primary.deviceId));
+    const [first] = (await poll(primary)).leases;
+    const { job } = await admin(run(ai, primary.deviceId));
+    expect(job.status).toBe("queued");
+    now += HEARTBEAT_MS - 1;
+    expect((await poll(backup)).leases).toEqual([]);
+    now++;
+    expect((await poll(primary, [done(first, "too late")])).leases).toEqual([]);
+    const replacements = (await poll(backup)).leases;
+    expect(replacements.map(l => l.jobId)).toEqual([first.jobId, job.id]);
+    expect(replacements[0].leaseId).not.toBe(first.leaseId);
+    await admin({ action: "cancel", jobId: job.id });
+    await poll(backup, replacements.map(l => done(l, "ok")));
+    expect((await snapshot()).jobs).toMatchObject([{ status: "cancelled" }, { status: "done", result: "ok" }]);
+  });
+
+  it("fences an expired lease even when the same worker receives another attempt", async () => {
+    const device = await pair(["pool"]);
+    await admin(run(ai));
+    const [first] = (await poll(device)).leases;
+    now += HEARTBEAT_MS;
+    const [retry] = (await poll(device, [done(first, "late")])).leases;
+    expect(retry.jobId).toBe(first.jobId);
+    expect(retry.leaseId).not.toBe(first.leaseId);
+    await poll(device, [done(first, "stale"), done(retry, "fresh")]);
+    expect((await snapshot()).jobs[0].result).toBe("fresh");
+  });
+
+  it("balances concurrent jobs, queues excess demand and releases slots on completion", async () => {
+    const one = await pair(["pool"]);
+    const two = await pair(["pool"]);
+    await Promise.all([admin(run(ai)), admin(run(ai)), admin(run(ai))]);
+    const [first] = (await poll(one)).leases;
+    const [second] = (await poll(two)).leases;
+    const queued = (await snapshot()).jobs.find(job => job.status === "queued");
+    expect(first.jobId).not.toBe(second.jobId);
+    expect(queued).toBeDefined();
+    const [next] = (await poll(one, [done(first, "finished")])).leases;
+    expect(next.jobId).toBe(queued?.id);
+    expect((await poll(two)).leases).toEqual([second]);
+  });
+
+  it("retries on a compatible peer, then fails without cycling through failed devices", async () => {
+    const primary = await pair(["host"]);
+    const standby = await pair(["host", "failover"]);
+    const wrongProject = await pair(["host", "failover"], { projectIds: ["b"] });
+    await admin(run(app, primary.deviceId));
+    for (const device of [primary, standby]) {
+      const [lease] = (await poll(device)).leases;
+      await poll(device, [{ ...fence(lease), status: "failed" }]);
+    }
+    expect((await poll(wrongProject)).leases).toEqual([]);
+    expect((await snapshot()).jobs[0].status).toBe("failed");
+  });
+
+  it("keeps healthy previews serving until handoff, then revokes the retired lease", async () => {
+    const primary = await pair(["host"], { ttlHours: 1 });
+    const standby = await pair(["host", "failover"]);
+    now += hour - DRAIN_MS - 5000;
+    await poll(primary);
+    await poll(standby);
+    await admin(run(app, primary.deviceId));
+    const [lease] = (await poll(primary)).leases;
+    await poll(primary, [ready(lease)]);
+    now += 5000;
+    expect(await poll(primary)).toMatchObject({ status: "draining", leases: [{ leaseId: lease.leaseId }] });
+    const [next] = (await poll(standby)).leases;
+    expect(next.jobId).toBe(lease.jobId);
+    expect((await snapshot()).jobs[0]).toMatchObject({ deviceId: primary.deviceId, url: "http://127.0.0.1:41000" });
+    await poll(standby, [ready(next, 42000)]);
+    expect((await poll(primary, [ready(lease)])).leases).toEqual([]);
+    expect((await snapshot()).jobs[0]).toMatchObject({ deviceId: standby.deviceId, url: "http://127.0.0.1:42000" });
+  });
+
+  it("withdraws a failed retiring link without invalidating its replacement", async () => {
+    const primary = await pair(["host"]);
+    const standby = await pair(["host", "failover"]);
+    await admin(run(app, primary.deviceId));
+    const [lease] = (await poll(primary)).leases;
+    await poll(primary, [ready(lease)]);
+    await admin({ action: "drain", deviceId: primary.deviceId });
+    const [next] = (await poll(standby)).leases;
+    await poll(primary, [{ ...fence(lease), status: "failed" }]);
+    expect((await snapshot()).jobs[0]).not.toHaveProperty("url");
+    await poll(standby, [ready(next, 42000)]);
+    expect((await snapshot()).jobs[0].url).toBe("http://127.0.0.1:42000");
+  });
+
+  it("keeps the serving app when a drain is cancelled during replacement startup", async () => {
+    const primary = await pair(["host"]);
+    const standby = await pair(["host", "failover"]);
+    await admin(run(app, primary.deviceId));
+    const [original] = (await poll(primary)).leases;
+    await poll(primary, [ready(original)]);
+    await admin({ action: "drain", deviceId: primary.deviceId });
+    const [next] = (await poll(standby)).leases;
+    await admin({ ...approve(primary.deviceId, ["host"]), action: "configure", keepExpiry: true });
+    expect((await poll(standby, [ready(next, 42000)])).leases).toEqual([]);
+    expect((await poll(primary)).leases).toEqual([original]);
+    expect((await snapshot()).jobs[0].url).toBe("http://127.0.0.1:41000");
+  });
+
+  it("moves work immediately on leave and rejects revoked credentials and new targeting", async () => {
+    const primary = await pair(["host"]);
+    const standby = await pair(["host", "failover"]);
+    await admin(run(app, primary.deviceId));
+    const [lease] = (await poll(primary)).leases;
+    await work(primary.token, { action: "leave" });
+    const [next] = (await poll(standby)).leases;
+    expect(next.jobId).toBe(lease.jobId);
+    expect((await poll(primary, [ready(lease)])).leases).toEqual([]);
+    await admin({ action: "revoke", deviceId: standby.deviceId });
+    await work(standby.token, { ...heartbeat, reports: [ready(next)] }, 403);
+    await admin(run(app, standby.deviceId), 403);
+    const [resumed] = (await poll(primary)).leases;
+    expect(resumed.jobId).toBe(lease.jobId);
+    expect(resumed.leaseId).not.toBe(lease.leaseId);
+  });
+});
+
+describe("preview destinations", () => {
+  it("publishes only the approved private IP, drops stale links and rejects worker-supplied URLs", async () => {
+    const host = await pair(["host"]);
+    await admin(run(app, host.deviceId));
+    const [lease] = (await poll(host)).leases;
+    const report = ready(lease, 43000, true);
+    for (const override of [{ url: "http://host.test" }, { port: 80 }, { port: 65536 }]) {
+      await work(host.token, { ...heartbeat, reports: [{ ...report, ...override }] }, 400);
+    }
+    await poll(host, [report]);
+    expect((await snapshot()).jobs[0].url).toBe("http://192.168.12.34:43000");
+    const changed = { ip: "192.168.12.35" };
+    const [next] = (await poll(host, [], changed)).leases;
+    expect(next.leaseId).not.toBe(lease.leaseId);
+    expect((await snapshot()).jobs[0]).not.toHaveProperty("url");
+    await poll(host, [ready(next, 43000, true)], changed);
+    expect((await snapshot()).jobs[0].status).toBe("failed");
+  });
+
+  it("never retargets an existing link to a different port", async () => {
+    const host = await pair(["host"]);
+    await admin(run(app, host.deviceId));
+    const [lease] = (await poll(host)).leases;
+    await poll(host, [ready(lease)]);
+    await poll(host, [ready(lease, 42000)]);
+    expect((await snapshot()).jobs[0]).not.toHaveProperty("url");
+  });
+
+  it.each(["203.0.113.8", "169.254.169.254", "127.0.0.1", "::1", "100.128.0.1", "172.32.0.1"])(
+    "rejects an unapproved LAN address range even when present at pairing (%s)", async ip => {
+      const host = await pair(["host"], { machine: { ip } });
+      await admin(run(app, host.deviceId));
+      const [lease] = (await poll(host)).leases;
+      await poll(host, [ready(lease, 45000, true)]);
+      const job = (await snapshot()).jobs[0];
+      expect(job).not.toHaveProperty("url");
+      expect(job.status).toBe("failed");
+    });
+});
+
+describe("project-scoped identities", () => {
+  it("limits viewers to project jobs and operators to pool actions, including cancellation", async () => {
+    const viewer = await grant("viewer");
+    const operator = await grant("operator");
+    const device = await pair(["delegate", "pool"], { projectIds: ["a", "b"], machine: { slots: 4 } });
+    const { job: hidden } = await admin(run(ai, undefined, "b"));
+    const { job: targeted } = await admin(run(ai, device.deviceId));
+    await team(viewer, run(ai), 403);
+    await team(operator, run(ai, device.deviceId), 403);
+    await team(operator, run(ai, undefined, "b"), 403);
+    await team(operator, invite, 403);
+    await team(operator, { action: "revoke", deviceId: device.deviceId }, 403);
+    await team(operator, { action: "cancel", jobId: hidden.id }, 403);
+    await team(operator, { action: "cancel", jobId: targeted.id }, 403);
+    const { job } = await team(operator, run(ai));
+    expect(job).not.toHaveProperty("deviceId");
+    expect(await team(viewer)).toEqual({
+      role: "viewer", projectId: "a", jobs: [job, {
+        id: targeted.id, projectId: "a", kind: "ai", label: "local", status: "running", createdAt: now,
+      }],
+    });
+    await team(viewer, { action: "cancel", jobId: job.id }, 403);
+    await team(operator, { action: "cancel", jobId: job.id });
+    expect((await poll(device)).leases.map(l => l.jobId)).toEqual([hidden.id, targeted.id]);
+    const { audit } = await read(send("team"));
+    expect(audit).toEqual(expect.arrayContaining([
+      expect.objectContaining({ action: "allowed cancel" }),
+      expect.objectContaining({ action: "refused run" }),
+    ]));
+    expect(JSON.stringify(audit)).not.toContain(operator);
+  });
+
+  it("separates actors' results and denies mixed, expired and revoked grants", async () => {
+    const viewer = await grant("viewer");
+    const operator = await grant("operator");
+    const device = await pair(["pool"]);
+    await work(operator, heartbeat, 401);
+    for (const header of ["origin", "next-action", "cookie"]) {
+      await read(send("devices", run(ai), operator, { [header]: session() }), 403);
+    }
+    await team(operator, run(ai));
+    const [lease] = (await poll(device)).leases;
+    await poll(device, [done(lease, "team result")]);
+    expect((await team(operator)).jobs[0].result).toBe("team result");
+    expect((await team(viewer)).jobs[0]).not.toHaveProperty("result");
+    expect((await snapshot()).jobs[0]).not.toHaveProperty("result");
+    const { members } = await read(send("team"));
+    const { id } = members.find((m: { role: string }) => m.role === "operator");
+    await read(send("team", { action: "revoke", id }));
+    await team(operator, undefined, 403);
+    await team(operator, run(ai), 403);
+    now += hour;
+    await team(viewer, undefined, 403);
+  });
+
+  it("keeps retries within the project's pool", async () => {
+    const operator = await grant("operator");
+    const pooled = await pair(["pool"]);
+    const standby = await pair(["failover"]);
+    await team(operator, run(ai));
+    const [lease] = (await poll(pooled)).leases;
+    await work(pooled.token, { action: "leave" });
+    expect((await poll(standby)).leases).toEqual([]);
+    const replacement = await pair(["pool"]);
+    const [next] = (await poll(replacement)).leases;
+    expect(next.jobId).toBe(lease.jobId);
+    expect(next.leaseId).not.toBe(lease.leaseId);
+  });
+});
+
+async function waitForLease(device: Pair): Promise<Lease> {
+  return vi.waitFor(async () => {
+    const { leases } = await poll(device);
+    expect(leases).toHaveLength(1);
+    return leases[0];
+  }, { interval: 15, timeout: 2000 });
+}
+
+describe("workbench inference", () => {
+  it("offers only online project models and hides the prompt, job and answer from the dashboard", async () => {
+    const pool = await pair(["pool"]);
+    await pair(["delegate"], { machine: { models: ["direct"] } });
+    await pair(["pool"], { projectIds: ["b"], machine: { models: ["other"] } });
+    expect(await deviceModels("org", "a")).toEqual(["local"]);
+    expect(await deviceModels("org", "b")).toEqual(["other"]);
+    expect(await deviceModels("other", "a")).toEqual([]);
+    const result = runDeviceModel("org", "a", ai.model, ai.prompt);
+    const lease = await waitForLease(pool);
+    expect(lease.task).toEqual(ai);
+    expect((await snapshot()).jobs).toEqual([]);
+    await admin({ action: "cancel", jobId: lease.jobId }, 403);
+    await poll(pool, [done(lease, "workbench answer")]);
+    expect(await result).toBe("workbench answer");
+    expect((await snapshot()).jobs).toEqual([]);
+    await work(pool.token, { action: "leave" });
+    expect(await deviceModels("org", "a")).toEqual([]);
+  });
+
+  it("fences cancelled inference and never dispatches an accidentally pasted credential", async () => {
+    const pool = await pair(["pool"]);
+    await expect(runDeviceModel("org", "a", ai.model, pool.token)).rejects.toThrow("could not complete");
+    const controller = new AbortController();
+    const result = runDeviceModel("org", "a", ai.model, ai.prompt, controller.signal);
+    const lease = await waitForLease(pool);
+    controller.abort();
+    await expect(result).rejects.toThrow("could not complete");
+    expect((await poll(pool, [done(lease, "late")])).leases).toEqual([]);
+    expect((await snapshot()).jobs).toEqual([]);
+  });
+});

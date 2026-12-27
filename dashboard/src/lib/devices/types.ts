@@ -59,9 +59,17 @@ export interface DeviceSnapshot {
   projects: { projectId: string; name: string }[];
 }
 
+interface DeviceGrant {
+  deviceId: string;
+  roles: Role[];
+  projectIds: string[];
+  ttlHours?: number;
+}
+
 export type DeviceAction =
   | { action: "invite" }
-  | { action: "approve" | "configure"; deviceId: string; roles: Role[]; ttlHours?: number; projectIds: string[] }
+  | (DeviceGrant & { action: "approve" })
+  | (DeviceGrant & { action: "configure"; keepExpiry?: true })
   | { action: "drain" | "revoke"; deviceId: string }
   | { action: "run"; projectId: string; deviceId?: string; task: Task }
   | { action: "cancel"; jobId: string };

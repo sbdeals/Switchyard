@@ -46,7 +46,8 @@ const grant = {
 export const deviceAction: z.ZodType<DeviceAction> = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("invite") }),
   z.strictObject({ action: z.literal("approve"), ...grant }),
-  z.strictObject({ action: z.literal("configure"), ...grant }),
+  z.strictObject({ action: z.literal("configure"), ...grant, keepExpiry: z.literal(true).optional() })
+    .refine(input => !input.keepExpiry || input.ttlHours === undefined),
   z.strictObject({ action: z.literal("drain"), deviceId: uuid }),
   z.strictObject({ action: z.literal("revoke"), deviceId: uuid }),
   z.strictObject({ action: z.literal("run"), projectId: scopeId, deviceId: uuid.optional(), task: taskSchema }),

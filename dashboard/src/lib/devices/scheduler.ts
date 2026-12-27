@@ -13,12 +13,10 @@ export const AI_MS = 120_000;
 function permitted(device: Device, work: Work, backup: boolean): boolean {
   if (!device.projectIds.includes(work.job.projectId)) return false;
   if (work.job.kind === "app" && !device.roles.includes("host")) return false;
-  if (backup) {
-    // Neither a team request nor a project AI selection may escape its pool.
-    return device.roles.includes("failover") &&
-      (!(work.workbench || work.actor.startsWith("team:")) || device.roles.includes("pool"));
-  }
+  // Pooled requests stay in their pool, even on retry. Only an explicitly
+  // targeted job can fall back to a separately authorized standby.
   if (!work.preferredId) return device.roles.includes("pool");
+  if (backup) return device.id !== work.preferredId && device.roles.includes("failover");
   return device.id === work.preferredId && (work.job.kind === "app" || device.roles.includes("delegate"));
 }
 
@@ -52,7 +50,8 @@ export function submit(state: Ledger, now: number, actor: string, projectId: str
     job, actor, preferredId, task, workbench, failedOn: [],
     deadline: now + (task.kind === "app" ? START_MS : AI_MS),
   };
-  const primary = state.members.filter(({ device }) => permitted(device, work, false));
+  const primary = state.members.filter(({ device }) => device.status !== "revoked" &&
+    device.status !== "expired" && permitted(device, work, false));
   if (preferredId && !primary.length) throw denied();
   if (!primary.some(({ device }) => canRun(device, work))) {
     if (!preferredId || !state.members.some(({ device }) => permitted(device, work, true) && canRun(device, work))) {
@@ -92,6 +91,8 @@ function until(member: Member, work: Work, now: number): number {
 function stillValid(member: Member | undefined, work: Work, lease: Placement, now: number): boolean {
   if (!member || !work.task || lease.expiresAt <= now || until(member, work, now) <= now) return false;
   const { device } = member;
+  if (lease.url && !lease.url.startsWith("http://127.0.0.1:") &&
+      (device.machine.ip !== member.approvedIp || !lease.url.startsWith(`http://${device.machine.ip}:`))) return false;
   return (device.status === "online" || (device.status === "draining" && !!lease.issued)) &&
     compatible(device, work.task) &&
     (permitted(device, work, false) || (!!work.recovering && permitted(device, work, true)));
@@ -106,10 +107,22 @@ function queue(work: Work, now: number) {
   work.job.url = work.retiring?.url;
 }
 
+function releaseRetiring(work: Work) {
+  delete work.retiring;
+  delete work.job.url;
+  work.job.deviceId = work.lease?.deviceId;
+  work.job.status = work.lease ? "running" : "queued";
+}
+
 /** The ledger is authoritative across restarts. Hydrate router capacity from
  * its live holds, then persist the router's unique reservation ID as the
  * fencing credential. Numeric router fences alone reset on process restart. */
 function assign(state: Ledger, work: Work, used: Map<string, number>, now: number) {
+  // A target can go away while the job is still waiting for a free slot.
+  if (work.preferredId && !work.recovering &&
+      !state.members.some(({ device }) => permitted(device, work, false) && canRun(device, work))) {
+    work.recovering = true;
+  }
   const rank = (d: Device) => (permitted(d, work, false) ? 0 : 2) + (used.get(d.id) ?? 0) / d.machine.slots;
   const candidates: ComputeWorker[] = state.members.map(m => m.device)
     .filter(d => canRun(d, work) && d.id !== work.retiring?.deviceId &&
@@ -165,11 +178,17 @@ export function reconcile(state: Ledger, now: number) {
       finish(state, work, now, "failed", "system", "The device request timed out.");
       continue;
     }
-    if (work.retiring && !hold(work, work.retiring)) {
-      delete work.retiring;
-      delete work.job.url;
-      work.job.deviceId = work.lease?.deviceId;
-      work.job.status = work.lease ? "running" : "queued";
+    if (work.retiring) {
+      if (!hold(work, work.retiring)) {
+        releaseRetiring(work);
+      } else if (members.get(work.retiring.deviceId)?.device.status === "online") {
+        // An admin resumed the still-healthy host before handoff. Keep its
+        // existing link, fence the replacement and clear the startup timeout.
+        work.lease = work.retiring;
+        delete work.retiring;
+        delete work.deadline;
+        continue;
+      }
     }
     if (work.lease) {
       if (!hold(work, work.lease)) {
@@ -207,6 +226,15 @@ export function acceptReports(state: Ledger, member: Member, reports: Report[], 
   const id = member.device.id;
   for (const report of reports) {
     const work = state.jobs.find(w => w.job.id === report.jobId);
+    if (work?.retiring?.deviceId === id && work.retiring.id === report.leaseId) {
+      // A draining app can stop serving before its successor is healthy.
+      // Its last report must never overwrite or fail the successor.
+      if (report.status === "failed" ||
+          (report.status === "ready" && appUrl(member, report.port, report.lan) !== work.retiring.url)) {
+        releaseRetiring(work);
+      }
+      continue;
+    }
     const lease = work?.lease;
     // Discard revoked/stale results, even when this is a retry by the same
     // machine. Repeated reports after a lost HTTP response are harmless.
@@ -221,8 +249,9 @@ export function acceptReports(state: Ledger, member: Member, reports: Report[], 
       finish(state, work, now, "done", id);
     } else if (report.status === "ready" && work.task.kind === "app") {
       const url = appUrl(member, report.port, report.lan);
-      if (!url) {
+      if (!url || (lease.url && lease.url !== url)) {
         work.failedOn.push(id);
+        event(state, now, id, "attempt failed", work.job.id);
         queue(work, now);
         continue;
       }

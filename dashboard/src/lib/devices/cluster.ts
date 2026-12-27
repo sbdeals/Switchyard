@@ -78,7 +78,9 @@ export function manage(caller: Principal, input?: DeviceAction) {
         if (input.projectIds.some(id => !projects.has(id))) throw denied();
         device.projectIds = [...new Set(input.projectIds)];
         device.roles = [...new Set(input.roles)];
-        device.expiresAt = input.ttlHours ? now + input.ttlHours * 3_600_000 : undefined;
+        if (input.action === "approve" || !input.keepExpiry) {
+          device.expiresAt = input.ttlHours ? now + input.ttlHours * 3_600_000 : undefined;
+        }
         device.status = !member.disconnected && device.lastSeenAt + HEARTBEAT_MS > now ? "online" : "offline";
         member.approvedIp = device.machine.ip;
         delete member.drainUntil;
