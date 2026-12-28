@@ -3,7 +3,7 @@
  * once, kept in the vault. None of them opens anything of the owner's.
  */
 import "server-only";
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { putSecret, takeSecret } from "../core/vault";
 
 /**
@@ -22,9 +22,14 @@ export function tokenFor(name: TokenName): string {
   return made;
 }
 
-const hash = (text: string) => createHash("sha256").update(text).digest();
+function isToken(name: TokenName, token: string | null): boolean {
+  if (token === null) return false;
+  // The generated token has a public, fixed length. Compare its exact UTF-8
+  // bytes so alternate base64 encodings cannot stand in for the saved token.
+  const expected = Buffer.from(tokenFor(name));
+  return Buffer.byteLength(token) === expected.length && timingSafeEqual(Buffer.from(token), expected);
+}
 
-const isToken = (name: TokenName, token: string | null): boolean => token !== null && timingSafeEqual(hash(token), hash(tokenFor(name)));
 /** For Switchyard's tools: only the assistant itself. */
 export const isDoorToken = (token: string | null): boolean => isToken("door", token);
 /** For the brain: one of its helpers as well. */

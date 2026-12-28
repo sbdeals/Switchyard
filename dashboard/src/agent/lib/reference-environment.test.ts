@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
+import * as dashboard from "@/lib/reference-environment";
 import { linkedAppNames, readReferenceEnvironment, storeReferenceEnvironment } from "./reference-environment";
 import { variableValues } from "./shared-variables";
 
@@ -10,6 +11,16 @@ function encodedMetadata(value: unknown): string {
 }
 
 describe("reference environment persistence", () => {
+  it("shares the dashboard's v1 markers and preserves multiline values across edits", () => {
+    const source = "LABEL=${{app.NAME}}\r\nNOTES='one\r\ntwo'\r\nMODE=before";
+    const resolved = source.replace("${{app.NAME}}", "猫");
+    const stored = dashboard.storeReferenceEnvironment(source, resolved);
+    const edited = stored.replace("MODE=before", "MODE=after");
+    expect(readReferenceEnvironment(edited)).toBe(source.replace("MODE=before", "MODE=after"));
+    expect(dashboard.readReferenceEnvironment(storeReferenceEnvironment(source, resolved))).toBe(source);
+    expect({ ...variableValues("BROKEN\n=value\n" + resolved) }).toEqual({ LABEL: "猫", NOTES: "one\ntwo", MODE: "before" });
+  });
+
   it.each(["", "KEY=value", "KEY=value\n", "# comment\r\nKEY='value'\r\n"])("leaves an unchanged environment byte-for-byte intact: %j", (source) => {
     expect(storeReferenceEnvironment(source, source)).toBe(source);
     expect(readReferenceEnvironment(source)).toBe(source);

@@ -20,11 +20,11 @@ import { GET, POST } from "@/app/api/agent/agents/route";
 import { POST as KNOCK } from "@/app/api/agent/mcp/route";
 import { changeAssistant } from "../assistant/change";
 import { listActivity } from "../core/activity";
-import { closeDb } from "../core/db";
+import { closeDb, run } from "../core/db";
 import { subscribe } from "../core/live";
 import { changeSettings, getSettings } from "../core/settings";
 import type { LiveEvent } from "../core/types";
-import { agentWithKey, listAgentKeys, newKey, revokeAgentKey, type AgentKey, type Agents } from "./keys";
+import { agentWithKey, listAgentKeys, newKey, revokeAgentKey, wasTakenBack, type AgentKey, type Agents } from "./keys";
 
 const heard: LiveEvent[] = [];
 let quiet = () => {};
@@ -89,6 +89,20 @@ describe("letting another assistant in", () => {
 });
 
 describe("the moment it comes in", () => {
+  it("recognizes an existing key index before and after revocation", () => {
+    const key = "swy_" + Buffer.alloc(32, 42).toString("base64url");
+    const stored = "e601e489d077763da7202388f50a2c14f57716ecfdc31e546c4910d71ea32c6a";
+    run(
+      "INSERT INTO agent_keys (id, name, kind, hash, hint, access, projects, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      "old", "Existing client", "other", stored, key.slice(-4), "look", '["p1"]', 1,
+    );
+    expect(agentWithKey(key)).toMatchObject({ id: "old", access: "look", projects: ["p1"] });
+    expect(wasTakenBack(key)).toBe(false);
+    expect(revokeAgentKey("old")).toBe(true);
+    expect(agentWithKey(key)).toBeNull();
+    expect(wasTakenBack(key)).toBe(true);
+  });
+
   it("is told to every open page at once, and later not for every single request", async () => {
     vi.useFakeTimers();
     const { key } = await letIn();

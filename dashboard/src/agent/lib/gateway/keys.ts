@@ -1,6 +1,6 @@
 /** Who may come in through the entrance for programs, and with which rights. */
 import "server-only";
-import { createHash, randomBytes } from "node:crypto";
+import { hash, randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { withdrawAllOf } from "../core/approvals";
 import { all, one, run } from "../core/db";
@@ -42,8 +42,10 @@ interface Row {
 
 const PREFIX = "swy_";
 const COLUMNS = "id, name, kind, hint, access, projects, created_at, last_used_at";
-// The key itself is long and random, so a plain hash cannot be turned back.
-const hashOf = (key: string) => createHash("sha256").update(key).digest("hex");
+// The unique SQLite index covers bearer keys issued by newKey() from 32
+// random bytes. Preserve the SHA-256 hex format for active and revoked keys.
+// User-chosen passwords require a separate password verifier.
+const hashOf = (key: string) => hash("sha256", key, "hex");
 
 const g = globalThis as unknown as { __switchyardKeysTakenBack?: EventEmitter; __switchyardWrongKeyAt?: number };
 const takenBack = (g.__switchyardKeysTakenBack ??= new EventEmitter().setMaxListeners(0));
