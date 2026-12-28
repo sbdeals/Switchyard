@@ -46,6 +46,8 @@ const RETRY_MS = 500;
 const PATIENCE_MS = 10 * 60_000;
 const CLICK_MS = 10_000;
 const ANNOUNCED_WITHIN_MS = 1_000;
+/** Under load a call can reach the gateway several seconds before the engine reports tool.start. */
+const LATE_CALL_MS = 15_000;
 /** The engine's words when it is just ending itself in order. */
 const LEAVING = "runtime_draining";
 
@@ -76,6 +78,8 @@ interface Turn {
 interface Helper {
   /** Its line is in here, with everything it does. */
   answer: Answer;
+  /** Interrupt a plan still being prepared when the owner stops just this helper. */
+  calls: AbortController;
   /** The names of Switchyard's tools that it is about to call. The engine doesn't tell with which words. */
   announced: string[];
 }
@@ -525,10 +529,13 @@ function onToolEnd(turn: Turn, answer: Answer, payload: Record<string, unknown>)
   const name = String(payload.name);
   const failed = payload.is_error === true;
   if (name.startsWith(OURS)) {
-    // The gateway has shown how it ended. If the call never got there, the engine knows best.
+    // A successful MCP transport can also carry a refusal. An unclaimed
+    // announcement has no verified gateway result in this chat.
+    const unclaimed = turn.announced.some((one) => one.step === id);
     turn.announced = turn.announced.filter(({ step }) => step !== id);
     const step = answer.message.steps.find((one) => one.id === id);
-    if (step?.state === "running") answer.step({ id, state: failed ? "failed" : "done" });
+    if (unclaimed) answer.step({ id, state: "failed", title: "Could not verify this step in this conversation", ours: true });
+    else if (step?.state === "running") answer.step({ id, state: failed ? "failed" : "done" });
     return;
   }
   const words = wordsFor(name, (payload.args ?? {}) as Record<string, unknown>);
@@ -558,7 +565,7 @@ function onHelper(talk: Talk, { type, payload }: EngineEvent): void {
     const step = answer?.message.steps.find((one) => one.id === id);
     // Its end was told already, and this comes late.
     if (!answer || (step && !known)) return;
-    const helper = known ?? { answer, announced: [] };
+    const helper = known ?? { answer, announced: [], calls: new AbortController() };
     talk.helpers.set(id, helper);
     const tool = type === "subagent.tool" ? String(tool_name) : "";
     if (tool.startsWith(OURS)) helper.announced.push(tool.slice(OURS.length));
@@ -589,6 +596,7 @@ function helperEnds(talk: Talk, id: string, how: HelperState, said = ""): void {
   const helper = talk.helpers.get(id);
   const step = helper?.answer.message.steps.find((one) => one.id === id);
   if (!helper || !step) return;
+  if (how === "stopped") helper.calls.abort();
   talk.helpers.delete(id);
   const detail = [step.detail, how === "stopped" ? "" : said].filter(Boolean).join("\n\n");
   helper.answer.step({ id, title: helperStep(goalOf(step.title), how), state: how === "done" ? "done" : "failed", ...(detail ? { detail } : {}) });
@@ -691,51 +699,80 @@ function canonical(value: unknown): string {
     ? Object.fromEntries(Object.entries(inner).filter(([, one]) => one !== null).sort(([a], [b]) => (a < b ? -1 : 1))) : inner));
 }
 
+// MCP does not carry the engine call ID. Identical calls waiting at the same
+// time cannot safely be paired by arrival order.
+const matching = new Map<string, { ambiguous: boolean }>();
+
 /**
- * The engine doesn't say which conversation a tool is used for, but it announces
- * every call in the conversation. The two arrive within moments of each other.
- * `signal`: the owner has stopped that, and nothing may be changed for it any more.
+ * Internal calls arrive on a different connection from tool.start. Wait for
+ * the corresponding announcement before exposing a step or asking for an OK.
+ * An unresolved call must reach the gateway with an aborted signal, so that
+ * it cannot leave an approval that Stop has no conversation ID to withdraw.
  */
-export async function placeOfCall(name: string, input: unknown): Promise<{ conversationId?: string; onStep?: (step: Step) => void; onlyAsked?: boolean; signal?: AbortSignal }> {
+export async function placeOfCall(name: string, input: unknown): Promise<{ conversationId?: string; onStep?: (step: Step) => void; onlyAsked?: boolean; signal: AbortSignal }> {
   const calledAt = Date.now();
   const wanted = canonical(input ?? {});
-  const talks = () => [...shared.talks.values()];
-  const helpers = () => talks().flatMap((talk) => [...talk.helpers].map(([id, helper]) => ({ id, helper, talk })));
-  const take = (fits: (one: Turn["announced"][number]) => boolean) => {
-    for (const { conversationId, turns, calls } of talks()) for (const { announced, answer, asked } of turns) {
-      const at = announced.findIndex((one) => one.name === name && fits(one));
-      if (at < 0) continue;
-      const [{ step: id }] = announced.splice(at, 1);
-      return {
-        conversationId, signal: calls.signal, onStep: (step: Step) => { answer.step({ ...step, id, ours: true }); showPresence(); },
-        // Without a folder there may be no answer.
-        onlyAsked: name !== "ask_for_access" && asked?.onlyAsks,
-      };
-    }
-    return null;
-  };
-  const by = ({ talk, helper }: ReturnType<typeof helpers>[number], id?: string) => ({
-    conversationId: talk.conversationId, signal: talk.calls.signal,
+  const key = JSON.stringify([name, wanted]);
+  const stop = () => ({ signal: AbortSignal.abort() });
+  const previous = matching.get(key);
+  if (previous) {
+    previous.ambiguous = true;
+    return stop();
+  }
+
+  // A newer turn must not claim a call that was already in flight.
+  const turns = [...shared.talks.values()].flatMap(talk => talk.turns
+    .filter(turn => turn.sent || turn.generation !== null)
+    .map(turn => ({ talk, turn })));
+  const helpers = [...shared.talks.values()].flatMap(talk =>
+    [...talk.helpers].map(([id, helper]) => ({ talk, id, helper })));
+  const liveHelpers = () => helpers.filter(({ talk, id, helper }) => talk.helpers.get(id) === helper && !talk.stopping);
+  const by = ({ talk, helper }: typeof helpers[number], id?: string) => ({
+    conversationId: talk.conversationId, signal: AbortSignal.any([talk.calls.signal, helper.calls.signal]),
     onStep: (step: Step) => { helper.answer.step({ ...step, ours: true, ...(id ? { helper: id } : {}) }); showPresence(); },
   });
-  const takeFromHelper = () => {
-    const one = helpers().find(({ helper }) => helper.announced.includes(name));
-    one?.helper.announced.splice(one.helper.announced.indexOf(name), 1);
-    return one ? by(one, one.id) : null;
-  };
-  // Right after a restart nobody has heard yet what is going on.
-  for (; Date.now() - calledAt < (isConnected() ? 1 : 10) * ANNOUNCED_WITHIN_MS; await pause(40)) {
-    const found = take(({ input: announced }) => announced === wanted) ?? takeFromHelper();
-    if (found) return found;
+  const ticket = { ambiguous: false };
+  matching.set(key, ticket);
+  try {
+    for (;;) {
+      if (ticket.ambiguous) return stop();
+      const active = turns.filter(({ talk, turn }) => talk.turns.includes(turn) && !talk.stopping);
+      const direct = active.flatMap(({ talk, turn }) => {
+        const at = turn.announced.findIndex(one => one.name === name && one.input === wanted);
+        return at < 0 ? [] : [{ talk, turn, at }];
+      });
+      const present = liveHelpers();
+      const assistants = present.filter(({ helper }) => helper.announced.includes(name));
+      if (direct.length + assistants.length > 1) return stop();
+      if (direct.length) {
+        const [{ talk, turn, at }] = direct;
+        const [{ step: id }] = turn.announced.splice(at, 1);
+        return {
+          conversationId: talk.conversationId, signal: talk.calls.signal,
+          onStep: (step: Step) => { turn.answer.step({ ...step, id, ours: true }); showPresence(); },
+          onlyAsked: name !== "ask_for_access" && turn.asked?.onlyAsks,
+        };
+      }
+      if (assistants.length) {
+        const [one] = assistants;
+        one.helper.announced.splice(one.helper.announced.indexOf(name), 1);
+        return by(one, one.id);
+      }
+      if ((!active.length && !present.length) || shared.stoppedAt > calledAt - ANNOUNCED_WITHIN_MS) return stop();
+      const elapsed = Date.now() - calledAt;
+      // A helper may omit the announcement. Only a read can use this fallback.
+      if (!active.length && elapsed >= (isConnected() ? 1 : 10) * ANNOUNCED_WITHIN_MS) {
+        const [one, ...others] = present;
+        if (!one || others.some(item => item.talk !== one.talk) || (await findTool(name))?.risk !== "look") return stop();
+        if (ticket.ambiguous || !liveHelpers().some(item => item.helper === one.helper)) return stop();
+        return by(one);
+      }
+      if (elapsed >= LATE_CALL_MS) return stop();
+      await pause(40);
+    }
+  } finally {
+    matching.delete(key);
   }
-  // Nobody announced it. Then it comes from something that was just stopped, or that nobody listens to any more.
-  if (!talks().some(isOpen) || talks().some(({ stopping }) => stopping) || shared.stoppedAt > calledAt - ANNOUNCED_WITHIN_MS) return { signal: AbortSignal.abort() };
-  // Or the engine tidied the input up a little on the way.
-  const similar = take(() => true);
-  if (similar) return similar;
-  // Or one of its helpers wants it. Which one stays open.
-  const [one, ...others] = helpers();
-  return one && others.every(({ talk }) => talk === one.talk) ? by(one) : {};
 }
 
 // ---- what it is doing ---------------------------------------------------------------------------------------------
@@ -832,7 +869,7 @@ export function startEngine(): void {
   for (const { answer, question, asked } of openAnswers()) open(talkOf(answer.message.conversationId), question, asked, answer).sent = true;
   for (const { id, answer } of lostHelpers()) {
     const talk = talkOf(answer.message.conversationId);
-    if (talk.session) talk.helpers.set(id, { answer, announced: [] });
+    if (talk.session) talk.helpers.set(id, { answer, announced: [], calls: new AbortController() });
   }
   for (const talk of shared.talks.values()) {
     void follow(talk);

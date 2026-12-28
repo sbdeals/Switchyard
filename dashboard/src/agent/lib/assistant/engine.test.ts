@@ -65,10 +65,14 @@ vi.mock("../gateway/redact", () => ({ safeForAssistant: async (text: string) => 
 
 import { SYSTEM } from "../core/actor";
 import { finishActivity, listActivity, recordActivity } from "../core/activity";
+import { listApprovals } from "../core/approvals";
 import { closeDb, db } from "../core/db";
 import { publish, subscribe } from "../core/live";
 import { changeSettings } from "../core/settings";
 import type { LiveEvent, Step } from "../core/types";
+import * as registry from "../gateway/registry";
+import * as dokploy from "../dokploy";
+import { callTool } from "../gateway/run";
 import { addMessage, createConversation, deleteConversation, getConversation, listConversations, listMessages } from "./conversations";
 import { ask, cameBack, greet, happened, isAnswering, leaveTalk, onlyBusy, onEvent, placeOfCall, report, startEngine, stopAnswer, stopHelper, tell, terminalLines } from "./engine";
 import type { EngineEvent, Note, PendingTurn } from "./link";
@@ -431,7 +435,12 @@ describe("its helpers", () => {
 
   it("show their questions even when the engine didn't announce the call", async () => {
     const { id } = await sentOut();
+    const lookup = vi.spyOn(registry, "findTool").mockResolvedValue({
+      name: "list_apps", title: "List", description: "", input: { type: "object", properties: {} },
+      risk: "look", doing: () => "Looking", run: vi.fn(),
+    });
     const place = await placeOfCall("list_apps", {});
+    lookup.mockRestore();
     expect(place.conversationId).toBe(id);
     place.onStep!({ id: "x", title: "Looked at your apps", state: "done", startedAt: 1, ms: 5 });
     expect(lines(id).at(-1)).toBe("done: Looked at your apps");
@@ -565,6 +574,123 @@ describe("which conversation a tool call belongs to", () => {
     const place = placeOfCall("list_apps", {});
     setTimeout(() => say(session, "tool.start", { tool_id: "a", name: "mcp__switchyard__list_apps", args: {} }), 60);
     expect((await place).conversationId).toBe(id);
+  });
+
+  describe("when the gateway receives a call seconds before tool.start", () => {
+    const execute = vi.fn();
+    const door = async (place: Awaited<ReturnType<typeof placeOfCall>>) => callTool("home_door", { room: "Studio" }, {
+      actor: { kind: "assistant", name: "Test assistant", conversationId: place.conversationId },
+      onStep: place.onStep, signal: place.signal,
+    });
+    beforeEach(() => {
+      execute.mockReset();
+      vi.spyOn(dokploy, "withSystemSession").mockImplementation(work => work());
+      vi.spyOn(registry, "findTool").mockImplementation(async (name) => ({
+        name, title: name, description: "", input: { type: "object", properties: { room: { type: "string", description: "Room" } } },
+        risk: name === "home_door" ? "danger" : "look", doing: () => "Looking", run: execute,
+        plan: async () => ({ risk: "danger", final: true, title: "Lock Studio", lines: ["Lock Studio"] }),
+      }));
+    });
+    afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+    it.each([
+      { name: "app_numbers", args: { app: "Cedar" }, delay: 4_000 },
+      { name: "home_devices", args: { room: "Studio" }, delay: 11_000 },
+    ])("attaches $name to its original chat and shows the real result", async ({ name, args, delay }) => {
+      const other = await talk("Another request");
+      const one = await talk("Look here");
+      other.begin();
+      one.begin();
+      vi.useFakeTimers();
+      say(other.session, "tool.start", { tool_id: "other", name: "mcp__switchyard__" + name, args: { app: "Other" } });
+      const pending = placeOfCall(name, args);
+      await vi.advanceTimersByTimeAsync(delay);
+      say(one.session, "tool.start", { tool_id: "right", name: "mcp__switchyard__" + name, args });
+      await vi.advanceTimersByTimeAsync(80);
+      const place = await pending;
+      expect(place.conversationId).toBe(one.id);
+      place.onStep!({ id: "gateway", title: "Read completed", state: "done", startedAt: Date.now(), ms: 10 });
+      say(one.session, "tool.complete", { tool_id: "right", name: "mcp__switchyard__" + name });
+      expect(steps(one.id)).toMatchObject([{ id: "right", title: "Read completed", state: "done" }]);
+      expect((await placeOfCall(name, { app: "Other" })).conversationId).toBe(other.id);
+    });
+
+    it("leaves a pair of indistinguishable pending reads unassigned", async () => {
+      const chats = [await talk("First"), await talk("Second")];
+      chats.forEach(chat => chat.begin());
+      vi.useFakeTimers();
+      const pending = chats.map(() => placeOfCall("list_apps", {}));
+      await vi.advanceTimersByTimeAsync(2_000);
+      for (const chat of chats) say(chat.session, "tool.start", { tool_id: chat.id, name: "mcp__switchyard__list_apps", args: {} });
+      await vi.advanceTimersByTimeAsync(16_000);
+      for (const place of await Promise.all(pending)) {
+        expect(place.conversationId).toBeUndefined();
+        expect(place.onStep).toBeUndefined();
+      }
+    });
+
+    it("does not borrow a matching announcement from a chat opened after the read", async () => {
+      (await talk("First")).begin();
+      vi.useFakeTimers();
+      const pending = placeOfCall("list_apps", {});
+      await vi.advanceTimersByTimeAsync(1_500);
+      const next = talk("Second");
+      await vi.advanceTimersByTimeAsync(40);
+      const other = await next;
+      other.begin();
+      say(other.session, "tool.start", { tool_id: "new", name: "mcp__switchyard__list_apps", args: {} });
+      await vi.advanceTimersByTimeAsync(16_000);
+      expect((await pending).conversationId).toBeUndefined();
+      expect((await placeOfCall("list_apps", {})).conversationId).toBe(other.id);
+    });
+
+    it("withdraws a late lock approval from the right chat on Stop", async () => {
+      const chat = await talk("Lock Studio");
+      chat.begin();
+      vi.useFakeTimers();
+      const pending = placeOfCall("home_door", { room: "Studio" });
+      await vi.advanceTimersByTimeAsync(5_000);
+      say(chat.session, "tool.start", { tool_id: "lock", name: "mcp__switchyard__home_door", args: { room: "Studio" } });
+      await vi.advanceTimersByTimeAsync(80);
+      const request = door(await pending);
+      await vi.advanceTimersByTimeAsync(1);
+      const [approval] = listApprovals("waiting");
+      expect(approval.actor.conversationId).toBe(chat.id);
+      expect(steps(chat.id)).toMatchObject([{ id: "lock", approvalId: approval.id, state: "waiting" }]);
+      await stopAnswer(chat.id);
+      await request;
+      expect(listApprovals("waiting")).toEqual([]);
+      expect(listApprovals()[0].status).toBe("expired");
+      expect(execute).not.toHaveBeenCalled();
+    });
+
+    it("never creates an orphan if the call is still in flight on Stop", async () => {
+      const chat = await talk();
+      chat.begin();
+      vi.useFakeTimers();
+      const read = placeOfCall("home_devices", { room: "Studio" });
+      const change = placeOfCall("home_door", { room: "Studio" });
+      await vi.advanceTimersByTimeAsync(1_500);
+      await stopAnswer(chat.id);
+      await vi.advanceTimersByTimeAsync(80);
+      expect((await read).signal.aborted).toBe(true);
+      expect((await door(await change)).ok).toBe(false);
+      expect(listApprovals()).toEqual([]);
+      expect(execute).not.toHaveBeenCalled();
+    });
+
+    it("does not assign an unannounced change to another chat using the same tool", async () => {
+      const other = await talk("Lock Hall");
+      other.begin();
+      vi.useFakeTimers();
+      say(other.session, "tool.start", { tool_id: "hall", name: "mcp__switchyard__home_door", args: { room: "Hall" } });
+      const pending = placeOfCall("home_door", { room: "Studio" });
+      await vi.advanceTimersByTimeAsync(16_000);
+      expect((await door(await pending)).ok).toBe(false);
+      expect(listApprovals()).toEqual([]);
+      expect(execute).not.toHaveBeenCalled();
+      expect((await placeOfCall("home_door", { room: "Hall" })).conversationId).toBe(other.id);
+    });
   });
 });
 
