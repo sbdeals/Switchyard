@@ -56,6 +56,7 @@ vi.mock("dockerode", () => ({
 }));
 vi.mock("../dokploy", () => ({
   withSystemSession: (work: () => unknown) => work(), hasSystemCredentials: () => true,
+  readMounts: async () => [],
   loadWorkspace: async () => {
     lab.loads++;
     if (lab.dokploy === "away") throw new TypeError("fetch failed");
@@ -932,6 +933,11 @@ describe("an app that stops by itself", () => {
     for (const c of ["c1", "c2", "c3"]) await crash("shop", c);
     await pass(5);
     expect(incidents()).toEqual(["crash: “shop” keeps stopping"]);
+    // The incident is saved before its report loads the rollback tools.
+    // Let that check finish and schedule the next tick before advancing time.
+    await vi.dynamicImportSettled();
+    await turn();
+    expect(lab.report).toHaveBeenCalledOnce();
     // One without a page has worked when it ran for a while.
     await docker("start", "w1", swarm("worker"));
     await pass(40);
