@@ -23,14 +23,11 @@ function resultOf(id: CoderId, folder: string, { state, said, problem, files, ms
     return { ok: false, summary: `${name} couldn't finish “${folder}”`, text: [`NOT DONE. ${problem}`, wrote, report].filter(Boolean).join("\n") };
   }
   if (state === "stopped") {
-    return { ok: false, summary: `${name} was stopped at “${folder}”`, text: `STOPPED. Somebody stopped ${name}. ${wrote} Don't start it again unless the owner asks for it.` };
+    return { ok: false, summary: `${name} was stopped at “${folder}”`, text: `STOPPED. ${name} was stopped. ${wrote}` };
   }
   return {
     ok: true, summary: `${name} worked on “${folder}” for ${lasting(ms)}`,
-    text: [
-      `FINISHED, BUT NOT CHECKED YET. ${name} worked for ${lasting(ms)}. ${wrote}`, report,
-      `Check it before you say that it works: look into ${WORKSPACE}/${folder} and try it, if you have a terminal. If something is missing, give it the rest with give_to_coder and the same folder. If the owner wants it online, use publish_folder.`,
-    ].filter(Boolean).join("\n"),
+    text: [`FINISHED, BUT NOT CHECKED YET. ${name} worked in ${WORKSPACE}/${folder} for ${lasting(ms)}. ${wrote}`, report].filter(Boolean).join("\n"),
   };
 }
 
@@ -93,7 +90,7 @@ export async function coderTools(): Promise<Tool[]> {
       later(report.then((late) => resultOf(id, folder, late)));
       return {
         ok: true, summary: `Handed “${folder}” to ${CODERS[id].name}`,
-        text: `STILL WORKING. ${CODERS[id].name} goes on with this by itself, and you are told right here when it has finished. Tell the owner that in one sentence. Don't wait for it, and don't call this again for the same job.`,
+        text: `STILL WORKING. ${CODERS[id].name} is working in ${WORKSPACE}/${folder}. The result will appear in this conversation.`,
       };
     },
   })];

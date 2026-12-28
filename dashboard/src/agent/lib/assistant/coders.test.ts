@@ -547,7 +547,7 @@ describe("a job", () => {
     const [[conversationId, since, { event, text }]] = told.mock.calls;
     expect([conversationId, since >= startedAt && since <= Date.now()]).toEqual(["conv_1", true]);
     expect(event).toMatch(/restarted while Claude Code was working on demo/);
-    expect(text).toMatch(/give_to_coder/);
+    expect(text).toBe(event);
     // It is ended together with all the others that the restart cut off.
     expect(listActivity({ limit: 5 })).toMatchObject([line]);
     expect(ended).toHaveBeenCalledWith(expect.objectContaining({ name: "SWITCHYARD_JOB", signal: "TERM" }));

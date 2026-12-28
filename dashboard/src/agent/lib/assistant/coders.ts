@@ -470,6 +470,6 @@ export async function startCoders(): Promise<void> {
   for (const { coder, folder, conversation_id, started_at } of cut) {
     if (!conversation_id) continue;
     const event = `Switchyard was restarted while ${CODERS[coder].name} was working on ${folder}, so it was cut off. What it wrote is still there, and it remembers the job.`;
-    await cameBack(conversation_id, started_at, { event, text: `${event} Tell the owner in one sentence, and give it the rest of the job with give_to_coder if they still want it.` });
+    await cameBack(conversation_id, started_at, { event, text: event });
   }
 }

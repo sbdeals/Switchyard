@@ -92,6 +92,13 @@ describe("handing a job to Claude Code or Codex", () => {
     expect(summary).toBe("Claude Code worked on “recipes” for 6 minutes");
   });
 
+  it("reports what changed without assigning follow-up work", async () => {
+    const answer = give({ folder: "recipes", job: "Only build the recipe page." });
+    await started();
+    finish({ files: ["index.html", "recipes.css"] });
+    expect((await answer).text).toBe("FINISHED, BUT NOT CHECKED YET. Claude Code worked in /opt/data/workspace/recipes for 6 minutes. It wrote or changed: index.html, recipes.css.");
+  });
+
   it("doesn't keep the owner waiting for a long one, and tells how it ended", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const late: ToolResult[] = [];
@@ -99,11 +106,16 @@ describe("handing a job to Claude Code or Codex", () => {
     const answer = give({ folder: "recipes", job: "A whole shop" });
     await started();
     await vi.advanceTimersByTimeAsync(80_000);
-    expect(await answer).toMatchObject({ ok: true, text: expect.stringMatching(/^STILL WORKING\./), summary: "Handed “recipes” to Claude Code" });
+    expect(await answer).toMatchObject({
+      ok: true, summary: "Handed “recipes” to Claude Code",
+      text: "STILL WORKING. Claude Code is working in /opt/data/workspace/recipes. The result will appear in this conversation.",
+    });
     expect(late).toEqual([]);
     finish({ said: "The shop is there." });
     await vi.waitFor(() => expect(late).toHaveLength(1));
     expect(late[0].text).toMatch(/^FINISHED, BUT NOT CHECKED YET\./);
+    expect(late[0].text).toContain("The shop is there.");
+    expect(late[0].text).not.toMatch(/give_to_coder|publish_folder|terminal/);
     stop();
   });
 
@@ -115,7 +127,7 @@ describe("handing a job to Claude Code or Codex", () => {
     answer = give({ folder: "recipes", job: "y" });
     await vi.waitFor(() => expect(world.works).toHaveLength(2));
     finish({ state: "stopped", files: ["half.html"] });
-    expect(await answer).toMatchObject({ ok: false, text: expect.stringMatching(/^STOPPED\./) });
+    expect(await answer).toMatchObject({ ok: false, text: "STOPPED. Claude Code was stopped. It wrote or changed: half.html." });
   });
 
   it("stops together with the answer it was asked for in", async () => {
