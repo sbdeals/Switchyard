@@ -362,11 +362,8 @@ describe("looking", () => {
     expect(text).toContain("Internal hostname of shop");
     expect(text).toContain("Files saved only inside a container can be lost");
     Object.defineProperty(state.mounts, "shop", { configurable: true, get() { throw new Error("offline"); } });
-    try {
-      expect((await use("app_details", { app: "shop" })).text).toContain("Storage: Unknown.");
-    } finally {
-      delete state.mounts.shop;
-    }
+    const unknown = await use("app_details", { app: "shop" }).finally(() => { delete state.mounts.shop; });
+    expect(unknown.text).toContain("Storage: Unknown.");
   });
 
   it("shows the names of variables and never their values", async () => {
