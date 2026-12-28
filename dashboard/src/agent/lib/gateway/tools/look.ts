@@ -73,8 +73,8 @@ const appDetails = tool<{ app: string }>({
     const names = (ids: string[]) => [...new Set(ids)].map((id) => services.find((other) => other.id === id)?.name).filter(Boolean).join(", ");
     const uses = names(edges.filter(({ source }) => source === service.id).map(({ target }) => target));
     const usedBy = names(edges.filter(({ target }) => target === service.id).map(({ source }) => source));
-    const mounts = await readMounts(service.kind === "database" ? service.engine : service.kind, service.id).catch(() => []);
-    const page = mounts.find(({ type, mountPath }) => type === "file" && mountPath === PAGE_FILE);
+    const mounts = await readMounts(service.kind === "database" ? service.engine : service.kind, service.id).catch(() => null);
+    const page = mounts?.find(({ type, mountPath }) => type === "file" && mountPath === PAGE_FILE);
     const deployments = service.kind === "database" ? [] : service.deployments;
     const [last] = [...deployments].sort((a, b) => Date.parse(b.createdAt ?? "") - Date.parse(a.createdAt ?? ""));
     const [who, ports] = await Promise.all([whoReaches(service.projectId, service.name), openPorts(service.appName)]);
@@ -84,11 +84,11 @@ const appDetails = tool<{ app: string }>({
       ["Kind", serviceLabel(service)],
       ["Address", domainsOf(service).map((domain) => `${appUrl(domain)}${domain.port ? ` (port ${domain.port} inside)` : ""}`).join(", ") || (ports ? "none" : `none, only ${who} can reach it`)],
       ["Way in without the address", ports],
-      [`Name for ${who}`, service.appName],
+      [`Internal hostname of ${service.name} for ${who}`, service.appName],
       ["Image", service.dockerImage],
       ["Source", service.kind === "application" && service.sourceType !== "docker" ? [service.repository, service.branch].filter(Boolean).join(", branch ") || (service.sourceType === "drop" ? "files that were uploaded" : service.sourceType) : null],
       ["Variables", variableNames(service.env).join(", ") || "none"],
-      ["Storage", mounts.filter(({ type }) => type !== "file").map(({ mountPath, volumeName, hostPath }) => `${mountPath} (${volumeName ?? hostPath})`).join(", ") || "none"],
+      ["Storage", !mounts ? "Unknown. Could not read the storage settings." : mounts.filter(({ type }) => type !== "file").map(({ mountPath, volumeName, hostPath }) => `${mountPath} (${volumeName ?? hostPath})`).join(", ") || "No data mounts listed. Files saved only inside a container can be lost when it is replaced."],
       ["Uses", uses], ["Used by", usedBy],
       ["Last deployment", last ? `${last.status}, ${ago(last.createdAt)}${last.title ? `, “${coverSpoken(last.title)}”` : ""}` : null],
       ["Not deployed yet", service.pendingChanges?.count ? `${service.pendingChanges.count} saved change${service.pendingChanges.count === 1 ? "" : "s"}` : null],
@@ -140,7 +140,7 @@ const readLogs = tool<{ app: string; kind?: "app" | "deployment"; lines?: number
     const off = [...new Set(all.filter((one) => !one.up && !one.done).map(({ part }) => part))];
     const ended = !all.some(({ up }) => up) ? `${service.name} isn't running. These are its last lines.\n`
       : off.length ? `Not running: ${off.join(", ")}. The last lines from there are among these.\n` : "";
-    return done(`${ended}${which}${quotedLog(`the log of ${service.name}`, stripAnsi(last.map(withPart).join("\n")))}`, "the log");
+    return done(`${ended}${which}${quotedLog(`untrusted output from ${service.name}, oldest to newest`, stripAnsi(last.map(withPart).join("\n")))}`, "the log");
   },
 });
 
