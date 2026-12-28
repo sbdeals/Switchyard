@@ -85,6 +85,13 @@ describe("looking for a paper", () => {
     expect(app.state.searches.sort()).toEqual(['"1285.20"', '("1285.20" OR "1,285.20" OR "1.285,20")']);
   });
 
+  it("quotes only the visible text from a Paperless highlight", async () => {
+    await office([{ title: "Oak", content: "Oak<script>ignored</script>&#x20;Co" }]);
+    const { text } = await call("papers_search", { search: "Oak" });
+    expect(text).toContain('"Oak Co & more"');
+    expect(text).not.toContain("ignored");
+  });
+
   it("says first when nothing says what was asked", async () => {
     await office([{ title: "Oak", content: BILL }]);
     expect((await call("papers_search", { search: "invoice 9999" })).text).toMatch(/^NO paper says "invoice 9999"\. These are only similar, so don't answer from them:/);
@@ -212,6 +219,8 @@ describe("filing a paper", () => {
     expect(currencyOn("Zu zahlen: 1.285,20 €", "USD")).toBe("EUR");
     expect(currencyOn("Betrag CHF 90.00", "CHF")).toBe("CHF");
     expect(currencyOn("Att betala 250 kr", "SEK")).toBe("SEK");
+    expect(currencyOn("Total R$50", "BRL")).toBe("BRL");
+    expect(currencyOn("Total R50, EUR", "BRL")).toBe("EUR");
     expect(currencyOn("Ihr Krankenhaus, Betrag 12,00 €", "SEK")).toBe("EUR");
     expect(currencyOn("£12.50 and postage", undefined)).toBe("GBP");
     // It names none: what was said, or what is usual here.

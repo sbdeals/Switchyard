@@ -10,6 +10,8 @@ import type { TLSSocket } from "node:tls";
 import { appUrl } from "../app-url";
 import { beginningOf } from "../cut";
 import type { AppDomain } from "../dokploy";
+import { htmlText } from "../html-text";
+import { certificateError, observeCertificate } from "../tls-diagnostics";
 import { rememberVisit } from "./own-visits";
 
 export type PageState =
@@ -52,8 +54,6 @@ interface Answer {
   body: string;
   to: string | undefined;
   cookies: string[];
-  /** What is wrong with its certificate. */
-  distrust: string;
   ends: number | null;
 }
 /** The answer at the end of the way, and how the way ended if not with a page. */
@@ -70,16 +70,22 @@ const MOST_REDIRECTS = 5;
 const ENDED = "CERT_HAS_EXPIRED";
 const NO_CONNECTION = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH"]);
 
+class CertificateWarning extends Error {
+  constructor(readonly expired: boolean, readonly ends: number | null) {
+    super(expired ? "its certificate has ended" : "its address has no valid certificate yet");
+  }
+}
+
 function ask(router: string, { https, host, path }: Address, cookies: string, signal: AbortSignal): Promise<Answer> {
   return new Promise((resolve, reject) => {
     const startedAt = Date.now();
+    let certificateEnds: number | null = null;
     let enough: (() => void) | undefined;
     const read = (response: IncomingMessage) => {
       const socket = response.socket as TLSSocket;
       const parts: Buffer[] = [];
       let size = 0;
-      const distrust = https && !socket.authorized ? String(socket.authorizationError) : "";
-      const ends = https && (!distrust || distrust === ENDED) ? Date.parse(socket.getPeerCertificate()?.valid_to) : NaN;
+      const ends = https ? Date.parse(socket.getPeerCertificate()?.valid_to) : NaN;
       const done = () => {
         const status = response.statusCode ?? 0;
         rememberVisit({ host, status, bytes: size, ms: Date.now() - startedAt });
@@ -87,7 +93,7 @@ function ask(router: string, { https, host, path }: Address, cookies: string, si
           status, type: response.headers["content-type"] ?? "", headers: response.rawHeaders.filter((_, place) => place % 2 === 0).map((name) => name.toLowerCase()),
           body: Buffer.concat(parts).toString("utf8"),
           to: response.headers.location, cookies: response.headers["set-cookie"] ?? [],
-          distrust, ends: Number.isNaN(ends) ? null : ends,
+          ends: Number.isNaN(ends) ? null : ends,
         });
       };
       response.on("data", (part: Buffer) => {
@@ -108,11 +114,18 @@ function ask(router: string, { https, host, path }: Address, cookies: string, si
       },
     };
     const request = https
-      // The certificate is looked at, not relied on: nothing secret is sent, and a page behind a bad one is a finding.
-      ? httpsRequest({ ...options, port: 443, servername: host, rejectUnauthorized: false }, read)
+      ? httpsRequest({ ...options, port: 443, servername: host, rejectUnauthorized: true }, read)
       : httpRequest({ ...options, port: 80 }, read);
+    if (https) request.once("socket", (socket) => observeCertificate(socket as TLSSocket, (peer) => {
+      const end = Date.parse(peer.valid_to);
+      if (Number.isFinite(end)) certificateEnds = end;
+    }));
     request.on("error", (error) => {
       if (signal.aborted && enough) return enough();
+      if (https && certificateError(error)) {
+        const expired = cause(error) === ENDED;
+        return reject(new CertificateWarning(expired, expired ? certificateEnds : null));
+      }
       // The router writes down that the visitor went away.
       if (signal.aborted) rememberVisit({ host, status: 499, bytes: 0, ms: Date.now() - startedAt });
       reject(error);
@@ -169,9 +182,7 @@ function titleOf({ type, body }: Answer): string | null {
 }
 
 /** What a person would read there. */
-const textOf = ({ body }: Answer): string | null =>
-  cut(body.replace(/<(script|style|head)\b[\s\S]*?<\/\1>/gi, " ").replace(/<\/?(?:b|i|em|strong|code|a|span)\b[^>]*>/gi, "").replace(/<[^>]+>/g, " ")
-    .replace(/\s+/g, " ").trim(), 600) || null;
+const textOf = ({ body }: Answer): string | null => cut(htmlText(body), 600) || null;
 
 /** Traefik's own words, for an address it doesn't know or an app that doesn't answer. An app says it differently. */
 const routerSays = ({ type, body }: Answer, words: RegExp) => /^(text\/plain|$)/.test(type) && words.test(body.trim());
@@ -196,10 +207,6 @@ function judge({ answer, circle, onTo }: Visit): Pick<PageCheck, "state" | "word
     return { state: "silent", words: `doesn't answer (${status})` };
   }
   if (status >= 500) return { state: "broken", words: `answers with an error (${status}${MEANS[status] ? `: ${MEANS[status]}` : ""})` };
-  if (answer.distrust) {
-    return { state: "certificate", words: `opens only after a security warning, because ${
-      answer.distrust === ENDED ? "its certificate has ended" : "its address has no valid certificate yet"}` };
-  }
   if (circle) return { state: "broken", words: "sends its visitors around in circles" };
   if (onTo) return { state: "opens", words: `opens and sends visitors on to ${onTo}` };
   if (status === 401) return { state: "opens", words: "opens and asks for a sign-in" };
@@ -227,6 +234,9 @@ export async function checkPage(address: Address, { signal, timeoutMs = TIMEOUT_
     return result(state, words, seen.answer);
   } catch (error) {
     signal?.throwIfAborted();
+    if (error instanceof CertificateWarning) {
+      return { ...result("certificate", `opens only after a security warning, because ${error.message}`), certificateEnds: error.ends };
+    }
     const seconds = Math.round(timeoutMs / 1000);
     if (limit.aborted) return result("silent", `doesn't answer within ${seconds} second${seconds === 1 ? "" : "s"}`);
     if (NO_CONNECTION.has(cause(error))) return result("no-router", "can't be reached, because the router that all addresses go through isn't running");

@@ -16,14 +16,26 @@ vi.mock("node:http", async (importOriginal) => {
 });
 vi.mock("node:https", async () => {
   const { request } = await import("node:http");
-  return { request: (options: import("node:http").RequestOptions, read: (response: import("node:http").IncomingMessage) => void) =>
-    request(options, (response) => {
+  const { EventEmitter } = await import("node:events");
+  return { request: (options: import("node:https").RequestOptions, read: (response: import("node:http").IncomingMessage) => void) => {
+    expect(options.rejectUnauthorized).toBe(true);
+    expect(options.servername).toBe("shop.example.com");
+    if (!router.certificate.authorized) {
+      const req = new EventEmitter();
+      const socket = Object.assign(new EventEmitter(), { getPeerCertificate: () => ({ raw: Buffer.of(1), valid_to: router.certificate.ends }) });
+      return Object.assign(req, { end() {
+        req.emit("socket", socket);
+        socket.emit("secure");
+        req.emit("error", Object.assign(new Error("Certificate rejected"), { code: router.certificate.error }));
+      } });
+    }
+    return request(options, (response) => {
       Object.assign(response.socket, {
-        authorized: router.certificate.authorized, authorizationError: router.certificate.error,
         getPeerCertificate: () => ({ valid_to: router.certificate.ends }),
       });
       read(response);
-    }) };
+    });
+  } };
 });
 
 import { ownVisits } from "./own-visits";
@@ -62,10 +74,13 @@ const goKnowsNothing: RequestListener = (_, response) => {
   response.writeHead(404, { "Content-Length": 19, "Content-Type": "text/plain; charset=utf-8", Date: "Sat, 26 Dec 2026 21:57:09 GMT", "X-Content-Type-Options": "nosniff" }).end("404 page not found\n");
 };
 /** One answer per path; `to` sends the visitor on. */
-const site = (pages: Record<string, { to: string; cookie?: string } | RequestListener>): RequestListener => (request, response) => {
-  const page = pages[request.url!] ?? html("nothing here", 404);
-  if (typeof page === "function") return page(request, response);
-  response.writeHead(302, { location: page.to, ...(page.cookie ? { "set-cookie": page.cookie } : {}) }).end();
+const site = (pages: Record<string, { to: string; cookie?: string } | RequestListener>): RequestListener => {
+  const routes = new Map(Object.entries(pages));
+  return (request, response) => {
+    const page = routes.get(request.url ?? "") ?? html("nothing here", 404);
+    if (typeof page === "function") return page(request, response);
+    response.writeHead(302, { location: page.to, ...(page.cookie ? { "set-cookie": page.cookie } : {}) }).end();
+  };
 };
 
 it("opens like it would for a visitor, with its own address", async () => {
@@ -96,6 +111,11 @@ it("follows the app to its sign-in page and judges what is there", async () => {
 
   app = site({ "/": { to: "http://shop.localhost/login?next=1" }, "/login?next=1": html("Oh no: <b>database</b> is <i>gone</i>", 500) });
   expect(await checkPage(shop)).toMatchObject({ state: "broken", ok: false, status: 500, words: "answers with an error (500: a problem inside the app)", said: "Oh no: database is gone" });
+});
+
+it("reports only visible text from an error page", async () => {
+  app = html('<head><style>hidden</style></head><div title="1 > 0">Port <b>8</b>0 &amp; 443</div><iframe>omit this</iframe><script>hidden', 500);
+  expect((await checkPage(shop)).said).toBe("Port 80 & 443");
 });
 
 it("keeps the cookies on the way, because some apps send everybody round until they have one", async () => {
@@ -191,10 +211,13 @@ it("knows until when the certificate is good, and what is wrong with it", async 
   expect(router.asked[0].port).toBe(443);
   router.certificate = { authorized: false, error: "CERT_HAS_EXPIRED", ends: "Jan  1 00:00:00 2020 GMT" };
   expect(await checkPage(secure)).toMatchObject({
-    state: "certificate", ok: false, certificateEnds: Date.UTC(2020, 0, 1), words: "opens only after a security warning, because its certificate has ended",
+    state: "certificate", ok: false, status: null, certificateEnds: Date.UTC(2020, 0, 1), words: "opens only after a security warning, because its certificate has ended",
   });
   router.certificate = { authorized: false, error: "DEPTH_ZERO_SELF_SIGNED_CERT", ends: "Jan  1 00:00:00 2099 GMT" };
   // This one is the router's stopgap. Its end means nothing.
   expect(await checkPage(secure)).toMatchObject({ certificateEnds: null, words: expect.stringContaining("no valid certificate yet") });
+  router.certificate.error = "ERR_TLS_CERT_ALTNAME_INVALID";
+  expect(await checkPage(secure)).toMatchObject({ state: "certificate", status: null, certificateEnds: null });
+  expect(router.asked).toHaveLength(1);
   expect(await checkPage(shop)).toMatchObject({ certificateEnds: null });
 });

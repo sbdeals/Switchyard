@@ -16,6 +16,7 @@ import { quoted } from "../gateway/redact";
 import { tool } from "../gateway/registry";
 import type { Tool, ToolContext, ToolResult } from "../gateway/types";
 import { appUrl } from "../app-url";
+import { htmlText } from "../html-text";
 import { TAKES } from "./catalogue";
 import { call, refused, through, type Answer, type CallOptions } from "./reach";
 import { kitState, partState } from "./state";
@@ -117,9 +118,6 @@ export function matchOf(text: string, query: string): Match {
   return wanted.every((token) => has.has(token)) ? "words" : "similar";
 }
 
-/** The place where it was found comes with marks of a web page in it. */
-const plain = (html: string) => html.replace(/<[^>]+>/g, "").replace(/&(amp|lt|gt|quot|#x27|#39);/g, (_, name: string) => ({ amp: "&", lt: "<", gt: ">", quot: '"' })[name] ?? "'").replace(/\s+/g, " ").trim();
-
 /**
  * Paperless's own order can't be trusted with amounts and dates: it brings
  * papers that are only similar, and doesn't say so. So each find is held
@@ -164,7 +162,7 @@ const papersSearch = tool<{ search?: string; from?: string; until?: string }>({
     ]);
     const lines = finds.map((paper) => {
       const match = "match" in paper ? paper.match as Match : null;
-      const place = match && plain(paper.__search_hit__?.highlights ?? "").slice(0, 160);
+      const place = match && htmlText(paper.__search_hit__?.highlights ?? "").slice(0, 160);
       return [`${paper.id}: ${paper.title}`, dayWords(paper.created), kinds.get(paper.document_type ?? 0), senders.has(paper.correspondent ?? 0) ? `from ${senders.get(paper.correspondent!)}` : "", match && `${SAYS[match]}${place ? `: "${place}"` : ""}`]
         .filter(Boolean).join(", ");
     });
@@ -356,7 +354,7 @@ function signOf(currency: string): string {
 }
 /** What stands on the paper counts: an AI likes to write the currency of an example that it was shown. */
 export function currencyOn(text: string, said: string | undefined): string {
-  const word = (one: string) => new RegExp(`(?<!\\p{L})${one.replace(/[$.]/g, "\\$&")}(?!\\p{L})`, "u").test(text);
+  const word = (one: string) => new RegExp(`(?<!\\p{L})${one.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?!\\p{L})`, "u").test(text);
   const stands = (one: string) => word(one) || (/\p{L}/u.test(signOf(one)) ? word(signOf(one)) : text.includes(signOf(one)));
   const usual = usualMoney();
   if (said && stands(said)) return said;

@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 // The router always listens on the usual port. Here it is one that a test may use.
 const router = vi.hoisted(() => ({ port: 0, asked: [] as string[] }));
+const secure = vi.hoisted(() => vi.fn());
+vi.mock("node:https", () => ({ request: secure }));
 vi.mock("node:http", async (original) => {
   const http = await original<typeof Http>();
   const lookup: Http.RequestOptions["lookup"] = (_name, _options, done) => done(Object.assign(new Error("Nobody has this name."), { code: "ENOTFOUND" }), "");
@@ -21,6 +23,19 @@ afterEach(async () => { g.__switchyardRouter = undefined; router.asked = []; awa
 const near = (at: string) => ({ name: "Home Assistant", address: at, router: false });
 
 describe("calling an app", () => {
+  it("checks the kit hostname and stops on a certificate error before sending a key", async () => {
+    const badCertificate = Object.assign(new Error("Certificate rejected"), { code: "DEPTH_ZERO_SELF_SIGNED_CERT" });
+    secure.mockImplementation(() => { throw badCertificate; });
+    const spot = { name: "Home Assistant", address: "https://lights.example.com", router: true };
+    await expect(call(spot, "GET", "/api/")).rejects.toThrow(/verify the certificate/);
+    await expect(Line.open(spot, "sample")).rejects.toThrow(/verify the certificate/);
+    expect(secure).toHaveBeenCalledTimes(2);
+    for (const [options] of secure.mock.calls) {
+      expect(options).toMatchObject({ hostname: "dokploy-traefik", servername: "lights.example.com", rejectUnauthorized: true });
+    }
+    expect(router.asked).toEqual([]);
+  });
+
   it("goes through the router with the app's own name, and tries the next door if one isn't there", async () => {
     const app = keep(await pretendHomeAssistant());
     router.port = Number(new URL(app.at).port);

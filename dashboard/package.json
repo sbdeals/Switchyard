@@ -12,6 +12,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@eslint-community/regexpp": "4.12.2",
     "@fontsource-variable/bricolage-grotesque": "6.0.1",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/addon-web-links": "0.12.0",
@@ -24,6 +25,7 @@
     "lucide-react": "^1.20.0",
     "micromatch": "4.0.8",
     "next": "16.5.3",
+    "parse5": "8.1.1",
     "pg": "^8.13.1",
     "react": "19.2.4",
     "react-dom": "19.2.4",

@@ -11,6 +11,7 @@ import type { Duplex } from "node:stream";
 import { appUrl } from "../app-url";
 import { Refusal } from "../core/route";
 import { domainsOf, systemWorkspace } from "../gateway/workspace";
+import { certificateError } from "../tls-diagnostics";
 import { KITS, PARTS, type PartId } from "./catalogue";
 import { changePart, partState, readSecret } from "./state";
 
@@ -48,10 +49,11 @@ async function reach<T>({ name, address, router }: Spot, options: RequestOptions
     try {
       return await answerTo((https ? httpsRequest : httpRequest)({
         ...options, hostname: door, port: router ? usual : port || usual, agent: false, headers: { ...options.headers, Host: host },
-        // The router is on this computer, so nobody is on the way who could read along. It may still wait for its certificate.
-        ...(https && router ? { servername: hostname, rejectUnauthorized: false } : {}),
+        // Authenticate the app's host even when the TCP connection goes to a local router.
+        ...(https && { rejectUnauthorized: true, ...(router && { servername: hostname }) }),
       }));
     } catch (error) {
+      if (certificateError(error)) throw new Refusal(`Switchyard couldn't verify the certificate for ${name}. Check its address and certificate.`, 502);
       failure ??= error;
       if (!NOBODY.has(codeOf(error))) break;
     }

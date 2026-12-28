@@ -5,7 +5,7 @@ import { Resolver } from "node:dns/promises";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
-import { checkServerIdentity, connect } from "node:tls";
+import { checkServerIdentity, connect, type PeerCertificate } from "node:tls";
 import {
   createDomainStatusChecker,
   DomainAddressBlockedError,
@@ -13,6 +13,7 @@ import {
   type DomainStatusNetwork,
 } from "./domain-status";
 import { classifyDomainAddress } from "./domain-status-address";
+import { certificateError, observeCertificate } from "./tls-diagnostics";
 
 const timeoutError = () => Object.assign(new Error("Domain check timed out"), { code: "ETIMEDOUT" });
 
@@ -61,9 +62,7 @@ export const domainStatusNetwork: DomainStatusNetwork = {
         path: path.startsWith("/") && !path.startsWith("//") ? path : "/",
         headers: { Host: isIP(host) === 6 ? `[${host}]` : host },
         servername: isIP(host) ? undefined : host,
-        // Report HTTP reachability even for an untrusted certificate; the
-        // separate TLS inspection reports trust and hostname errors explicitly.
-        rejectUnauthorized: false,
+        rejectUnauthorized: true,
         agent: false,
       }, (res) => {
         clearTimeout(timer);
@@ -89,17 +88,14 @@ export const domainStatusNetwork: DomainStatusNetwork = {
         host: address,
         port: 443,
         servername: isIP(host) ? undefined : host,
-        rejectUnauthorized: false,
+        rejectUnauthorized: true,
       });
+      let presented: PeerCertificate | undefined;
+      observeCertificate(socket, (certificate) => { presented = certificate; });
       const timer = setTimeout(() => socket.destroy(timeoutError()), timeoutMs);
-      socket.once("error", (error) => {
-        clearTimeout(timer);
-        reject(error);
-      });
-      socket.once("secureConnect", () => {
+      const inspect = (cert: PeerCertificate, authorized: boolean) => {
         clearTimeout(timer);
         try {
-          const cert = socket.getPeerCertificate();
           const x509 = new X509Certificate(cert.raw);
           const validTo = new Date(cert.valid_to).toISOString();
           const issuer = cert.issuer?.O || cert.issuer?.CN || x509.issuer || null;
@@ -108,14 +104,20 @@ export const domainStatusNetwork: DomainStatusNetwork = {
             validTo,
             hostnameMatch: checkServerIdentity(host, cert) === undefined,
             selfSigned: x509.subject === x509.issuer && x509.verify(x509.publicKey),
-            authorized: socket.authorized,
+            authorized,
           });
         } catch (error) {
           reject(error);
         } finally {
           socket.destroy();
         }
+      };
+      socket.once("error", (error) => {
+        clearTimeout(timer);
+        if (presented && certificateError(error)) inspect(presented, false);
+        else reject(error);
       });
+      socket.once("secureConnect", () => inspect(socket.getPeerCertificate(), socket.authorized));
     });
   },
 };
