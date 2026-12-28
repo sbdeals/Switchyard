@@ -43,10 +43,11 @@ export function useWorkspacePolling(initial: WorkspaceData, projectId: string | 
         const query = new URLSearchParams(volumes ? { volumes: "1" } : undefined);
         serviceIds?.forEach((id) => query.append("serviceId", id));
         const response = await fetch(`/api/workspace?${query}`, { cache: "no-store", signal });
+        signal.throwIfAborted();
         const expired = response.status === 401 || (response.redirected && new URL(response.url).pathname === "/login");
         // Drop tab-only recordings on access loss, independently of whether
         // the user dismisses the banner to keep editing an unsaved form.
-        if (!signal.aborted && (expired || response.status === 403)) setAccessDenied(true);
+        if (expired || response.status === 403) setAccessDenied(true);
         if (expired) {
           // Keep unsaved forms mounted, matching the shared action boundary.
           noticeSessionExpired();

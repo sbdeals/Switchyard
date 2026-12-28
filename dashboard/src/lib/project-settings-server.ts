@@ -1,11 +1,11 @@
 import "server-only";
 
+import { completeTeamProject, restoreTeamProject, retireTeamProject } from "./team/access";
 import { request } from "./dokploy";
 import { listRuntimeStates } from "./docker";
 import {
   projectInventoryKey,
   projectResources,
-  requireOwnedProject,
   sortEnvironments,
   validateEnvironmentName,
   validateProjectDeletion,
@@ -34,6 +34,7 @@ type EnvironmentSummary = {
 } & Partial<Record<(typeof resourceTypes)[number][0], ResourceSummary[]>>;
 interface ProjectSummary {
   projectId: string;
+  organizationId?: string;
   name: string;
   description?: string | null;
   environments: EnvironmentSummary[];
@@ -42,21 +43,40 @@ interface ProjectSummary {
 async function ownedProject(projectId: string) {
   // Always use the caller's fresh project.all, never the system probe session.
   const projects = await request<ProjectSummary[]>("project.all");
-  return requireOwnedProject(projects, projectId);
+  const matches = projects.filter(project => project.projectId === projectId);
+  if (matches.length !== 1) throw new Error("Project not found or access denied.");
+  return matches[0];
 }
 
 export async function getProjectSettings(projectId: string): Promise<ProjectSettings> {
-  await ownedProject(projectId);
+  return (await projectSnapshot(projectId)).settings;
+}
+
+async function projectMembership(projectId: string) {
+  const listed = await ownedProject(projectId);
   const [project, member] = await Promise.all([
     request<ProjectSummary>(`project.one?projectId=${encodeURIComponent(projectId)}`),
-    request<{ role: string }>("user.get"),
+    request<{ role: string; organizationId?: string; activeOrganizationId?: string }>("user.get"),
   ]);
+  if (project?.projectId !== projectId) throw new Error("Project not found or access denied.");
+  // Older Dokploy versions can omit the organization on project summaries.
+  // Bind every supplied ID to the same explicit organization membership.
+  const org = member?.organizationId;
+  const organizationId = typeof org === "string" && /^[\w-]{1,128}$/.test(org) &&
+    [member.activeOrganizationId, listed.organizationId, project.organizationId].every(id => id === undefined || id === org)
+    ? org : undefined;
+  const canDelete = !!organizationId && (member.role === "owner" || member.role === "admin");
+  return { project, organizationId, canDelete };
+}
+
+async function projectSnapshot(projectId: string) {
+  const { project, organizationId, canDelete } = await projectMembership(projectId);
   const result: ProjectSettings = {
     projectId: project.projectId,
     name: project.name,
     description: project.description ?? "",
     // Members' inventories may hide services that project.remove would delete.
-    canDelete: member.role === "owner" || member.role === "admin",
+    canDelete,
     environments: sortEnvironments(project.environments).map((environment) => ({
       environmentId: environment.environmentId,
       name: environment.name,
@@ -89,7 +109,7 @@ export async function getProjectSettings(projectId: string): Promise<ProjectSett
   } catch {
     // Without the Docker socket the confirmation uses Dokploy's deploy status.
   }
-  return result;
+  return { settings: result, organizationId };
 }
 
 export async function updateProjectSettings(projectId: string, name: string, description: string): Promise<void> {
@@ -152,20 +172,38 @@ export async function deleteProjectSettings(
   acknowledged: boolean,
   reviewedInventory: string,
 ): Promise<void> {
-  const project = await getProjectSettings(projectId);
+  const { settings: project, organizationId } = await projectSnapshot(projectId);
+  if (!organizationId) throw new Error("Cannot verify the project organization.");
   const error = validateProjectDeletion(project, typedName, selectedProjectId, acknowledged);
   if (error) throw new Error(error);
   if (projectInventoryKey(project) !== reviewedInventory) {
     throw new Error("Project services changed. Review the list and confirm deletion again.");
   }
 
-  await removeServices(projectResources(project));
-  // If another user added a service while cleanup ran, preserve the project.
-  const remaining = await getProjectSettings(projectId);
-  const confirmationError = validateProjectDeletion(remaining, typedName, selectedProjectId, acknowledged);
-  if (confirmationError) throw new Error(confirmationError);
-  if (projectResources(remaining).length) {
-    throw new Error("Project services changed during deletion. Review the remaining services and try again.");
+  // Only the caller that acquired this fence may release it on failure.
+  const operation = await retireTeamProject(organizationId, projectId);
+  try {
+    await removeServices(projectResources(project));
+    const { settings: remaining, organizationId: currentOrg } = await projectSnapshot(projectId);
+    if (currentOrg !== organizationId) throw new Error("Cannot verify the project organization.");
+    const confirmationError = validateProjectDeletion(remaining, typedName, selectedProjectId, acknowledged);
+    if (confirmationError) throw new Error(confirmationError);
+    if (projectResources(remaining).length) {
+      throw new Error("Project services changed during deletion. Review the remaining services and try again.");
+    }
+    await request("project.remove", { method: "POST", body: { projectId } });
+  } catch (failure) {
+    // An interrupted removal may already have committed. Reopen only for
+    // new grants after a fresh check of both the project and the caller.
+    const current = await projectMembership(projectId).catch(() => undefined);
+    if (current?.organizationId === organizationId && current.canDelete) {
+      await restoreTeamProject(organizationId, projectId, operation).catch(() => {
+        // Leave access closed if storage is unavailable. Keep the original failure.
+      });
+    }
+    throw failure;
   }
-  await request("project.remove", { method: "POST", body: { projectId } });
+  // The removal has committed. A failed metadata cleanup must never retry
+  // deletion or lift the fence.
+  await completeTeamProject(organizationId, projectId, operation).catch(() => undefined);
 }

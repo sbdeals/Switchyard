@@ -4,6 +4,43 @@ What is new in each version, for the people who use it. The text of a version
 also opens its page under [Releases](https://github.com/sbdeals/switchyard/releases),
 where older versions are described too.
 
+## Unreleased
+
+- Check a folder locally with `switchyard deploy --check`. A folder with a
+  root `index.html` and only supported public assets can deploy as a static site.
+- Discover and test local models, approved subscription CLIs and compatible
+  servers. Load GGUF files with llama.cpp, choose a workspace default and
+  pin a different model to a project.
+- Pair Linux, Windows and macOS computers in [Devices](docs/devices.md).
+  Approve a fingerprint, assign projects and choose a permanent or temporary
+  membership. Share AI or Docker capacity, delegate work and drain to a standby.
+- Move a Devices app between approved Docker hosts with the same dashboard
+  link and encrypted `/data` checkpoints. Standbys restore the last committed
+  files and embedded databases after a disconnect. The CLI and MCP can
+  move, resume and send requests to these apps.
+- Standard installs automatically recheck project access while detached
+  workers and agents are active. Expiry and revocation remain independent.
+- The desktop app identifies Colima and OrbStack by name. A working local
+  ingress no longer triggers the warning about disabled app links.
+- Invite a viewer or operator to one project's jobs. Review activity and
+  revoke access independently of compute membership. Use the same permissions
+  through the CLI and scoped MCP tools.
+- On macOS, `switchyard up` publishes Dokploy in host mode on Colima and
+  keeps the existing port during upgrades. Windows keeps Swarm ingress.
+  Explicit Docker engine choices take precedence over automatic discovery.
+  Workers with a separate home can use `join --allow-apps --docker-socket`.
+- Get a [local HTTP link](docs/cli.md#local-ingress-demo-domain-routing)
+  on desktop. After the first deploy, start `switchyard local-ingress up`
+  and use `deploy --domain`. The CLI checks the app before printing a
+  ready link. The dashboard skips disabled links and shows public HTTPS
+  routes first for remote viewers.
+- AI connection tests accept valid text that hits the short token limit.
+  Regular jobs, Workbench and workflow drafts still require complete replies.
+- Cancelled refreshes and denied role lookups no longer trigger a false
+  session expiry notice. Next.js development assets load on numeric loopback.
+  Wire Bus accepts macOS system aliases for temporary directories while
+  continuing to reject symlinks within storage paths.
+
 ## 1.2.0
 
 - Give a teammate or AI agent access to one project or environment. Open

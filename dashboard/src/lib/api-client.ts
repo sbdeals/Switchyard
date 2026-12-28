@@ -16,6 +16,10 @@ export async function apiFetch(...args: Parameters<typeof fetch>): Promise<Respo
     error?: unknown; code?: unknown; readonlyRejected?: unknown;
   } | null;
   if (response.status === 401 || loginRedirect || data?.code === "unauthenticated") {
+    // A superseded poll may have received headers before its body was
+    // cancelled. Its 401 cannot establish that the current session expired.
+    const signal = args[1]?.signal ?? (args[0] instanceof Request ? args[0].signal : undefined);
+    signal?.throwIfAborted();
     // Reads are mostly refreshes that nobody asked for.
     if ((args[1]?.method ?? "GET") === "GET") noticeSessionExpired();
     else setSessionExpired(true);

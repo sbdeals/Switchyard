@@ -4,6 +4,8 @@ import { buildContextGraph } from "../context-graph/builder";
 import type { UnifiedContextSnapshot } from "../context-graph/types";
 import { sessionExpiredResult } from "../session-action-error";
 import { prepareAction, serviceType } from "./actions";
+import { preference, runSelected } from "../ai-connections/runtime";
+import { isRegistryDriver } from "./types";
 import { errorLines, runDriverTurn } from "./drivers";
 import { AgentError, conflict, forbidden } from "./errors";
 import { digest, handoffSessionDriver, sessionSummary } from "./handoff";
@@ -75,6 +77,7 @@ export class AgentSupervisor {
     private readonly actorId?: string,
     private readonly secrets: readonly string[] = [],
     private readonly organization: (projectId: string) => string | undefined = () => undefined,
+    private readonly connectionOrg?: string,
   ) {}
 
   private async observe(scope: AgentScope, includeLogs = false) {
@@ -92,13 +95,27 @@ export class AgentSupervisor {
     if (!this.hasAccess(session, session.resources)) forbidden();
   };
 
-  async create(scope: AgentScope, driverId: AgentDriverId) {
+  async preferred(scope: AgentScope) {
+    if (!this.canEdit || !this.connectionOrg || !this.hasAccess(scope)) return;
+    return preference(this.connectionOrg, scope.projectId);
+  }
+
+  private async checkedDriver(scope: AgentScope, id?: AgentDriverId): Promise<AgentDriverId> {
+    if (isRegistryDriver(id) || id === "builtin") return id;
+    const choice = await this.preferred(scope);
+    const current = typeof choice === "string" ? choice : choice?.id;
+    if (id && id !== current) throw new AgentError(409, "AI connection changed. Refresh the session.");
+    return current ?? "builtin";
+  }
+
+  async create(scope: AgentScope, driverId?: AgentDriverId) {
     if (!this.hasAccess(scope)) forbidden();
+    const activeDriver = await this.checkedDriver(scope, driverId);
     const { snapshot } = await this.observe(scope);
     const now = new Date().toISOString();
     const session: AgentSession = {
       projectId: scope.projectId, environmentId: scope.environmentId, organizationId: this.organization(scope.projectId), id: randomUUID(),
-      activeDriver: driverId, createdAt: now, updatedAt: now, cursor: snapshot.cursor,
+      activeDriver, createdAt: now, updatedAt: now, cursor: snapshot.cursor,
       snapshots: [], resources: [], turns: [], handoffs: [], approvals: [],
     };
     attach(session, snapshot);
@@ -129,11 +146,11 @@ export class AgentSupervisor {
     return this.store.update(id, async (session) => {
       this.authorize(session);
       checkDriver(session, expectedDriverId);
-      return { session, packet: handoffSessionDriver(session, driverId) };
+      return { session, packet: handoffSessionDriver(session, await this.checkedDriver(session, driverId)) };
     });
   }
 
-  turn(id: string, input: TurnRequest) {
+  turn(id: string, input: TurnRequest, signal?: AbortSignal) {
     return this.store.update(id, async (session) => {
       this.authorize(session);
       checkDriver(session, input.expectedDriverId);
@@ -144,10 +161,13 @@ export class AgentSupervisor {
       const prompt = redact(input.prompt?.trim() ?? "");
       const action = input.kind === "plan"
         ? (await prepareAction(snapshot, input, randomUUID(), redact))?.action : undefined;
+      const org = this.connectionOrg;
       const result = await runDriverTurn(session.activeDriver, {
         kind: input.kind, snapshot, prompt, history: sessionSummary(session),
         plan: action && { kind: action.kind, targetName: action.targetName, risk: action.risk },
-      }, this.actorId, redact, this.canEdit);
+      }, this.actorId, redact, this.canEdit, org
+        ? (driver, instructions, prompt) => runSelected(org, session.projectId, driver, instructions, prompt, signal)
+        : undefined);
       session.turns.push({
         id: randomUUID(), createdAt: new Date().toISOString(), kind: input.kind, driverId: session.activeDriver,
         cursor: snapshot.cursor, prompt, response: result.text, source: result.source,

@@ -1,3 +1,6 @@
+import { mkdtemp, rmdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const ctx = vi.hoisted(() => ({
@@ -138,6 +141,27 @@ describe.each(["loginAction", "signupAction"] as const)("%s session cookie", (na
       name === "signupAction" ? ["/api/auth/sign-up/email", "/api/auth/sign-in/email"] : ["/api/auth/sign-in/email"],
     );
   });
+});
+
+it("accepts the new login cookie on the first AI canvas refresh", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "login-ai-"));
+  try {
+    vi.stubEnv("SWITCHYARD_AI_NODES_DIR", directory);
+    const { GET } = await import("../api/ai-nodes/route");
+    const form = new FormData();
+    form.set("email", "user@example.test");
+    form.set("password", "synthetic-user-password");
+    expect(await redirectedTo(() => actions.loginAction({}, form))).toBe("/");
+    const [name, value] = ctx.set.mock.calls[0];
+    const response = await GET(new Request("http://127.0.0.1:3001/api/ai-nodes", {
+      headers: { cookie: `${name}=${value}` },
+    }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ nodes: [], canEdit: true });
+    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual([
+      "/api/auth/sign-in/email", "/api/project.all", "/api/user.get",
+    ]);
+  } finally { await rmdir(directory); }
 });
 
 it("doesn't take two-factor sign-in for a session", async () => {

@@ -120,6 +120,20 @@ async function createNode(query = scope): Promise<AiNode> {
 }
 
 describe("AI node authorization", () => {
+  it("refuses provider keys over plain remote HTTP and blocks Switchyard credentials on secure requests", async () => {
+    vi.stubEnv("SWITCHYARD_ASSUME_HTTPS", "");
+    const response = await create(new Request("http://dashboard.test/api/ai-nodes" + scope, {
+      method: "POST", headers: { origin: "http://dashboard.test", cookie: SESSION_COOKIE + "=" + session.token },
+      body: JSON.stringify(config),
+    }));
+    expect(response.status).toBe(403);
+    expect(await response.text()).not.toMatch(privateData);
+    for (const field of ["name", "apiKey", "defaultModel", "fallbackModel"]) {
+      await call("create", { body: { ...config, [field]: "sy_device_" + "a_b-".repeat(10) } }, 400);
+    }
+    expect((await call("list")).nodes).toEqual([]);
+  });
+
   it.each(allRoutes)("validates the caller's sealed session on %s before backend access", async (route) => {
     const expired = sealSession({ ...identity, iat: Date.now() - (SESSION_MAX_AGE + 1) * 1000 });
     for (const cookie of ["", "forged", expired]) {
@@ -168,6 +182,24 @@ describe("AI node authorization", () => {
       vi.mocked(fetch).mockResolvedValueOnce(new Response(config.apiKey, { status }));
       await call("probe", { id }, status);
     }
+    expect(probeAiNode).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [200, 403, "forbidden"],
+    [401, 401, "unauthenticated"],
+    [503, 503, "unavailable"],
+  ] as const)("rechecks the caller after a role-only 401 when project.all returns %s", async (status, expected, code) => {
+    const { id } = await createNode();
+    vi.mocked(fetch).mockClear()
+      .mockResolvedValueOnce(Response.json(workspace.tree))
+      .mockResolvedValueOnce(new Response(null, { status: 401 }))
+      .mockResolvedValueOnce(Response.json(status === 200 ? workspace.tree : null, { status }));
+    expect(await call("probe", { id }, expected)).toMatchObject({ code });
+    expect(vi.mocked(fetch).mock.calls.map(([url, init]) => {
+      expect(new Headers(init?.headers).get("cookie")).toBe(identity.dokployCookie);
+      return new URL(String(url)).pathname;
+    })).toEqual(["/api/project.all", "/api/user.get", "/api/project.all"]);
     expect(probeAiNode).not.toHaveBeenCalled();
   });
 

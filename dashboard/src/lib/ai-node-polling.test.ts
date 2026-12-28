@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAiNodes } from "../components/use-ai-nodes";
 import type { AiNode } from "./ai-node";
+import { isSessionExpired, setSessionExpired } from "./session-expiry";
 
 const ui = vi.hoisted(() => ({
   state: [] as unknown[], index: 0, fetch: vi.fn(),
@@ -37,11 +38,42 @@ beforeEach(() => {
   vi.stubGlobal("document", { hidden: false });
 });
 afterEach(() => {
+  setSessionExpired(false);
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
 describe("AI canvas requests", () => {
+  it("does not expire a newly loaded workspace when a cancelled request returns 401", async () => {
+    let finish!: (response: Response) => void;
+    ui.fetch.mockReturnValueOnce(new Promise<Response>(done => { finish = done; }));
+    TestCanvas();
+    const cancel = ui.effect();
+    cancel?.();
+    ui.fetch.mockResolvedValueOnce(Response.json({ nodes: [model], canEdit: false }));
+    await poll();
+    finish(new Response(null, { status: 401 }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(isSessionExpired()).toBe(false);
+    expect(TestCanvas()).toMatchObject({ nodes: [model], issue: "" });
+  });
+
+  it("clears AI details and shows only the session recovery notice on expiry", async () => {
+    ui.fetch.mockResolvedValueOnce(Response.json({ nodes: [model], canEdit: true }));
+    expect((await poll(true, false)).canEdit).toBe(true);
+    ui.fetch.mockResolvedValueOnce(Response.json({ code: "unauthenticated" }, { status: 401 }));
+    expect(await poll()).toMatchObject({ nodes: [], canEdit: false, issue: "", ready: true });
+    expect(isSessionExpired()).toBe(true);
+  });
+
+  it("distinguishes an AI access denial from a session or network failure", async () => {
+    ui.fetch.mockResolvedValueOnce(Response.json({ code: "forbidden" }, { status: 403 }));
+    expect(await poll()).toMatchObject({ nodes: [], canEdit: false, issue: expect.stringMatching(/access/i) });
+    expect(isSessionExpired()).toBe(false);
+    ui.fetch.mockRejectedValueOnce(new TypeError("network error"));
+    expect((await poll()).issue).toContain("Refresh");
+  });
+
   it("loads bindings for the drawer without probing even an editable, unchecked model", async () => {
     const bound = { ...model, connectedServiceIds: ["app"] };
     ui.fetch.mockResolvedValueOnce(Response.json({ nodes: [bound], canEdit: true }));

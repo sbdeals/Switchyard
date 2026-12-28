@@ -38,7 +38,7 @@ export async function PlatformPage({ path, children, siteDirectory = false }: {
             ? "An owner or administrator can open this area. Ask your team for access."
             : "We could not reach your workspace. Try again in a moment."}</p>
           : <>
-            {path !== "/stacks" && !process.env.SWITCHYARD_STORE_URL && (
+            {path !== "/stacks" && path !== "/devices" && !process.env.SWITCHYARD_STORE_URL && (
               <p className="mb-4 rounded-lg border border-border-strong p-3 text-sm text-warn">
                 {path === "/publisher"
                   ? "Publisher checks and history are temporary. Site access plans use the dashboard data folder."

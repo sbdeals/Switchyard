@@ -99,11 +99,30 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.resetAllMocks();
   ui.states = [];
+  vi.stubGlobal("location", new URL("https://dashboard.test"));
   vi.stubGlobal("fetch", ui.fetch);
 });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe("AI node dialog", () => {
+  it("keeps credentials out of AI requests on an insecure dashboard and rejects Switchyard keys", async () => {
+    render(null);
+    await click(cloud);
+    render(null);
+    choose("Provider", "openai");
+    change(control("input", "type", "password"), { value: "new-key" });
+    render(null);
+    vi.stubGlobal("location", new URL("http://dashboard.test"));
+    await submit();
+    expect(render(null)).toContain("Use HTTPS or a loopback dashboard");
+    vi.stubGlobal("location", new URL("http://127.0.0.1:3001"));
+    change(control("input", "type", "password"), { value: "sy_mcp_" + "a_b-".repeat(10) });
+    render(null);
+    await submit();
+    expect(render(null)).toContain("Keep Switchyard credentials out of AI settings");
+    expect(ui.fetch).not.toHaveBeenCalled();
+  });
+
   it("starts with the destination and two keyboard-accessible choices only", async () => {
     const html = render(null);
     expect(html).toContain("Demo / Production");

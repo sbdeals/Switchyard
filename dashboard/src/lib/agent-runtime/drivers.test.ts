@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { testConnection } from "../ai-connections/runtime";
 import { listDrivers, runDriverTurn, validateDriverEndpoint } from "./drivers";
 import { DRIVER_IDS, type DriverInput } from "./types";
 
@@ -192,6 +193,23 @@ describe("endpoint adapters", () => {
       expect(result.text).not.toContain(message.content);
     }
     expect(network).toHaveBeenCalledTimes(bad.length);
+  });
+
+  it("uses a limited completion for an explicit connection test only", async () => {
+    vi.stubEnv("SWITCHYARD_OPENAI_BASE_URL", "http://localhost:1234");
+    const choice = { finish_reason: "length", message: { role: "assistant", content: "canary" } };
+    const check = () => testConnection("org", "owner", "openai-compatible");
+    network.mockResolvedValueOnce(Response.json({ choices: [choice] }));
+    expect(await check()).toEqual({ ok: true, latencyMs: expect.any(Number) });
+    expect(JSON.parse(String(network.mock.calls[0][1]?.body)).max_tokens).toBe(64);
+    for (const response of [
+      { choices: [choice, choice] }, { choices: [choice], error: "canary" }, { choices: [{ ...choice, refusal: "canary" }] },
+      { choices: [{ ...choice, finish_reason: "content_filter" }] }, { choices: [choice], padding: "a".repeat(131073) },
+      { choices: [{ ...choice, message: { content: "  " } }] }, { choices: [{ ...choice, message: { content: "x", tool_calls: [{}] } }] },
+    ]) {
+      network.mockResolvedValueOnce(Response.json(response));
+      await expect(check()).rejects.toMatchObject({ status: 502 });
+    }
   });
 });
 

@@ -77,6 +77,7 @@ function nodeChoice({ id, projectId, environmentId }: AiNode) {
 export function connectionStatus(connection: AiNode | DriverOption) {
   if ("available" in connection) {
     if (!connection.available) return "Unavailable on this server";
+    if (connection.id.startsWith("ai-")) return `Switchyard default · ${connection.detail}`;
     return connection.authMode === "subscription" ? "CLI detected · Login checked on use" : "Model available";
   }
   switch (connection.lastProbe?.status) {
@@ -128,6 +129,7 @@ export function WorkflowAgents({ active, busy, onAccessLost, onReview }: Props) 
   const [proposal, setProposal] = useState<WorkflowInput>();
   const [pending, setPending] = useState("");
   const [error, setError] = useState("");
+  const initial = useRef(true);
   const inFlight = useRef<AbortController | null>(null);
   const driver = connections?.drivers.find(item => item.id === choice);
   const node = connections?.nodes.find(item => nodeChoice(item) === choice);
@@ -139,7 +141,7 @@ export function WorkflowAgents({ active, busy, onAccessLost, onReview }: Props) 
     const controller = new AbortController();
     const { signal } = controller;
     Promise.allSettled([
-      request<Pick<Connections, "drivers">>("/api/agent-drivers", signal),
+      request<{ drivers: DriverOption[]; preference?: string | DriverOption }>("/api/agent-drivers", signal),
       request<Pick<Connections, "nodes">>("/api/ai-nodes", signal),
     ]).then(([runtime, saved]) => {
       if (signal.aborted) return;
@@ -150,8 +152,13 @@ export function WorkflowAgents({ active, busy, onAccessLost, onReview }: Props) 
           setError("Some connections could not load. Try refreshing or use the prompt below.");
         }
       }
+      const preferred = runtime.status === "fulfilled" ? runtime.value.preference : undefined;
+      const drivers = runtime.status === "fulfilled" ? runtime.value.drivers : [];
+      const savedDefault = typeof preferred === "object" && preferred.id !== "builtin" ? preferred : undefined;
+      if (initial.current) setChoice(typeof preferred === "string" ? preferred : savedDefault?.id ?? "");
+      initial.current = false;
       setConnections({
-        drivers: runtime.status === "fulfilled" ? runtime.value.drivers : [],
+        drivers: savedDefault ? [savedDefault, ...drivers] : drivers,
         nodes: saved.status === "fulfilled" ? saved.value.nodes : [],
       });
     });
@@ -202,7 +209,7 @@ export function WorkflowAgents({ active, busy, onAccessLost, onReview }: Props) 
                   <option value="">Choose a connection</option>
                   <optgroup label="Server connections">
                     {connections?.drivers.map(item => (
-                      <option key={item.id} value={item.id}>{driverName(item)} · {item.available ? "Available" : "Unavailable"}</option>
+                      <option key={item.id} value={item.id}>{driverName(item)} · {item.id.startsWith("ai-") ? "Saved" : item.available ? "Available" : "Unavailable"}</option>
                     ))}
                   </optgroup>
                   {!!connections?.nodes.length && <optgroup label="Saved Local AI and hosted providers">
@@ -240,7 +247,7 @@ export function WorkflowAgents({ active, busy, onAccessLost, onReview }: Props) 
             <a className="inline-flex items-center gap-1 underline underline-offset-4" href="/?tool=ai" target="_blank" rel="noopener noreferrer">
               Connect Local AI or an API key <ExternalLink size={14} aria-hidden />
             </a>
-            <p className="sy-muted text-xs">Save a local or hosted provider in Workspace, then refresh this list.</p>
+            <p className="sy-muted text-xs">Save a provider in Workspace or <a href="/devices#ai" className="underline underline-offset-2">choose a Switchyard default</a>, then refresh this list.</p>
           </div>
           <label className="sy-label">What should happen?
             <textarea className="sy-field mt-1" rows={3} maxLength={1024} autoComplete="off" value={goal} disabled={disabled}

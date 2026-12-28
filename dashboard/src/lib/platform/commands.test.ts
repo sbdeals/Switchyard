@@ -16,8 +16,8 @@ const projects: ProjectNode[] = [
 ];
 
 describe("navigation and command destinations", () => {
-  it("covers all six dashboard paths in five primary groups with a unique ID for each secondary jump", () => {
-    expect(primaryPaths.length + 1).toBe(5);
+  it("covers all seven dashboard paths in six primary groups with a unique ID for each secondary jump", () => {
+    expect(primaryPaths.length + 1).toBe(6);
     const pages = [...primaryPaths, ...healthPaths];
     expect(new Set(pages)).toEqual(new Set(Object.keys(destinations)));
     expect(new Set(sections.map(([path]) => path))).toEqual(new Set(pages.filter(page => page !== "/")));
@@ -37,6 +37,8 @@ describe("navigation and command destinations", () => {
 
   it.each([
     ["team access", "/publisher#project-sites"],
+    ["pair a computer", "/devices#machines"],
+    ["AI connections", "/devices#ai"],
     ["publish a website", "/publisher#publish"],
     ["DNS", "/publisher#domain-check"],
     ["Claude Code", "/workflows#workflow-agents"],

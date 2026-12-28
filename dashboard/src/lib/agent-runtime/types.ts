@@ -1,7 +1,18 @@
 import type { ContextCursor, UnifiedContextSnapshot } from "../context-graph/types";
 
 export const DRIVER_IDS = ["codex-cli", "claude-code", "gemini-cli", "local-ollama", "openai-compatible"] as const;
-export type AgentDriverId = typeof DRIVER_IDS[number];
+export type RegistryDriverId = typeof DRIVER_IDS[number];
+export type ConnectedDriverId = `ai-${string}` | `pool-${string}`;
+export type AgentDriverId = RegistryDriverId | ConnectedDriverId | "builtin";
+
+export function isRegistryDriver(value: unknown): value is RegistryDriverId {
+  return DRIVER_IDS.some(id => id === value);
+}
+
+export function isAgentDriver(value: unknown): value is AgentDriverId {
+  return isRegistryDriver(value) || value === "builtin" ||
+    (typeof value === "string" && /^(?:ai|pool)-[0-9a-f]{32}$/.test(value));
+}
 export type ReadAction = "context.read" | "diagnosis.run" | "plan.propose";
 export type TurnKind = "ask" | "diagnose" | "plan";
 
@@ -17,6 +28,16 @@ export interface DriverAvailability {
   available: boolean;
   detail: string;
 }
+
+export const builtinDriver: AgentDriverSpec & DriverAvailability = {
+  id: "builtin",
+  name: "Built-in analyzer",
+  authMode: "local",
+  authDescription: "Runs on the dashboard",
+  available: true,
+  detail: "No external requests.",
+  capabilities: ["context.read", "diagnosis.run", "plan.propose"],
+};
 
 export interface DriverInput {
   kind: TurnKind;

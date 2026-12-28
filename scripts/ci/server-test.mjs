@@ -33,6 +33,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs, stripVTControlCharacters } from "node:util";
 import { chromium } from "playwright-core";
+import { checkDevices } from "./device-check.mjs";
 
 const { positionals: [scenario], values: options } = parseArgs({
   allowPositionals: true,
@@ -504,6 +505,18 @@ async function installAndDeploy() {
 
 async function fresh() {
   const { apps, node, dockerfile, database, stack, everythingWorks } = await installAndDeploy();
+
+  if (process.env.SWITCHYARD_CHECK_DEVICES === "1") {
+    await step("Detect a static folder, check its archive and open its link", async (note) => {
+      const site = await folder("static-site", { "index.html": "<h1>Hello from my site</h1>" });
+      const { out } = await switchyard(["deploy", site, "--check"]);
+      assert.match(out, /static.*port: 80/);
+      const url = await deploy(site);
+      note(`Static link opened after ${await opens({ url, text: "Hello from my site" }, 300)} s`);
+    });
+    await step("Pair two CLI workers, open a Docker preview and drain to the standby", () =>
+      inDashboard("5-devices", checkDevices));
+  }
 
   await step("Restart Docker: everything comes back by itself", async (note) => {
     const started = Date.now();

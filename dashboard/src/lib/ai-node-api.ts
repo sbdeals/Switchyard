@@ -4,6 +4,7 @@ import { OTHER_PAGE_MESSAGE } from "./action-call";
 import { authorizationFailure } from "./api-auth";
 import { roleForSession, verifySessionForRequest, withVerifiedSession } from "./dokploy";
 import { isDashboardMutation } from "./request-origin";
+import { secureDashboardRequest } from "./device-transport";
 import { AiNodeError, type AiRecord } from "./ai-node-store";
 import type { AiNode, AiScope } from "./ai-node";
 
@@ -32,10 +33,15 @@ export async function aiInput(request: Request): Promise<Record<string, unknown>
       }
       chunks.push(Buffer.from(value));
     }
-    try {
-      const input = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-      if (input && typeof input === "object" && !Array.isArray(input)) return input;
-    } catch { /* Parser errors can include submitted secrets. */ }
+    let input;
+    try { input = JSON.parse(Buffer.concat(chunks).toString("utf8")); }
+    catch { /* Parser errors can include submitted secrets. */ }
+    if (input && typeof input === "object" && !Array.isArray(input)) {
+      if (typeof input.apiKey === "string" && !secureDashboardRequest(request)) {
+        throw new AiNodeError("Use HTTPS or a loopback dashboard to save a provider key.", 403);
+      }
+      return input;
+    }
   }
   throw new AiNodeError("Expected a JSON object.");
 }

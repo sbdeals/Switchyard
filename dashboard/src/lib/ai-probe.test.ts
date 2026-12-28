@@ -149,7 +149,7 @@ describe("AI probe destination checks", () => {
     await probeAiNode(node);
     const { lookup } = network.http.mock.calls[0][1];
     const lan = { address: "192.168.1.100", family: 4 };
-    for (const blocked of ["169.254.169.254", "::ffff:a9fe:a9fe", "fd00:ec2::254"]) {
+    for (const blocked of ["169.254.169.254", "::ffff:a9fe:a9fe", "fd00:ec2::254", "8.8.8.8", "2606:4700:4700::1111"]) {
       const callback = vi.fn();
       network.lookup.mockImplementationOnce((_host, _options, cb) => cb(null, [lan, { address: blocked }]));
       lookup("host.docker.internal", { all: true }, callback);

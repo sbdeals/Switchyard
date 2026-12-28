@@ -48,7 +48,13 @@ export function useAiNodes(projects: ProjectNode[], currentProject: string | nul
     }
     void refresh().catch((error) => {
       if (signal.aborted) return;
-      if (error instanceof ApiError && ([401, 403].includes(error.status) || error.code === "unavailable")) setData(empty);
+      if (error instanceof ApiError && ([401, 403].includes(error.status) || error.code === "unavailable")) {
+        // Discard previous access but mark the check complete for workspace
+        // handoffs. Session recovery already supplies the notice on a 401.
+        setData({ nodes: [], canEdit: false });
+        if (error.status === 401) return setIssue("");
+        if (error.status === 403) return setIssue("Could not verify access to AI nodes. Check your workspace permissions.");
+      }
       setIssue("Could not refresh AI nodes. Try Refresh again.");
     });
     return () => controller.abort();

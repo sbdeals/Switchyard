@@ -20,9 +20,9 @@ export function json(data: unknown, status = 200) {
 }
 
 /** Bound the actual stream, including chunked bodies. Do not normalize signed bytes. */
-export async function readBody(request: Request): Promise<string> {
+export async function readBody(request: Request, limit = maxBody): Promise<string> {
   if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json" ||
-      Number(request.headers.get("content-length")) > maxBody || !request.body) throw new InvalidBody();
+      Number(request.headers.get("content-length")) > limit || !request.body) throw new InvalidBody();
   const reader = request.body.getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   let size = 0;
@@ -32,7 +32,7 @@ export async function readBody(request: Request): Promise<string> {
       const { done, value } = await reader.read();
       if (done) return body + decoder.decode();
       size += value.length;
-      if (size > maxBody) throw new InvalidBody();
+      if (size > limit) throw new InvalidBody();
       body += decoder.decode(value, { stream: true });
     }
   } catch {
@@ -77,7 +77,7 @@ async function authorize(request: Request, access: Access) {
         typeof organizationId !== "string" || !organizationId) return forbidden();
     const scope = createHash("sha256").update(JSON.stringify([organizationId, userId])).digest("hex");
     const actor: Actor = { role, scope };
-    return { principal, actor, organizationId };
+    return { principal, actor, organizationId, userId };
   } catch (error) {
     return authorizationFailure(error);
   }
@@ -90,13 +90,19 @@ export async function platformActor(request: Request, access: Access): Promise<A
 }
 
 export async function platformRoute(
-  request: Request, access: Access, handle: (actor: Actor, organizationId: string) => Promise<Response>,
+  request: Request, access: Access,
+  handle: (actor: Actor, organizationId: string, authority: {
+    userId: string;
+    tree: Awaited<ReturnType<typeof membershipForRequest>>["principal"]["tree"];
+  }) => Promise<Response>,
 ): Promise<Response> {
   const result = await authorize(request, access);
   if (result instanceof Response) return result;
   try {
     // Pin nested RPCs to the exact session that passed the membership check.
-    return await withVerifiedSession(result.principal, () => handle(result.actor, result.organizationId));
+    return await withVerifiedSession(result.principal, () => handle(result.actor, result.organizationId, {
+      userId: result.userId, tree: result.principal.tree,
+    }));
   } catch (error) {
     if (error instanceof InvalidBody) return json({ error: "Send a valid JSON request up to 128 KiB." }, 400);
     return authorizationFailure(error);

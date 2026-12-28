@@ -6,6 +6,7 @@ import { normalizeAiEndpoint } from "./ai-endpoint";
 import { aiProviderLabels, isAiModel, type AiNode, type AiProviderType, type AiScope } from "./ai-node";
 import { findAiPreset, parseAiPlan } from "./ai-nodes/catalog";
 import { openAiSecret, sealAiSecret } from "./ai-secret";
+import { containsSwitchyardCredential } from "./credential-pattern";
 import { exclusive, metadataDirectory, writeMetadata } from "./metadata-file";
 
 export class AiNodeError extends Error {
@@ -79,6 +80,7 @@ function configuration(data: Record<string, unknown>) {
 
 const fields = ["name", "providerType", "endpointUrl", "defaultModel", "fallbackModel", "position", "apiKey", "plan"];
 export function editAiNode(scope: AiScope, data: Record<string, unknown>, previous?: AiRecord): AiRecord {
+  if (containsSwitchyardCredential(JSON.stringify(data))) throw new AiNodeError("Keep Switchyard credentials out of AI settings.");
   if (!Object.keys(data).length || Object.keys(data).some((key) => !fields.includes(key))) {
     throw new AiNodeError("Provide only editable AI node fields.");
   }

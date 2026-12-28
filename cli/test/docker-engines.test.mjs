@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 
-import { darwinEngineCandidates, defaultConfig, dockerDesktopPlatform, dockerHostUrl, engineFallbackHint } from "../dist/lib.js";
+import { darwinEngineCandidates, defaultConfig, dockerDesktopPlatform, dockerHostUrl, engineFallbackHint, probeDocker } from "../dist/lib.js";
 
 const HOME = "/Users/someone";
 
@@ -54,6 +57,52 @@ test("engineFallbackHint: dead socket with a CLI suggests starting the engine an
   // Precise DOCKER_HOST escape hatch, pointing at the first found socket.
   assert.ok(hint.includes(`DOCKER_HOST=${dockerHostUrl(cands[0].socketPath)}`));
   assert.doesNotMatch(hint, /brew install/);
+});
+
+test("macOS bounds automatic socket probes and never substitutes Colima for a failed explicit target", async t => {
+  const home = mkdtempSync(join(tmpdir(), "switchyard-probe-"));
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE,
+    DOCKER_HOST: process.env.DOCKER_HOST, DOCKER_CONTEXT: process.env.DOCKER_CONTEXT };
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    Object.defineProperty(process, "platform", platform);
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(home, { recursive: true, force: true });
+  });
+  Object.defineProperty(process, "platform", { value: "darwin" });
+  process.env.HOME = process.env.USERPROFILE = home;
+  delete process.env.DOCKER_HOST;
+  delete process.env.DOCKER_CONTEXT;
+  mkdirSync(join(home, ".colima", "default"), { recursive: true });
+  const socket = join(home, ".colima", "default", "docker.sock");
+  writeFileSync(socket, "");
+  const calls = [];
+  t.mock.method(childProcess, "spawn", (cmd, args, { env, timeout }) => {
+    calls.push([cmd, args[0], env.DOCKER_HOST, env.DOCKER_CONTEXT, timeout]);
+    const child = new EventEmitter();
+    queueMicrotask(() => child.emit("close", env.DOCKER_HOST === dockerHostUrl(socket) ? 0 : 1));
+    return child;
+  });
+  syncBuiltinESMExports();
+  assert.equal((await probeDocker()).availability, "ok");
+  assert.deepEqual(calls.splice(0), [
+    ["docker", "version", undefined, undefined, 10_000],
+    ["docker", "version", dockerHostUrl(socket), undefined, 10_000],
+  ]);
+  process.env.DOCKER_HOST = "unix:///missing.sock";
+  assert.deepEqual(await probeDocker(), { availability: "no-daemon" });
+  delete process.env.DOCKER_HOST;
+  process.env.DOCKER_CONTEXT = "missing";
+  assert.deepEqual(await probeDocker(), { availability: "no-daemon" });
+  assert.deepEqual(calls, [
+    ["docker", "version", "unix:///missing.sock", undefined, 10_000],
+    ["docker", "version", undefined, "missing", 10_000],
+  ]);
 });
 
 for (const [situation, problem, retried] of [

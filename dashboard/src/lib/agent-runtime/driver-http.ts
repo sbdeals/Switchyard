@@ -1,5 +1,6 @@
 import "server-only";
 import { isIP } from "node:net";
+import { completionText, PROBE_TOKENS, type CompletionPurpose } from "../ai-completion";
 import type { AgentDriverId } from "./types";
 
 type EndpointId = Extract<AgentDriverId, "local-ollama" | "openai-compatible">;
@@ -41,21 +42,22 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 // No streaming protocol, ambient cookies, auth forwarding or automatic redirects.
-async function request(id: EndpointId, chat?: { instructions: string; prompt: string }): Promise<Record<string, unknown>> {
+async function request(id: EndpointId, chat?: { instructions: string; prompt: string; purpose: CompletionPurpose }): Promise<Record<string, unknown>> {
   const { ollama, url, model } = config(id);
   const key = !ollama && process.env.SWITCHYARD_OPENAI_API_KEY;
-  const probe = chat === undefined;
-  url.pathname = ollama ? (probe ? "/api/tags" : "/api/chat") : (probe ? "/v1/models" : "/v1/chat/completions");
+  const discovery = chat === undefined;
+  const tokens = chat?.purpose === "probe" ? PROBE_TOKENS : 1024;
+  url.pathname = ollama ? (discovery ? "/api/tags" : "/api/chat") : (discovery ? "/v1/models" : "/v1/chat/completions");
   const response = await fetch(url, {
-    method: probe ? "GET" : "POST",
+    method: discovery ? "GET" : "POST",
     redirect: "error",
     credentials: "omit",
     cache: "no-store",
-    signal: AbortSignal.timeout(probe ? 2000 : 45_000),
+    signal: AbortSignal.timeout(discovery ? 2000 : 45_000),
     headers: { "Content-Type": "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) },
-    body: probe ? undefined : JSON.stringify({
+    body: discovery ? undefined : JSON.stringify({
       model, messages: [{ role: "system", content: chat.instructions }, { role: "user", content: chat.prompt }], stream: false,
-      ...(ollama ? { options: { num_predict: 1024 } } : { max_tokens: 1024 }),
+      ...(ollama ? { options: { num_predict: tokens } } : { max_tokens: tokens }),
     }),
   });
   if (!response.ok || !response.body) {
@@ -88,16 +90,7 @@ export async function probeModel(id: EndpointId): Promise<boolean> {
     (ollama ? entry.name === model || entry.name === `${model}:latest` : entry.id === model));
 }
 
-export async function runModel(id: EndpointId, instructions: string, prompt: string): Promise<string> {
-  const result = await request(id, { instructions, prompt });
-  const choice: unknown = Array.isArray(result.choices) ? result.choices[0] : undefined;
-  const ollama = id === "local-ollama";
-  const message = ollama ? result.message : record(choice) && choice.message;
-  const done = ollama ? result.done === true && (!result.done_reason || result.done_reason === "stop")
-    : record(choice) && choice.finish_reason === "stop";
-  if (!done || !record(message) || message.function_call || typeof message.content !== "string"
-    || (message.tool_calls != null && (!Array.isArray(message.tool_calls) || message.tool_calls.length > 0))) {
-    throw new Error("Incomplete model response.");
-  }
-  return message.content;
+export async function runModel(id: EndpointId, instructions: string, prompt: string, purpose: CompletionPurpose = "answer"): Promise<string> {
+  const result = await request(id, { instructions, prompt, purpose });
+  return completionText(result, id === "local-ollama" ? "ollama" : "openai", purpose, "direct");
 }

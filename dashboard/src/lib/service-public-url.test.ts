@@ -33,6 +33,47 @@ describe("public service destinations", () => {
     expect(app.domains).toEqual(original);
   });
 
+  it("opens the desktop HTTP listener and keeps the container port out of the link", () => {
+    const local = { ...domain("app.localhost", false), port: 3000, localHttpPort: 9090 };
+    const service = { ...dashboard, domains: [local] };
+    expect(getServicePublicUrls(service)).toEqual(["http://app.localhost:9090/"]);
+    expect(renderToStaticMarkup(createElement(ServiceOpenLink, { service }))).toContain('href="http://app.localhost:9090/"');
+    for (const localHttpPort of [0, -1, 65536, 1.2, NaN]) {
+      expect(publicDomainUrl({ ...local, localHttpPort })).toBeNull();
+    }
+    expect(publicDomainUrl({ ...local, host: "app.localhost.example" })).toBe("http://app.localhost.example/");
+  });
+
+  it("retains disabled domains for repair without offering any disabled link", () => {
+    const disabled = [
+      { ...domain("off.example"), enabled: false },
+      { ...domain("off.localhost", false), enabled: false, localHttpPort: 9090, preferLocalHttp: true },
+    ];
+    for (const entry of disabled) {
+      expect(publicDomainUrl(entry)).toBeNull();
+      const html = renderToStaticMarkup(createElement(ServiceDomainLink, { domain: entry }));
+      expect(html).toContain(entry.host);
+      expect(html).not.toContain("href=");
+    }
+    expect(getServicePublicUrls({ ...dashboard, domains: disabled })).toEqual([]);
+    expect(getServicePublicUrls({ ...dashboard, domains: [...disabled, domain("active.example")] }))
+      .toEqual(["https://active.example/"]);
+  });
+
+  it("puts HTTPS first and loopback last for remote or unknown viewers", () => {
+    const local = { ...domain("app.localhost", false), localHttpPort: 9090 };
+    const service = { ...dashboard, domains: [
+      local, domain("localhost"), domain("127.0.0.1"), domain("::1"),
+      domain("web-abcdef-203-0-113-50.sslip.io"), domain("shop.203.0.113.50.sslip.io", false),
+    ] };
+    expect(getServicePublicUrls(service)).toEqual([
+      "https://web-abcdef-203-0-113-50.sslip.io/", "http://shop.203.0.113.50.sslip.io/",
+      "http://app.localhost:9090/", "https://localhost/", "https://127.0.0.1/", "https://[::1]/",
+    ]);
+    const html = renderToStaticMarkup(createElement(ServiceOpenLink, { service }));
+    expect(html).toContain('href="https://web-abcdef-203-0-113-50.sslip.io/"');
+  });
+
   it("supports auto URLs, valid IP hosts and non-root routes", () => {
     expect(publicDomainUrl(domain("workshop-abcd-192-168-0-2.sslip.io", false))).toBe("http://workshop-abcd-192-168-0-2.sslip.io/");
     expect(publicDomainUrl(domain("192.168.0.2", false, "/api/v1"))).toBe("http://192.168.0.2/api/v1");

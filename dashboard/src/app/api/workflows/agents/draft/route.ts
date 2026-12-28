@@ -1,4 +1,6 @@
 import { agentApi, checkedScope, driverId, identity } from "@/lib/agent-runtime/api";
+import { isRegistryDriver } from "@/lib/agent-runtime/types";
+import { asAiNode, selected } from "@/lib/ai-connections/store";
 import { aiKey, readAiNodes } from "@/lib/ai-node-store";
 import { contextRedactor, serverSecrets } from "@/lib/context-graph/redact";
 import { json } from "@/lib/platform/api";
@@ -12,7 +14,7 @@ const nodeFields = ["nodeId", "projectId", "environmentId", "defaultModel", "end
 export function POST(request: Request) {
   // Use one verified membership for the workflow role, launcher and node scope.
   return agentApi(request, async principal => {
-    const { actor, canManage } = await identity(principal);
+    const { actor, canManage, connectionOrg } = await identity(principal);
     if (!canManage || !actor) return json({ error: "Access denied." }, 403);
     const input = await readOptions(request, ["draft", "goal", "driverId", ...nodeFields]).catch(() => null);
     if (!input) return json({ error: "Check the workflow options." }, 400);
@@ -30,7 +32,11 @@ export function POST(request: Request) {
     }
 
     if ("driverId" in input && Object.keys(input).length === 2) {
-      return draftWorkflow(goal, { driver: driverId(input.driverId), actor }, secrets);
+      const driver = driverId(input.driverId);
+      if (isRegistryDriver(driver)) return draftWorkflow(goal, { driver, actor }, secrets);
+      const model = connectionOrg && (await selected(connectionOrg)).model;
+      if (!model || model.id !== driver) return json({ error: "This connection changed. Refresh before drafting." }, 409);
+      return draftWorkflow(goal, { node: asAiNode(model), key: model.key }, secrets);
     }
     if ("driverId" in input || !nodeFields.every(key => typeof input[key] === "string" && input[key])) {
       return json({ error: "Choose one agent or saved provider." }, 400);

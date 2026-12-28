@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { docker, run, runInherit } from "../core/docker.js";
+import { docker, localDockerScriptEnv, run, runInherit } from "../core/docker.js";
 import { UserError } from "../core/errors.js";
 import { servicePublishedPort } from "../core/swarm.js";
 import { removeSwitchyardDataVolume } from "../core/switchyard-data.js";
@@ -156,11 +156,12 @@ export const linuxPlatform: PlatformModule = {
   },
 
   async localIngress(action, cfg, log) {
+    const engine = await localDockerScriptEnv();
     const script = join(bundledScriptsDir(), "local-ingress.sh");
     if (action === "up") {
       // Honor the exposure model: 127.0.0.1 by default, all interfaces only
       // when the stack is explicitly exposed. TRAEFIK_IMAGE passes through.
-      const envPairs = [`BIND_ADDR=${cfg.expose ? "0.0.0.0" : "127.0.0.1"}`, "SWITCHYARD_HTTP_LOGS=0"];
+      const envPairs = [...engine, `BIND_ADDR=${cfg.expose ? "0.0.0.0" : "127.0.0.1"}`, "SWITCHYARD_HTTP_LOGS=0"];
       if (process.env.TRAEFIK_IMAGE) envPairs.push(`TRAEFIK_IMAGE=${process.env.TRAEFIK_IMAGE}`);
       log(`Starting local ingress via ${script} ...`);
       const code = await runScript(script, envPairs, [
@@ -171,7 +172,7 @@ export const linuxPlatform: PlatformModule = {
       if (code !== 0) throw new UserError("local-ingress.sh up failed (see output above).");
     } else {
       log(`Stopping local ingress via ${script} ...`);
-      const code = await runScript(script, [], ["down"]);
+      const code = await runScript(script, engine, ["down"]);
       if (code !== 0) throw new UserError("local-ingress.sh down failed (see output above).");
     }
   },

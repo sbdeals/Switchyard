@@ -4,11 +4,11 @@ import { join } from "node:path";
 
 import { STORE_SERVICE, STORE_VOLUME } from "../core/config.js";
 import { downControlPlane } from "../core/control-plane.js";
-import { docker, dockerInherit, dockerOk } from "../core/docker.js";
+import { desktopEngineName, docker, dockerInherit, dockerOk } from "../core/docker.js";
 import { UserError } from "../core/errors.js";
 import { ensureLocalIngress, removeLocalIngress } from "../core/local-ingress.js";
 import { inspectPurgeResources } from "../core/purge.js";
-import { serviceExists, waitServicesConverged } from "../core/swarm.js";
+import { type PublishedPort, serviceExists, waitServicesConverged } from "../core/swarm.js";
 import { removeSwitchyardDataVolume } from "../core/switchyard-data.js";
 import { randomSecret } from "../core/util.js";
 import { ensureDesktopSwarm } from "./desktop-swarm.js";
@@ -22,8 +22,8 @@ import type { PlatformModule } from "./types.js";
  * with Swarm support — on macOS, OrbStack and Colima qualify too (both run
  * `docker swarm init` in their VMs) and are auto-adopted by probeDocker()
  * in core/docker.ts. Two deliberate differences from Linux:
- *   - Dokploy publishes in ingress mode (host-mode ports don't reliably
- *     forward to Windows localhost).
+ *   - Dokploy publishes in ingress mode for Windows localhost forwarding.
+ *     Colima forwards host ports but can hang on Swarm's ingress mesh.
  *   - No dnsrr: Docker Desktop's Linux VM kernel (WSL2 on Windows, LinuxKit
  *     on macOS) ships IPVS, so default VIP routing works. Verified on
  *     Windows; assumed on macOS.
@@ -42,11 +42,11 @@ async function ensureSecrets(): Promise<void> {
 
 /**
  * Swarm rejects tasks whose bind source is missing, and /etc/dokploy lives
- * inside Docker Desktop's Linux VM — pre-create it with a throwaway
+ * inside the engine's Linux VM — pre-create it with a throwaway
  * container (the -v flag auto-creates the path).
  */
-async function ensureEtcDokploy(log: (m: string) => void): Promise<void> {
-  log("Preparing /etc/dokploy inside the Docker Desktop VM ...");
+async function ensureEtcDokploy(engine: string, log: (m: string) => void): Promise<void> {
+  log(`Preparing /etc/dokploy inside the ${engine} VM ...`);
   const code = await dockerInherit([
     "run",
     "--rm",
@@ -57,7 +57,7 @@ async function ensureEtcDokploy(log: (m: string) => void): Promise<void> {
     "-c",
     "chmod 777 /mnt/dokploy",
   ]);
-  if (code !== 0) throw new UserError("Could not pre-create /etc/dokploy inside the Docker Desktop VM.");
+  if (code !== 0) throw new UserError(`Could not pre-create /etc/dokploy inside the ${engine} VM.`);
 }
 
 /** Runs in the database's container. Dokploy also leaves out the line end that a secret can have. */
@@ -81,7 +81,46 @@ async function setDatabasePassword(log: (m: string) => void): Promise<void> {
   if (res.code !== 0) log(`Couldn't set it, so Dokploy may not start. ${res.stderr.trim().split("\n").at(-1)}`);
 }
 
-async function createServices(dokployPort: number, oldDatabase: boolean, log: (m: string) => void): Promise<void> {
+// Read the desired ports, since the runtime endpoint can lag a detached
+// update. A failed read must never be mistaken for a closed port.
+async function configuredDokployPorts() {
+  const result = await docker(["service", "inspect", "dokploy", "--format",
+    "{{if .Spec.EndpointSpec}}{{json .Spec.EndpointSpec.Ports}}{{else}}null{{end}}"]);
+  try {
+    if (result.code === 0) {
+      const ports: PublishedPort[] | null = JSON.parse(result.stdout);
+      if (ports === null) return [];
+      if (Array.isArray(ports) && ports.every(p => p && Number.isInteger(p.TargetPort))) {
+        return ports.filter(p => p.TargetPort === 3000 && (p.Protocol ?? "tcp") === "tcp");
+      }
+    }
+  } catch { /* Treat an invalid response as a failed inspection. */ }
+  throw new UserError("Could not verify Dokploy's published ports on Colima. Check the Docker context and try again.");
+}
+
+export async function migrateColimaPort(port: number, log: (m: string) => void) {
+  const bindings = await configuredDokployPorts();
+  if (!bindings.some(p => p.PublishMode === "ingress")) return; // Already host mode or intentionally closed.
+  // --publish-rm matches by target, protocol and mode, not published port.
+  if (bindings.length !== 1 || bindings[0]?.PublishedPort !== port) {
+    throw new UserError("Dokploy's published ports changed or multiple ports target 3000. Check the service settings before switching Colima to host mode.");
+  }
+  log(`Switching Dokploy on :${port} to host mode for Colima ...`);
+  const update = async (...remove: string[]) => {
+    const result = await docker(["service", "update", "--detach", ...remove,
+      "--publish-add", `mode=host,published=${port},target=3000`, "dokploy"]);
+    if (result.code !== 0) throw new UserError(`Could not switch Dokploy on :${port} to host mode for Colima. Check Docker's port settings and retry.`);
+    return configuredDokployPorts();
+  };
+  let after = await update("--publish-rm", "mode=ingress,target=3000");
+  // Some Docker versions skip adding a port that was already published.
+  if (!after.length) after = await update();
+  if (after.length !== 1 || after[0]?.PublishMode !== "host" || after[0].PublishedPort !== port) {
+    throw new UserError(`Docker did not publish Dokploy on :${port} in host mode. Check the service settings on Colima.`);
+  }
+}
+
+async function createServices(dokployPort: number, oldDatabase: boolean, colima: boolean, log: (m: string) => void): Promise<void> {
   if (!(await serviceExists("dokploy-postgres"))) {
     log("Creating service dokploy-postgres ...");
     const code = await dockerInherit([
@@ -111,12 +150,13 @@ async function createServices(dokployPort: number, oldDatabase: boolean, log: (m
     if (code !== 0) throw new UserError("Creating dokploy-redis failed.");
   }
 
+  const publishMode = colima ? "host" : "ingress";
   if (!(await serviceExists("dokploy"))) {
     const addrRes = await docker(["node", "inspect", "self", "--format", "{{ .Status.Addr }}"]);
     if (addrRes.code !== 0) throw new UserError(`docker node inspect self failed:\n${addrRes.stderr.trim()}`);
     const advertiseAddr = addrRes.stdout.trim();
     const version = process.env.DOKPLOY_VERSION || DEFAULT_DOKPLOY_VERSION;
-    log(`Creating service dokploy (published on :${dokployPort}, ingress mode) ...`);
+    log(`Creating service dokploy (published on :${dokployPort}, ${publishMode} mode) ...`);
     const code = await dockerInherit([
       "service", "create", "--detach", "--name", "dokploy",
       "--replicas", "1",
@@ -130,10 +170,12 @@ async function createServices(dokployPort: number, oldDatabase: boolean, log: (m
       "--mount", "type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock",
       "--mount", "type=bind,source=/etc/dokploy,target=/etc/dokploy",
       "--mount", "type=volume,source=dokploy,target=/root/.docker",
-      "--publish", `published=${dokployPort},target=3000`,
+      "--publish", `mode=${publishMode},published=${dokployPort},target=3000`,
       `dokploy/dokploy:${version}`,
     ]);
     if (code !== 0) throw new UserError("Creating the dokploy service failed.");
+  } else if (publishMode === "host") {
+    await migrateColimaPort(dokployPort, log);
   }
 }
 
@@ -186,9 +228,10 @@ export const dockerDesktopPlatform: PlatformModule = {
       );
     }
 
+    const engine = await desktopEngineName();
     await ensureSecrets();
-    await ensureEtcDokploy(log);
-    await createServices(cfg.dokployPort, oldDatabase, log);
+    await ensureEtcDokploy(engine, log);
+    await createServices(cfg.dokployPort, oldDatabase, engine === "Colima", log);
 
     log("Waiting for services to converge (first image pulls take a while) ...");
     // We create Redis for older releases, but Dokploy v0.32.0+ removes it on startup.
@@ -204,9 +247,11 @@ export const dockerDesktopPlatform: PlatformModule = {
     }
 
     if (!cfg.skipTraefik) {
-      log("Note: Traefik is not managed on Docker Desktop — domains will not route. (skipTraefik=false is ignored here.)");
+      log("The skipTraefik setting for public domains only applies to Linux servers.");
     }
-    log("Auto-URL is off on Docker Desktop (Traefik is unmanaged) — app deploys won't get a public URL; add a domain manually if you need one.");
+    if (!cfg.localIngress) {
+      log("Local app links are off. Run `switchyard local-ingress up` to enable .localhost links over HTTP.");
+    }
 
     if (cfg.store && cfg.storePassword) {
       await ensureMetricsStore(cfg.storePassword, log);
@@ -221,6 +266,7 @@ export const dockerDesktopPlatform: PlatformModule = {
     if (action === "up") {
       const result = await ensureLocalIngress(cfg, log);
       if (result === "unchanged") log("Local ingress already running (unchanged).");
+      log(`Open .localhost app links on this computer over HTTP on port ${cfg.localIngressHttpPort}.`);
     } else {
       await removeLocalIngress(log);
     }

@@ -6,6 +6,6 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   return agentApi(request, async (principal) => {
     const { id } = await context.params;
     const input = turnInput(await body(request));
-    return json(await (await supervisor(principal)).turn(id, input));
+    return json(await (await supervisor(principal)).turn(id, input, request.signal));
   });
 }

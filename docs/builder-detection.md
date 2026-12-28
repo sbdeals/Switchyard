@@ -77,7 +77,7 @@ builders remain protected as chosen. Failure to persist an explicit choice
 fails the save instead of risking a subsequent automatic override.
 
 CLI uploads inspect the packed root `Dockerfile`. New/unconfigured apps select
-Dockerfile or Nixpacks automatically. Existing builders and custom Dockerfile
+Dockerfile, Nixpacks or a plain static site automatically. Use `switchyard deploy --check` to inspect a folder locally. Existing builders and custom Dockerfile
 settings are preserved; `switchyard deploy --builder dockerfile` explicitly
 switches a builder. The CLI prints the selected builder and its origin. It also
 says when the app doesn't use the `Dockerfile`, when that file names no port,

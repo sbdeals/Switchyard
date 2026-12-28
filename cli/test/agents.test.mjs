@@ -104,7 +104,7 @@ test("the packaged CLI exposes each command once and scopes dry-run flags to the
   const commands = run("--help").stdout.split("Commands:")[1];
   const names = [...commands.matchAll(/^  ([\w|-]+)\s/gm)].flatMap(([, name]) => name.split("|"));
   assert.deepEqual(names.sort(), [
-    "up", "status", "blueprint", "deploy", "link", "variables", "backup", "dr", "down",
+    "up", "status", "ai", "devices", "join", "team", "blueprint", "deploy", "link", "variables", "backup", "dr", "down",
     "config", "local-ingress", "doctor", "logs", "open", "codex", "claude", "mcp", "help",
   ].sort());
   assert.match(run("blueprint", "--help").stdout, /validate[\s\S]*plan[\s\S]*apply/);

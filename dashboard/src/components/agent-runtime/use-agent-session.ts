@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, apiFetch } from "@/lib/api-client";
-import { DRIVER_IDS } from "@/lib/agent-runtime/types";
+import { builtinDriver, isAgentDriver } from "@/lib/agent-runtime/types";
 import type { AgentDriverId, AgentScope, AgentSession, ApprovalDecision, ApprovalRecord, TurnRequest } from "@/lib/agent-runtime/types";
 import type { UnifiedContextSnapshot } from "@/lib/context-graph/types";
 import { refreshWorkspace } from "@/lib/workspace-refresh";
@@ -9,6 +9,7 @@ import { hasMaskedVariables } from "./ContextGraphSummary";
 
 interface WorkbenchData {
   drivers: DriverOption[];
+  defaultId?: AgentDriverId;
   graph: UnifiedContextSnapshot;
   sessions: AgentSession[];
 }
@@ -39,7 +40,7 @@ const identifier = (value: unknown) => typeof value === "string" && /^[a-zA-Z0-9
 function checkSession(session: AgentSession, scope: AgentScope, expectedId?: string, expectedDriver?: AgentDriverId) {
   checkScope(session, scope);
   if (!identifier(session.id) || (expectedId !== undefined && session.id !== expectedId)
-    || !DRIVER_IDS.includes(session.activeDriver) || (expectedDriver && session.activeDriver !== expectedDriver)
+    || !isAgentDriver(session.activeDriver) || (expectedDriver && session.activeDriver !== expectedDriver)
     || !session.approvals.every((item) => identifier(item.id)
       && (!scope.environmentId || item.action.environmentId === scope.environmentId))) throw new Error("Unexpected session.");
 }
@@ -61,7 +62,7 @@ export function useAgentSession({ projectId, environmentId }: AgentScope) {
   const [generation, setGeneration] = useState(0);
   const active = useRef<AbortController | null>(null);
   const session = data?.sessions.find((item) => item.id === sessionId) ?? null;
-  const driverId = choice ?? session?.activeDriver ?? "codex-cli";
+  const driverId = choice ?? session?.activeDriver ?? data?.defaultId ?? "codex-cli";
   const graphUrl = `/api/projects/${encodeURIComponent(projectId)}/context-graph`
     + (environmentId ? `?environmentId=${encodeURIComponent(environmentId)}` : "");
 
@@ -82,12 +83,15 @@ export function useAgentSession({ projectId, environmentId }: AgentScope) {
     if (environmentId) query.set("environmentId", environmentId);
     Promise.all([
       request<{ drivers: DriverOption[] }>("/api/agent-drivers", signal),
-      request<{ sessions: AgentSession[] }>(`/api/agent-sessions?${query}`, signal),
+      request<{ sessions: AgentSession[]; preference?: AgentDriverId | DriverOption }>(`/api/agent-sessions?${query}`, signal),
       request<UnifiedContextSnapshot>(graphUrl, signal),
-    ]).then(([{ drivers }, { sessions }, graph]) => {
+    ]).then(([{ drivers }, { sessions, preference }, graph]) => {
       if (signal.aborted) return;
       for (const session of sessions) checkSession(session, { projectId, environmentId });
-      setData({ drivers, sessions, graph: checked(graph, { projectId, environmentId }) });
+      const defaultId = typeof preference === "string" ? preference : preference?.id;
+      const choices = typeof preference === "object" && preference.id !== "builtin"
+        ? [preference, builtinDriver, ...drivers] : [builtinDriver, ...drivers];
+      setData({ drivers: choices, defaultId, sessions, graph: checked(graph, { projectId, environmentId }) });
       setSessionId((current) => current === undefined ? sessions[0]?.id ?? ""
         : sessions.some((item) => item.id === current) ? current : "");
     }).catch((cause) => {

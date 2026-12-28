@@ -9,10 +9,9 @@
  * 401 we clear the Switchyard session and send the user back to /login. Logout
  * also revokes that user's Dokploy session so other sealed copies stop working.
  *
- * The env admin credentials (`DOKPLOY_EMAIL`/`DOKPLOY_PASSWORD`) serve only the
- * system self-probe `ping()` behind /api/health?deep=1 and the background
- * collector's explicit withSystemSession context. That admin session is never
- * used to serve user requests.
+ * The env admin credentials (`DOKPLOY_EMAIL`/`DOKPLOY_PASSWORD`) serve the
+ * system self-probe, the background collector and a fixed, read-only check
+ * of detached project inventory. They never replace a user's session.
  *
  * Dokploy models a database as a service nested under project -> environment.
  * `project.all` returns the tree but trims nested service objects down to their
@@ -21,7 +20,7 @@
 import "server-only";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect, unstable_rethrow } from "next/navigation";
 
 import { normalizeDeploymentMetadata, type DeploymentMetadata } from "./deployment-metadata";
@@ -46,7 +45,8 @@ import { readReferenceEnvironment, ReferenceVariableError } from "./reference-en
 import { mergeEditorSource } from "./ai-service-key";
 import { exclusive } from "./metadata-file";
 import { rememberFilledInVariables } from "./deployment-log-secrets";
-import { canEditWorkspace } from "./workspace-access";
+import { canAdministerWorkspace, canEditWorkspace } from "./workspace-access";
+import { containsSwitchyardCredential } from "./credential-pattern";
 import { publicRequest } from "./platform/network";
 import { storedLogSecrets } from "./log-secret-policy";
 import { secretFragments, variableSecrets, composeSecrets } from "./context-graph/secret-fragments";
@@ -216,6 +216,12 @@ export type BuildType = (typeof BUILD_TYPES)[number];
 export type CertificateType = "none" | "letsencrypt" | "custom";
 
 export interface AppDomain {
+  /** Older Dokploy versions omit this flag for active routes. */
+  enabled?: boolean;
+  /** External HTTP listener for this machine's .localhost routes. Zero means off. */
+  localHttpPort?: number;
+  /** A presentation hint for a dashboard opened over loopback. */
+  preferLocalHttp?: boolean;
   uniqueConfigKey?: number;
   customEntrypoint?: string | null;
   domainId: string;
@@ -424,9 +430,10 @@ async function authFetch(
   return res!;
 }
 
-export async function signInToDokploy(email: string, password: string): Promise<string> {
-  let res = await authFetch("/api/auth/sign-in/email", { email, password });
-  if (res.status === 429) {
+export async function signInToDokploy(email: string, password: string, signal?: AbortSignal): Promise<string> {
+  let res = await authFetch("/api/auth/sign-in/email", { email, password }, {}, signal);
+  // A heartbeat has a shorter deadline and will retry on its next poll.
+  if (res.status === 429 && !signal) {
     // Allow one extra second for Dokploy's rate-limit window to expire.
     // Bound the entire wait, even for an invalid or overflowing header.
     const header = res.headers.get("x-retry-after")?.trim();
@@ -730,12 +737,16 @@ async function fetchDokploy<T>(cookie: string, path: string, init: ReqInit = {})
       status: res.status,
     });
   }
+  // Partial authorization reads cannot establish a complete scope. In
+  // particular a truncated project list could incorrectly retire grants.
+  if ((path === "project.all" || path === "user.get") &&
+      (res.status === 206 || res.headers.has("content-range"))) throw new Error("Incomplete Dokploy response.");
   const text = await res.text();
   return (text ? JSON.parse(text) : null) as T;
 }
 
 // --- system probe (admin session) -------------------------------------------
-// Only the health probe and explicit background collector use these credentials.
+// Only the health probe, collector and detached inventory check use these credentials.
 // User-request validation always passes the caller's cookie to fetchDokploy.
 
 let adminCookieCache: string | null = null;
@@ -750,9 +761,65 @@ export async function withSystemSession<T>(fn: () => Promise<T>): Promise<T> {
   return systemSession.run(adminCookieCache ?? (await adminSignIn()), fn);
 }
 
-async function adminSignIn(): Promise<string> {
-  adminCookieCache = await signInToDokploy(EMAIL, PASSWORD);
+async function adminSignIn(signal?: AbortSignal): Promise<string> {
+  adminCookieCache = await signInToDokploy(EMAIL, PASSWORD, signal);
   return adminCookieCache;
+}
+
+/** Only return IDs from a complete admin listing for the requested organization.
+ * Never enter a system context from a request handler. The two fixed RPCs use
+ * the system cookie explicitly, even within a verified user's request. */
+export async function systemProjectIds(organizationId: string): Promise<string[]> {
+  const validId = (id: unknown): id is string =>
+    typeof id === "string" && CONTEXT_ID.test(id) && !containsSwitchyardCredential(id);
+  const unavailable = () => new Error("Cannot verify the project inventory.");
+  if (!hasSystemCredentials() || !validId(organizationId)) throw unavailable();
+  const signal = AbortSignal.timeout(5_000);
+  async function inventory(cookie: string) {
+    // A partial listing from a restricted user could retire valid projects.
+    // Check membership on both sides of the read, including an empty list.
+    async function administrator() {
+      const member = await fetchDokploy<{
+        role?: unknown; userId?: unknown; organizationId?: unknown; activeOrganizationId?: unknown;
+      } | null>(cookie, "user.get", { signal });
+      if (!member || !canAdministerWorkspace(member.role) || !validId(member.userId) ||
+          member.organizationId !== organizationId || !matchesActiveOrganization(member, [])) throw unavailable();
+      return member.userId;
+    }
+    const user = await administrator();
+    const tree = await verifiedProjectTree(cookie, signal);
+    const projects = new Set<string>();
+    const environments = new Set<string>();
+    for (const project of tree) {
+      if (project.organizationId !== organizationId || !validId(project.projectId) ||
+          projects.has(project.projectId)) throw unavailable();
+      projects.add(project.projectId);
+      for (const env of project.environments) {
+        if (!validId(env?.environmentId) || environments.has(env.environmentId) ||
+            (env.projectId !== undefined && env.projectId !== project.projectId)) throw unavailable();
+        environments.add(env.environmentId);
+      }
+    }
+    if (await administrator() !== user) throw unavailable();
+    return [...projects];
+  }
+  try {
+    const cached = adminCookieCache;
+    if (cached) {
+      try {
+        return await inventory(cached);
+      } catch (error) {
+        // A cached session can expire between any two reads. Restart the
+        // entire check with one new login, never combine the two sessions.
+        if (!error || typeof error !== "object" || !("status" in error) ||
+            (error.status !== 401 && error.status !== 403)) throw error;
+        if (adminCookieCache === cached) adminCookieCache = null;
+      }
+    }
+    return await inventory(adminCookieCache ?? await adminSignIn(signal));
+  } catch {
+    throw unavailable();
+  }
 }
 
 /**
@@ -1436,9 +1503,13 @@ interface RawDeployment extends DeploymentCommitFields {
 }
 
 /** Normalize a nested domains array (shared by applications and compose). */
-function mapDomains(domains: RawDomain[] | undefined): AppDomain[] {
+function mapDomains(domains: RawDomain[] | undefined, serverId?: string | null): AppDomain[] {
+  const localPort = process.env.SWITCHYARD_LOCAL_HTTP_PORT;
   return (domains ?? []).map((dm) => ({
     domainId: dm.domainId,
+    enabled: dm.enabled,
+    ...(localPort !== undefined && /\.localhost$/i.test(dm.host) && !dm.https
+      ? { localHttpPort: serverId === null ? Number(localPort) : 0 } : {}),
     uniqueConfigKey: dm.uniqueConfigKey,
     customEntrypoint: dm.customEntrypoint ?? null,
     host: dm.host,
@@ -1448,6 +1519,26 @@ function mapDomains(domains: RawDomain[] | undefined): AppDomain[] {
     certificateType: dm.certificateType ?? "none",
     serviceName: dm.serviceName ?? null,
   }));
+}
+
+/** Only prefer the desktop listener if this viewer opened the dashboard
+ * locally. Carry the hint in the snapshot so SSR and hydration agree. */
+async function markLocalRoutes(services: Service[]) {
+  if (!process.env.SWITCHYARD_LOCAL_HTTP_PORT || systemSession.getStore()) return;
+  const local = services.flatMap(s => s.kind === "database" ? [] : s.domains)
+    .filter(domain => domain.localHttpPort && domain.enabled !== false);
+  if (!local.length) return;
+  let request: Headers;
+  try { request = await headers(); }
+  catch (error) {
+    // Detached work may have no browser request. Keep public routes first.
+    unstable_rethrow(error);
+    return;
+  }
+  const host = request.get("x-forwarded-host")?.split(",")[0].trim() ?? request.get("host");
+  if (host && /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i.test(host)) {
+    for (const domain of local) domain.preferLocalHttp = true;
+  }
 }
 
 /** Normalize a nested deployments array (shared by applications and compose). */
@@ -1524,7 +1615,7 @@ async function listApplications(tree: RawProject[], serviceIds?: ReadonlySet<str
         replicas: d.replicas ?? null,
         healthCheckSwarm: d.healthCheckSwarm ?? null,
         restartPolicySwarm: d.restartPolicySwarm ?? null,
-        domains: mapDomains(d.domains),
+        domains: mapDomains(d.domains, d.serverId),
         suggestedDomainPort,
         redirects: (d.redirects ?? []).map((r) => ({
           redirectId: r.redirectId,
@@ -2669,8 +2760,10 @@ export async function generateHostFor(name: string): Promise<GeneratedHost> {
   const slug = domainSlug(name);
   const hostIp = process.env.SWITCHYARD_HOST_IP?.trim();
   if (!hostIp) {
-    // randomServiceName(slug) → "<slug>-<4 chars>"; append the routable suffix.
-    return { host: `${randomServiceName(slug)}.localhost`, https: false, certificateType: "none" };
+    if (process.env.SWITCHYARD_LOCAL_HTTP_PORT === "0") {
+      throw new Error("Local routing is off. Run `switchyard local-ingress up` on this computer, then try again.");
+    }
+    return { host: `${randomServiceName(slug.slice(0, 56))}.localhost`, https: false, certificateType: "none" };
   }
   if (!isHostIpv4(hostIp)) throw new Error("Host IP must be a valid IPv4 address.");
   const generated = await generateDokployHost(slug, hostIp);
@@ -2980,7 +3073,7 @@ async function listCompose(tree: RawProject[], serviceIds?: ReadonlySet<string>)
         replicas: null,
         composeFile: d.composeFile ?? null,
         composeType: d.composeType ?? null,
-        domains: mapDomains(d.domains),
+        domains: mapDomains(d.domains, d.serverId),
         deployments: mapDeployments(d.deployments, d),
         mounts: mapMountTypes(d.mounts),
       } satisfies ComposeService, d);
@@ -3533,6 +3626,7 @@ export async function loadWorkspace({ includeRuntime = true, serviceIds, scope }
   const services = [...databases, ...applications, ...compose].sort((a, b) =>
     a.name.localeCompare(b.name)
   );
+  await markLocalRoutes(services);
   // Compose uses local containers; Swarm uses manager-wide replica summaries.
   // Runtime lookup is best-effort and never substitutes for user authorization.
   if (!includeRuntime || services.length === 0) return { services, projects: projectsFromTree(tree) };
@@ -3565,16 +3659,20 @@ export async function loadWorkspace({ includeRuntime = true, serviceIds, scope }
   return { services, projects: projectsFromTree(tree) };
 }
 
-/** Decrypt first, then validate with Dokploy using this request's own cookie. */
-export async function verifySessionForRequest(request: Request, signal?: AbortSignal) {
-  const session = sessionFromRequest(request);
-  if (!session) throw Object.assign(new Error("Not signed in."), { status: 401 });
-  const tree = await fetchDokploy<RawProject[]>(session.dokployCookie, "project.all", { signal });
+async function verifiedProjectTree(cookie: string, signal?: AbortSignal) {
+  const tree = await fetchDokploy<RawProject[]>(cookie, "project.all", { signal });
   // Invalid upstream responses must never become an authorization success.
   if (!Array.isArray(tree) || tree.some((p) => !p || !Array.isArray(p.environments))) {
     throw new Error("Workspace unavailable.");
   }
-  return { session, tree };
+  return tree;
+}
+
+/** Decrypt first, then validate with Dokploy using this request's own cookie. */
+export async function verifySessionForRequest(request: Request, signal?: AbortSignal) {
+  const session = sessionFromRequest(request);
+  if (!session) throw Object.assign(new Error("Not signed in."), { status: 401 });
+  return { session, tree: await verifiedProjectTree(session.dokployCookie, signal) };
 }
 
 /** Some Dokploy versions omit organization fields. Enforce every supplied
@@ -3590,11 +3688,23 @@ export function matchesActiveOrganization(
   return tree.every((project) => project.organizationId === undefined || project.organizationId === org);
 }
 
+async function readMembership(cookie: string) {
+  try {
+    return await fetchDokploy<{
+      role?: string; userId?: string; organizationId?: string; activeOrganizationId?: string;
+    } | null>(cookie, "user.get");
+  } catch (error) {
+    if (!error || typeof error !== "object" || !("status" in error) || error.status !== 401) throw error;
+    // Dokploy can use 401 for a denied procedure. Recheck the same caller
+    // before reporting expiry. A missing role always denies access.
+    await verifiedProjectTree(cookie);
+    throw Object.assign(new Error("Cannot verify active membership."), { status: 403 });
+  }
+}
+
 /** Same caller as project.all, including outside a Server Action context. */
 export async function roleForSession({ session, tree }: VerifiedSession): Promise<unknown> {
-  const member = await fetchDokploy<{
-    role?: unknown; organizationId?: unknown; activeOrganizationId?: unknown;
-  } | null>(session.dokployCookie, "user.get");
+  const member = await readMembership(session.dokployCookie);
   if (!matchesActiveOrganization(member, tree)) return undefined;
   return member?.role;
 }
@@ -3602,9 +3712,7 @@ export async function roleForSession({ session, tree }: VerifiedSession): Promis
 /** Resolve the active membership with exactly the cookie checked by project.all. */
 export async function membershipForRequest(request: Request) {
   const principal = await verifySessionForRequest(request);
-  const member = await fetchDokploy<{
-    role?: string; userId?: string; organizationId?: string; activeOrganizationId?: string;
-  } | null>(principal.session.dokployCookie, "user.get");
+  const member = await readMembership(principal.session.dokployCookie);
   if (!member || !matchesActiveOrganization(member, principal.tree)) {
     throw Object.assign(new Error("Cannot verify active membership."), { status: 403 });
   }

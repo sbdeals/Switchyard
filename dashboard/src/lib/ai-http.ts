@@ -4,11 +4,20 @@ import { request as httpsRequest } from "node:https";
 import type { LookupFunction } from "node:net";
 import { isAiAddressAllowed, normalizeAiEndpoint } from "./ai-endpoint.ts";
 
+// The Docker host shortcut must never route an automatic local probe or
+// plain HTTP generation to the public internet via a DNS search suffix.
+function localGateway(address: string) {
+  if (/^f[cd][\da-f]{2}:/i.test(address) || address === "::1") return true;
+  const [a, b = 0] = address.split(".").map(Number);
+  return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+}
+
 // Resolve at connect time using the OS (including Docker's /etc/hosts). Give
 // the socket only checked addresses, preserving the original Host and TLS SNI.
 const checkedLookup: LookupFunction = (hostname, options, callback) => {
   lookup(hostname, { all: true }, (error, answers) => {
-    if (error || !answers.length || answers.some(({ address }) => !isAiAddressAllowed(address))) {
+    if (error || !answers.length || answers.some(({ address }) =>
+        !isAiAddressAllowed(address) || (hostname === "host.docker.internal" && !localGateway(address)))) {
       return callback(error ?? new Error("Disallowed AI endpoint"), "");
     }
     if (options.all) callback(null, answers);
