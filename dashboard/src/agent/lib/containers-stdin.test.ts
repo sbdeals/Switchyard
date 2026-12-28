@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
 import { afterEach, expect, it, vi } from "vitest";
+import type { BoxInput } from "./containers";
 
 const mock = vi.hoisted(() => ({ platform: "win32", exec: vi.fn() }));
 vi.mock("server-only", () => ({}));
@@ -12,11 +13,11 @@ vi.mock("dockerode", () => ({ default: class {
 afterEach(() => { vi.unstubAllEnvs(); vi.resetModules(); mock.exec.mockReset(); });
 
 const command = ["node", "read.js", "a b", "$(printf literal)", ""];
-async function execute(platform: string, socket: string, input?: Buffer, failure?: Error) {
+async function execute(platform: string, socket: string, input?: Buffer, failure?: Error, onInput?: BoxInput) {
   mock.platform = platform;
   vi.stubEnv("DOCKER_SOCKET", socket);
   const { runInBox } = await import("./containers");
-  const pipe = Object.assign(new EventEmitter(), { write: vi.fn(), end: vi.fn(), destroy: vi.fn() });
+  const pipe = Object.assign(new EventEmitter(), { writable: true, write: vi.fn(), end: vi.fn(), destroy: vi.fn() });
   mock.exec.mockResolvedValue({
     start: async () => {
       setImmediate(() => failure ? pipe.emit("error", failure) : pipe.emit("end"));
@@ -24,7 +25,7 @@ async function execute(platform: string, socket: string, input?: Buffer, failure
     },
     inspect: async () => ({ ExitCode: 17 }),
   });
-  const result = await runInBox("test", command, { input, user: "65534:65534" });
+  const result = await runInBox("test", command, { input, user: "65534:65534", onInput });
   expect(result.code).toBe(17);
   expect(mock.exec).toHaveBeenCalledOnce();
   return { pipe, options: mock.exec.mock.calls[0][0] };
@@ -61,4 +62,21 @@ it("uses the ordinary half-close on a Linux socket", async () => {
 it("does not replay a command after a named pipe failure", async () => {
   await expect(execute("win32", "//./pipe/docker_engine", Buffer.from("bytes"), new Error("pipe lost"))).rejects.toThrow("pipe lost");
   expect(mock.exec).toHaveBeenCalledOnce();
+});
+
+it.each(["win32", "linux"])("delivers interactive lines on stdin, keeping them out of argv on %s", async (platform) => {
+  const { pipe, options } = await execute(platform, platform === "win32" ? "//./pipe/docker_engine" : "/var/run/docker.sock", undefined, undefined, (send) => {
+    send("first");
+    send("second");
+    send(null);
+  });
+  expect(options).toMatchObject({ Cmd: command, AttachStdin: true });
+  expect(pipe.write.mock.calls).toEqual([["first\n"], ["second\n"]]);
+  expect(pipe.end).toHaveBeenCalledOnce();
+  expect(pipe.destroy).toHaveBeenCalledOnce();
+});
+
+it("rejects attempts to frame and interact in the same call", async () => {
+  await expect(execute("linux", "/var/run/docker.sock", Buffer.from("a"), undefined, vi.fn())).rejects.toThrow("either");
+  expect(mock.exec).not.toHaveBeenCalled();
 });

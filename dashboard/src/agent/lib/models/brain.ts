@@ -1,5 +1,6 @@
 /** Which brain answers, and where it is asked. */
 import "server-only";
+import { createHash } from "node:crypto";
 import { getSettings } from "../core/settings";
 import { takeSecret } from "../core/vault";
 import { COMPANIES, headersOf, isCompany, knownModel } from "./clouds";
@@ -36,15 +37,18 @@ export function modelKey({ id, model, engine }: Pick<Brain, "id" | "model" | "en
   return JSON.stringify([id, id === "custom" ? getSettings("brain").url : engine, model]);
 }
 
-export function asBrain(id: BrainId, { model, name, contextLength, maxOutput, vision, price, engine }: Chosen): Brain {
+export function asBrain(id: BrainId, { model, name, contextLength, maxOutput, vision, price, engine, supportsResponses }: Chosen): Brain {
   // LM Studio can let another computer of the owner's do the work, and doesn't say so.
   const where = engine === "lmstudio" ? "in LM Studio" : whereItIs(id);
+  const key = modelKey({ id, model, engine });
   return {
     id, model, name, vision, price, engine, local: id === "local", label: `${name} ${where}`,
+    // A running helper must not silently follow a switch to another server with the same model name.
+    ...(id === "custom" && supportsResponses ? { responsesPath: `v1/custom/${createHash("sha256").update(key).digest("hex")}` } : {}),
     // Older local choices stored a limit inferred from speed, not a limit reported by the model.
     maxOutput: id === "local" ? null : maxOutput,
     speaks: isCompany(id) ? COMPANIES[id].speaks : id === "chatgpt" ? "codex" : "chat", contextLength: Math.min(LONGEST, contextLength),
-    options: getSettings("brain").options[modelKey({ id, model, engine })] ?? DEFAULT_OPTIONS,
+    options: getSettings("brain").options[key] ?? DEFAULT_OPTIONS,
   };
 }
 

@@ -75,6 +75,8 @@ export interface Box {
   init?: boolean;
   /** Does one thing and ends, instead of being started again whenever it does. See `startOnce`. */
   once?: boolean;
+  /** A disposable one-shot worker whose exit status and logs won't be read by followBox. */
+  autoRemove?: boolean;
   /** Anything else that has to make a new container when it changes, such as the text of a file copied in. */
   stamp?: string;
   labels?: Record<string, string>;
@@ -279,6 +281,7 @@ function optionsOf(box: Box, inContainer: boolean, hash: string): Docker.Contain
       ...(box.init ? { Init: true } : {}),
       PortBindings: inContainer ? {} : Object.fromEntries(ports.map((port) => [port, [{ HostIp: "127.0.0.1", HostPort: "" }]])),
       RestartPolicy: { Name: box.once ? "no" : "unless-stopped" },
+      ...(box.once && box.autoRemove ? { AutoRemove: true } : {}),
       CapDrop: ["ALL"],
       CapAdd: box.capabilities ?? [],
       // On Fedora and the like, a folder of the owner's would be closed to every container otherwise.
@@ -424,6 +427,8 @@ export interface BoxState {
   exitCode: number;
   restarts: number;
   image: string;
+  /** The immutable image Docker actually used, even if the configured tag has since moved. */
+  imageId: string;
 }
 
 export async function boxState(name: string): Promise<BoxState | null> {
@@ -434,7 +439,7 @@ export async function boxState(name: string): Promise<BoxState | null> {
     running: info.State.Running && !info.State.Restarting, outOfMemory: info.State.OOMKilled,
     startedAt: info.State.Running ? Date.parse(info.State.StartedAt) : null,
     health: health === "starting" || health === "healthy" || health === "unhealthy" ? health : null,
-    exitCode: info.State.ExitCode, restarts: info.RestartCount, image: info.Config.Image,
+    exitCode: info.State.ExitCode, restarts: info.RestartCount, image: info.Config.Image, imageId: info.Image,
   };
 }
 
@@ -534,13 +539,16 @@ export async function boxUse(name: string): Promise<BoxUse> {
 // ---- commands and files -------------------------------------------------------------------------------------------
 
 export interface Ran { code: number; out: string; err: string; /** What it wrote, as it is. */ bytes: Buffer }
+/** For a line protocol. Sending null closes the program's input. */
+export type BoxInput = (send: (line: string | null) => void) => void;
 const MOST_OUTPUT = 4 * MB;
 
 /** Runs a program in one of our containers. The command and its arguments are always passed as separate words. */
 export async function runInBox(
   name: string, command: string[],
-  { user, signal, input, onLine, most = MOST_OUTPUT }: { user?: string; signal?: AbortSignal; input?: Buffer; onLine?: (line: string) => void; most?: number } = {},
+  { user, signal, input, onInput, onLine, most = MOST_OUTPUT }: { user?: string; signal?: AbortSignal; input?: Buffer; onInput?: BoxInput; onLine?: (line: string) => void; most?: number } = {},
 ): Promise<Ran> {
+  if (input && onInput) throw new Error("Choose either a buffer or interactive input.");
   if (!(await ours(name))) throw new Error(`${name} isn't there.`);
   signal?.throwIfAborted();
   // A Windows named pipe closes both directions on end(). Give the child EOF
@@ -549,10 +557,11 @@ export async function runInBox(
   const cmd = framed
     ? ["/bin/sh", "-c", 'count=$1; shift; head -c "$count" | exec "$@"', "sh", String(input.length), ...command]
     : command;
+  const stdin = input !== undefined || !!onInput;
   const run = await docker.getContainer(name).exec({
-    Cmd: cmd, AttachStdout: true, AttachStderr: true, AttachStdin: input !== undefined, Tty: false, ...(user ? { User: user } : {}),
+    Cmd: cmd, AttachStdout: true, AttachStderr: true, AttachStdin: stdin, Tty: false, ...(user ? { User: user } : {}),
   });
-  const stream = await run.start({ hijack: true, stdin: input !== undefined });
+  const stream = await run.start({ hijack: true, stdin });
   const abort = () => stream.destroy();
   signal?.addEventListener("abort", abort, { once: true });
   const out = new PassThrough();
@@ -570,10 +579,16 @@ export async function runInBox(
       stream.on("end", resolve);
       stream.on("close", () => (signal?.aborted ? reject(signal.reason) : resolve()));
       stream.on("error", reject);
+      if (signal?.aborted) abort();
+      else onInput?.((line) => {
+        if (!stream.writable || signal?.aborted) return;
+        if (line === null) stream.end();
+        else stream.write(line + "\n");
+      });
     });
   } finally {
     signal?.removeEventListener("abort", abort);
-    if (framed) stream.destroy();
+    if (framed || onInput) stream.destroy();
     out.end();
     err.end();
   }

@@ -73,6 +73,8 @@ export type EngineKind = "own" | "ollama" | "lmstudio" | "docker";
 
 /** What the owner chose for one of the ways, with what is known about it. */
 export interface Chosen {
+  /** A second endpoint explicitly advertised by this custom model for a coding helper. */
+  supportsResponses?: boolean;
   /** The name its server knows. */
   model: string;
   /** "Granite 4" */
@@ -92,6 +94,8 @@ export interface Chosen {
 
 /** What answers right now. */
 export interface ActiveBrain {
+  /** Only for custom models that also accept the Responses API. Internal to the door. */
+  responsesPath?: string;
   id: BrainId;
   /** "Qwen 3 on this computer", "GPT-6 from OpenAI" */
   label: string;

@@ -41,7 +41,7 @@ export async function offered(id: Outside): Promise<CloudModel[]> {
 export const offeredBefore = (id: Outside): CloudModel[] => kept.get(id)?.models ?? (isCompany(id) ? knownModels(id) : []);
 
 interface Listed {
-  data?: { id?: string; name?: string; context_length?: number; max_model_len?: number; context_window?: number; meta?: { n_ctx?: number } | null; architecture?: { input_modalities?: string[] } }[];
+  data?: { id?: string; name?: string; context_length?: number; max_model_len?: number; context_window?: number; meta?: { n_ctx?: number } | null; architecture?: { input_modalities?: string[] }; supported_endpoints?: string[] }[];
 }
 
 export const headersFor = (key: string | null): Record<string, string> => (key ? { authorization: `Bearer ${key}` } : {});
@@ -55,11 +55,12 @@ export async function ownModels(at: string, key: string | null): Promise<CloudMo
   } catch { throw new Refusal(`Nothing answers at ${hostOf(at)}. Is it switched on, and does it let other computers in?`, 502); }
   if (answer.status === 401 || answer.status === 403) throw new Refusal(key ? "It didn't accept this key." : "It wants a key.", 400);
   if (answer.status !== 200 || !Array.isArray(answer.json?.data)) throw new Refusal("Something answers there, but it isn't a brain that Switchyard can talk to.", 502);
-  return answer.json.data.flatMap(({ id, name, context_length, max_model_len, context_window, meta, architecture }) => {
+  return answer.json.data.flatMap(({ id, name, context_length, max_model_len, context_window, meta, architecture, supported_endpoints }) => {
     if (!id) return [];
     const room = context_length ?? max_model_len ?? context_window ?? meta?.n_ctx;
     return [{
       id, name: name ?? id, line: room && room < LEAST_CONTEXT ? tooSmall(room) : "", contextLength: room ?? CONTEXT, maxOutput: null, vision: architecture?.input_modalities?.includes("image") ?? false, price: null,
+      ...(Array.isArray(supported_endpoints) && supported_endpoints.some((path) => ["/v1/responses", "/responses", "responses"].includes(path)) ? { supportsResponses: true } : {}),
     }];
   });
 }

@@ -17,7 +17,7 @@ vi.mock("./first-words", () => ({ known: (system: string) => ({ hash: `words of 
 import { all } from "../core/db";
 import { changeSettings, DEFAULT_SETTINGS } from "../core/settings";
 import { putSecret, takeSecret } from "../core/vault";
-import { modelKey } from "./brain";
+import { chosenBrain, modelKey } from "./brain";
 import { DEFAULT_OPTIONS } from "./options";
 import { COMPANIES } from "./clouds";
 import { forgetPlan, PLACES } from "./plan";
@@ -300,6 +300,27 @@ describe("when a brain refuses", () => {
 });
 
 describe("a brain that says the owner's key again", () => {
+  it("binds a helper's Responses route to the chosen custom model and address without forwarding other credentials", async () => {
+    const model = { ...gpt, supportsResponses: true, price: null };
+    const url = `${at.url}/custom/v1`;
+    choose("custom", model, { url });
+    const path = `${chosenBrain()!.responsesPath}/responses`;
+    const body = { input: "Read the project", model: gpt.model, tools: [{ type: "custom", name: "apply_patch" }], stream: true };
+    reply = stream({ type: "response.completed", response: { output: [] } });
+    await heard(await post(path, body, { headers: { cookie: "private", "x-api-key": "ambient" } }));
+    expect(seen[0]).toMatchObject({ path: "/custom/v1/responses", body: { ...body, store: false } });
+    for (const header of ["authorization", "cookie", "x-api-key"]) expect(seen[0].headers[header]).toBeUndefined();
+    putSecret(`brain.custom:${url}`, "own-key");
+    await heard(await post(path, body));
+    expect(seen[1].headers.authorization).toBe("Bearer own-key");
+    expect(await kind(await post(path, { ...body, model: "different" }))).toEqual([409, "changed"]);
+    choose("custom", model, { url: `${at.url}/other/v1` });
+    expect(await kind(await post(path, body))).toEqual([409, "changed"]);
+    choose("openai", gpt);
+    expect(await kind(await post(path, body))).toEqual([409, "changed"]);
+    expect(seen).toHaveLength(2);
+  });
+
   const KEY = "own-7Hq2mZ9xT4";
   const own = (key: string) => {
     const url = `${at.url}/own`;

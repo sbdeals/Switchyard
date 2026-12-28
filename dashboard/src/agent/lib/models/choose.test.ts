@@ -304,6 +304,15 @@ describe("a key", () => {
 });
 
 describe("an address of one's own", () => {
+  it("retains a custom model's explicitly declared Responses support without changing its chat protocol", async () => {
+    answers = home([{ id: "two", supported_endpoints: ["/v1/chat/completions", "/v1/responses"] }]);
+    await enterAddress(OWNER, { url: "home" });
+    expect(chosenBrain()).toMatchObject({ speaks: "chat", responsesPath: expect.stringMatching(/^v1\/custom\/[a-f0-9]{64}$/) });
+    answers = home([{ id: "two", supported_endpoints: ["/v1/chat/completions", "/v1/responses-other"] }]);
+    await enterAddress(OWNER, { url: "home" });
+    expect(chosenBrain()).not.toHaveProperty("responsesPath");
+  });
+
   it("offers what is there, and keeps the key for this address alone", async () => {
     answers = home([{ id: "big", max_model_len: 131_072 }, { id: "small", max_model_len: 8_192 }]);
     const { models } = (await enterAddress(OWNER, { url: "home", key: "secret-of-home" }))!;

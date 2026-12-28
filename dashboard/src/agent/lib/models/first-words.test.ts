@@ -75,6 +75,7 @@ describe("the words at the start of a conversation", () => {
     expect(tools.find(({ function: { name } }) => name.endsWith("__list_apps"))!.function.parameters).toEqual({ type: "object", properties: {}, required: [] });
     const full = (await firstWords(brain, NOW)).tools.map((tool) => tool.function.name);
     expect(full).toContain("mcp__switchyard__run_in_app");
+    expect(full).toEqual(expect.arrayContaining(["mcp__switchyard__deploy_folder", "mcp__switchyard__publish_folder", "mcp__switchyard__check_request"]));
     expect(full).not.toContain("memory");
     expect(JSON.stringify(tools).length).toBeLessThan(13_000);
   });
@@ -82,7 +83,7 @@ describe("the words at the start of a conversation", () => {
   it("the basic set omits advanced tools only by explicit choice", async () => {
     // The sentence is under "What it can do", in plain words. If this list changes, correct it. The tools of the kits are in lib/kits/tools.test.ts.
     expect((await allTools()).filter(({ advanced }) => advanced).map(({ name }) => name).sort()).toEqual([
-      "add_stack", "add_storage", "copy_owner_file", "delete_project", "make_project", "make_public", "planned_tasks",
+      "add_stack", "add_storage", "check_request", "copy_owner_file", "delete_project", "deploy_folder", "make_project", "make_public", "planned_tasks",
       "publish_folder", "run_in_app", "save_owner_file", "tidy_owner_files", "wall_project",
     ]);
   });

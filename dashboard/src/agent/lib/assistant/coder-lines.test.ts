@@ -45,8 +45,19 @@ describe("what Codex says while it works", () => {
     const command = { type: "command_execution", command: "/bin/sh -lc 'sleep 2; echo hello > hello.txt; ls -la'", aggregated_output: "", exit_code: null, status: "in_progress" };
     expect(hear("codex", codex("item.started", command))).toEqual({ doing: "Running sleep 2; echo hello > hello.txt; ls -la" });
     expect(hear("codex", codex("item.completed", { ...command, exit_code: 0, status: "completed" }))).toEqual({});
-    expect(hear("codex", codex("item.completed", { type: "file_change", changes: [{ path: "/workspace/demo/hello.txt", kind: "add" }], status: "completed" }))).toEqual({ doing: "Writing hello.txt" });
+    expect(hear("codex", codex("item.completed", { type: "file_change", changes: [{ path: "/workspace/demo/hello.txt", kind: "add" }], status: "completed" }))).toEqual({ doing: "Writing hello.txt", patchFailed: false });
     expect(hear("codex", codex("item.completed", { type: "agent_message", text: "Done: hello.txt says hello." }))).toEqual({ said: "Done: hello.txt says hello." });
+  });
+
+  it("remembers a failed Windows patch until a successful retry, keeping its private path out of progress", () => {
+    const listener = listen("codex", () => {});
+    const change = (status: string) => codex("item.completed", { type: "file_change", status, changes: [{ path: "C:\\Users\\owner\\inventory\\index.html", kind: "add" }] });
+    listener.line(change("failed"));
+    listener.line(codex("item.completed", { type: "agent_message", text: "No files were created." }));
+    listener.line('{"type":"turn.completed"}');
+    expect(listener.heard).toMatchObject({ patchFailed: true, doing: "Couldn't write index.html" });
+    listener.line(change("completed"));
+    expect(listener.heard).toMatchObject({ patchFailed: false, doing: "Writing index.html" });
   });
 
   it("leaves out how Codex wraps a command, and where the box keeps its folders", () => {

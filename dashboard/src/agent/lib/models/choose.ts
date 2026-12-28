@@ -283,7 +283,7 @@ async function tryOwn(at: string, key: string | null, model: CloudModel): Promis
   if (!said) throw new Refusal(`${model.name} was tried with one of Switchyard's tools and couldn't use it. Choose another model.`);
   const { room, how } = await roomAt(at, model.id, headers);
   if (room !== null && room < LEAST_CONTEXT) throw new Refusal(`${tooSmall(room)} ${how}`);
-  return asChosen({ ...model, contextLength: room ?? model.contextLength });
+  return { ...asChosen({ ...model, contextLength: room ?? model.contextLength }), ...(model.supportsResponses ? { supportsResponses: true } : {}) };
 }
 
 /** How much of a conversation the model that was just asked has room for. Ollama and LM Studio only tell it here. */

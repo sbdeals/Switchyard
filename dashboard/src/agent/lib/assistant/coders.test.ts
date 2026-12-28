@@ -10,7 +10,7 @@ interface Call { words: string[]; env: Record<string, string>; folder: string; o
 
 /** A pretend box: programs that are there, and what they say. */
 const box = vi.hoisted(() => ({
-  users: new Set<string | undefined>(), calls: [] as unknown[], files: {} as Record<string, string>, versions: {} as Record<string, string>, accounts: {} as Record<string, string>, npm: 0, half: false, off: false,
+  users: new Set<string | undefined>(), calls: [] as unknown[], files: {} as Record<string, string>, versions: {} as Record<string, string>, accounts: {} as Record<string, string>, npm: 0, half: false, off: false, changes: "",
   works: null as unknown as (call: { words: string[] }, say: (line: object) => void, signal?: AbortSignal) => Promise<{ code: number; err?: string }>,
 }));
 const calls = box.calls as Call[];
@@ -24,7 +24,7 @@ vi.mock("../containers", async (original) => ({
     box.users.add(options.user);
     const ran = (code: number, out = "", err = "") => ({ code, out, err, bytes: Buffer.from(out) });
     if (options.input) box.files[folder] = options.input.toString();
-    if (shell !== "sh" || rest[0] !== "env") return ran(0, folder?.includes("newer") ? "index.html\nserver.js\n" : "index.html\nserver.js\n");
+    if (shell !== "sh" || rest[0] !== "env") return ran(0, box.changes);
     const at = rest.findIndex((word, i) => i > 0 && !/^\w+=/.test(word));
     const words = rest.slice(at);
     const call: Call = { words, env: Object.fromEntries(rest.slice(1, at).map((pair) => [pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1)])), folder, options, hosts: openHosts() };
@@ -79,7 +79,7 @@ const works = () => calls.filter(({ words }) => words[1] === "-p" || words[1] ==
 
 beforeEach(() => {
   vi.stubEnv("SWITCHYARD_DB", ":memory:");
-  Object.assign(box, { versions: {}, accounts: {}, npm: 0, half: false, off: false });
+  Object.assign(box, { versions: {}, accounts: {}, npm: 0, half: false, off: false, changes: "index.html\nserver.js\n" });
   box.works = async (_call, say) => {
     say({ type: "system", subtype: "init", session_id: session });
     say({ type: "assistant", message: { content: [{ type: "tool_use", name: "Write", input: { file_path: "/x/index.html" } }] } });
@@ -254,6 +254,26 @@ describe("somebody signs in", () => {
 });
 
 describe("what it thinks with", () => {
+  it("offers Codex for a custom model only with its declared Responses route, keeping credentials outside", async () => {
+    box.versions.codex = "0.174.0";
+    changeSettings("assistant", { coders: ["codex"] });
+    brain = { id: "custom", speaks: "chat", model: "--literal-model" };
+    expect(await readyCoders()).toEqual([]);
+    brain.responsesPath = `v1/custom/${"a".repeat(64)}`;
+    expect(await readyCoders()).toEqual(["codex"]);
+    box.works = async (_call, say) => { say({ type: "thread.started", thread_id: session }); return { code: 0 }; };
+    const job = await letWork({ id: "codex", folder: "demo", job: "Build two pages." });
+    expect(await job.report).toMatchObject({ state: "finished" });
+    const [call] = works();
+    expect(call.env.SWITCHYARD_KEY).toBe("token-helper");
+    expect(call.words).toEqual(expect.arrayContaining(["--sandbox", "workspace-write", "--model=--literal-model"]));
+    expect(call.words).not.toContain("--literal-model");
+    expect(call.words).not.toContain("--dangerously-bypass-approvals-and-sandbox");
+    const profile = box.files["/home/helper/.codex/switchyard.config.toml"];
+    expect(profile).toContain(`base_url = "http://switchyard-door:8080/${brain.responsesPath}"`);
+    expect(profile).not.toContain("token-");
+  });
+
   it("is the owner's own account", async () => {
     claudeIsThere();
     expect(await claude()).toMatchObject({ with: "account", account: "sam@example.test, max" });
@@ -281,7 +301,7 @@ describe("what it thinks with", () => {
       const { command, env } = await coderShell("codex", false);
       return { command: command.slice(4).join(" "), key: env?.SWITCHYARD_KEY, door: box.files[PROFILE]?.match(/^base_url = "(.+)"$/m)?.[1] };
     };
-    expect(await way("codex")).toEqual({ command: "codex -p switchyard -m gpt-6", key: "token-helper", door: "http://switchyard-door:8080/codex" });
+    expect(await way("codex")).toEqual({ command: "codex -p switchyard --model=gpt-6", key: "token-helper", door: "http://switchyard-door:8080/codex" });
     expect(await way("responses")).toMatchObject({ door: "http://switchyard-door:8080/v1" });
     expect(box.files[PROFILE]).toContain('model_provider = "switchyard"\n\n[model_providers.switchyard]\n');
     expect(box.files[PROFILE]).not.toContain("token-");
@@ -293,7 +313,7 @@ describe("what it thinks with", () => {
     brain = { id: "openai", speaks: "codex", model: "gpt-6" };
     for (const again of ["", "resume "]) {
       expect(await (await letWork({ id: "codex", folder: "demo", job: "Say hello." })).report).toMatchObject({ state: "finished", said: "Hello." });
-      expect(works().at(-1)!.words.join(" ")).toMatch(new RegExp(`^codex exec -p switchyard -m gpt-6 --disable apps ${again}--json `));
+      expect(works().at(-1)!.words.join(" ")).toMatch(new RegExp(`^codex exec -p switchyard --model=gpt-6 --sandbox workspace-write --disable apps ${again}--json `));
     }
     expect(box.files[PROFILE]).toContain('base_url = "http://switchyard-door:8080/codex"');
   });
@@ -309,6 +329,26 @@ describe("what it thinks with", () => {
 });
 
 describe("a job", () => {
+  it("fails a zero-exit Codex turn when the patch failed and no file changed, but permits recovery and read-only work", async () => {
+    box.versions.codex = "0.174.0";
+    box.accounts.codex = "Logged in using ChatGPT";
+    changeSettings("assistant", { coders: ["codex"] });
+    box.changes = "";
+    box.works = async (_call, say) => {
+      say({ type: "item.completed", item: { type: "file_change", changes: [{ path: "index.html" }], status: "failed" } });
+      say({ type: "turn.completed" });
+      return { code: 0 };
+    };
+    const work = async (folder: string) => (await letWork({ id: "codex", folder, job: "Check the files." })).report;
+    expect(await work("failed")).toMatchObject({ state: "failed", files: [], problem: expect.stringContaining("couldn't apply") });
+    expect(listActivity({ limit: 1 })[0].result).toBe("failed");
+    box.changes = "index.html\n";
+    expect(await work("fixed")).toMatchObject({ state: "finished", files: ["index.html"] });
+    box.changes = "";
+    box.works = async () => ({ code: 0 });
+    expect(await work("read")).toMatchObject({ state: "finished", files: [] });
+  });
+
   it("is done in its folder, with nothing but the job, and is written down", async () => {
     claudeIsThere();
     const { job, report } = await letWork({ id: "claude", folder: "demo", job: "Make a page that says hello.", conversationId: "conv_1" });

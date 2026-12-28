@@ -10,6 +10,8 @@ export interface Heard {
   said?: string;
   /** Why it stopped before it was finished, in its own words. */
   problem?: string;
+  /** Codex can finish a turn after a refused edit. A successful retry clears this. */
+  patchFailed?: boolean;
 }
 
 type Thing = Record<string, unknown>;
@@ -17,7 +19,7 @@ const thing = (value: unknown): Thing => (typeof value === "object" && value !==
 const list = (value: unknown): Thing[] => (Array.isArray(value) ? value.map(thing) : []);
 const text = (value: unknown): string | undefined => (typeof value === "string" && value.trim() ? value.trim() : undefined);
 const short = (value: string): string => { const line = value.replace(/\s+/g, " "); return line.length > 80 ? `${line.slice(0, 79)}…` : line; };
-const file = (path: unknown): string => text(path)?.split("/").at(-1) ?? "a file";
+const file = (path: unknown): string => text(path)?.split(/[\\/]/).at(-1) ?? "a file";
 const unknownReason = "It stopped without saying why.";
 
 /** Codex says how it runs a command: /bin/sh -lc "cd /workspace/shop && npm test". The owner wants to know what. */
@@ -64,7 +66,11 @@ function hearCodex(line: Thing): Heard {
     return { doing: short(`Running ${plainCommand(text(item.command) ?? "a command")}`) };
   }
   if (line.type !== "item.completed") return {};
-  if (item.type === "file_change") return { doing: short(`Writing ${file(list(item.changes)[0]?.path)}`) };
+  if (item.type === "file_change") {
+    const patchFailed = item.status === "failed" || item.status === "declined";
+    const name = file(list(item.changes)[0]?.path);
+    return { patchFailed, doing: short(patchFailed ? `Couldn't write ${name}` : `Writing ${name}`) };
+  }
   if (item.type === "agent_message") return { said: text(item.text) };
   return {};
 }

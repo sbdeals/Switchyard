@@ -21,6 +21,8 @@ import type { Job } from "../core/types";
 import { activeBrain } from "../models/brain";
 import { listen, type Heard } from "./coder-lines";
 import { CODER_IDS, CODERS } from "./coder-list";
+import { coderServer, serverWords } from "./coder-server";
+import { isJobFolderName, withCoderWorker } from "./coder-worker";
 import { syncDoor, withDoorTo } from "./door";
 import { cameBack } from "./engine";
 import { HELPER, HELPER_TEMP, shareWorkspace } from "./helper-home";
@@ -41,7 +43,7 @@ const homeOnly = () => getSettings("brain").private;
 
 // ---- running something in the box ---------------------------------------------------------------------------------
 
-interface Lent { model: string; env: Record<string, string>; flags: string[]; settings?: string }
+interface Lent { model: string; env: Record<string, string>; flags: string[]; settings?: string; url?: string }
 
 /** What it thinks with when nobody signed in: the brain the owner chose, if it speaks its language. The key stays outside, and what it shows at our door opens nothing but this brain. */
 async function brainFor(id: CoderId): Promise<Lent | null> {
@@ -50,17 +52,18 @@ async function brainFor(id: CoderId): Promise<Lent | null> {
   if (id === "claude" && brain?.speaks === "anthropic") {
     return { model: brain.model, env: { ANTHROPIC_BASE_URL: `${door}/anthropic`, ANTHROPIC_AUTH_TOKEN: tokenFor("helper") }, flags: ["--model", brain.model] };
   }
-  // The owner's plan or their key at OpenAI: each has its own way through our door.
-  if (id === "codex" && (brain?.speaks === "codex" || brain?.speaks === "responses")) {
+  // A custom model must explicitly offer Responses in addition to the assistant's chat API.
+  if (id === "codex" && (brain?.speaks === "codex" || brain?.speaks === "responses" || brain?.responsesPath)) {
+    const url = `${door}/${brain.responsesPath ?? (brain.speaks === "codex" ? "codex" : "v1")}`;
     const settings = `model_provider = "switchyard"
 
 [model_providers.switchyard]
 name = "Switchyard"
-base_url = "${door}/${brain.speaks === "codex" ? "codex" : "v1"}"
+base_url = "${url}"
 wire_api = "responses"
 env_key = "SWITCHYARD_KEY"
 `;
-    return { model: brain.model, env: { SWITCHYARD_KEY: tokenFor("helper") }, flags: ["-p", "switchyard", "-m", brain.model], settings };
+    return { model: brain.model, env: { SWITCHYARD_KEY: tokenFor("helper") }, flags: ["-p", "switchyard", `--model=${brain.model}`], settings, url };
   }
   return null;
 }
@@ -87,9 +90,10 @@ const BASE = {
  * job is done in the folder they share: some programs run what they find where
  * they start, and the assistant could have put it there without being asked.
  */
-function inBox(words: readonly string[], { env = {}, folder = HOME, ...options }: { env?: Record<string, string>; folder?: string } & Pick<Parameters<typeof runInBox>[2] & object, "signal" | "onLine" | "most"> = {}): Promise<Ran> {
+function inBox(words: readonly string[], { env = {}, folder = HOME, ...options }: { env?: Record<string, string>; folder?: string } & Pick<Parameters<typeof runInBox>[2] & object, "signal" | "onLine" | "onInput" | "most"> = {}): Promise<Ran> {
   const variables = Object.entries({ ...BASE, ...env }).map(([name, value]) => `${name}=${value}`);
-  return runInBox(ASSISTANT, ["sh", "-c", `umask 002; mkdir -p ${HELPER_TEMP} "$1" && cd "$1" && shift && exec "$@" </dev/null`, "sh", folder, "env", ...variables, ...words], { user: HELPER, ...options });
+  const redirect = options.onInput ? "" : " </dev/null";
+  return runInBox(ASSISTANT, ["sh", "-c", `umask 002; mkdir -p ${HELPER_TEMP} "$1" && cd "$1" && shift && exec "$@"${redirect}`, "sh", folder, "env", ...variables, ...words], { user: HELPER, ...options });
 }
 
 const end = (signal: "TERM" | "KILL", id?: string) => endPrograms({ container: ASSISTANT, user: HELPER, name: NAME, id, signal }).catch(() => {});
@@ -292,7 +296,7 @@ export interface Work { id: CoderId; folder: string; job: string; conversationId
 /** The folder of a job, right below the workspace. */
 export function jobFolder(folder: string): string {
   const name = folder.trim().replace(/^(\/opt\/data)?\/workspace\//, "").replace(/\/+$/, "");
-  if (!/^[\p{L}\p{N}_][\p{L}\p{N} ._-]{0,59}$/u.test(name)) throw new Refusal(`Give the folder a short name of its own, like recipes. It is made in ${WORKSPACE}.`);
+  if (!isJobFolderName(name)) throw new Refusal(`Give the folder a short name of its own, like recipes. It is made in ${WORKSPACE}.`);
   return name;
 }
 
@@ -320,20 +324,36 @@ function wordsFor(id: CoderId, text: string, session: string | null, flags: read
   if (id === "claude") {
     return ["claude", "-p", text, "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--dangerously-skip-permissions", ...flags, ...(session ? ["--resume", session] : [])];
   }
-  return ["codex", "exec", ...flags, "--disable", "apps", ...(session ? ["resume"] : []), "--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", ...(session ? [session] : []), text];
+  return ["codex", "exec", ...flags, "--sandbox", "workspace-write", "--disable", "apps", ...(session ? ["resume"] : []), "--json", "--skip-git-repo-check", ...(session ? [session] : []), text];
 }
 
-/** The box is closed, and as its user it can't open what isn't meant for it, so in there it may do what it wants. */
+/** Both helpers run as their own user in the assistant's closed computer. */
 async function attempt(id: CoderId, folder: string, text: string, session: string | null, job: JobHandle, signal: AbortSignal): Promise<{ ran: Ran; heard: Heard }> {
   const brain = (await stateOf(id)).account ? null : await lendBrain(id);
-  const { line, heard } = listen(id, (doing) => job.progress(null, doing));
+  const progress = (doing: string) => job.progress(null, doing);
+  const remember = (value: string) => { run("UPDATE coder_jobs SET session = ? WHERE id = ?", value, job.id); };
+  const env = { ...brain?.env, [NAME]: job.id };
+  // Probe with a fixed command before starting the model. Never retry a real job with different permissions.
+  if (id === "codex") {
+    const probe = await inBox(["codex", "sandbox", "-c", 'sandbox_mode="workspace-write"', "--", "node", "--version"], {
+      env: { [NAME]: job.id }, signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+    });
+    if (probe.code !== 0 && /bubblewrap|\bbwrap\b/i.test(probe.err)) {
+      return withCoderWorker({ folder, jobId: job.id, signal }, async (worker) => {
+        const server = coderServer({ worker, signal, text, model: brain?.model, session, progress, remember });
+        const ran = await inBox(serverWords(brain?.url), { signal, env, most: 64_000, onLine: server.onLine, onInput: server.onInput });
+        return server.finish(ran);
+      });
+    }
+  }
+  const { line, heard } = listen(id, progress);
   const ran = await inBox(wordsFor(id, text, session, brain?.flags ?? []), {
-    folder: `${HELPER_WORKSPACE}/${folder}`, signal, most: 64_000, env: { ...brain?.env, [NAME]: job.id },
+    folder: `${HELPER_WORKSPACE}/${folder}`, signal, most: 64_000, env,
     onLine(text) {
       const { session: before } = heard;
       line(text);
       // Written down at once, so that it can go on after whatever happens.
-      if (heard.session && heard.session !== before) run("UPDATE coder_jobs SET session = ? WHERE id = ?", heard.session, job.id);
+      if (heard.session && heard.session !== before) remember(heard.session);
     },
   });
   return { ran, heard };
@@ -370,7 +390,13 @@ async function doWork({ id, folder, job: text }: Work, job: JobHandle): Promise<
     let tried = await attempt(id, folder, whole, earlier, job, signal);
     if (earlier && LOST_SESSION.test(`${tried.heard.problem} ${tried.ran.err}`)) tried = await attempt(id, folder, whole, null, job, signal);
     const { ran, heard } = tried;
-    return ran.code === 0 && !heard.problem ? await done("finished", heard.said) : await done("failed", heard.said, whys.get(job.id) ?? whyFailed(id, tried));
+    if (ran.code !== 0 || heard.problem) return await done("failed", heard.said, whys.get(job.id) ?? whyFailed(id, tried));
+    const report = await done("finished", heard.said);
+    // The CLI may exit zero after a refused patch, or recover by writing the file another way.
+    if (heard.patchFailed && !report.files.length) {
+      return { ...report, state: "failed", problem: "Codex couldn't apply the file change. No changed files were found." };
+    }
+    return report;
   } catch (error) {
     if (job.signal.aborted) return done("stopped");
     if (tooLong.aborted) return done("failed", "", `${CODERS[id].name} worked for two hours without an end, so it was stopped.`);

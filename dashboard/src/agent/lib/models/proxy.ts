@@ -74,7 +74,9 @@ export async function think(request: Request, path: string, assistant = false): 
     const brain = chosenBrain();
     return Response.json({ object: "list", data: brain ? [{ id: brain.model, object: "model", owned_by: "switchyard", context_length: brain.contextLength }] : [] });
   }
-  const way = request.method === "POST" ? PATHS.get(path) : undefined;
+  const way = request.method !== "POST" ? undefined
+    : !assistant && /^v1\/custom\/[a-f0-9]{64}\/responses$/.test(path) ? { speaks: "responses" as const, at: "/responses", customPath: path }
+    : PATHS.get(path);
   if (!way) return refuse(404, "not_found", "There is nothing here.");
   const text = await request.text();
   if (text.length > BIGGEST) return refuse(413, "too_big", "That was too much for one question.");
@@ -172,8 +174,14 @@ function putAside(brain: Brain, letters: number): { most: number | null; back():
 
 // ---- passing it on ------------------------------------------------------------------------------------------------
 
-async function pass(request: Request, { speaks, at, counts }: { speaks: Speaks; at: string; counts?: true }, body: Body, letters: number): Promise<Response> {
-  let brain = whoAnswers(speaks, body.model);
+async function pass(request: Request, { speaks, at, counts, customPath }: { speaks: Speaks; at: string; counts?: true; customPath?: string }, body: Body, letters: number): Promise<Response> {
+  // Only the selected server and model can answer the helper. Never fall back to a company key.
+  let brain: Brain;
+  if (customPath) {
+    const active = chosenBrain();
+    if (!active?.responsesPath || customPath !== `${active.responsesPath}/responses` || body.model !== active.model) throw changed(active);
+    brain = { ...active, speaks: "responses" };
+  } else brain = whoAnswers(speaks, body.model);
   const isActive = same(brain, chosenBrain());
   const words = brain.local && brain.options.hints && speaks === "chat" && Array.isArray(body.tools) ? wordsAfterNo((body.messages ?? []) as Message[]) : null;
   if (words) return said(words, brain, body.stream === true);

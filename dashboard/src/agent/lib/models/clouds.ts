@@ -27,6 +27,8 @@ export interface CloudModel {
   /** Null: it isn't known. */
   price: Price | null;
   recommended?: boolean;
+  /** A custom server may offer Responses alongside Chat Completions. */
+  supportsResponses?: boolean;
 }
 
 const price = (input: number, output: number, cached: number): Price => ({ input, output, cached });
