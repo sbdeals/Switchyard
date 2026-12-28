@@ -460,6 +460,16 @@ export async function removeBox(name: string): Promise<void> {
   for (const info of [await ours(name), await ours(`${name}-old`)]) if (info) await docker.getContainer(info.Id).remove({ force: true });
 }
 
+/** A one-shot worker has no replacement or "-old" companion. Docker may already have removed it. */
+export async function removeDisposableBox(name: string): Promise<void> {
+  const info = await ours(name);
+  if (!info) return;
+  if (info.Name !== `/${name}` || !info.HostConfig.AutoRemove || info.HostConfig.NetworkMode !== "none") {
+    throw new Error(`The container ${name} isn't the expected disposable worker.`);
+  }
+  await docker.getContainer(info.Id).remove({ force: true }).catch(orNull);
+}
+
 /** Starts a program that ends by itself, closed in from all sides, and leaves nothing behind. The answer ends it earlier. */
 export async function runOnce(image: string, command: string[], labels: Record<string, string> = {}): Promise<() => Promise<void>> {
   const made = await docker.createContainer({

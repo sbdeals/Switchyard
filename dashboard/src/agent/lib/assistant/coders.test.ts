@@ -17,8 +17,10 @@ const box = vi.hoisted(() => ({
 const calls = box.calls as Call[];
 let brain: Partial<ActiveBrain> | null = null;
 
+const removeWorker = vi.hoisted(() => vi.fn(async (_name: string) => {}));
 vi.mock("../containers", async (original) => ({
   ...(await original<typeof import("../containers")>()),
+  removeDisposableBox: removeWorker,
   addressOf: async () => null,
   runInBox: async (_name: string, [shell, , , , folder, ...rest]: string[], options: Options = {}) => {
     if (box.off) throw new Error("no such container");
@@ -81,7 +83,8 @@ vi.mock("./engine", () => ({ cameBack: told }));
 const { codersInfo, fetchCoder, forgetJobs, removeCoder, coderShell, letWork, readyCoders, sayWhy, startCoders } = await import("./coders");
 const { createConversation, deleteConversation } = await import("./conversations");
 const { openHosts } = await import("./door");
-const { closeDb, one } = await import("../core/db");
+const { closeDb, one, run } = await import("../core/db");
+const { coderWorkerName } = await import("./coder-worker");
 const { jobEnd, runningJob, stopJob } = await import("../core/jobs");
 const { listActivity } = await import("../core/activity");
 const { actAs } = await import("../core/actor");
@@ -511,6 +514,25 @@ describe("a job", () => {
     expect(works()).toEqual([]);
     for (const folder of ["shop", "/opt/data/workspace/shop", "/workspace/shop/"]) await (await letWork({ id: "claude", folder, job: "x" })).report;
     expect(works().map(({ folder }) => folder)).toEqual(Array(3).fill("/workspace/shop"));
+  });
+
+  it("removes only the interrupted Codex worker on restart, before marking its job finished", async () => {
+    const insert = (id: string, coder: string, finished: number | null) => run(
+      "INSERT INTO coder_jobs (id, coder, folder, started_at, finished_at) VALUES (?, ?, 'demo', 1, ?)", id, coder, finished,
+    );
+    insert("interrupted", "codex", null);
+    insert("previous", "codex", 2);
+    insert("other", "claude", null);
+    const unfinished = () => one("SELECT id FROM coder_jobs WHERE id = 'interrupted' AND finished_at IS NULL");
+    removeWorker.mockRejectedValueOnce(new Error("Docker unavailable"));
+    await expect(startCoders()).rejects.toThrow("Docker unavailable");
+    expect(unfinished()).toBeTruthy();
+    removeWorker.mockClear();
+    removeWorker.mockImplementationOnce(async () => { expect(unfinished()).toBeTruthy(); });
+    await startCoders();
+    expect(unfinished()).toBeFalsy();
+    await startCoders();
+    expect(removeWorker.mock.calls).toEqual([[coderWorkerName("interrupted")]]);
   });
 
   it("is told about in its conversation when Switchyard was restarted in between", async () => {

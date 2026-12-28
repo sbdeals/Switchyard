@@ -11,6 +11,7 @@ import { ASSISTANT, CODER_PROXY, HELPER_HOME, HELPER_USER, HELPER_WORKSPACE, SHA
 import { CODER_PROXY_VOLUME, DATA_VOLUME, HELPER_VOLUME } from "./runtime";
 
 export const isJobFolderName = (name: string): boolean => typeof name === "string" && /^[\p{L}\p{N}_][\p{L}\p{N} ._-]{0,59}$/u.test(name);
+export const coderWorkerName = (jobId: string): string => `switchyard-coder-${createHash("sha256").update(jobId).digest("hex").slice(0, 24)}`;
 
 const PATCH = "/usr/local/bin/apply_patch";
 // Codex dispatches apply_patch by the name of the executable. Mount just the
@@ -112,7 +113,7 @@ export async function withCoderWorker<T>(
 
   const root = `${HELPER_WORKSPACE}/${folder}`;
   const before = await check(ASSISTANT, root, BINARIES.map((file) => `${HELPER_HOME}/${file}`), signal);
-  const name = `switchyard-coder-${createHash("sha256").update(jobId).digest("hex").slice(0, 24)}`;
+  const name = coderWorkerName(jobId);
   const env = internet ? PROXIED : ENV;
   const clean = ["env", "-i", ...Object.entries(env).map(([key, value]) => `${key}=${value}`)];
   signal.throwIfAborted();

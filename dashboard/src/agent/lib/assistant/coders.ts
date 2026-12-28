@@ -8,7 +8,7 @@
  * reach its maker and nothing else, unless the owner opened the internet.
  */
 import "server-only";
-import { runInBox, type Ran } from "../containers";
+import { removeDisposableBox, runInBox, type Ran } from "../containers";
 import { finishActivity, recordActivity } from "../core/activity";
 import { actAs, currentActor, SYSTEM } from "../core/actor";
 import { all, one, run } from "../core/db";
@@ -22,7 +22,7 @@ import { activeBrain } from "../models/brain";
 import { listen, type Heard } from "./coder-lines";
 import { CODER_IDS, CODERS } from "./coder-list";
 import { coderServer, serverWords } from "./coder-server";
-import { isJobFolderName, withCoderWorker } from "./coder-worker";
+import { coderWorkerName, isJobFolderName, withCoderWorker } from "./coder-worker";
 import { syncDoor, withDoorTo } from "./door";
 import { cameBack } from "./engine";
 import { HELPER, HELPER_TEMP, shareWorkspace } from "./helper-home";
@@ -461,8 +461,10 @@ export async function forgetJobs(): Promise<void> {
 export async function startCoders(): Promise<void> {
   const cut = all<{ id: string; coder: CoderId; folder: string; conversation_id: string | null; started_at: number }>("SELECT id, coder, folder, conversation_id, started_at FROM coder_jobs WHERE finished_at IS NULL");
   if (!cut.length) return;
-  run("UPDATE coder_jobs SET finished_at = ? WHERE finished_at IS NULL", Date.now());
-  await endAll();
+  // A dashboard restart loses the worker's abort listener. Stop its commands
+  // before reporting the interruption or releasing the workspace for reuse.
+  await Promise.all([endAll(), ...cut.filter(({ coder }) => coder === "codex").map(({ id }) => removeDisposableBox(coderWorkerName(id)))]);
+  for (const { id } of cut) run("UPDATE coder_jobs SET finished_at = ? WHERE id = ? AND finished_at IS NULL", Date.now(), id);
   await shareWorkspace();
   for (const { coder, folder, conversation_id, started_at } of cut) {
     if (!conversation_id) continue;

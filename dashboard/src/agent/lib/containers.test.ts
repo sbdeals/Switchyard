@@ -2,6 +2,7 @@ import { Readable } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
+const remove = vi.hoisted(() => vi.fn(async (_id: string, _options: object) => {}));
 /** A pretend Docker, as the real ones were seen: 26 writes the option down and ignores it, 27 refuses it, 28 does it. */
 const docker = vi.hoisted(() => ({ version: "28.0.4", api: "1.48", platform: "Docker Engine - Community", networks: new Map<string, object>(), made: 0, download: [] as object[], box: null as { State: { Running: boolean } } | null }));
 vi.mock("dockerode", async () => {
@@ -13,6 +14,7 @@ vi.mock("dockerode", async () => {
     createContainer = async (Config: object) => { docker.box = { Config, State: { Running: true }, NetworkSettings: { Networks: {} } } as never; return { start: async () => {} }; };
     getContainer = (name?: string) => ({
       inspect: async () => (name === "switchyard-box" && docker.box) || Promise.reject(Object.assign(new Error("no such container"), { statusCode: 404 })),
+      remove: (options: object) => remove(name!, options),
       start: async () => { throw Object.assign(new Error("container already started"), { statusCode: 304 }); },
     });
     getNetwork = (name: string) => ({ inspect: async () => docker.networks.get(name) ?? Promise.reject(Object.assign(new Error("no such network"), { statusCode: 404 })) });
@@ -24,7 +26,7 @@ vi.mock("dockerode", async () => {
   } };
 });
 
-import { ensureBox, ensureNetwork, pullImage } from "./containers";
+import { ensureBox, ensureNetwork, pullImage, removeDisposableBox } from "./containers";
 
 const ISOLATED = { "com.docker.network.bridge.gateway_mode_ipv4": "isolated", "com.docker.network.bridge.gateway_mode_ipv6": "isolated" };
 const close = (who?: string) => ensureNetwork("switchyard-test", { closed: true, who });
@@ -107,4 +109,29 @@ it("only has the check of its image when it does what the image is for", async (
 it("makes an open network with any Docker", async () => {
   Object.assign(docker, { version: "24.0.9", api: "1.43" });
   expect(await ensureNetwork("switchyard-test")).toMatchObject({ Internal: false, Options: {} });
+});
+
+it("removes a disposable worker by its inspected ID only and tolerates Docker's automatic removal", async () => {
+  const name = "switchyard-box";
+  const info = {
+    Id: "worker-id", Name: "/" + name, State: { Running: true },
+    Config: { Labels: { "switchyard.managed": "true" } }, HostConfig: { AutoRemove: true, NetworkMode: "none" },
+  };
+  docker.box = null;
+  await removeDisposableBox(name);
+  for (const other of [
+    { ...info, Config: { Labels: {} } }, { ...info, Name: "/" + name + "-old" },
+    { ...info, HostConfig: { AutoRemove: false, NetworkMode: "none" } },
+    { ...info, HostConfig: { AutoRemove: true, NetworkMode: "bridge" } },
+  ]) {
+    docker.box = other;
+    await expect(removeDisposableBox(name)).rejects.toThrow();
+  }
+  expect(remove).not.toHaveBeenCalled();
+  docker.box = info;
+  await removeDisposableBox(name);
+  expect(remove.mock.calls).toEqual([["worker-id", { force: true }]]);
+  remove.mockRejectedValueOnce({ statusCode: 404 });
+  await removeDisposableBox(name);
+  docker.box = null;
 });
