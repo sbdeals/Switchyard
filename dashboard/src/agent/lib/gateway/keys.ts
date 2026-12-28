@@ -101,11 +101,36 @@ export function createAgentKey({ name, kind, access, projects }: Pick<AgentKey, 
   return { agent: listAgentKeys().find((agent) => agent.id === id)!, key };
 }
 
+const byId = (id: string): AgentKey => {
+  const row = one<Row>(`SELECT ${COLUMNS} FROM agent_keys WHERE id = ? AND revoked_at IS NULL`, id);
+  if (!row) throw new Refusal("This assistant isn't connected anymore.", 404);
+  return fromRow(row);
+};
+
+const sameProjects = (a: AgentKey["projects"], b: AgentKey["projects"]) =>
+  a === "all" || b === "all" ? a === b : a.length === b.length && a.every((id) => b.includes(id));
+
+/** Recheck the grant after asynchronous planning, before asking or acting on the owner's behalf. */
+export function workPermission(id: string | undefined): () => void {
+  const current = () => {
+    const key = byId(id ?? "");
+    if (key.access !== "work") throw new Refusal("The owner only lets you look. Nothing was changed.", 403);
+    return key.projects;
+  };
+  const projects = current();
+  return () => {
+    if (!sameProjects(projects, current())) throw new Refusal("The owner changed which projects you can use. Nothing was changed.", 403);
+  };
+}
+
 export function changeAgentKey(id: string, { name, access, projects }: Partial<Pick<AgentKey, "name" | "access" | "projects">>): void {
-  // The name first: it can be refused, and then nothing else may have changed.
-  if (name !== undefined) run("UPDATE agent_keys SET name = ? WHERE id = ? AND revoked_at IS NULL", nameFor(name, id), id);
-  if (access) run("UPDATE agent_keys SET access = ? WHERE id = ? AND revoked_at IS NULL", access, id);
-  if (projects) run("UPDATE agent_keys SET projects = ? WHERE id = ? AND revoked_at IS NULL", JSON.stringify(projects), id);
+  const before = byId(id);
+  const nextName = name === undefined ? before.name : nameFor(name, id);
+  run("UPDATE agent_keys SET name = ?, access = ?, projects = ? WHERE id = ? AND revoked_at IS NULL",
+    nextName, access ?? before.access, JSON.stringify(projects ?? before.projects), id);
+  if ((access === "look" && before.access === "work") || (projects && !sameProjects(before.projects, projects))) {
+    withdrawAllOf(id, "permissions");
+  }
   tellPages();
 }
 

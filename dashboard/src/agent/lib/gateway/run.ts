@@ -20,6 +20,7 @@ import { getSettings } from "../core/settings";
 import type { Actor, Approval, Plan, Step } from "../core/types";
 import { withSystemSession } from "../dokploy";
 import { leftOut, readInput } from "./input";
+import { workPermission } from "./keys";
 import type { Variable } from "./cover";
 import { needsOk } from "./policy";
 import { safeForAssistant } from "./redact";
@@ -182,7 +183,7 @@ export async function callTool(name: string, raw: unknown, options: CallOptions)
     return spare ? { ...result, text: `${result.text}\n${spare}` } : result;
   };
 
-  const tool = await findTool(name);
+  const tool = await findTool(name, actor.kind);
   if (!tool || !isFor(tool, actor)) return end(problem(`There is no tool called "${name}".`, "Tried something that doesn't exist"));
   if (access === "look" && tool.risk !== "look") {
     return end(problem("The owner only lets you look. Tell them what you would change instead.", `Wasn't allowed to: ${tool.title}`));
@@ -210,6 +211,7 @@ export async function callTool(name: string, raw: unknown, options: CallOptions)
   context.isNew = () => { shared.recent.set(key, [Date.now()]); };
   let began = false;
   try {
+    const check = actor.kind === "agent" && tool.risk !== "look" ? workPermission(actor.keyId) : undefined;
     const plan = tool.risk === "look" ? null : await onBehalfOf(actor, () => planOf(tool, input, context));
     if (plan) Object.assign(step, { undone: false });
     began = true;
@@ -217,8 +219,12 @@ export async function callTool(name: string, raw: unknown, options: CallOptions)
     // Whoever wanted this has left meanwhile. Nobody is asked about it, and nothing is changed.
     if (plan && signal.aborted) return end(problem("This was stopped before anything was done.", `Stopped: ${plan.title}`));
     if (!plan || !needsOk(getSettings("assistant").care, plan)) {
-      return end(await clean(await onBehalfOf(actor, () => perform(tool, input, context, plan, null))));
+      return end(await clean(await onBehalfOf(actor, () => {
+        check?.();
+        return perform(tool, input, context, plan, null);
+      })));
     }
+    check?.();
     return await afterOk(tool, input, plan, options, show, end);
   } catch (error) {
     const text = sentence(error);
@@ -260,16 +266,18 @@ function wordsFor({ id, status, tool, plan, actor, result }: Approval, checkMs =
     return { ok: true, summary: plan.title, text: `NOT DONE YET. ${now}: ${plan.title}. Tell them so in one sentence${next} Don't call ${tool} again for this.` };
   }
   if (status === "refused") return problem("NOT DONE. The owner said no. Don't try to reach the same thing another way. Ask what they would like instead.", `You said no: ${plan.title}`);
-  if (status === "expired") return problem("NOT DONE. Nobody answered in time. Mention it and go on.", `Not done: ${plan.title}`);
+  if (status === "expired") return problem(`NOT DONE. ${result ?? "Nobody answered in time. Mention it and go on."}`, `Not done: ${plan.title}`);
   const kept = shared.results.get(id);
   if (kept) return kept;
   return status === "done" ? { ok: true, text: `DONE. ${result ?? plan.title}`, summary: result ?? plan.title } : problem(result ?? "It didn't work.", result ?? plan.title);
 }
 
 /** How a question ended, for the one who asked it. Null: this one never asked it. */
-export async function outcomeOf(id: string, { actor: { kind, keyId }, signal, checkMs = 0 }: Pick<ToolContext, "actor" | "signal" | "checkMs">): Promise<ToolResult | null> {
+export async function outcomeOf(id: string, { actor: { kind, keyId, conversationId }, signal, checkMs = 0 }: Pick<ToolContext, "actor" | "signal" | "checkMs">): Promise<ToolResult | null> {
   const approval = getApproval(id);
   if (approval?.actor.kind !== kind || approval.actor.keyId !== keyId) return null;
+  if (kind === "assistant" && (!conversationId || approval.actor.conversationId !== conversationId)) return null;
+  if (kind === "agent" && !keyId) return null;
   return wordsFor(await waitForOutcome(id, checkMs, signal) ?? getApproval(id)!);
 }
 
@@ -298,12 +306,14 @@ async function carryOut(approval: Approval, fields: Record<string, string>): Pro
   let result: ToolResult;
   let begun = false;
   try {
-    const tool = await findTool(approval.tool);
+    const check = actor.kind === "agent" ? workPermission(actor.keyId) : undefined;
+    const tool = await findTool(approval.tool, actor.kind);
     if (!tool || !isFor(tool, actor)) throw new Refusal("Switchyard can't do this anymore.");
     const { input, stamp } = approvalInput(id);
     const context = contextFor(actor, new AbortController().signal, () => {}, only);
     result = await onBehalfOf(actor, async () => {
       const plan = await planOf(tool, input, context);
+      check?.();
       if (stampOf(plan) !== stamp) {
         throw new Refusal("Something changed since you were asked, so this wasn't done. Look again and ask again if it is still needed.");
       }

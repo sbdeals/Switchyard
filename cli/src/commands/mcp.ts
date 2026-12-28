@@ -70,6 +70,10 @@ export async function mcpCommand(action: string | undefined, flags: McpFlags): P
   // Never fall back to owner access for a delegated command or ignore a
   // misplaced scope or preview flag.
   const only = (...keys: (keyof McpFlags)[]) => Object.keys(flags).every((key) => keys.includes(key as keyof McpFlags));
+  if (action === "agent" && only()) {
+    await import(new URL("./mcp-agent.js", import.meta.url).href);
+    return;
+  }
   if (action === "connect" && only("url")) {
     process.env.SWITCHYARD_MCP_URL = flags.url ?? "http://127.0.0.1:3741/mcp";
     await import(new URL("./mcp-connect.cjs", import.meta.url).href);

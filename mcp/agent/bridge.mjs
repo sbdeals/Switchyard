@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 /**
  * Lets an assistant into Switchyard that can only start a program and talk to
  * it over standard input and output. Every line it writes goes to Switchyard
@@ -22,6 +23,7 @@ if (problem) console.error(problem);
 
 /** Which of the programs with this key we are. Switchyard says so in its first answer. */
 let session;
+let protocolVersion;
 
 const write = (message) => process.stdout.write(`${problem ? message : message.replaceAll(KEY, "***")}\n`);
 process.stdout.on("error", () => process.exit());
@@ -41,7 +43,7 @@ async function* linesOf(stream) {
 const parsed = (text) => { try { return JSON.parse(text); } catch { return null; } };
 
 /** Passes one message on and writes what comes back. Its own answer is what went wrong, if something did. */
-async function ask(line, id) {
+async function ask(line, id, initializing) {
   if (problem) return problem;
   let res;
   try {
@@ -49,7 +51,9 @@ async function ask(line, id) {
       method: "POST", body: line, redirect: "manual",
       headers: {
         authorization: `Bearer ${KEY}`, "content-type": "application/json", accept: "application/json, text/event-stream",
-        "user-agent": "switchyard-bridge", ...(session ? { "mcp-session-id": session } : {}),
+        "user-agent": "switchyard-bridge",
+        ...(!initializing && session ? { "mcp-session-id": session } : {}),
+        ...(!initializing && protocolVersion ? { "mcp-protocol-version": protocolVersion } : {}),
       },
     });
   } catch (error) {
@@ -59,12 +63,15 @@ async function ask(line, id) {
     await res.body?.cancel();
     return "Switchyard redirected the connection. Check SWITCHYARD_URL.";
   }
-  session ??= res.headers.get("mcp-session-id") ?? undefined;
   try {
     if (!res.headers.get("content-type")?.startsWith("text/event-stream")) {
       const text = await res.text();
       const body = parsed(text);
       if (res.status === 202) return null;
+      if (initializing && body?.id === id && body?.result) {
+        session = res.headers.get("mcp-session-id") ?? undefined;
+        protocolVersion = body.result.protocolVersion;
+      }
       if (body?.jsonrpc) return void write(JSON.stringify(body));
       return typeof body?.error === "string" ? body.error : `What answers at ${PLACE.origin} isn't Switchyard. Look at SWITCHYARD_URL.`;
     }
@@ -81,8 +88,8 @@ async function ask(line, id) {
 }
 
 async function pass(line) {
-  const { id } = parsed(line) ?? {};
-  const wrong = await ask(line, id);
+  const { id, method } = parsed(line) ?? {};
+  const wrong = await ask(line, id, method === "initialize");
   if (wrong && id !== undefined) write(JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32000, message: wrong } }));
 }
 

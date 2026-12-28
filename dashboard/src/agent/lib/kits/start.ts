@@ -1,17 +1,17 @@
-/** What this part does while nobody is looking. Called once, when the server starts. */
+/** What this part does while nobody is looking. Starts when the assistant first wakes or resumes. */
 import "server-only";
-import { removeBox } from "../containers";
 import { actAs, SYSTEM } from "../core/actor";
 import { subscribe } from "../core/live";
 import { withSystemSession } from "../dokploy";
 import { redactErrorMessage } from "../error-redaction";
+import { clearPreviousBox } from "./boxes";
 import { KIT_IDS } from "./catalogue";
 import { noticeRemoved } from "./remove";
 import { kitState } from "./state";
 
 const LOOK_EVERY_MS = 10 * 60_000;
 /** Of the short work that a restart may have cut off. */
-const BOXES = ["films", "lights", "papers", "look", "upload"];
+const BOXES = ["films", "lights", "papers", "look", "upload"] as const;
 
 const isOurs = (id: string) => KIT_IDS.some((kit) => {
   const { projectId, parts } = kitState(kit);
@@ -19,7 +19,7 @@ const isOurs = (id: string) => KIT_IDS.some((kit) => {
 });
 
 export function startKits(): void {
-  for (const box of BOXES) removeBox(`switchyard-kit-${box}`).catch((error) => console.warn(`[kits] ${box}:`, redactErrorMessage(error, "still there")));
+  for (const box of BOXES) clearPreviousBox(`switchyard-kit-${box}`).catch((error) => console.warn(`[kits] ${box}:`, redactErrorMessage(error, "still there")));
 
   let looking = false;
   let again = false;

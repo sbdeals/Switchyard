@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
 import { Refusal } from "../core/route";
+import { tarOf } from "../containers";
 import { buildOf, unpackSource, zipOf } from "./source";
 
 let folder: string;
@@ -45,8 +46,26 @@ describe("a folder of source code", () => {
     write(".git/config", "x");
     write("web/node_modules/left-pad/index.js", "x");
     write("._package.json", "mac");
-    symlinkSync("/etc/passwd", path.join(folder, "passwords"));
-    const { files, leftOut } = await unpackSource(pack());
+    let archive: Buffer;
+    if (process.platform === "win32") {
+      // A symlink on disk requires privileges, and Windows tar follows junctions.
+      // Check the native archive too, then add an actual symlink entry using Python's tar writer.
+      expect((await unpackSource(pack())).leftOut.sort()).toEqual([".env", "api/.env.production"]);
+      const script = [
+        "import sys,tarfile",
+        "with tarfile.open(fileobj=sys.stdout.buffer, mode='w|gz') as archive:",
+        "    archive.add(sys.argv[1], arcname='.')",
+        "    link = tarfile.TarInfo('passwords')",
+        "    link.type = tarfile.SYMTYPE",
+        "    link.linkname = '/etc/passwd'",
+        "    archive.addfile(link)",
+      ].join("\n");
+      archive = execFileSync("python3", ["-I", "-c", script, folder]);
+    } else {
+      symlinkSync("/etc/passwd", path.join(folder, "passwords"));
+      archive = pack();
+    }
+    const { files, leftOut } = await unpackSource(archive);
     expect([...files.keys()].sort()).toEqual([".env.example", "package.json"]);
     // tar visits entries in filesystem order. Check exact membership and multiplicity.
     expect([...leftOut].sort()).toEqual([".env", "api/.env.production", "passwords"]);
@@ -54,7 +73,9 @@ describe("a folder of source code", () => {
 
   it("leaves out every place where programs keep passwords", async () => {
     write("index.html", "<p>");
-    const closed = [".ENV", ".env/production", ".envrc", ".env.local.bak", ".envs/.production/.django", ".ssh/id_rsa", ".aws/credentials", ".netrc", "api/.git-credentials", "api/.pypirc", ".mcp.json", ".dev.vars", ".my.cnf", ".s3cfg", ".docker/config.json", ".terraform/terraform.tfstate"];
+    // On a case-insensitive filesystem .ENV cannot be a file next to a directory called .env.
+    const envFolder = process.platform === "win32" ? "api/.env/production" : ".env/production";
+    const closed = [".ENV", envFolder, ".envrc", ".env.local.bak", ".envs/.production/.django", ".ssh/id_rsa", ".aws/credentials", ".netrc", "api/.git-credentials", "api/.pypirc", ".mcp.json", ".dev.vars", ".my.cnf", ".s3cfg", ".docker/config.json", ".terraform/terraform.tfstate"];
     for (const name of closed) write(name, "secret");
     write(".npmrc", "legacy-peer-deps=true");
     write("api/.npmrc", "//registry.npmjs.org/:_authToken=npm_123");
@@ -131,7 +152,13 @@ describe("a folder of source code", () => {
   it("names the scripts that will no longer be executable", async () => {
     write("start.sh", "#!/bin/sh", 0o755);
     write("index.html", "<p>");
-    expect((await unpackSource(pack())).scripts).toEqual(["start.sh"]);
+    const native = await unpackSource(pack());
+    expect(native.files.get("start.sh")?.toString()).toBe("#!/bin/sh");
+    // NTFS has no Unix execute bit. Also read an actual POSIX-mode archive on Windows.
+    if (process.platform === "win32") {
+      const posix = tarOf([{ path: "start.sh", content: "#!/bin/sh", mode: 0o755 }, { path: "index.html", content: "<p>" }]);
+      expect((await unpackSource(posix)).scripts).toEqual(["start.sh"]);
+    } else expect(native.scripts).toEqual(["start.sh"]);
   });
 
   it.each([
@@ -145,8 +172,11 @@ describe("a folder of source code", () => {
   it("refuses an archive that broke off, reaches outside, or explodes", async () => {
     write("index.html", "<p>".repeat(100_000));
     const whole = pack();
-    await expect(unpackSource(whole.subarray(0, whole.length - 200))).rejects.toMatchObject({ message: expect.stringMatching(/incomplete/) });
-    const outside = execFileSync("tar", ["-C", folder, "-cf", "-", "--transform=s,^,../../etc/,", "index.html"], { maxBuffer: 1e9 });
+    // Windows bsdtar pads compressed output. Cut into the gzip data, beyond the header and before the padding.
+    const partial = whole.subarray(0, process.platform === "win32" ? 40 : whole.length - 200);
+    await expect(unpackSource(partial)).rejects.toMatchObject({ message: expect.stringMatching(/incomplete/) });
+    const outside = process.platform === "win32" ? tarOf([{ path: "../../etc/index.html", content: "<p>" }])
+      : execFileSync("tar", ["-C", folder, "-cf", "-", "--transform=s,^,../../etc/,", "index.html"], { maxBuffer: 1e9 });
     await expect(unpackSource(outside)).rejects.toMatchObject({ message: expect.stringMatching(/outside/) });
     await expect(unpackSource(gzipSync(Buffer.alloc(260 * 1024 * 1024)))).rejects.toMatchObject({ message: expect.stringMatching(/MB/) });
   }, 30_000);

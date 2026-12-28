@@ -5,8 +5,12 @@ import { finishActivity, reasonOf, recordActivity } from "./activity";
 import type { Actor, Target } from "./types";
 
 export interface Group { lines: string[]; target: Target | null }
-const g = globalThis as unknown as { __switchyardGroup?: AsyncLocalStorage<Group> };
+const g = globalThis as unknown as { __switchyardGroup?: AsyncLocalStorage<Group>; __switchyardActiveGroups?: Set<string> };
 const groups = (g.__switchyardGroup ??= new AsyncLocalStorage<Group>());
+const active = (g.__switchyardActiveGroups ??= new Set<string>());
+
+/** This process is still responsible for finishing the activity. */
+export const isActiveGroup = (id: string) => active.has(id);
 
 export function currentGroup(): Group | undefined {
   return groups.getStore();
@@ -28,6 +32,7 @@ export async function asOneAction<T>(
     title, target: target ?? group.target, detail: group.lines.join("\n"),
     result: error ? "failed" : goesOn ? "waiting" : "done", error, ms: goesOn ? null : Date.now() - startedAt,
   });
+  active.add(id);
   try {
     const value = await groups.run(group, work);
     end(outcome(value));
@@ -35,5 +40,7 @@ export async function asOneAction<T>(
   } catch (error) {
     end({ error: reasonOf(error) });
     throw error;
+  } finally {
+    active.delete(id);
   }
 }

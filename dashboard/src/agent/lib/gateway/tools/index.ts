@@ -14,12 +14,14 @@ import { watchTools } from "../../watch/tools";
 import { addTools as register } from "../registry";
 import { addTools } from "./add";
 import { changeTools } from "./change";
-import { deployFolder, publishFolder } from "./folder";
+import { deployFolder, deployWorkspaceFolder, publishFolder } from "./folder";
 import { lookTools } from "./look";
 import { numberTools } from "./numbers";
 import { publishPage } from "./pages";
 
-register("switchyard", () => [...lookTools, ...numberTools, publishPage, publishFolder, deployFolder, ...addTools, ...changeTools]);
+register("switchyard", (kind) => [
+  ...lookTools(kind), ...numberTools, publishPage, publishFolder, kind === "agent" ? deployFolder : deployWorkspaceFolder, ...addTools, ...changeTools,
+]);
 register("assistant", () => [...assistantTools, ...folderTools]);
 register("coders", coderTools);
 register("walls", () => wallsTools);

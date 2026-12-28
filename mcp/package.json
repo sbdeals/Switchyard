@@ -6,9 +6,12 @@
   "description": "Model Context Protocol server exposing Dokploy operations to OpenAI Codex, Claude Code and Cursor",
   "type": "module",
   "bin": {
+    "switchyard-agent-mcp": "agent/bridge.mjs",
     "switchyard-mcp": "dist/index.js"
   },
   "files": [
+    "agent/bridge.mjs",
+    "agent/README.md",
     "dist"
   ],
   "engines": {
@@ -20,6 +23,7 @@
     "typecheck": "npm run build:context && tsc --noEmit",
     "start": "node dist/index.js",
     "test": "npm run build && node --test",
+    "prepack": "npm run build",
     "pretypecheck": "node ../scripts/prepare-blueprints.mjs",
     "prebuild": "node ../scripts/prepare-blueprints.mjs"
   },

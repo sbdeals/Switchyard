@@ -103,6 +103,8 @@ test("JSON setup refuses duplicate launch fields or incompatible transport witho
 test("owner setup preserves read-only and delegated connections in both client formats", () => {
   for (const args of [
     ["mcp", "serve", "--read-only"], ["mcp", "connect", "--url", "private"],
+    ["mcp", "agent"], ["switchyard-cli", "mcp", "agent"], ["node", "mcp/agent/bridge.mjs"],
+    ["C:\\Tools\\mcp-agent.js"], ["switchyard-agent-mcp"], ["C:\\Tools\\switchyard-agent-mcp.cmd"],
     ["switchyard-cli", "mcp", "connect"], ["C:\\Tools\\mcp-connect.cjs"], ["mcp/dist/connect.js"],
     ["-c", "switchyard mcp serve '--read-only'"], ["-c", "switchyard mcp 'connect'"],
     ["-c", 'node "/opt/switchyard/mcp/dist/connect.js"'],

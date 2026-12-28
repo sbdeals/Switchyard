@@ -112,7 +112,7 @@ for (const agent of ["codex", "claude"] as const) {
 program
   .command("mcp")
   .description("Connect an MCP client or manage scoped access")
-  .argument("[action]", "serve (owner), gateway, grant, grants, revoke, or connect (delegated)")
+  .argument("[action]", "agent (dashboard key), serve (owner), gateway, grant, grants, revoke, or connect (delegated)")
   .option("--client <client>", "configure owner access for codex, claude or cursor")
   .option("--dry-run", "preview the setup without changing files")
   .option("--print", "alias for --dry-run")
@@ -126,7 +126,11 @@ program
   .option("--port <port>", "gateway port on 127.0.0.1 (default 3741)", parsePort)
   .option("--url <url>", "connect to the gateway (default http://127.0.0.1:3741/mcp)")
   .addHelpText("after", `
-Run switchyard mcp gateway under the owner account.
+For dashboard Agent tools, create a key in Agent → Settings → Other assistants.
+Set SWITCHYARD_KEY privately and SWITCHYARD_URL to the dashboard origin
+(default http://localhost:3001). Run switchyard mcp agent over stdio.
+
+For a scoped gateway grant, run switchyard mcp gateway under the owner account.
 Issue a 24-hour viewer token in another terminal.
   switchyard mcp grant --name teammate --project PROJECT_ID
 Save the returned token now. It is displayed only once.

@@ -88,6 +88,10 @@ afterEach(() => {
 
 const until = (check: () => boolean) => vi.waitUntil(check, { timeout: 2_000, interval: 2 });
 const waiting = async () => { await until(() => listApprovals("waiting").length > 0); return listApprovals("waiting")[0]; };
+const externalActor = (): Actor => {
+  const { agent } = createAgentKey({ name: "Claude Code", kind: "claude-code", access: "work", projects: "all" });
+  return { kind: "agent", name: agent.name, keyId: agent.id };
+};
 
 describe("when the owner is asked", () => {
   it.each([
@@ -234,7 +238,7 @@ describe("doing something", () => {
   });
 
   it("tells an assistant from outside where to look later, and only the one that asked", async () => {
-    const code: Actor = { kind: "agent", name: "Claude Code", keyId: `key_${conversation}` };
+    const code = externalActor();
     const { text } = await callTool("delete_app", { app: "shop" }, { actor: code, waitMs: 5 });
     const { id } = listApprovals("waiting")[0];
     expect(text).toBe(`NOT DONE YET. This waits for the owner's OK in Switchyard: Delete “shop”. Tell them so in one sentence and stop here. Later, check_request with id ${id} says how it ended. Don't call delete_app again for this.`);
@@ -254,7 +258,7 @@ describe("doing something", () => {
       plan: async () => ({ title: "Build shop", lines: [], risk: "danger" }),
       run: () => new Promise((resolve) => { finish = () => resolve({ ok: true, text: "DONE. It opens.", summary: "Built shop" }); }),
     })]);
-    const code: Actor = { kind: "agent", name: "Claude Code", keyId: `key_${conversation}` };
+    const code = externalActor();
     vi.useFakeTimers();
     const start = async () => {
       const states: string[] = [];
@@ -352,7 +356,7 @@ describe("doing something", () => {
   });
 
   it("says in plain words that somebody else was faster", async () => {
-    const calls = [FRIDAY, { kind: "agent", name: "Claude Code", keyId: "key_1" } as Actor].map((actor) => callTool("delete_app", { app: "shop" }, { actor }));
+    const calls = [FRIDAY, externalActor()].map((actor) => callTool("delete_app", { app: "shop" }, { actor }));
     await until(() => listApprovals("waiting").length === 2);
     for (const [index, actor] of ["Friday", "Claude Code"].entries()) {
       answerApproval(listApprovals("waiting").find((one) => one.actor.name === actor)!.id, "approved", "Sam");

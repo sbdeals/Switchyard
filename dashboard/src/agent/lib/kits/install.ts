@@ -28,6 +28,7 @@ import { createTextRedactor } from "../error-redaction";
 import { addressFor } from "../gateway/places";
 import { domainsOf, forgetWorkspace, plainName, systemWorkspace } from "../gateway/workspace";
 import { waitForPage } from "../watch/page-check";
+import { clearPreviousBox } from "./boxes";
 import { fileOf, KITS, PARTS, type KitId, type PartId } from "./catalogue";
 import { filmsFile } from "./films-file";
 import { hasData, networksOf, roomFor } from "./machine";
@@ -135,10 +136,11 @@ type Found = Record<string, string | number | boolean | null>;
 
 /** Runs door/kit.mjs in a box of its own on these networks. What it is given goes in as text and is written down nowhere. */
 export async function runProgram(part: PartId, networks: string[], input: object, { signal, note }: { signal?: AbortSignal; note?: (text: string) => void } = {}): Promise<Found> {
-  const box = `switchyard-kit-${part}`;
+  const box = `switchyard-kit-${part}` as const;
   const program = await readFile(path.join(/*turbopackIgnore: true*/ process.cwd(), "door", "kit.mjs"), "utf8");
   const image = (await ownContainer())?.image ?? "node:22-alpine";
   await ensureImage(image, undefined, signal);
+  await clearPreviousBox(box);
   try {
     await ensureBox({
       name: box, image, networks, entrypoint: ["tail", "-f", "/dev/null"], user: "65534:65534", workdir: "/", readOnly: true, init: true, memoryMb: 256, pids: 64, stopSeconds: 1,

@@ -5,6 +5,7 @@ import { finishActivity } from "../core/activity";
 import { actAs, SYSTEM } from "../core/actor";
 import { expireOld } from "../core/approvals";
 import { all } from "../core/db";
+import { isActiveGroup } from "../core/grouping";
 import { hasSystemCredentials, withSystemSession } from "../dokploy";
 import { classifyWorkspaceError } from "../workspace-error";
 import { following } from "./calls";
@@ -76,6 +77,8 @@ function closeInterrupted(): void {
       THEN conversation_id END AS conversationId
     FROM activity WHERE result = 'waiting' ORDER BY id`);
   for (const { id, at, title, goesOn, conversationId } of open) {
+    // The owner can start a kit before waking the assistant for the first time.
+    if (isActiveGroup(id)) continue;
     if (!goesOn) finishActivity(id, { result: "failed", error: "Switchyard was restarted while this was running. Check whether it was done." });
     if (!conversationId) continue;
     const event = `Switchyard was restarted during this: “${title}”`;

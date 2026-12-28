@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -207,7 +207,7 @@ vi.mock("../../dokploy", async () => {
 vi.mock("../../containers", async (original) => ({
   ...(await original<object>()),
   ownContainer: async () => ({ listens: { port: 4001, onlyHere: true } }),
-  runInBox: async (_: string, command: string[]) => ({ code: command.includes("/opt/data/workspace/nothing") ? 9 : 0, bytes: yard.state.packed, out: "", err: "" }),
+  runInBox: vi.fn(async (_: string, command: string[]) => ({ code: command.includes("/opt/data/workspace/nothing") ? 9 : 0, bytes: yard.state.packed, out: "", err: "" })),
 }));
 vi.mock("../../docker", () => ({
   readImageVolumes: async (image: string) => yard.state.wants(image),
@@ -256,7 +256,8 @@ vi.mock("../../watch/page-check", () => {
 });
 
 import { listActivity, recordActivity } from "../../core/activity";
-import { approvalInput, listApprovals } from "../../core/approvals";
+import { approvalInput, askOwner, listApprovals } from "../../core/approvals";
+import { runInBox } from "../../containers";
 import { closeDb } from "../../core/db";
 import { changeSettings } from "../../core/settings";
 import type { Actor, Step } from "../../core/types";
@@ -266,7 +267,7 @@ import { variableValues } from "../../shared-variables";
 import type { Kept, Owner } from "../../storage";
 import { parseEnvironment } from "../../validation";
 import { seeWhetherItWorks } from "../deploy";
-import { createAgentKey, revokeAgentKey } from "../keys";
+import { changeAgentKey, createAgentKey, revokeAgentKey } from "../keys";
 import { framed } from "../page-frame";
 import { reachOf } from "../places";
 import { allTools, offeredTools } from "../registry";
@@ -312,8 +313,8 @@ beforeEach(async () => {
 });
 
 describe("every tool", () => {
-  it("has a name, words for the owner, a plan if it changes something, and an input small models get right", async () => {
-    const tools = await allTools();
+  it.each(["assistant", "agent"] as const)("has a unique name, a plan for changes and a schema for %s", async (kind) => {
+    const tools = await allTools(kind);
     expect(tools.length).toBeGreaterThan(20);
     expect(new Set(tools.map(({ name }) => name)).size).toBe(tools.length);
     for (const one of tools) {
@@ -323,9 +324,48 @@ describe("every tool", () => {
       for (const required of one.input.required ?? []) expect(Object.keys(one.input.properties), one.name).toContain(required);
     }
   });
+
+  it("selects the right contract for each caller, including the short and read-only lists", async () => {
+    const { agent } = createAgentKey({ name: "Codex", kind: "codex", access: "work", projects: "all" });
+    const external: Actor = { kind: "agent", name: "Codex", keyId: agent.id };
+    const offered = (actor: Actor, basic = false, access: "work" | "look" = "work") => offeredTools({ actor, basic, access });
+    const own = await offered(friday), other = await offered(external);
+    expect(own.find(({ name }) => name === "deploy_folder")?.input.required).toEqual(["name", "folder"]);
+    expect(other.find(({ name }) => name === "deploy_folder")?.input.required).toEqual(["name"]);
+    expect(other.find(({ name }) => name === "deploy_folder")?.input.properties).not.toHaveProperty("folder");
+    expect(other.map(({ name }) => name)).not.toContain("publish_folder");
+    expect(own.find(({ name }) => name === "check_request")?.input.required ?? []).toEqual([]);
+    expect(other.find(({ name }) => name === "check_request")?.input.required).toEqual(["id"]);
+    expect((await offered(friday, true)).filter(({ name }) => ["deploy_folder", "publish_folder", "check_request"].includes(name))).toEqual([]);
+    expect((await offered(external, true)).map(({ name }) => name)).toEqual(expect.arrayContaining(["check_request", "deploy_folder"]));
+    expect((await offered(external, false, "look")).map(({ name }) => name)).not.toContain("deploy_folder");
+  });
 });
 
 describe("looking", () => {
+  it("finds only this chat's requests, even beyond the dashboard's latest 50 approvals", async () => {
+    const ask = (actor: Actor, title: string) => askOwner({
+      actor, tool: "test", input: { hidden: "private input", title }, plan: { title, lines: [], risk: "danger" },
+    });
+    const other = { ...friday, conversationId: "elsewhere" };
+    expect((await use("check_request", {})).ok).toBe(false);
+    const first = ask(friday, "First");
+    answerApproval(first.id, "refused", "Sam");
+    const second = ask(friday, "Second");
+    for (let i = 0; i < 55; i++) ask(other, "Other chat " + i);
+    const foreign = ask({ kind: "agent", keyId: "external", name: "Codex", conversationId: friday.conversationId }, "Outside");
+    const latest = await use("check_request", { conversationId: "elsewhere" });
+    expect(latest.text).toContain(second.id + " is waiting");
+    expect(latest.text).toContain("Second");
+    expect(latest.text).not.toMatch(/Other chat|Outside|private input/);
+    expect((await use("check_request", { id: first.id })).text).toContain(first.id + " is refused");
+    for (const [actor, id] of [[other, first.id], [friday, foreign.id], [friday, "missing"], [{ ...friday, conversationId: undefined }, first.id]] as const) {
+      expect(await use("check_request", { id }, actor)).toMatchObject({ ok: false, text: "There is no matching approval request in this chat." });
+      expect(await outcomeOf(id, { actor, signal: new AbortController().signal })).toBeNull();
+    }
+    expect((await use("check_request", {}, { ...friday, conversationId: undefined })).ok).toBe(false);
+  });
+
   it("says who can open a page, before somebody sends its address to a friend", async () => {
     expect((await use("check_app", { app: "shop" })).text).toBe("WORKS: http://shop.localhost opens. Its title is “Hello”. Only this computer can open it. Nobody elsewhere can, until it gets a domain under its Networking tab.");
   });
@@ -1415,6 +1455,75 @@ describe("a folder of source code", () => {
   });
   afterEach(() => { rmSync(folder, { recursive: true, force: true }); });
 
+  it("deploys a real workspace archive only after approval and reports the result in this chat", async () => {
+    state.ip = "203.0.113.9";
+    state.packed = pack({ "index.html": PAGE, ".env": "PASSWORD=not-for-the-app", ".ssh/id_rsa": "private" });
+    const result = await use("deploy_folder", { name: "Bakery", folder: "bakery" });
+    expect(result.text).toMatch(/^NOT DONE YET/);
+    expect(state.calls).toEqual([]);
+    const request = lastQuestion();
+    expect(request).toMatchObject({ tool: "deploy_folder", actor: friday, plan: { final: true, risk: "danger" } });
+    expect(request.plan.lines[0]).toContain("from bakery");
+    const done = await agree();
+    expect(done.text).toMatch(/^DONE/);
+    expect(done.text).not.toMatch(/curl|\/api\/agent\/mcp\/upload|not-for-the-app/);
+    expect(state.sent).toHaveLength(1);
+    expect(lastSent()).toContain("index.html");
+    expect(lastSent()).not.toMatch(/\.env|id_rsa/);
+    expect((await use("check_request", {})).text).toContain(request.id + " is done");
+    expect((await use("check_request", { id: request.id }, { ...friday, conversationId: "different" })).ok).toBe(false);
+  });
+
+  it("rejects changes to the approved folder, including a last-moment change after planning", async () => {
+    changeSettings("assistant", { care: "everything" });
+    const args = { name: "Bakery", folder: "bakery" };
+    await use("deploy_folder", args);
+    const old = state.packed;
+    state.packed = pack({ "index.html": NEW, "a.css": "p{}" });
+    expect((await agree()).text).toContain("Something changed");
+    expect((await use("check_request", {})).text).toContain("is failed");
+    await use("deploy_folder", args);
+    vi.mocked(runInBox).mockResolvedValueOnce({ code: 0, out: "", err: "", bytes: state.packed });
+    state.packed = old;
+    expect((await agree()).text).toContain("folder or the app changed");
+    expect(state.calls).toEqual([]);
+    expect(state.sent).toEqual([]);
+  });
+
+  it("refuses host paths, workspace escapes and the workspace root before reading anything", async () => {
+    vi.mocked(runInBox).mockClear();
+    for (const place of [".", "..", "../keys", "/opt/data", "/etc", "C:/private", "C:\\private", "/opt/data/workspace/../keys", "test\0file"]) {
+      const result = await use("deploy_folder", { name: "Tool", folder: place });
+      expect(result.text).toMatch(/^Only a folder inside your workspace/);
+    }
+    expect(runInBox).not.toHaveBeenCalled();
+    expect(state.calls).toEqual([]);
+  });
+
+  it("checks the actual directory before tar reads it, including a link outside the workspace", async () => {
+    await use("deploy_folder", { name: "Tool", folder: "nothing" });
+    const [box, [, , script], options] = vi.mocked(runInBox).mock.calls.at(-1)!;
+    expect(box).toBe("switchyard-assistant");
+    expect(options?.user).toBe("10000");
+    const inside = path.join(folder, "work", "inside");
+    const outside = path.join(folder, "work-other");
+    mkdirSync(inside, { recursive: true });
+    mkdirSync(outside);
+    writeFileSync(path.join(inside, "index.html"), PAGE);
+    writeFileSync(path.join(outside, "index.html"), "private");
+    symlinkSync(outside, path.join(folder, "work", "link"), "junction");
+    const run = (name: string) => spawnSync("sh", ["-s", "--", name], {
+      cwd: folder, input: 'base=$(pwd -P)\nset -- "$base/work/$1" "$base/work" 1048576\n' + script + "\n",
+    });
+    const safe = run("inside");
+    expect(safe.status, safe.stderr.toString()).toBe(0);
+    expect((await unpackSource(safe.stdout)).files.get("index.html")?.toString()).toBe(PAGE);
+    const escape = run("link");
+    expect(escape.status).toBe(9);
+    expect(escape.stdout.length).toBe(0);
+    expect(state.calls).toEqual([]);
+  });
+
   it("goes online from the assistant's computer, gets new versions, and goes back past one that didn't work", async () => {
     expect((await use("publish_folder", { name: "Bakery", folder: "bakery" })).text).toMatch(/^DONE\. http:\/\/bakery\.localhost opens/);
     const { id } = newest();
@@ -1653,6 +1762,27 @@ describe("a folder of source code", () => {
       await expect(send(tokenOf(again), state.packed)).rejects.toThrow(/deploy_folder/);
     });
 
+    it("rejects a key downgraded while the folder is arriving", async () => {
+      const { agent, actor } = connect();
+      const { text } = await use("deploy_folder", { name: "Tool" }, actor);
+      await expect(receiveFolder(tokenOf(text), async () => {
+        changeAgentKey(agent.id, { access: "look" });
+        return state.packed;
+      })).rejects.toThrow(/deploy_folder/);
+      expect(state.calls).toEqual([]);
+      expect(state.sent).toHaveLength(0);
+    });
+
+    it("checks project grants again before putting the uploaded folder online", async () => {
+      const { agent, actor } = connect();
+      const { text } = await use("deploy_folder", { name: "Tool" }, actor);
+      const arrived = await receiveFolder(tokenOf(text), async () => state.packed);
+      changeAgentKey(agent.id, { projects: ["p1"] });
+      expect((await arrived.putOnline(() => {})).text).toMatch(/deploy_folder/);
+      expect(state.calls).toEqual([]);
+      expect(state.sent).toHaveLength(0);
+    });
+
     it("gives an address as often as somebody wants to try something new", async () => {
       const { actor } = connect();
       for (let i = 0; i < 8; i++) expect((await use("deploy_folder", { name: "Tool" }, actor)).text).toMatch(/^READY/);
@@ -1674,10 +1804,11 @@ describe("a folder of source code", () => {
       const { text } = await use("deploy_folder", { name: "Tool" }, connect().actor);
       const line = /^tar .*?(?= \| curl)/m.exec(text)![0];
       const packed = execFileSync("sh", ["-c", line], { cwd: place });
-      const names = execFileSync("tar", ["-tzf", "-"], { input: packed }).toString().split("\n").filter((name) => name && !name.endsWith("/"));
+      const names = execFileSync("tar", ["-tzf", "-"], { input: packed }).toString().split(/\r?\n/).filter((name) => name && !name.endsWith("/"));
       expect(names.map((name) => name.replace(/^\.\//, "")).sort()).toEqual(goes);
       expect([...(await unpackSource(packed)).files.keys()].sort()).toEqual(goes);
       expect(text).toContain("Files like .env stay here");
+      expect(text).toContain("exclude directory junctions");
     });
 
     it("asks the owner first where the internet can see it, and only for what they agreed to", async () => {
@@ -1714,11 +1845,18 @@ describe("a folder of source code", () => {
       expect((await send(tokenOf((await use("check_request", { id }, actor)).text), state.packed)).text).toMatch(/^DONE/);
     });
 
-    it("isn't offered to one that may only look, nor to Friday", async () => {
-      expect((await use("deploy_folder", { name: "Tool" }, connect("look").actor)).ok).toBe(true); // `access` comes with the entrance
-      expect((await use("deploy_folder", { name: "Tool" })).text).toMatch(/no tool called/);
+    it("keeps the upload protocol exclusive to external agents with write access", async () => {
+      expect((await use("deploy_folder", { name: "Tool" }, connect("look").actor)).ok).toBe(false);
+      expect((await use("deploy_folder", { name: "Tool" })).text).toContain('"folder" is missing');
       expect((await use("publish_folder", { name: "Tool", folder: "x" }, connect().actor)).text).toMatch(/no tool called/);
-      const { text } = await use("deploy_folder", { name: "Tool2" }, connect("look").actor);
+      const { agent, actor } = connect();
+      expect((await use("check_request", {}, actor)).text).toContain('"id" is missing');
+      vi.mocked(runInBox).mockClear();
+      const { text } = await use("deploy_folder", { name: "Tool2", folder: "/opt/data/workspace/other" }, actor);
+      expect(text).toMatch(/^READY/);
+      expect(text).toContain("Left out");
+      expect(runInBox).not.toHaveBeenCalled();
+      changeAgentKey(agent.id, { access: "look" });
       await expect(send(tokenOf(text), state.packed)).rejects.toThrow(/deploy_folder/);
     });
   });

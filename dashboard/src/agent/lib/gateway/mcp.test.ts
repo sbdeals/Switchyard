@@ -10,7 +10,7 @@ import { changeSettings } from "../core/settings";
 import { proxy } from "@/proxy";
 import { NextRequest } from "next/server";
 import { GET, POST } from "@/app/api/agent/mcp/route";
-import { createAgentKey, listAgentKeys, revokeAgentKey, type AgentKind } from "./keys";
+import { changeAgentKey, createAgentKey, listAgentKeys, revokeAgentKey, type AgentKind } from "./keys";
 import { Refusal } from "../core/route";
 import { answerMcp, type Caller } from "./mcp";
 import { addTools, tool } from "./registry";
@@ -18,7 +18,7 @@ import { answerApproval } from "./run";
 import { HERE } from "./tools/folder";
 import { lookTools } from "./tools/look";
 
-const world = { aborted: false, changed: 0, planning: Promise.resolve() };
+const world = { aborted: false, changed: 0, planning: Promise.resolve(), planningStarted: false };
 const EMPTY = { type: "object", properties: {} } as const;
 addTools("test", () => [
   tool({ name: "look_around", title: "Look", description: "Looks", risk: "look", input: EMPTY, doing: () => "Looking", run: async (_, { note }) => { note("nearly there"); return { ok: true, text: "All is well", summary: "Looked" }; } }),
@@ -26,7 +26,7 @@ addTools("test", () => [
     signal.addEventListener("abort", () => { world.aborted = true; resolve({ ok: false, text: "stopped", summary: "Stopped" }); });
   }) }),
   tool({ name: "change_it", title: "Change", description: "Changes", risk: "change", input: EMPTY, doing: () => "Changing", plan: async () => ({ title: "Change", lines: [], risk: "change" }), run: async () => ({ ok: false, text: "It broke", summary: "Broke" }) }),
-  tool({ name: "delete_it", title: "Delete", description: "Deletes", risk: "danger", input: EMPTY, doing: () => "Deleting", plan: async () => { await world.planning; return { title: "Delete it", lines: [], risk: "danger" }; }, run: async () => { world.changed++; return { ok: true, text: "DONE. It is gone.", summary: "Deleted it" }; } }),
+  tool({ name: "delete_it", title: "Delete", description: "Deletes", risk: "danger", input: EMPTY, doing: () => "Deleting", plan: async () => { world.planningStarted = true; await world.planning; return { title: "Delete it", lines: [], risk: "danger" }; }, run: async () => { world.changed++; return { ok: true, text: "DONE. It is gone.", summary: "Deleted it" }; } }),
   // Like a build that nobody can stop any more.
   tool({ name: "deaf", title: "Deaf", description: "", risk: "look", input: EMPTY, doing: () => "Building", run: () => new Promise(() => {}) }),
 ]);
@@ -41,7 +41,7 @@ const events = async (response: Response) => (await response.text()).split("\n\n
 beforeEach(() => {
   vi.stubEnv("SWITCHYARD_SESSION_SECRET", "test-secret");
   closeDb();
-  Object.assign(world, { aborted: false, changed: 0, planning: Promise.resolve() });
+  Object.assign(world, { aborted: false, changed: 0, planning: Promise.resolve(), planningStarted: false });
   key = createAgentKey({ name: "Claude Code", kind: "claude-code", access: "work", projects: "all" }).key;
 });
 
@@ -244,7 +244,7 @@ describe("the conversation with another assistant", () => {
   });
 
   it("lets Codex say what is missing, and then wait for the answer", async () => {
-    addTools("later", () => lookTools.filter(({ name }) => name === "check_request"));
+    addTools("later", (kind) => lookTools(kind).filter(({ name }) => name === "check_request"));
     vi.useFakeTimers();
     ({ key } = createAgentKey({ name: "Codex", kind: "codex", access: "work", projects: "all" }));
     const call = async (name: string, args: object = {}, program = "codex-mcp-client/0.180.0") => {
@@ -410,6 +410,44 @@ describe("several at once, and one that goes away", () => {
   const ask = (of: string, session = "", id = 1) => POST(request({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "delete_it" } }, { authorization: `Bearer ${of}`, "mcp-session-id": session }));
   const textOf = async (response: Response) => (await events(response)).at(-1).result.content[0].text;
   const questions = (count: number) => vi.waitFor(() => { expect(listApprovals("waiting")).toHaveLength(count); return listApprovals("waiting"); });
+
+  it.each([{ access: "look" as const }, { projects: ["one"] }])("withdraws only this key's pending requests after a permission change %j", async (rights) => {
+    const [{ id }] = listAgentKeys();
+    const other = createAgentKey({ name: "Another client", kind: "other", access: "work", projects: "all" });
+    const [mine, theirs] = await Promise.all([ask(key), ask(other.key)]);
+    await questions(2);
+    changeAgentKey(id, rights);
+    expect(await textOf(mine)).toContain("NOT DONE. The owner changed this assistant's permissions.");
+    expect(listApprovals("waiting").map((question) => question.actor.keyId)).toEqual([other.agent.id]);
+    expect(listApprovals().find((question) => question.actor.keyId === id)?.status).toBe("expired");
+    expect(world.changed).toBe(0);
+    revokeAgentKey(other.agent.id);
+    await textOf(theirs);
+  });
+
+  it("keeps a pending request when only the name and project order change", async () => {
+    const [{ id }] = listAgentKeys();
+    changeAgentKey(id, { projects: ["one", "two"] });
+    const response = await ask(key);
+    const [original] = await questions(1);
+    changeAgentKey(id, { name: "Laptop", access: "work", projects: ["two", "one"] });
+    expect(listApprovals("waiting")).toEqual([original]);
+    revokeAgentKey(id);
+    await textOf(response);
+  });
+
+  it("rechecks permissions after planning, before opening a request", async () => {
+    const [{ id }] = listAgentKeys();
+    let finish = () => {};
+    world.planning = new Promise((resolve) => { finish = resolve; });
+    const response = await ask(key);
+    await vi.waitFor(() => expect(world.planningStarted).toBe(true));
+    changeAgentKey(id, { access: "look" });
+    finish();
+    expect(await textOf(response)).toContain("only lets you look");
+    expect(listApprovals()).toEqual([]);
+    expect(world.changed).toBe(0);
+  });
 
   it("asks once for each assistant, says who asks, and an OK counts for that one only", async () => {
     const codex = createAgentKey({ name: "Codex on the desktop", kind: "codex", access: "work", projects: "all" }).key;

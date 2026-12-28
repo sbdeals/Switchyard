@@ -5,7 +5,7 @@
 import "server-only";
 import { createHash, randomBytes } from "node:crypto";
 import path from "node:path";
-import { ASSISTANT, ASSISTANT_USER } from "../../assistant/home";
+import { ASSISTANT, ASSISTANT_USER, WORKSPACE } from "../../assistant/home";
 import { readBuilderSelection } from "../../builder-selection-store";
 import { runInBox } from "../../containers";
 import { Refusal } from "../../core/route";
@@ -13,7 +13,7 @@ import type { Actor } from "../../core/types";
 import { createUploadApplication, deployUpload, saveAppBuildType, type Application } from "../../dokploy";
 import { whatGetsLost } from "../../loss";
 import { deployAndCheck } from "../deploy";
-import { listAgentKeys } from "../keys";
+import { workPermission } from "../keys";
 import { withLoss } from "../losing";
 import { earlierApp, openUp, placeForNewApp, planForNewApp } from "../new-app";
 import { reachOf, reachWords } from "../places";
@@ -99,20 +99,25 @@ export async function folderBefore(service: Application): Promise<{ at: number; 
 
 // ---- from the assistant's own computer ----------------------------------------------------------------------------
 
-const WORKSPACE = "/opt/data/workspace";
 const LEAVE_OUT = NOT_ONLINE.map((name) => `--exclude=${name}`);
+// Check the physical directory after entering it. A link in the workspace could point at the assistant's keys.
+const PACK = 'cd -P "$1" 2>/dev/null || exit 9; case "$(pwd -P)" in "$2"/*) ;; *) exit 9 ;; esac; most=$3; shift 3; tar "$@" -czf - . | head -c "$most"';
 
 async function fromItsComputer(folder: string, signal: AbortSignal): Promise<Source> {
   const place = path.posix.resolve(WORKSPACE, folder);
-  // Its memory and its keys are beside it.
-  if (!place.startsWith(`${WORKSPACE}/`)) throw new Refusal(`Only a folder inside ${WORKSPACE} can go online. Copy it there first.`);
+  if (!place.startsWith(`${WORKSPACE}/`) || /[\\\0\r\n]|^[a-z]:/i.test(folder)) {
+    throw new Refusal("Only a folder inside your workspace can go online. Copy it there first.");
+  }
   const { code, bytes } = await runInBox(
-    ASSISTANT, ["sh", "-c", 'cd "$1" 2>/dev/null || exit 9; most=$2; shift 2; tar "$@" -czf - . | head -c "$most"', "sh", place, String(MOST_PACKED + 1), ...LEAVE_OUT],
+    ASSISTANT, ["sh", "-c", PACK, "sh", place, WORKSPACE, String(MOST_PACKED + 1), ...LEAVE_OUT],
     { user: String(ASSISTANT_USER), signal, most: MOST_PACKED + 1 },
   );
-  if (code !== 0) throw new Refusal(`There is no folder ${place} on your computer.`);
+  if (code !== 0) throw new Refusal("There is no folder with that name inside your workspace.");
   return unpackSource(bytes);
 }
+
+// Keep just the fingerprint while waiting. Approval re-plans in a fresh context before running.
+const checked = new WeakMap<ToolContext, { stamp: string; earlier?: string }>();
 
 export const publishFolder = tool<FolderApp & { folder: string }>({
   name: "publish_folder", title: "Put something it built online", risk: "danger", only: "assistant", advanced: true,
@@ -122,14 +127,29 @@ export const publishFolder = tool<FolderApp & { folder: string }>({
     properties: { name: COMMON.name, folder: { type: "string", description: `Inside ${WORKSPACE}, like shop`, maxLength: 400 }, variables: COMMON.variables, project: COMMON.project, private: COMMON.private },
   },
   doing: ({ name }) => `Putting “${name}” online`,
-  async plan({ folder, ...app }, { actor, signal }) {
-    const { files, stamp } = await fromItsComputer(folder, signal);
+  async plan({ folder, ...app }, context) {
+    const { files, stamp } = await fromItsComputer(folder, context.signal);
     const { words } = buildOf(files);
-    return planFor(app, actor, `its ${files.size === 1 ? "file" : `${files.size} files`} from ${folder}, ${words}`, stamp);
+    const plan = await planFor(app, context.actor, `its ${files.size === 1 ? "file" : `${files.size} files`} from ${folder}, ${words}`, stamp);
+    checked.set(context, { stamp, earlier: plan.target?.id });
+    return plan;
   },
-  run: async ({ folder, ...app }, context) =>
-    putOnline(app, await fromItsComputer(folder, context.signal), await earlierFolder(app, context.actor), context),
+  async run({ folder, ...app }, context) {
+    const expected = checked.get(context);
+    const source = await fromItsComputer(folder, context.signal);
+    const earlier = await earlierFolder(app, context.actor);
+    if (expected?.stamp !== source.stamp || expected.earlier !== earlier?.id) {
+      throw new Refusal("The folder or the app changed while preparing the deployment. Check it and ask again.");
+    }
+    return putOnline(app, source, earlier, context);
+  },
 });
+
+/** The built-in assistant can deploy its workspace directly. Only external agents receive an upload address. */
+export const deployWorkspaceFolder = {
+  ...publishFolder, name: "deploy_folder", title: "Deploy a workspace folder",
+  description: "Deploy an existing workspace folder as an app or update it. Use a folder relative to your workspace.",
+};
 
 // ---- from where another assistant works ---------------------------------------------------------------------------
 
@@ -148,7 +168,7 @@ const STAYS_THERE = [
 ].map((name) => `--exclude='${name}'`).join(" ");
 
 /** `earlier`: the app that gets a new version. Null: the owner knows that there will be a new one. `loses`: they know that, too. */
-interface Ticket { actor: Actor; app: FolderApp; earlier: string | null; loses: boolean; until: number; used: boolean }
+interface Ticket { actor: Actor; app: FolderApp; earlier: string | null; loses: boolean; until: number; used: boolean; check: () => void }
 const g = globalThis as unknown as { __switchyardUploads?: Map<string, Ticket> };
 const tickets = (g.__switchyardUploads ??= new Map());
 const hashOf = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -163,11 +183,14 @@ export const deployFolder = tool<FolderApp>({
   async run(app, { actor, isNew }) {
     // Whoever repairs a program asks for this after each change.
     isNew?.();
+    const check = workPermission(actor.keyId);
     const now = await earlierFolder(app, actor);
+    const loses = await wouldLose(now);
+    check();
     const token = randomBytes(32).toString("base64url");
     const at = Date.now();
     for (const [key, { until }] of tickets) if (until < at) tickets.delete(key);
-    tickets.set(hashOf(token), { actor, app, earlier: now?.id ?? null, loses: await wouldLose(now), until: at + VALID_MS, used: false });
+    tickets.set(hashOf(token), { actor, app, earlier: now?.id ?? null, loses, until: at + VALID_MS, used: false, check });
     return {
       ok: true, summary: `Got ready for the code of ${app.name.trim()}`,
       text: `READY. Nothing is online yet. Run this in the project folder. It sends the folder, shows how it goes, and ends with DONE or with what is wrong. The address works once, for an hour.
@@ -175,17 +198,23 @@ export const deployFolder = tool<FolderApp>({
 tar -czf - ${STAYS_THERE} . | curl -sSN -T - ${HERE}/api/agent/mcp/upload/${token}
 
 ${NEEDS} Files like .env stay here: the app gets its passwords with ask_for_secret.
-In PowerShell, write the archive to a file outside the folder first and send that: curl.exe -sSN -T ../app.tgz <the address>`,
+In PowerShell, exclude directory junctions first. Windows tar can follow them outside the project. Write the archive to a file outside the folder and send it with curl.exe -sSN -T ../app.tgz <the address>`,
     };
   },
 });
 
+/** A long upload can outlive the key or the project permissions that authorized it. */
+function checkTicket(ticket: Ticket | undefined): asserts ticket is Ticket {
+  if (ticket && ticket.until >= Date.now()) {
+    try { return ticket.check(); } catch (error) { if (!(error instanceof Refusal)) throw error; }
+  }
+  throw new Refusal("This address was already used, or it is too old. Call deploy_folder again.", 404);
+}
+
 /** The code arrives. `body` is only read for somebody who was given this address. */
 export async function receiveFolder(token: string, body: () => Promise<Buffer>): Promise<{ files: number; putOnline(note: (text: string) => void): Promise<ToolResult> }> {
   const ticket = tickets.get(hashOf(token));
-  if (!ticket || ticket.until < Date.now() || !listAgentKeys().some(({ id, access }) => id === ticket.actor.keyId && access === "work")) {
-    throw new Refusal("This address was already used, or it is too old. Call deploy_folder again.", 404);
-  }
+  checkTicket(ticket);
   if (ticket.used) throw new Refusal("The code is already on its way.", 409);
   ticket.used = true;
   let source: Source;
@@ -197,6 +226,7 @@ export async function receiveFolder(token: string, body: () => Promise<Buffer>):
     throw error;
   }
   tickets.delete(hashOf(token));
+  checkTicket(ticket);
   const { actor, app, earlier, loses } = ticket;
   return {
     files: source.files.size,
@@ -204,6 +234,7 @@ export async function receiveFolder(token: string, body: () => Promise<Buffer>):
       const now = await earlierFolder(app, actor);
       if ((now?.id ?? null) !== earlier) throw new Refusal(`"${app.name}" was added or deleted since you asked. Call deploy_folder again.`);
       if (!loses && await wouldLose(now)) throw new Refusal(`${app.name} may have saved something since you asked, and that would get lost. Call deploy_folder again, so that the owner is asked first.`);
+      checkTicket(ticket);
       return putOnline(app, source, now, context);
     }, note),
   };

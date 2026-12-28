@@ -4,6 +4,7 @@ import { listActivity, recordActivity } from "../core/activity";
 import { currentActor, SYSTEM } from "../core/actor";
 import { askOwner } from "../core/approvals";
 import { closeDb, run } from "../core/db";
+import { asOneAction } from "../core/grouping";
 import { subscribe } from "../core/live";
 import type { Actor, LiveEvent } from "../core/types";
 import { following } from "./calls";
@@ -50,7 +51,7 @@ describe("looking at Dokploy while nobody is looking", () => {
   it("looks soon after a call, and never twice at the same time", async () => {
     startActivity();
     await vi.advanceTimersByTimeAsync(10);
-    let end = (busy: boolean) => void busy;
+    let end: (busy: boolean) => void = () => {};
     vi.mocked(look).mockImplementation(() => new Promise((resolve) => { end = resolve; }));
     following.wake();
     await vi.advanceTimersByTimeAsync(1_500);
@@ -121,6 +122,18 @@ describe("a question nobody answers", () => {
 });
 
 describe("after a restart", () => {
+  it("keeps a live setup open on first Wake up and closes the old one with the same title", async () => {
+    const entry = { actor: sam, action: "kit.install", title: "Set up Paperless" };
+    const old = recordActivity({ ...entry, result: "waiting" });
+    const { id } = await asOneAction(entry, async () => {
+      startActivity();
+      const activity = listActivity();
+      expect(activity.find((item) => item.id === old.id)?.result).toBe("failed");
+      expect(activity.find((item) => item.id !== old.id)?.result).toBe("waiting");
+    });
+    expect(listActivity().find((item) => item.id === id)?.result).toBe("done");
+  });
+
   it("closes what nobody can finish any more, and leaves the deployments that go on", () => {
     recordActivity({ actor: { kind: "assistant", name: "Friday" }, action: "assistant.publish_page", title: "Put blog online", result: "waiting" });
     const { id } = recordActivity({ actor: sam, action: "application.deploy", title: "Put shop online", result: "waiting" });

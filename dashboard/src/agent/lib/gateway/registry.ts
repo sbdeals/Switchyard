@@ -5,8 +5,8 @@ import type { Actor } from "../core/types";
 import type { Access, Tool } from "./types";
 import { allowedProjects } from "./workspace";
 
-/** Called every time, so that a kit's tools are there as soon as it is installed. */
-type Source = () => readonly Tool[] | Promise<readonly Tool[]>;
+/** The authenticated caller selects the contract, both when listing tools and when running them. */
+type Source = (kind: Actor["kind"]) => readonly Tool[] | Promise<readonly Tool[]>;
 
 const g = globalThis as unknown as { __switchyardTools?: Map<string, Source> };
 const sources = (g.__switchyardTools ??= new Map());
@@ -16,10 +16,10 @@ export function addTools(name: string, source: Source): void {
   sources.set(name, source);
 }
 
-export async function allTools(): Promise<Tool[]> {
+export async function allTools(kind: Actor["kind"] = "assistant"): Promise<Tool[]> {
   const lists = await Promise.all([...sources].map(async ([name, source]) => {
     try {
-      return await source();
+      return await source(kind);
     } catch (error) {
       console.warn(`[gateway] tools of ${name}:`, error instanceof Error ? error.message : error);
       return [];
@@ -28,8 +28,8 @@ export async function allTools(): Promise<Tool[]> {
   return lists.flat();
 }
 
-export async function findTool(name: string): Promise<Tool | undefined> {
-  return (await allTools()).find((tool) => tool.name === name);
+export async function findTool(name: string, kind: Actor["kind"] = "assistant"): Promise<Tool | undefined> {
+  return (await allTools(kind)).find((tool) => tool.name === name);
 }
 
 /** To everybody else, it doesn't exist. */
@@ -42,7 +42,7 @@ export function isFor({ only, project }: Tool, actor: Actor): boolean {
 
 /** Basic is the owner's optional shorter tool list. */
 export async function offeredTools({ actor, access, basic }: { actor: Actor; access: Access; basic?: boolean }): Promise<Tool[]> {
-  return (await allTools()).filter((tool) => isFor(tool, actor) && (access === "work" || tool.risk === "look") && !(basic && tool.advanced));
+  return (await allTools(actor.kind)).filter((tool) => isFor(tool, actor) && (access === "work" || tool.risk === "look") && !(basic && tool.advanced));
 }
 
 /** Changes when one of them comes, goes, or is described in another way. */

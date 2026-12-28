@@ -47,11 +47,12 @@ function start(t, env = {}) {
 
 test("passes a question on with the key, brings the answer back, and stays the same program for Switchyard", async (t) => {
   const { say, next } = start(t);
-  answer = ({ id, method }, res) => json(res, { jsonrpc: "2.0", id, result: { method } }, { "mcp-session-id": "session-1" });
+  answer = ({ id, method }, res) => json(res, { jsonrpc: "2.0", id, result: { method, protocolVersion: "2025-06-18" } }, { "mcp-session-id": "session-1" });
   say({ id: 1, method: "initialize", params: { protocolVersion: "2025-11-25" } });
-  assert.deepEqual(await next(), { jsonrpc: "2.0", id: 1, result: { method: "initialize" } });
+  assert.deepEqual(await next(), { jsonrpc: "2.0", id: 1, result: { method: "initialize", protocolVersion: "2025-06-18" } });
   say({ id: "two", method: "tools/list" });
   assert.equal((await next()).id, "two");
+  assert.deepEqual(seen.map(({ headers }) => headers["mcp-protocol-version"]), [undefined, "2025-06-18"]);
   assert.deepEqual(seen.map(({ url, headers }) => [url, headers.authorization, headers["mcp-session-id"]]), [
     ["POST /api/agent/mcp", `Bearer ${KEY}`, undefined],
     ["POST /api/agent/mcp", `Bearer ${KEY}`, "session-1"],

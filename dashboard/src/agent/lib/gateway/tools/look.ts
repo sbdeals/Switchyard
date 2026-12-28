@@ -1,6 +1,7 @@
 /** Looking: changes nothing, so it never asks. */
 import "server-only";
 import { listActivity, type ActivityFilter } from "../../core/activity";
+import { conversationApproval } from "../../core/approvals";
 import { Refusal } from "../../core/route";
 import type { Actor } from "../../core/types";
 import { containersOf, partsOf, readRecentLogs } from "../../docker";
@@ -237,4 +238,23 @@ const checkRequest = tool<{ id: string }>({
   },
 });
 
-export const lookTools = [listApps, appDetails, readLogs, checkApp, findInCatalogue, recentActivity, checkRequest];
+const checkConversationRequest = tool<{ id?: string }>({
+  name: "check_request", title: "Check an approval in this chat", risk: "look", only: "assistant", advanced: true,
+  description: "Check an approval in this chat. Omit id for the latest.",
+  input: { type: "object", properties: { id: { type: "string", description: "Request ID", maxLength: 80 } } },
+  doing: () => "Checking the approval",
+  run: async ({ id }, { actor }) => {
+    const request = actor.conversationId && conversationApproval(actor.conversationId, id);
+    if (!request) throw new Refusal("There is no matching approval request in this chat.");
+    const { status, plan, result } = request;
+    const statusText = status === "approved" ? "approved, still running" : status;
+    return {
+      ok: true, summary: `Checked an approval (${statusText})`,
+      text: `Request ${request.id} is ${statusText}.\n${quotedOutput("this chat's approval", [plan.title, result].filter(Boolean).join("\n"))}`,
+    };
+  },
+});
+
+export const lookTools = (kind: Actor["kind"]) => [
+  listApps, appDetails, readLogs, checkApp, findInCatalogue, recentActivity, kind === "agent" ? checkRequest : checkConversationRequest,
+];

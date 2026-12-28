@@ -16,6 +16,7 @@ import { startJob, type JobHandle } from "../core/jobs";
 import { Refusal } from "../core/route";
 import type { Actor, Job } from "../core/types";
 import { withSystemSession } from "../dokploy";
+import { clearPreviousBox } from "./boxes";
 import { KITS, TAKES, type FilmFolder } from "./catalogue";
 import { lookForFilms } from "./films";
 import { changeFilms, oneAtATime, start } from "./install";
@@ -36,7 +37,8 @@ function ours(): Here & { composeId: string } {
   return state as Here & { composeId: string };
 }
 
-async function besideFilms<T>(name: string, more: Partial<Box>, question: object, bytes: Buffer = Buffer.alloc(0), signal?: AbortSignal): Promise<T> {
+async function besideFilms<T>(name: typeof LOOK | typeof UPLOAD, more: Partial<Box>, question: object, bytes: Buffer = Buffer.alloc(0), signal?: AbortSignal): Promise<T> {
+  await clearPreviousBox(name);
   const image = (await ownContainer())?.image ?? "node:22-alpine";
   await ensureImage(image, undefined, signal);
   await ensureBox({ name, image, networks: ["none"], entrypoint: ["tail", "-f", "/dev/null"], user: "0:0", workdir: "/", readOnly: true, init: true, memoryMb: 256, pids: 64, stopSeconds: 1, ...more });
@@ -154,5 +156,6 @@ export async function takePiece({ name, size, at }: { name: string; size: number
 /** While it is there, nobody can throw the films away. */
 export async function closeUpload(): Promise<void> {
   clearTimeout(g.__switchyardFilmsIn);
+  await clearPreviousBox(UPLOAD);
   await removeBox(UPLOAD);
 }

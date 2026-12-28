@@ -72,6 +72,17 @@ export function getApproval(id: string): Approval | null {
   return row ? fromRow(row) : null;
 }
 
+/** Scope before selecting the latest request. The dashboard's recent list spans every conversation and key. */
+export function conversationApproval(conversationId: string, id?: string): Approval | null {
+  expireOld();
+  const row = one<Row>(
+    `SELECT * FROM approvals WHERE actor_kind = 'assistant' AND actor_key IS NULL AND conversation_id = ?
+     AND (? IS NULL OR id = ?) ORDER BY created_at DESC, id DESC LIMIT 1`,
+    conversationId, id ?? null, id ?? null,
+  );
+  return row ? fromRow(row) : null;
+}
+
 /** What it would run. Kept apart from `Approval`, which the pages get to see. */
 export function approvalInput(id: string): { input: Record<string, unknown>; stamp: string } {
   const row = one<{ input: string; stamp: string }>("SELECT input, stamp FROM approvals WHERE id = ?", id);
@@ -127,9 +138,12 @@ export const withdraw = (conversationId: string, only?: readonly string[]): void
     "You stopped it.", "The conversation was stopped before anybody answered.",
   );
 
-/** The same for everything another assistant was still asking for, because the owner took its key back. */
-export const withdrawAllOf = (keyId: string): void =>
-  takeBack(all("SELECT id FROM approvals WHERE status = 'waiting' AND actor_key = ?", keyId), "You took its key back.", "Its key was taken back before anybody answered.");
+/** A pending request belongs to the key and permissions that created it. */
+export function withdrawAllOf(keyId: string, reason: "revoked" | "permissions" = "revoked"): void {
+  const pending = all<{ id: string }>("SELECT id FROM approvals WHERE status = 'waiting' AND actor_key = ?", keyId);
+  if (reason === "permissions") takeBack(pending, "The owner changed this assistant's permissions.", "Its permissions changed before anybody answered.");
+  else takeBack(pending, "You took its key back.", "Its key was taken back before anybody answered.");
+}
 
 /** Say how an approved one ended. */
 export function finishApproval(id: string, status: "done" | "failed", result: string): void {
