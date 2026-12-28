@@ -1,0 +1,161 @@
+/* Keep the assistant's colors on its layout and on dialogs mounted in document.body.
+ * The shared layout already sets the theme, Geist fonts, and reduced motion rules. */
+.agent-theme {
+  --color-bg: #0a0a0f;
+  --color-bg-elevated: #12121a;
+  --color-surface: #16161f;
+  --color-surface-hover: #1d1d28;
+  --color-border: #26263340;
+  --color-border-strong: #34344a;
+  /* Form-control boundaries need >=3:1 against surface (WCAG 1.4.11). */
+  --color-border-control: #65658e;
+  --color-fg: #ededf2;
+  --color-fg-muted: #9a9aae;
+  /* >=4.5:1 on bg/surface/elevated — do not darken below #8888a0 (WCAG 1.4.3). */
+  --color-fg-subtle: #8888a0;
+
+  --color-brand: #a06bff;
+  /* White button text needs >=4.5:1: brand-strong is the fill, brand-deep the
+   * hover. Bare --color-brand fails behind white text — never use it there. */
+  --color-brand-strong: #7c3aed;
+  --color-brand-deep: #6d28d9;
+  --color-brand-soft: #a06bff1a;
+
+  --color-ok: #3ecf8e;
+  --color-ok-soft: #3ecf8e1a;
+  --color-warn: #f5a623;
+  --color-warn-soft: #f5a6231a;
+  --color-danger: #ff5c5c;
+  --color-danger-soft: #ff5c5c1a;
+  /* Under white words, >=4.5:1. */
+  --color-danger-solid: #d63b44;
+  /* >=4.5:1 on idle-soft over surface-hover (idle service badges). */
+  --color-idle: #8e8ea6;
+  --color-idle-soft: #8888a01a;
+
+  --color-code-bg: #0b0b10;
+  --color-canvas-dots: #ffffff2b;
+  --color-canvas-mask: #0a0a0fcc;
+  --color-info: #4a9eff;
+  --color-info-soft: #4a9eff1a;
+  --color-teal: #2dd4bf;
+  --color-teal-soft: #2dd4bf1a;
+  --color-violet: #a78bfa;
+  --color-violet-soft: #a78bfa1a;
+  --color-chart-cursor: #ffffff08;
+  --color-shadow: #000;
+  --color-glow-brand: #6d28d918;
+  --color-glow-info: #4f46e514;
+
+  /* The frame: the rail of places, and hairlines between large areas. */
+  --color-rail: #0c0c12;
+  --color-rule: #20202e;
+  --color-yard: #0b0b11;
+  /* Something waits for the owner. The one loud color besides the brand. */
+  --color-warn-solid: #f5a623;
+  --color-on-warn: #1a1204;
+  --color-ask-bg: #1c170e;
+  --color-ask-inset: #0f0c07;
+  --color-ask-border: #6b4a12;
+  --color-ask-fg: #d8c49a;
+  /* What the owner said. */
+  --color-mine: #221a37;
+  --color-mine-border: #3a2b61;
+
+  --radius-card: 14px;
+  --animate-spin: agent-spin 1s linear infinite;
+  --default-transition-duration: 150ms;
+  --default-transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  color: var(--color-fg);
+}
+
+[data-theme="light"] .agent-theme {
+  --color-bg: #faf9fc;
+  --color-bg-elevated: #ffffff;
+  --color-surface: #f4f3f8;
+  --color-surface-hover: #eae8f1;
+  --color-border: #ded9e8;
+  --color-border-strong: #c2b9d1;
+  --color-border-control: #81778f;
+  --color-fg: #24212f;
+  --color-fg-muted: #575363;
+  /* >=5:1 on every light surface, including hover and code backgrounds. */
+  --color-fg-subtle: #655e72;
+
+  --color-brand: #7133c7;
+  --color-brand-strong: #7c3aed;
+  --color-brand-deep: #6d28d9;
+  --color-brand-soft: #7133c70f;
+  --color-ok: #116d43;
+  --color-ok-soft: #116d430f;
+  --color-warn: #895200;
+  --color-warn-soft: #8952000f;
+  --color-danger: #b82939;
+  --color-danger-soft: #b829390f;
+  --color-danger-solid: #b82939;
+  --color-idle: #655e72;
+  --color-idle-soft: #655e720f;
+
+  --color-code-bg: #f0eef5;
+  --color-canvas-dots: #655e7240;
+  --color-canvas-mask: #faf9fccc;
+  --color-info: #225fa6;
+  --color-info-soft: #225fa60f;
+  --color-teal: #0f6b63;
+  --color-teal-soft: #0f6b630f;
+  --color-violet: #6e45bb;
+  --color-violet-soft: #6e45bb0f;
+  --color-chart-cursor: #655e720d;
+  --color-shadow: #21132d26;
+  --color-glow-brand: #6d28d908;
+  --color-glow-info: #4f46e506;
+
+  --color-rail: #f4f2f8;
+  --color-rule: #e2ddea;
+  --color-yard: #f7f5fa;
+  --color-warn-solid: #b36b00;
+  --color-on-warn: #ffffff;
+  --color-ask-bg: #fff8ea;
+  --color-ask-inset: #fffdf7;
+  --color-ask-border: #dcb871;
+  --color-ask-fg: #6b4a10;
+  --color-mine: #ede6fb;
+  --color-mine-border: #d3c3f3;
+}
+
+#agent-view {
+  min-height: 100dvh;
+  background-color: var(--color-bg);
+  /* Subtle radial glow, the Railway look. */
+  background-image:
+    radial-gradient(60rem 60rem at 80% -10%, var(--color-glow-brand), transparent 60%),
+    radial-gradient(50rem 50rem at -10% 10%, var(--color-glow-info), transparent 55%),
+    linear-gradient(to bottom, transparent, var(--color-bg));
+  background-attachment: fixed;
+}
+
+/* Bricolage Grotesque, © 2022 The Bricolage Grotesque Project Authors.
+ * Fontsource includes width and optical size axes. See public/bricolage-grotesque-OFL.txt. */
+.agent-theme .display {
+  font-family: "Bricolage Grotesque Variable", var(--font-sans);
+  font-stretch: 84%;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.08;
+  text-wrap: balance;
+}
+
+/* The logo of a program: many are black, some white. A thin edge keeps both visible on a ground of the same color. */
+.agent-theme .logo {
+  filter: drop-shadow(0 0 1px light-dark(rgb(0 0 0 / 0.4), rgb(255 255 255 / 0.85)));
+}
+
+/* A panel takes the focus itself when it opens. It can't be pressed, so it gets no frame. */
+.agent-theme :is([role="dialog"], [role="alertdialog"]):focus,
+.agent-theme[role="dialog"]:focus {
+  outline: none;
+}
+
+@keyframes agent-spin {
+  to { transform: rotate(360deg); }
+}

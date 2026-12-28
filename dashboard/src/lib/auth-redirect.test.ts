@@ -17,12 +17,13 @@ const mocks = vi.hoisted(() => ({
   setCookie: vi.fn(),
   openSession: vi.fn(),
   sealSession: vi.fn(() => "sealed-test-session"),
-  signIn: vi.fn(async () => "test-session"),
+  signIn: vi.fn(async () => ({ session: "test-session" })),
   signUp: vi.fn(async () => undefined),
   ping: vi.fn(async () => undefined),
   redirect: vi.fn((path: string): never => { throw new Error(`Redirect: ${path}`); }),
 }));
 
+vi.mock("server-only", () => ({}));
 vi.mock("next/headers", () => ({
   cookies: async () => ({ get: mocks.getCookie, set: mocks.setCookie }),
   headers: async () => new Headers(),

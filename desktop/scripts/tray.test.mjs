@@ -26,10 +26,35 @@ function tray() {
   };
   const exports = {};
   runInNewContext(outputText, { exports, __dirname: ".", require: (id) => id === "electron" ? electron : path });
-  exports.createTray({ getPhase: () => "ready", getOpenAtLogin: () => false });
+  const account = { adminEmail: "local@example.test", adminPassword: "local-password-fixture" };
+  const deps = { getPhase: () => "ready", getOpenAtLogin: () => false, getSignIn: () => account };
+  exports.createTray(deps);
   const menu = items.find((item) => item.submenu);
-  return { electron, copied, notices, errors, label: menu.label, clients: menu.submenu };
+  const signIn = items.find((item) => item.label === "Show sign-in details…");
+  return { electron, copied, notices, errors, label: menu.label, clients: menu.submenu, signIn, account, deps };
 }
+
+test("the native sign-in dialog requires an explicit copy and rejects stale accounts", async () => {
+  const { signIn, account, electron, copied, deps } = tray();
+  electron.dialog.showMessageBox = async (options) => {
+    assert.match(options.message, /local@example.test/);
+    assert.ok(!JSON.stringify(options).includes(account.adminPassword));
+    assert.equal(options.buttons[options.defaultId], "Close");
+    assert.equal(options.cancelId, options.defaultId);
+    return { response: options.defaultId };
+  };
+  signIn.click();
+  await setImmediate();
+  assert.deepEqual(copied, []);
+  electron.dialog.showMessageBox = async () => ({ response: 0 });
+  signIn.click();
+  await setImmediate();
+  assert.deepEqual(copied, [account.adminPassword]);
+  signIn.click();
+  deps.getSignIn = () => undefined;
+  await setImmediate();
+  assert.deepEqual(copied, [account.adminPassword]);
+});
 
 test("the tray warns about owner access, directs users to scoped grants and defaults to Cancel", async () => {
   const { label, clients, electron, copied, notices } = tray();

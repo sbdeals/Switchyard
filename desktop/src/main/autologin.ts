@@ -18,7 +18,7 @@ import { signInCookie } from "../../../cli/src/core/dokploy-api.js";
 import { log } from "./logging.js";
 
 /** Mirror of SESSION_COOKIE / SESSION_MAX_AGE in dashboard/src/lib/session.ts. */
-const SESSION_COOKIE = "switchyard_session";
+export const SESSION_COOKIE = "switchyard_session";
 const SESSION_MAX_AGE = 60 * 60 * 24 * 7;
 
 interface SwitchyardSession {
@@ -42,7 +42,7 @@ function sealSession(secret: string, session: SwitchyardSession): string {
 /**
  * Mint the dashboard session and store it in the given Electron session's
  * cookie jar for the dashboard origin. Best-effort: on failure the user just
- * sees the normal /login screen (their credentials are in the Ready note).
+ * sees the normal /login screen. The tray can show the installed account.
  */
 export async function establishDashboardSession(
   ses: Session,

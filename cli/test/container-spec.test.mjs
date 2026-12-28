@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
+import { totalmem } from "node:os";
 import test, { mock } from "node:test";
 
 import {
@@ -35,6 +36,45 @@ test("ensureSwitchyard rejects invalid replacement ports before any Docker calls
   } finally {
     spawn.mock.restore();
     syncBuiltinESMExports();
+  }
+});
+
+test("the Agent gets host memory and local time without changing default container fingerprints", () => {
+  const cfg = defaultConfig("docker-desktop");
+  const desktop = renderContainer(cfg, "1.0.0");
+  const linux = renderContainer({ ...cfg, platform: "linux" }, "1.0.0");
+  assert.ok(desktop.runArgs.includes(`SWITCHYARD_COMPUTER_MEMORY=${totalmem()}`));
+  assert.ok(!linux.runArgs.some((arg) => arg.startsWith("SWITCHYARD_COMPUTER_MEMORY=")));
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (zone) assert.ok(linux.runArgs.includes(`TZ=${zone}`));
+  assert.equal(desktop.hash, linux.hash);
+});
+
+test("only an enabled alternate Desktop ingress port changes Agent app links", () => {
+  const cfg = { ...defaultConfig("docker-desktop"), localIngressHttpPort: 8282 };
+  const off = renderContainer(cfg, "1.0.0");
+  const on = renderContainer({ ...cfg, localIngress: true }, "1.0.0");
+  assert.ok(on.runArgs.includes("SWITCHYARD_APPS_PORT=8282"));
+  assert.notEqual(on.hash, off.hash);
+  for (const override of [{}, { localIngress: true, localIngressHttpPort: 80 }, { localIngress: true, platform: "linux" }]) {
+    const plan = renderContainer({ ...cfg, ...override }, "1.0.0");
+    assert.ok(!plan.runArgs.some((arg) => arg.startsWith("SWITCHYARD_APPS_PORT=")));
+  }
+});
+
+test("optional dashboard credentials are included by name and rotate the fingerprint", () => {
+  const cfg = defaultConfig("linux");
+  const base = renderContainer(cfg, "1.0.0");
+  for (const [key, env, value] of [
+    ["dokployKey", "DOKPLOY_KEY", "key-fixture-only"],
+    ["proxy", "SWITCHYARD_UPSTREAM_PROXY", "http://me:test@proxy.example.test:3128"],
+  ]) {
+    const plan = renderContainer({ ...cfg, [key]: value }, "1.0.0");
+    assert.ok(!base.runArgs.includes(env));
+    assert.notEqual(plan.hash, base.hash);
+    assert.equal(plan.runArgs[plan.runArgs.indexOf(env) - 1], "-e");
+    assert.ok(!plan.runArgs.join(" ").includes(value));
+    assert.equal(plan.runEnv[env], value);
   }
 });
 
@@ -184,7 +224,7 @@ test("dashboard data mount and agent key location are rendered and fingerprinted
   ]);
   assert.ok(values("-e").includes("SWITCHYARD_AGENT_KEY_FILE=/app/data/agent-key.json"));
 
-  const env = Object.fromEntries(values("-e").map((entry) => {
+  const env = Object.fromEntries(values("-e").filter((value) => !value.startsWith("TZ=")).map((entry) => {
     const separator = entry.indexOf("=");
     // Secrets are passed by name only; their values travel in runEnv.
     if (separator === -1) return [entry, plan.runEnv[entry]];

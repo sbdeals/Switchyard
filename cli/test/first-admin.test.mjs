@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { connectDokployClient, ensureAdmin, generatePassword, isStrongPassword, isValidEmail } from "../dist/lib.js";
+import { connectDokployClient, ensureAdmin, generatePassword, isStrongPassword, isValidEmail, sessionPath } from "../dist/lib.js";
 
 // Dokploy's own rule for the password of a new account, since 0.31.5.
 const dokploysRule = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/;
@@ -137,14 +137,20 @@ test("an email address that Dokploy refuses is named, and a good password stays"
   assert.equal(state.account, null);
 });
 
-test("two-factor sign-in isn't taken for a wrong password", async (t) => {
-  dokploy(t, { email, password: "Good-one-1", twoFactor: true });
-  const { signIn, stored, path } = await setup(t, "Good-one-1");
-  const message = /admin@example\.test uses two-factor sign-in in Dokploy.* Turn it off in Dokploy under Profile, or use another admin account\.(.*)/;
-  await assert.rejects(signIn(), (error) => /`up` takes one with --email and --password/.test(message.exec(error.message)[1]));
+test("two-factor setup continues in the dashboard without creating an account or caching a challenge", async (t) => {
+  const { account } = dokploy(t, { email, password: "Good-one-1" });
+  const { signIn, stored, path, output } = await setup(t, "Good-one-1");
+  assert.equal(await signIn(), "ok");
+  assert.match(await readFile(sessionPath(path), "utf8"), /session=one/);
+  account.twoFactor = true;
+  assert.equal(await signIn(), "two-factor");
+  assert.match(output(), /Continue in the dashboard/);
+  assert.doesNotMatch(output(), /two_factor=|Turn it off/);
+  await assert.rejects(readFile(sessionPath(path)), { code: "ENOENT" });
   await assert.rejects(stored(), { code: "ENOENT" });
-  // `switchyard deploy` and the others may be for a Dokploy on another computer, which `up` can't change.
-  await assert.rejects(connectDokployClient({ base: "http://localhost:3000", email, password: "Good-one-1", configFilePath: path }), (error) => message.exec(error.message)[1] === "");
+  await assert.rejects(connectDokployClient({ base: "http://localhost:3000", email, password: "Good-one-1", configPath: path }), { reason: "two-factor" });
+  account.password = "Another-1";
+  await assert.rejects(signIn(), /already has an admin/);
 });
 
 test("a password from --password is never replaced, and the message says what Dokploy wants", async (t) => {

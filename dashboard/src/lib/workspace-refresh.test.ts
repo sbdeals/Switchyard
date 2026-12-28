@@ -1,5 +1,5 @@
 import { readFileSync, readdirSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ProjectsPanel } from "../components/ProjectsPanel";
@@ -42,11 +42,13 @@ describe("refreshing the open workspace", () => {
     const files = readdirSync(source, { recursive: true, encoding: "utf8" })
       .filter((file) => /\.tsx?$/.test(file) && !file.includes(".test."));
     const using = (pattern: RegExp) => files.filter((file) => pattern.test(readFileSync(join(source, file), "utf8")
-      .replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, ""))).map((file) => relative(".", file)).sort();
+      .replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, ""))).map((file) => file.replaceAll("\\", "/")).sort();
     expect(files.length).toBeGreaterThan(200);
     expect(using(/next\/cache/)).toEqual([]);
-    // The page says here that Dokploy can't be reached, so there is no workspace.
-    expect(using(/router\.refresh\(/)).toEqual(["components/DokployUnavailable.tsx"]);
+    // Both dashboards retry while Dokploy is unavailable. OnlyBackups in Agent settings does the same.
+    expect(using(/router\.refresh\(/)).toEqual([
+      "agent/components/DokployUnavailable.tsx", "agent/components/settings/SettingsPage.tsx", "components/DokployUnavailable.tsx",
+    ]);
   });
 });
 

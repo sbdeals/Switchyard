@@ -9,10 +9,14 @@ const source = readFileSync(new URL("../src/main/orchestrator.ts", import.meta.u
 const { outputText } = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 });
+const problems = {};
+runInNewContext(ts.transpileModule(readFileSync(new URL("../src/main/problems.ts", import.meta.url), "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText, { exports: problems });
 
 // Exercise the real startup flow with an isolated process environment. No
 // Docker client, host configuration, network or filesystem access in the VM.
-async function start(env, failAt) {
+async function start(env, failAt, signIn = "ok", health = { shallow: true, deep: true }) {
   const calls = [], logs = [];
   const record = (name) => {
     calls.push(name);
@@ -25,6 +29,7 @@ async function start(env, failAt) {
   };
   const modules = {
     "node:events": { EventEmitter },
+    "problems.js": problems,
     "logging.js": { log: (m) => logs.push(m), onLog() {}, recentLogs: () => logs },
     "prereqs.js": { augmentPath() {} },
     "config.js": {
@@ -43,21 +48,23 @@ async function start(env, failAt) {
       localIngress: () => record("ingress"),
     } },
     "dokploy-api.js": {
-      waitHttpReady: () => true, signInProbe: () => { record("sign-in"); return "ok"; },
+      waitHttpReady: () => true, signInProbe: () => { record("sign-in"); return signIn; },
     },
     "repair.js": { repairComposeStacks: () => { record("repair"); return { repaired: [], failures: [] }; } },
     "http-logs.js": { ensureHttpLogs: async () => record("http-logs") },
     "switchyard-container.js": {
       ensureSwitchyard: () => { record("dashboard"); return "unchanged"; },
-      waitSwitchyardHealthy: () => { record("health"); return { shallow: true, deep: true }; },
+      waitSwitchyardHealthy: () => { record("health"); return health; },
       oldDashboardNote: () => "",
     },
   };
   const exports = {};
   runInNewContext(outputText, { exports, process: { env }, require: (id) => modules[id.split("/").at(-1)] ?? {} });
   const orchestrator = new exports.Orchestrator();
+  let ready;
+  orchestrator.once("ready", (info) => { ready = info; });
   await orchestrator.run();
-  return { calls, logs, phase: orchestrator.currentPhase() };
+  return { calls, logs, phase: orchestrator.currentPhase(), ready };
 }
 
 test("recovery keeps manager, configuration, sign-in and dashboard checks but skips optional work", async () => {
@@ -82,4 +89,20 @@ test("recovery still stops before configuration writes if the manager is unavail
   const { calls, phase } = await start({ SWITCHYARD_RECOVERY: "1" }, "manager");
   assert.equal(phase, "error");
   assert.deepEqual(calls, ["manager"]);
+});
+
+test("a two-step login opens the dashboard for verification and defers Compose repairs", async () => {
+  const { calls, logs, phase, ready } = await start({}, null, "two-factor", {
+    shallow: true, deep: false, needsOwner: true, deepError: "Two-step sign-in is on.",
+  });
+  assert.equal(phase, "ready");
+  assert.equal(ready.needsOwner, true);
+  assert.deepEqual(calls, ["manager", "validate", "save", "dokploy", "sign-in", "save", "http-logs", "save", "dashboard", "health", "ingress"]);
+  assert.doesNotMatch(logs.join("\n"), /Signed into Dokploy|fixture/);
+});
+
+test("a two-step challenge does not hide an unrelated health check failure", async () => {
+  const { phase, ready } = await start({}, null, "two-factor", { shallow: true, deep: false, deepError: "connection refused" });
+  assert.equal(phase, "error");
+  assert.equal(ready, undefined);
 });

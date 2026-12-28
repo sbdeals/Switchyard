@@ -5,7 +5,14 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { BuilderSelection } from "./builder-selection";
 
-const transientFailures = new Map<string, BuilderSelection>();
+// Server startup, the API and the assistant may load separate copies of this module.
+const runtime = globalThis as typeof globalThis & {
+  __switchyardBuilders?: { failures: Map<string, BuilderSelection>; locks: Map<string, Promise<unknown>> };
+};
+const { failures: transientFailures, locks } = runtime.__switchyardBuilders ??= {
+  failures: new Map<string, BuilderSelection>(),
+  locks: new Map<string, Promise<unknown>>(),
+};
 
 export function rememberBuilderFailure(id: string, selection: BuilderSelection): void {
   transientFailures.set(selectionFile(id), selection);
@@ -51,7 +58,6 @@ export async function writeBuilderSelection(id: string, selection: BuilderSelect
 }
 
 // Keep an in-flight auto-detection from racing an explicit Build-tab save.
-const locks = new Map<string, Promise<unknown>>();
 export async function withBuilderLock<T>(id: string, work: () => Promise<T>): Promise<T> {
   const previous = locks.get(id) ?? Promise.resolve();
   const next = previous.catch(() => undefined).then(work);

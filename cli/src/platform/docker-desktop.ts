@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { checkAgentBackup } from "../core/agent-containers.js";
 import { STORE_SERVICE, STORE_VOLUME } from "../core/config.js";
 import { downControlPlane } from "../core/control-plane.js";
 import { docker, dockerInherit, dockerOk } from "../core/docker.js";
@@ -173,6 +174,7 @@ export const dockerDesktopPlatform: PlatformModule = {
 
   async ensureDokploy(cfg, opts, log) {
     await ensureDesktopSwarm(log, { swarm: opts.swarm });
+    await checkAgentBackup("start");
 
     // After `down`, Dokploy's secrets are still here. If they're gone, stored
     // variables can't be read any more, so ask before installing over the data.

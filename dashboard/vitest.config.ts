@@ -8,6 +8,7 @@ export default defineConfig({
   },
   test: {
     environment: "node",
+    env: { SWITCHYARD_DB: ":memory:", SWITCHYARD_NO_IPVS: "0" },
     maxWorkers: 2,
     minWorkers: 1,
     exclude: [...configDefaults.exclude, ".next/**"],

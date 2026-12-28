@@ -8,6 +8,7 @@ export interface TrayDeps {
   getPhase(): Phase;
   showWindow(): void;
   openDokploy(): void;
+  getSignIn(): { adminEmail: string; adminPassword: string } | undefined;
   startStack(): void;
   stopStack(): void;
   resetStack(): void;
@@ -19,6 +20,32 @@ export interface TrayDeps {
 }
 
 let tray: Tray | null = null;
+
+// The desktop creates an account on first run. Its owner needs the password
+// to turn on two-step sign-in. No renderer can request or receive this value.
+let signInOpen = false;
+async function showSignIn(deps: TrayDeps): Promise<void> {
+  const account = deps.getSignIn();
+  if (signInOpen || !account?.adminPassword) return;
+  signInOpen = true;
+  try {
+    const { response } = await dialog.showMessageBox({
+      type: "info",
+      title: "Sign-in details",
+      message: `Your account is ${account.adminEmail}.`,
+      detail: "Use this password to sign in or set up two-step verification. Other apps may be able to read your clipboard.",
+      buttons: ["Copy password", "Close"],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (response === 0 && deps.getSignIn() === account) clipboard.writeText(account.adminPassword);
+  } catch {
+    dialog.showErrorBox("Switchyard", "Could not copy the password. Try again from the tray menu.");
+  } finally {
+    signInOpen = false;
+  }
+}
 
 // Keep clipboard writes in the tray. The renderer never supplies command text.
 const mcpClients = [
@@ -80,6 +107,11 @@ export function refreshTray(deps: TrayDeps): void {
       label: "Open Dokploy in browser",
       enabled: phase === "ready",
       click: () => deps.openDokploy(),
+    },
+    {
+      label: "Show sign-in details…",
+      enabled: phase === "ready",
+      click: () => void showSignIn(deps),
     },
     {
       label: "Connect AI agent (MCP, full owner access)",

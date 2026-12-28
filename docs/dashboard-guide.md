@@ -398,7 +398,8 @@ By status: **Idle** shows Deploy; **Running**, **Degraded** and **Starting... ·
 ## Tips and limits
 
 - **A login, but no encryption.** You sign in with your Dokploy account, and the dashboard speaks plain HTTP. Keep it local (the default) or put an HTTPS proxy in front ([details](getting-started.md#set-up-switchyard-both-platforms)).
-- **No two-factor sign-in yet.** Switchyard can't sign in to a Dokploy account that uses it. Turn it off in Dokploy under **Profile**, or use another account.
+- **Two-step sign-in.** Enter your authenticator code or a spare code when prompted. See [account recovery](agent/safety.md) if you lose access.
+- **Agent.** Open **Agent** from the workspace to name your assistant, choose a model and decide when it should ask for permission. See the [Agent guide](agent/dashboard-guide.md).
 - **Canvas layout is per-browser.** Clearing site data resets your saved positions. Dragging an AI node with edit access also updates its default position for browsers without a saved layout.
 - **Connection health** reflects service status, configuration warnings or model discovery. Dashed arrows are only hints. Verify connectivity from the service itself.
 - **Source access.** The image and clone-URL fields take public sources. **From GitHub** supports private repositories through an installed GitHub App. The quick-deploy fields have no registry-credential or deploy-key inputs.

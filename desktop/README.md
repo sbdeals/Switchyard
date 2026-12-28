@@ -25,10 +25,22 @@ source of truth for HOW the stack is provisioned.
    and injects it into Electron's cookie jar — the window opens straight into
    the workspace. Mirror of `dashboard/src/lib/session.ts`; keep in sync. When
    that session ends, after a week or after three days without use, the app
-   signs in again the same way.
+   signs in again the same way. If Dokploy requires two-step verification,
+   complete sign-in in the dashboard. **Show sign-in details…** in the tray
+   shows the installed account and lets you copy its password.
 5. **Tray**: open dashboard/Dokploy, start/stop/restart the control plane, reset
    control-plane data (purge + reinstall), start-at-login toggle, update check, quit
    (the stack keeps running — containers are `restart unless-stopped`).
+
+## Agent
+
+Open **Agent** in the dashboard to use the assistant. Voice can request the
+microphone only in the Agent window. Camera access stays disabled.
+
+While you work elsewhere, the app can show system notifications for pending
+approvals, including when the window is hidden in the tray. Click a notification
+to review the request under **Agent → Activity**. Only the dashboard can approve
+or decline the request. Signing out withdraws pending notifications.
 
 For access to one project or environment, open **Connect AI agent → Scoped access**
 in the dashboard and follow the [grant setup](../mcp/README.md#share-one-project).

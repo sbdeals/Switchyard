@@ -64,15 +64,25 @@ export function pageAfterSignIn(url: string, dashboardUrl?: string): string | nu
   return page?.origin === dashboard.origin ? page.href : dashboard.href;
 }
 
-/** Copy buttons may write plain text; all other browser permissions stay denied. */
+/** Voice is available only while the window is showing the local Agent UI. */
+export function isAgentPage(url: string, dashboardUrl?: string): boolean {
+  const page = parseUrl(url);
+  const dashboard = dashboardUrl ? parseUrl(dashboardUrl) : null;
+  return isHttpUrl(page) && isHttpUrl(dashboard) && page.origin === dashboard.origin &&
+    (page.pathname === "/agent" || page.pathname.startsWith("/agent/"));
+}
+
+/** The dashboard may request audio only. Plain-text copy buttons also work in the status view. */
 export function permissionDecision(
   permission: string,
   requestingUrl: string,
   statusFilePath: string,
   dashboardUrl?: string,
+  media: readonly (string | undefined)[] = [],
 ): boolean {
+  const microphone = permission === "media" && media.length > 0 && media.every((type) => type === "audio");
   return (
-    permission === "clipboard-sanitized-write" &&
+    (permission === "clipboard-sanitized-write" || (microphone && !isStatusViewUrl(requestingUrl, statusFilePath))) &&
     navigationDecision(requestingUrl, statusFilePath, dashboardUrl) === "allow"
   );
 }

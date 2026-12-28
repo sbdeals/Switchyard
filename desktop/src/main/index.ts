@@ -11,10 +11,11 @@
  */
 import { join } from "node:path";
 
-import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Menu, session, shell } from "electron";
+import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Menu, Notification, session, shell, systemPreferences } from "electron";
 
 import { CONTROL_PLANE_RESET_NOTICE } from "../../../cli/src/core/control-plane.js";
-import { establishDashboardSession } from "./autologin.js";
+import { watchApprovals } from "./approvals.js";
+import { establishDashboardSession, SESSION_COOKIE } from "./autologin.js";
 import { initLogging, log, logFilePath } from "./logging.js";
 import type { ReadyInfo, UiState } from "./orchestrator.js";
 import { Orchestrator } from "./orchestrator.js";
@@ -22,7 +23,7 @@ import { augmentPath, DOCKER_INSTALL_DOCS_URL, DOCKER_LICENSE_URL } from "./prer
 import { loadSettings, saveSettings } from "./settings.js";
 import { createTray, refreshTray, TrayDeps } from "./tray.js";
 import { checkForUpdatesInteractive, initUpdater } from "./updater.js";
-import { isTrustedIpcSender, navigationDecision, pageAfterSignIn, permissionDecision, shouldShowStatusOnLoadFailure } from "./url-policy.js";
+import { isAgentPage, isTrustedIpcSender, navigationDecision, pageAfterSignIn, permissionDecision, shouldShowStatusOnLoadFailure } from "./url-policy.js";
 import { DESKTOP_VERSION } from "./version.js";
 
 const SMOKE = process.env.SWITCHYARD_DESKTOP_SMOKE === "1";
@@ -205,20 +206,19 @@ function createWindow(show: boolean): void {
         requestingUrl,
         STATUS_FILE_PATH,
         orchestrator.snapshot().dashboardUrl,
+        details.isMainFrame && contents && isAgentPage(contents.getURL(), ready?.dashboardUrl) ? [details.mediaType] : undefined,
       );
     },
   );
   win.webContents.session.setPermissionRequestHandler((contents, permission, callback, details) => {
     if (contents.isDestroyed()) return callback(false);
     const requestingUrl = details.requestingUrl || (details.isMainFrame ? contents.getURL() : "");
-    callback(
-      permissionDecision(
-        permission,
-        requestingUrl,
-        STATUS_FILE_PATH,
-        orchestrator.snapshot().dashboardUrl,
-      ),
-    );
+    const media = "mediaTypes" in details && details.isMainFrame && isAgentPage(contents.getURL(), ready?.dashboardUrl)
+      ? details.mediaTypes : undefined;
+    const allowed = permissionDecision(permission, requestingUrl, STATUS_FILE_PATH, orchestrator.snapshot().dashboardUrl, media);
+    if (allowed && permission === "media" && process.platform === "darwin") {
+      void systemPreferences.askForMediaAccess("microphone").then(callback, () => callback(false));
+    } else callback(allowed);
   });
   // Browsers ask before they leave a page with unsaved text. Electron stays there without
   // a word, so "Quit" would do nothing.
@@ -283,12 +283,11 @@ async function loadDashboard(url: string): Promise<void> {
 }
 
 /**
- * The dashboard's session ends after a week, or after three days without use. The app made
- * the account's password and has never shown it, so nobody could sign in there. If this
- * doesn't help, the sign-in page stays.
+ * Refresh expired dashboard sessions. If the owner needs to supply a verification
+ * code, or the saved account no longer works, leave the sign-in page open.
  */
 async function signInAgain(): Promise<boolean> {
-  if (!ready || Date.now() - signedInAt < 60_000) return false;
+  if (!ready || ready.needsOwner || Date.now() - signedInAt < 60_000) return false;
   signedInAt = Date.now();
   signingIn = establishDashboardSession(session.defaultSession, ready.cfg);
   return signingIn;
@@ -302,10 +301,39 @@ function showWindow(): void {
   target.focus();
 }
 
+/** Agent already shows pending requests in its sidebar while the owner is looking at it. */
+function notify(title: string, body: string): () => void {
+  const target = liveWindow();
+  const info = ready;
+  if (quitting || !target || !info || !Notification.isSupported() ||
+    (target.isFocused() && isAgentPage(target.webContents.getURL(), info.dashboardUrl))) return () => {};
+  const notification = new Notification({ title, body });
+  notification.on("click", () => {
+    if (quitting || ready !== info || liveWindow() !== target) return;
+    showWindow();
+    const activity = info.dashboardUrl + "/agent/activity";
+    if (target.webContents.getURL() !== activity) void loadDashboard(activity);
+  });
+  notification.on("failed", () => log("The system could not show an approval notification."));
+  notification.show();
+  return () => {
+    notification.removeAllListeners("click");
+    notification.close();
+  };
+}
+
 // ---- orchestrator wiring --------------------------------------------------------
 
 function wireOrchestrator(): void {
+  let stopWatching: (() => void) | undefined;
+  const disconnect = () => {
+    ready = null;
+    stopWatching?.();
+    stopWatching = undefined;
+  };
+  win?.once("closed", disconnect);
   orchestrator.on("state", (state: UiState) => {
+    if (state.phase !== "ready") disconnect();
     if (quitting) return;
     refreshTray(trayDeps());
     const target = liveWindow();
@@ -332,9 +360,12 @@ function wireOrchestrator(): void {
 
   orchestrator.on("ready", (info: ReadyInfo) => {
     if (quitting || !liveWindow()) return;
+    disconnect();
     ready = info;
     void (async () => {
-      await establishDashboardSession(session.defaultSession, info.cfg);
+      if (!info.needsOwner) await establishDashboardSession(session.defaultSession, info.cfg);
+      if (quitting || ready !== info || !liveWindow()) return;
+      stopWatching = watchApprovals(session.defaultSession, info.dashboardUrl, notify);
       await loadDashboard(info.dashboardUrl);
     })();
   });
@@ -393,6 +424,7 @@ function trayDeps(): TrayDeps {
       const url = orchestrator.snapshot().dokployUrl;
       if (url) void shell.openExternal(url);
     },
+    getSignIn: () => quitting ? undefined : ready?.cfg,
     startStack: () => void orchestrator.run(),
     stopStack: () => void orchestrator.stopStack(),
     resetStack: () => void confirmReset(),
@@ -466,11 +498,11 @@ function runSmoke(): void {
       try {
         const cookies = await session.defaultSession.cookies.get({
           url: info.dashboardUrl,
-          name: "switchyard_session",
+          name: SESSION_COOKIE,
         });
         const res = await fetch(info.dashboardUrl + "/", {
           redirect: "manual",
-          headers: cookies.length ? { Cookie: `switchyard_session=${cookies[0]!.value}` } : {},
+          headers: cookies.length ? { Cookie: `${SESSION_COOKIE}=${cookies[0]!.value}` } : {},
         });
         rootStatus = res.status;
       } catch {

@@ -457,13 +457,16 @@ function WorkspaceContent({
             }} />
         </div>}
         <div className={simple ? "max-sm:order-2 max-sm:w-full sm:contents" : "sy-overlay flex w-full flex-wrap items-center justify-between gap-3"}>
-          <div role="group" aria-label="Service views" hidden={simple && empty && !hasCanvas} className="flex flex-wrap rounded-lg border border-border-strong p-0.5 max-sm:w-full max-[400px]:[&_svg]:hidden">
-            <ViewToggle active={view === "canvas"} onClick={() => setView("canvas")}>
+          <div role="group" aria-label="Service views" className="flex flex-wrap rounded-lg border border-border-strong p-0.5 max-sm:w-full max-[400px]:[&_svg]:hidden">
+            <ViewToggle hidden={simple && empty && !hasCanvas} active={view === "canvas"} onClick={() => setView("canvas")}>
               <Network className="size-3.5" /> Canvas
             </ViewToggle>
-            <ViewToggle active={view === "grid"} onClick={() => setView("grid")}>
+            <ViewToggle hidden={simple && empty && !hasCanvas} active={view === "grid"} onClick={() => setView("grid")}>
               <LayoutGrid className="size-3.5" /> Grid
             </ViewToggle>
+            <a href="/agent" className="inline-flex items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-fg-muted hover:text-fg max-lg:min-h-10 max-sm:flex-1">
+              <Bot className="size-3.5" aria-hidden /> Agent
+            </a>
             <ViewToggle hidden={simple && view !== "logs"} active={view === "logs"} onClick={() => setView("logs")}>
               <ScrollText className="size-3.5" /> Logs
             </ViewToggle>

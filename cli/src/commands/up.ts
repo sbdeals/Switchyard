@@ -1,4 +1,5 @@
 import { isPrivateIpv4 } from "../../../dashboard/src/lib/auto-domains.js";
+import { checkAgentBackup } from "../core/agent-containers.js";
 import type { LoadedConfig, SwitchyardConfig } from "../core/config.js";
 import { assertHostConfigWritable, assertLocalDokployEndpoint, DATABASE_VOLUMES, hostConfigPath, loadHostConfig, saveConfig } from "../core/config.js";
 import { docker, dockerOk, probeDocker, run, withDesktopDockerContext } from "../core/docker.js";
@@ -56,9 +57,9 @@ export async function upCommand(flags: UpFlags): Promise<void> {
   assertHostConfigWritable(hostConfigPath());
   const loaded = loadHostConfig();
   const cfg = loaded.config;
-  const { adminEmail, adminPassword } = cfg;
+  const { adminEmail, adminPassword, dokployKey } = cfg;
   const previousAdmin = (flags.email || flags.password) && (adminEmail || adminPassword)
-    ? { adminEmail, adminPassword } : undefined;
+    ? { adminEmail, adminPassword, dokployKey } : undefined;
   overlayFlags(cfg, flags);
 
   // Seed the dashboard's session-signing secret once (CSPRNG). Persisted so the
@@ -125,16 +126,18 @@ async function converge(
   flags: UpFlags,
   interactive: boolean,
   daemonUp: boolean,
-  previousAdmin?: Pick<SwitchyardConfig, "adminEmail" | "adminPassword">,
+  previousAdmin?: Pick<SwitchyardConfig, "adminEmail" | "adminPassword" | "dokployKey">,
 ): Promise<void> {
   const cfg = loaded.config;
   const platform = platformFor(cfg.platform);
+  const recovery = process.env.SWITCHYARD_RECOVERY === "1";
   // An unavailable manager looks like missing services. Don't change ports or credentials on that basis.
   const swarm = cfg.platform === "docker-desktop" ? await ensureDesktopSwarm(log, { preflight: true }) : undefined;
 
   // ---- adopt existing installs / catch port conflicts early -------------
   let dokployExists = false;
   if (daemonUp) {
+    if (cfg.platform === "linux") await checkAgentBackup("start");
     dokployExists = await serviceExists("dokploy");
     if (dokployExists) {
       const pub = await servicePublishedPort("dokploy");
@@ -246,7 +249,7 @@ async function converge(
   }
 
   // ---- admin account -----------------------------------------------------
-  await ensureAdmin(cfg, base, interactive, loaded.path, !!flags.password, !!previousAdmin);
+  const signIn = await ensureAdmin(cfg, base, interactive, loaded.path, !!flags.password, !!previousAdmin);
   saveConfig(cfg, loaded.path);
 
   // ---- self-heal after Docker Desktop VM resets ---------------------------
@@ -254,7 +257,9 @@ async function converge(
   // survive VM recreation; previously-deployed stacks come back with their
   // containers gone or wedged on missing bind sources. Detect and redeploy
   // them — never fatal, and a no-op when everything is running.
-  if (cfg.platform === "docker-desktop") {
+  if (recovery) {
+    info("Recovery mode skips automatic Compose repairs, HTTP log setup and local ingress setup.");
+  } else if (cfg.platform === "docker-desktop" && signIn !== "two-factor") {
     try {
       const repair = await repairComposeStacks(cfg, log, loaded.path);
       if (repair.repaired.length > 0) {
@@ -285,7 +290,7 @@ async function converge(
       ? `Could not detect a host IP — keeping the last detected address ${cfg.hostIp}. Re-run \`switchyard up\` once networking is ready.`
       : "Could not detect a host IP — app deploys won't get an automatic URL. Set one with `switchyard config set hostIp <ip>`.");
   }
-  await ensureHttpLogs(cfg, info).catch((e) => warn(e instanceof Error ? e.message : String(e)));
+  if (!recovery) await ensureHttpLogs(cfg, info).catch((e) => warn(e instanceof Error ? e.message : String(e)));
   saveConfig(cfg, loaded.path);
 
   // ---- Switchyard container ----------------------------------------------
@@ -307,7 +312,9 @@ async function converge(
   }
   const oldDashboard = oldDashboardNote(cfg, health.version, CLI_VERSION);
   if (oldDashboard) warn(oldDashboard);
-  if (!health.deep) {
+  if (health.needsOwner) {
+    warn("Finish two-step sign-in in the dashboard as the owner to restore background access.");
+  } else if (!health.deep) {
     const err = health.deepError ?? "unknown error";
     const remedy = /origin/i.test(err)
       ? `Dokploy rejected the request origin. The container presents http://localhost:${cfg.dokployPort} — if you changed Dokploy's port or domain, re-run \`switchyard up\` so it converges.`
@@ -323,7 +330,7 @@ async function converge(
   // Converge only when the user opted in (default false = no-op, so `up`'s
   // default behavior is unchanged). Never fatal: a broken demo proxy must not
   // fail the install.
-  if (cfg.localIngress) {
+  if (cfg.localIngress && !recovery) {
     try {
       await platform.localIngress("up", cfg, log);
       info(
@@ -353,6 +360,7 @@ async function converge(
     [
       `Dokploy     ${base}`,
       `Switchyard  http://${dashHost}:${cfg.dashboardPort}`,
+      `Agent       http://${dashHost}:${cfg.dashboardPort}/agent`,
       `Admin       ${cfg.adminEmail}`,
       `Config      ${loaded.path}`,
       ``,
@@ -363,7 +371,7 @@ async function converge(
       `Scoped MCP   Open Connect AI agent in the dashboard`,
       `Owner MCP    switchyard mcp --client codex (full access, also claude or cursor)`,
     ].join("\n"),
-    sitesDown ? "Dashboard" : "Ready",
+    sitesDown || health.needsOwner ? "Dashboard" : "Ready",
   );
   if (sitesDown) {
     throw new UserError(
@@ -391,7 +399,10 @@ function overlayFlags(cfg: SwitchyardConfig, flags: UpFlags): void {
   if (flags.tag !== undefined) cfg.imageTag = flags.tag;
   if (flags.adminName !== undefined) cfg.adminName = flags.adminName;
   // Empty: a script's variable wasn't set.
-  if (flags.email) cfg.adminEmail = flags.email;
+  if (flags.email && flags.email !== cfg.adminEmail) {
+    cfg.adminEmail = flags.email;
+    cfg.dokployKey = "";
+  }
   if (flags.password) cfg.adminPassword = flags.password;
 }
 
@@ -450,10 +461,10 @@ async function resolveBusyPort(
 export async function ensureAdmin(
   cfg: SwitchyardConfig, base: string, interactive: boolean, configFilePath: string, given: boolean,
   preserveStored = false,
-): Promise<void> {
+): Promise<"ok" | "two-factor"> {
   let lastRejection = "";
 
-  const attempt = async (email: string, password: string): Promise<boolean> => {
+  const attempt = async (email: string, password: string): Promise<"ok" | "two-factor" | false> => {
     const probe = await signInProbe(base, email, password, configFilePath).catch((error: unknown) => {
       if (!(error instanceof DokployAuthError) || error.reason !== "session") throw error;
       throw new UserError(`${error.message} \`up\` takes one with --email and --password.`);
@@ -461,23 +472,26 @@ export async function ensureAdmin(
     if (probe === "unreachable") {
       throw new UserError(`Dokploy at ${base} stopped answering during sign-in — check \`docker service logs dokploy\`.`);
     }
-    if (probe === "ok") {
+    if (probe === "ok" || probe === "two-factor") {
+      if (cfg.adminEmail !== email) cfg.dokployKey = "";
       cfg.adminEmail = email;
       cfg.adminPassword = password;
-      ok(`Signed into Dokploy as ${email}.`);
-      return true;
+      if (probe === "ok") ok(`Signed into Dokploy as ${email}.`);
+      else info("Dokploy requires two-step sign-in. Continue in the dashboard.");
+      return probe;
     }
     // Save a first account in case the response is lost. A public settings
     // probe alone cannot authorize overwriting an existing account.
     if (!preserveStored && await hasNoAdmin(base)) {
-      saveConfig({ ...cfg, adminEmail: email, adminPassword: password }, configFilePath);
+      saveConfig({ ...cfg, adminEmail: email, adminPassword: password, dokployKey: "" }, configFilePath);
     }
     const su = await signUp(base, cfg.adminName, email, password);
     if (su.status === "created") {
       cfg.adminEmail = email;
       cfg.adminPassword = password;
+      cfg.dokployKey = "";
       ok(`Admin account created: ${email}`);
-      return true;
+      return "ok";
     }
     if (su.status === "unreachable") {
       throw new UserError(`Dokploy at ${base} stopped answering during registration: ${su.message}`);
@@ -487,10 +501,12 @@ export async function ensureAdmin(
   };
 
   if (cfg.adminEmail && cfg.adminPassword) {
-    if (await attempt(cfg.adminEmail, cfg.adminPassword)) return;
+    const first = await attempt(cfg.adminEmail, cfg.adminPassword);
+    if (first) return first;
     if (!given && (await replaceWeakPassword(cfg, base, preserveStored ? undefined : configFilePath))) {
       info(`Dokploy won't take the stored admin password for a new account. The new one: ${pc.bold(cfg.adminPassword)}`);
-      if (await attempt(cfg.adminEmail, cfg.adminPassword)) return;
+      const next = await attempt(cfg.adminEmail, cfg.adminPassword);
+      if (next) return next;
     }
     const isNew = await hasNoAdmin(base);
     if (!interactive) {
@@ -517,7 +533,8 @@ export async function ensureAdmin(
       validate: (v) => (isValidEmail(v) ? undefined : EMAIL_HINT),
     });
     const password = await askPassword({ message: "Dokploy admin password" });
-    if (await attempt(email, password)) return;
+    const next = await attempt(email, password);
+    if (next) return next;
     const hint = isStrongPassword(password) ? "" : ` A new account needs ${PASSWORD_RULE}.`;
     warn(`Sign-in failed${lastRejection ? ` (registration also rejected: ${lastRejection})` : ""}.${hint} Try again.`);
   }

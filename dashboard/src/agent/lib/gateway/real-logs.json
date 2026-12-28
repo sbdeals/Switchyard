@@ -1,0 +1,365 @@
+{
+ "postgres": {
+  "env": [
+   "HOSTNAME=a1c37fac56a2",
+   "POSTGRES_USER=shop",
+   "POSTGRES_DB=shop",
+   "POSTGRES_PASSWORD=q7vt2xlm9prk4swd",
+   "DOOR_CODE=48151623",
+   "GOSU_VERSION=1.20",
+   "LANG=en_US.utf8",
+   "PG_MAJOR=16",
+   "PG_VERSION=16.16-1.pgdg13+1",
+   "PGDATA=/var/lib/postgresql/data"
+  ],
+  "log": [
+   "The files belonging to this database system will be owned by user \"postgres\".",
+   "The database cluster will be initialized with locale \"en_US.utf8\".",
+   "fixing permissions on existing directory /var/lib/postgresql/data ... ok",
+   "creating configuration files ... ok",
+   "initdb: warning: enabling \"trust\" authentication for local connections",
+   "initdb: hint: You can change this by editing pg_hba.conf or using the option -A, or --auth-local and --auth-host, the next time you run initdb.",
+   "Success. You can now start the database server using:",
+   "    pg_ctl -D /var/lib/postgresql/data -l logfile start",
+   "waiting for server to start....2026-12-26 19:35:47.072 UTC [48] LOG:  starting PostgreSQL 16.16 (Debian 16.16-1.pgdg13+1) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+   " done",
+   "2026-12-26 19:35:47.452 UTC [48] LOG:  background worker \"logical replication launcher\" (PID 54) exited with exit code 1",
+   "2026-12-26 19:35:47.578 UTC [1] LOG:  starting PostgreSQL 16.16 (Debian 16.16-1.pgdg13+1) on x86_64-pc-linux-gnu, compiled by gcc (Debian 14.2.0-19) 14.2.0, 64-bit",
+   "2026-12-26 19:35:52.436 UTC [80] FATAL:  password authentication failed for user \"shop\"",
+   "2026-12-26 19:35:53.093 UTC [93] STATEMENT:  create role mailer password 'Plum-Cake-7741-tray'; alter role nobody password 'Plum-Cake-7741-tray'"
+  ]
+ },
+ "redis": {
+  "env": [
+   "HOSTNAME=3bf15c1ee42a",
+   "REDIS_PASSWORD=wn3k8dzq5tya",
+   "REDIS_VERSION=7.4.12"
+  ],
+  "log": [
+   "1:C 26 Dec 2026 19:35:54.454 * oO0OoO0OoO0Oo Redis is starting oO0OoO0OoO0Oo",
+   "1:C 26 Dec 2026 19:35:54.454 * Redis version=7.4.12, bits=64, commit=00000000, modified=0, pid=1, just started",
+   "1:C 26 Dec 2026 19:35:54.454 * Configuration loaded",
+   "1:M 26 Dec 2026 19:35:54.455 * monotonic clock: POSIX clock_gettime",
+   "1:M 26 Dec 2026 19:35:54.459 * Running mode=standalone, port=6379.",
+   "1:M 26 Dec 2026 19:35:54.459 # Warning: Could not create server TCP listening socket ::*:6379: unable to bind socket, errno: 97",
+   "1:M 26 Dec 2026 19:35:54.460 * Server initialized",
+   "1:M 26 Dec 2026 19:35:54.461 * Ready to accept connections tcp"
+  ]
+ },
+ "nginx": {
+  "env": [
+   "HOSTNAME=555ea3078b13",
+   "NGINX_HOST=shop.example.com",
+   "NGINX_PORT=80",
+   "SHOP_PASSWORD=82731950",
+   "NGINX_VERSION=1.31.11",
+   "PKG_RELEASE=1",
+   "DYNPKG_RELEASE=1",
+   "NJS_VERSION=1.0.2",
+   "NJS_RELEASE=1",
+   "ACME_VERSION=0.4.2"
+  ],
+  "log": [
+   "/docker-entrypoint.sh: /docker-entrypoint.d/ is not empty, will attempt to perform configuration",
+   "10-listen-on-ipv6-by-default.sh: info: ipv6 not available",
+   "/docker-entrypoint.sh: Launching /docker-entrypoint.d/30-tune-worker-processes.sh",
+   "2026/12/26 19:35:57 [notice] 1#1: nginx/1.31.11",
+   "2026/12/26 19:35:57 [notice] 1#1: getrlimit(RLIMIT_NOFILE): 20000:20000",
+   "2026/12/26 19:35:57 [notice] 1#1: start worker process 21",
+   "127.0.0.1 - - [26/Dec/2026:19:35:59 +0000] \"GET / HTTP/1.1\" 200 896 \"-\" \"Wget\" \"-\"",
+   "2026/12/26 19:35:59 [error] 22#22: *3 open() \"/usr/share/nginx/html/login\" failed (2: No such file or directory), client: 127.0.0.1, server: localhost, request: \"GET /login?token=abc123def HTTP/1.1\", host: \"127.0.0.1\"",
+   "127.0.0.1 - - [26/Dec/2026:19:35:59 +0000] \"GET /login?token=abc123def HTTP/1.1\" 404 154 \"-\" \"Wget\" \"-\"",
+   "127.0.0.1 - - [26/Dec/2026:19:35:59 +0000] \"GET /favicon.ico HTTP/1.1\" 404 154 \"-\" \"Wget\" \"-\""
+  ]
+ },
+ "wordpress": {
+  "env": [
+   "HOSTNAME=939e681b02f1",
+   "WORDPRESS_DB_HOST=db:3306",
+   "WORDPRESS_DB_USER=wordpress",
+   "WORDPRESS_DB_PASSWORD=sourdough",
+   "WORDPRESS_DB_NAME=wordpress",
+   "PHP_INI_DIR=/usr/local/etc/php",
+   "APACHE_CONFDIR=/etc/apache2",
+   "APACHE_ENVVARS=/etc/apache2/envvars",
+   "PHP_CFLAGS=-fstack-protector-strong -fpic -fpie -O2 -D_LARGEFILE_SOURCE -D_FILE_OFFSET_BITS=64",
+   "PHP_VERSION=8.3.38",
+   "PHP_URL=https://www.php.net/distributions/php-8.3.38.tar.xz",
+   "PHP_SHA256=c66ae4a604629c44af9a702a60961053cbc989c3b1796c5d8f525a5a8f0ea415"
+  ],
+  "log": [
+   "WordPress not found in /var/www/html - copying now...",
+   "Complete! WordPress has been successfully copied to /var/www/html",
+   "No 'wp-config.php' found in /var/www/html, but 'WORDPRESS_...' variables supplied; copying 'wp-config-docker.php' (WORDPRESS_DB_HOST WORDPRESS_DB_NAME WORDPRESS_DB_PASSWORD WORDPRESS_DB_USER)",
+   "AH00558: apache2: Could not reliably determine the server's fully qualified domain name, using 172.25.0.4. Set the 'ServerName' directive globally to suppress this message",
+   "[Sat Dec 26 19:37:11.796184 2026] [mpm_prefork:notice] [pid 1:tid 1] AH00163: Apache/2.4.72 (Debian) PHP/8.3.38 configured -- resuming normal operations",
+   "[Sat Dec 26 19:37:11.796368 2026] [core:notice] [pid 1:tid 1] AH00094: Command line: 'apache2 -D FOREGROUND'",
+   "127.0.0.1 - - [26/Dec/2026:19:37:18 +0000] \"GET / HTTP/1.1\" 500 2808 \"-\" \"curl/8.14.1\"",
+   "127.0.0.1 - - [26/Dec/2026:19:37:18 +0000] \"GET /wp-admin/ HTTP/1.1\" 500 3492 \"-\" \"curl/8.14.1\""
+  ]
+ },
+ "grafana": {
+  "env": [
+   "HOSTNAME=3c4de4e67a76",
+   "GF_SECURITY_ADMIN_USER=owner",
+   "GF_SECURITY_ADMIN_PASSWORD=Rye-and-Honey-88",
+   "GF_SERVER_ROOT_URL=https://numbers.example.com",
+   "GF_SMTP_PASSWORD=mailme99",
+   "GF_LOG_LEVEL=info",
+   "GF_PATHS_CONFIG=/etc/grafana/grafana.ini",
+   "GF_PATHS_DATA=/var/lib/grafana",
+   "GF_PATHS_HOME=/usr/share/grafana",
+   "GF_PATHS_LOGS=/var/log/grafana",
+   "GF_PATHS_PLUGINS=/var/lib/grafana/plugins",
+   "GF_PATHS_PROVISIONING=/etc/grafana/provisioning"
+  ],
+  "log": [
+   "logger=settings t=2026-12-26T19:36:11.146272226Z level=info msg=\"Starting Grafana\" version=13.4.1 commit=25306c3ca1d6041a9bb335bc5f88594c99587a5f branch=release-13.4.1#patched compiled=2026-12-21T14:18:03Z",
+   "logger=settings t=2026-12-26T19:36:11.147328584Z level=info msg=\"Unified migration configs enforced\" storage_type=unified target=[all]",
+   "logger=settings t=2026-12-26T19:36:11.147365764Z level=info msg=\"Enforcing mode 5 for resource in unified storage\" resource=playlists.playlist.grafana.app",
+   "logger=settings t=2026-12-26T19:36:11.147612672Z level=info msg=\"Config loaded from\" file=/usr/share/grafana/conf/defaults.ini",
+   "logger=settings t=2026-12-26T19:36:11.147635883Z level=info msg=\"Config overridden from command line\" arg=\"default.paths.data=/var/lib/grafana\"",
+   "logger=settings t=2026-12-26T19:36:11.147746616Z level=info msg=Target target=[all]",
+   "logger=migrator t=2026-12-26T19:36:11.167982164Z level=info msg=\"Executing migration\" id=\"add unique index user.login\"",
+   "logger=migrator t=2026-12-26T19:36:11.168463952Z level=info msg=\"Migration successfully executed\" id=\"add unique index user.login\" duration=483.044µs",
+   "logger=migrator t=2026-12-26T19:36:12.87363462Z level=warn msg=\"Skipping migration: Already executed, but not recorded in migration log\" id=\"drop my_row_id and add primary key to file table if my_row_id exists (auto-generated mysql column)\"",
+   "logger=secrets t=2026-12-26T19:36:13.572747168Z level=info msg=\"Envelope encryption state\" currentprovider=secretKey.v1",
+   "logger=secret-migrator t=2026-12-26T19:36:13.685108559Z level=info msg=\"Starting DB migrations\"",
+   "logger=storage.unified.migrations t=2026-12-26T19:36:18.539467971Z level=info msg=\"Migration is disabled in config, skipping\" migration=snapshots",
+   "logger=plugin.backgroundinstaller t=2026-12-26T19:36:21.561812999Z level=info msg=\"Installing plugin\" pluginId=grafana-lokiexplore-app version="
+  ]
+ },
+ "gitea": {
+  "env": [
+   "HOSTNAME=4d0ea32dfdd8",
+   "GITEA__database__DB_TYPE=sqlite3",
+   "GITEA__security__INSTALL_LOCK=true",
+   "GITEA__mailer__PASSWD=mailme99",
+   "GITEA__security__SECRET_KEY=c0ffee11deadbeef22",
+   "USER_UID=1000",
+   "USER_GID=1000",
+   "USER=git",
+   "GITEA_CUSTOM=/data/gitea"
+  ],
+  "log": [
+   "Generating /data/ssh/ssh_host_ed25519_key...",
+   "2026/12/26 19:36:39 cmd/web.go:273:runWeb() [I] Starting Gitea on PID: 16",
+   "2026/12/26 19:36:40 cmd/web.go:117:showWebStartupMessage() [I] Gitea version: 28.5.0 built with go1.27.5 : bindata, timetzdata, ",
+   "2026/12/26 19:36:40 cmd/web.go:119:showWebStartupMessage() [I] * AppPath: /usr/local/bin/gitea",
+   "2026/12/26 19:36:40 cmd/web.go:120:showWebStartupMessage() [I] * WorkPath: /data/gitea",
+   "2026/12/26 19:36:40 cmd/web.go:121:showWebStartupMessage() [I] * CustomPath: /data/gitea",
+   "2026/12/26 19:36:40 cmd/web.go:122:showWebStartupMessage() [I] * ConfigFile: /data/gitea/conf/app.ini",
+   "2026/12/26 19:36:40 modules/storage/storage.go:231:initAvatars() [I] Initialising Avatar storage with type: local",
+   "2026/12/26 19:36:40 modules/storage/local.go:49:NewLocalStorage() [I] Creating new Local Storage at /data/gitea/repo-archive",
+   "2026/12/26 19:36:40 modules/storage/storage.go:288:initActions() [I] Initialising ActionsArtifacts storage with type: local",
+   "2026/12/26 19:36:41 routers/init.go:138:InitWebInstalled() [I] ORM engine initialization successful!",
+   "2026/12/26 19:36:42 routers/init.go:91:syncAppConfForGit() [I] CustomConf changed from '' to '/data/gitea/conf/app.ini'",
+   "2026/12/26 19:36:42 routers/init.go:100:syncAppConfForGit() [I] re-write ssh public keys ...",
+   "2026/12/26 19:36:42 .../ssh_key_authorized_keys.go:55:rewriteAllPublicKeys.1() [W] Unable to remove temporary authorized keys file: /data/git/.ssh/authorized_keys.tmp: Error: remove /data/git/.ssh/authorized_keys.tmp: no such file or directory"
+  ]
+ },
+ "kuma": {
+  "env": [
+   "HOSTNAME=8b14e42905e1",
+   "UPTIME_KUMA_PORT=3001",
+   "NODE_ENV=production",
+   "PUSH_CODE=7741",
+   "NODE_VERSION=18.20.3",
+   "YARN_VERSION=1.22.19",
+   "UPTIME_KUMA_IS_CONTAINER=1"
+  ],
+  "log": [
+   "==> Performing startup jobs and maintenance tasks",
+   "Your Node.js version: 18.20.3",
+   "2026-12-26T19:36:52Z [SERVER] INFO: Node Env: production",
+   "2026-12-26T19:36:55Z [DB] INFO: Latest database version: 10",
+   "2026-12-26T19:36:55Z [DB] INFO: patch-setting-value-type.sql is not patched",
+   "2026-12-26T19:36:55Z [DB] INFO: patch-monitor-push_token.sql is not patched",
+   "2026-12-26T19:36:55Z [DB] INFO: patch-monitor-push_token.sql is patching",
+   "2026-12-26T19:36:55Z [DB] INFO: patch-monitor-push_token.sql was patched successfully",
+   "2026-12-26T19:36:55Z [DB] INFO: patch-http-monitor-method-body-and-headers.sql was patched successfully",
+   "2026-12-26T19:36:55Z [DB] INFO: patch-2fa-invalidate-used-token.sql is not patched",
+   "2026-12-26T19:36:55Z [DB] INFO: patch-2fa-invalidate-used-token.sql is patching",
+   "2026-12-26T19:36:55Z [DB] INFO: patch-status-page-footer-css.sql is patching",
+   "2026-12-26T19:36:55Z [DB] INFO: patch-monitor-add-resend-interval.sql was patched successfully",
+   "2026-12-26T19:36:56Z [SERVER] INFO: Listening on 3001"
+  ]
+ },
+ "memos": {
+  "env": [
+   "HOSTNAME=89cf0c28840f",
+   "MEMOS_PORT=5230",
+   "MEMOS_DRIVER=sqlite",
+   "TZ=UTC"
+  ],
+  "log": [
+   "memos: starting as UID:GID 10001:10001",
+   "time=2026-12-26T19:36:01.272Z level=INFO msg=\"initializing new database with latest schema\" file=migration/sqlite/LATEST.sql",
+   "time=2026-12-26T19:36:01.289Z level=INFO msg=\"database initialized successfully\" schemaVersion=26.11.1",
+   "time=2026-12-26T19:36:01.542Z level=INFO msg=\"rebuilding memo payloads\" fromVersion=0 toVersion=3",
+   "time=2026-12-26T19:36:01.542Z level=INFO msg=\"rebuilt memo payloads\" refreshed=0 skipped=0 failed=0",
+   "Memos 26.11.3 started successfully!",
+   "Data directory: /var/opt/memos",
+   "Database driver: sqlite",
+   "Server running on port 5230",
+   "Access your memos at: http://localhost:5230",
+   "Access mode: private"
+  ]
+ },
+ "jellyfin": {
+  "env": [
+   "HOSTNAME=3b308e482e4f",
+   "JELLYFIN_PublishedServerUrl=http://films.localhost",
+   "TZ=Europe/Berlin",
+   "SETUP_PIN=2718",
+   "HEALTHCHECK_URL=http://localhost:8096/health",
+   "DEBIAN_FRONTEND=noninteractive",
+   "LC_ALL=en_US.UTF-8",
+   "LANG=en_US.UTF-8",
+   "LANGUAGE=en_US:en",
+   "JELLYFIN_DATA_DIR=/config",
+   "JELLYFIN_CACHE_DIR=/cache",
+   "JELLYFIN_CONFIG_DIR=/config/config",
+   "JELLYFIN_LOG_DIR=/config/log",
+   "JELLYFIN_WEB_DIR=/jellyfin/jellyfin-web",
+   "JELLYFIN_FFMPEG=/usr/lib/jellyfin-ffmpeg/ffmpeg",
+   "XDG_CACHE_HOME=/cache",
+   "MALLOC_TRIM_THRESHOLD_=131072",
+   "NVIDIA_VISIBLE_DEVICES=all",
+   "NVIDIA_DRIVER_CAPABILITIES=compute,video,utility",
+   "LD_PRELOAD=/usr/lib/jellyfin/libjemalloc.so.2"
+  ],
+  "log": [
+   "[20:37:57.902] [INF] [4] Emby.Server.Implementations.AppBase.BaseConfigurationManager: Setting cache path: /cache",
+   "[20:37:58.498] [INF] [6] Main: Program data path: /config",
+   "[20:37:58.498] [INF] [6] Main: Log directory path: /config/log",
+   "[20:37:58.498] [INF] [6] Main: Config directory path: /config/config",
+   "[20:37:58.498] [INF] [6] Main: Cache path: /cache",
+   "[20:37:58.498] [INF] [6] Main: Web resources path: /jellyfin/jellyfin-web",
+   "[20:38:00.104] [INF] [6] Jellyfin.Server.Migrations.JellyfinMigrationService: Seed migration 5bd72f41-e6f3-4f60-90aa-09869abe0e22-MigrateAuthenticationDb.",
+   "[20:38:01.371] [INF] [6] InternalDatabaseMigration: Migration 20200728005145_AddDisplayPreferences was successfully applied",
+   "[20:38:01.590] [INF] [6] InternalDatabaseMigration: Perform migration 20230526173516_RemoveEasyPassword",
+   "[20:38:01.612] [INF] [6] InternalDatabaseMigration: Migration 20230526173516_RemoveEasyPassword was successfully applied",
+   "[20:38:03.997] [INF] [6] InternalDatabaseMigration: Migration 20260728170000_AddPeopleNameLowerIndex was successfully applied",
+   "[20:38:04.568] [INF] [6] InternalCodeMigration: Perform migration 20250420090000_AddDefaultPluginRepository",
+   "[20:38:04.575] [INF] [6] InternalCodeMigration: Migration 20250420090000_AddDefaultPluginRepository was successfully applied",
+   "[20:38:04.597] [INF] [6] InternalCodeMigration: Perform migration 20250420230000_MoveTrickplayFiles"
+  ]
+ },
+ "home": {
+  "env": [
+   "HOSTNAME=df274b560d3e",
+   "TZ=Europe/Berlin",
+   "MQTT_PSK=bread4all",
+   "LANG=C.UTF-8",
+   "S6_BEHAVIOUR_IF_STAGE2_FAILS=2",
+   "S6_SERVICES_READYTIME=50",
+   "S6_SERVICES_GRACETIME=240000"
+  ],
+  "log": [
+   "/package/admin/s6-overlay/libexec/preinit: info: container permissions: uid=0 (root), euid=0, gid=0 (root), egid=0",
+   "/package/admin/s6-overlay/libexec/preinit: info: /run permissions: uid=0 (root), gid=0 (root), perms=oxorgxgruxuwur",
+   "s6-rc-compile: warning: source /etc/s6-overlay/s6-rc.d is empty",
+   "s6-rc: info: service s6rc-oneshot-runner: starting",
+   "s6-rc: info: service fix-attrs: starting",
+   "s6-rc: info: service s6rc-oneshot-runner successfully started",
+   "s6-rc: info: service legacy-cont-init: starting",
+   "s6-rc: info: service fix-attrs successfully started",
+   "s6-rc: info: service legacy-services: starting",
+   "s6-rc: info: service legacy-cont-init successfully started",
+   "services-up: info: copying legacy longrun home-assistant (no readiness notification)",
+   "s6-rc: info: service legacy-services successfully started"
+  ]
+ },
+ "traefik": {
+  "env": [
+   "HOSTNAME=263d9e40f802",
+   "CF_DNS_API_TOKEN=k3xw9vq2mz7t"
+  ],
+  "log": [
+   "2026-12-26T19:39:11Z INF github.com/traefik/traefik/v3/cmd/traefik/traefik.go:120 > Traefik version 3.8.3 built on 2026-12-17T14:09:39Z version=3.8.3",
+   "More details on: https://doc.traefik.io/traefik/contributing/data-collection/",
+   "2026-12-26T19:39:11Z INF github.com/traefik/traefik/v3/pkg/provider/aggregator/aggregator.go:219 > Starting provider *file.Provider",
+   "2026-12-26T19:39:11Z ERR github.com/traefik/traefik/v3/pkg/provider/aggregator/aggregator.go:223 > Cannot start the provider *file.Provider error=\"error adding file watcher for /none.yml: no such file or directory\"",
+   "2026-12-26T19:39:11Z DBG github.com/traefik/traefik/v3/pkg/provider/aggregator/aggregator.go:220 > *acme.ChallengeTLSALPN provider configuration config={}",
+   "2026-12-26T19:39:11Z DBG github.com/traefik/traefik/v3/pkg/middlewares/observability/semconv.go:40 > Creating middleware entryPointName=traefik middlewareName=tracing middlewareType=SemConvServerMetrics routerName=api@internal",
+   "2026-12-26T19:39:11Z DBG github.com/traefik/traefik/v3/pkg/middlewares/redirect/redirect_regex.go:17 > Creating middleware entryPointName=traefik middlewareName=dashboard_redirect@internal middlewareType=RedirectRegex routerName=dashboard@internal"
+  ]
+ },
+ "paperless": {
+  "env": [
+   "HOSTNAME=c3e4d9426f7d",
+   "PAPERLESS_REDIS=redis://papers-broker:6379",
+   "PAPERLESS_SECRET_KEY=h8s2kq0vz4mw7ytr",
+   "PAPERLESS_ADMIN_USER=owner",
+   "PAPERLESS_ADMIN_PASSWORD=cinnamon",
+   "PAPERLESS_OCR_LANGUAGE=deu+eng",
+   "PAPERLESS_TIME_ZONE=Europe/Berlin",
+   "PAPERLESS_URL=https://papers.example.com",
+   "LANG=C.UTF-8",
+   "PYTHON_VERSION=3.14.10",
+   "PYTHON_SHA256=de414a57119abef52784d8993e341d53aed635fc2b05c2607d9f98a2c5b72032",
+   "S6_BEHAVIOUR_IF_STAGE2_FAILS=2",
+   "S6_VERBOSITY=1",
+   "PYTHONDONTWRITEBYTECODE=1",
+   "PYTHONUNBUFFERED=1",
+   "PYTHONWARNINGS=ignore:::django.http.response:517",
+   "PNGX_CONTAINERIZED=1"
+  ],
+  "log": [
+   "[init-start] paperless-ngx docker container starting...",
+   "changed ownership of '/usr/src/paperless/data/index' from root:root to paperless:paperless",
+   "changed ownership of '/usr/src/paperless/media/documents' from root:root to paperless:paperless",
+   "changed ownership of '/usr/src/paperless/media/documents/originals' from root:root to paperless:paperless",
+   "changed ownership of '/usr/src/paperless/media/documents/thumbnails' from root:root to paperless:paperless",
+   "changed ownership of '/tmp/paperless' from root:root to paperless:paperless",
+   "[init-compile-bytecode] Done in 7s",
+   "  Apply all migrations: account, admin, auditlog, auth, authtoken, contenttypes, documents, guardian, mfa, paperless, paperless_mail, sessions, socialaccount",
+   "  Applying auth.0001_initial... OK",
+   "  Applying auth.0002_alter_permission_name_max_length... OK",
+   "  Applying auth.0003_alter_user_email_max_length... OK",
+   "  Applying guardian.0003_remove_groupobjectpermission_guardian_gr_content_ae6aec_idx_and_more... OK",
+   "Created superuser \"owner\" with provided password.",
+   "  File \"/usr/local/lib/python3.14/site-packages/granian/server/common.py\", line 595, in _serve"
+  ]
+ },
+ "vaultwarden": {
+  "env": [],
+  "log": [
+   "/--------------------------------------------------------------------\\",
+   "|                           Version 1.38.0                           |",
+   "| This is an *unofficial* Bitwarden implementation, DO NOT use the   |",
+   "| Send usage/configuration questions or feature requests to:         |",
+   "|   https://vaultwarden.discourse.group/                             |",
+   "|   https://github.com/dani-garcia/vaultwarden/issues/new            |",
+   "[NOTICE] You are using a plain text `ADMIN_TOKEN` which is insecure.",
+   "See: https://github.com/dani-garcia/vaultwarden/wiki/Enabling-admin-page#secure-the-admin_token",
+   "########################################################################################",
+   "# This will result in permanent data loss when the container is removed or updated!    #"
+  ]
+ },
+ "filebrowser": {
+  "env": [
+   "HOSTNAME=10589382afc1"
+  ],
+  "log": [
+   "2026/12/26 19:36:05 No config file used",
+   "2026/12/26 19:36:05 WARNING: filebrowser.db can't be found. Initialing in /config/",
+   "2026/12/26 19:36:05 Using database: /config/filebrowser.db",
+   "2026/12/26 19:36:05 Performing quick setup",
+   "2026/12/26 19:36:05 User 'admin' initialized with randomly generated password: Sl_xsaTr4AXluaK5",
+   "2026/12/26 19:36:05 NOTICE: File Browser is being wound down.",
+   "2026/12/26 19:36:05 NOTICE: The project is archived on 2026-09-01, after which there will be no",
+   "2026/12/26 19:36:05 NOTICE: further releases and no security fixes. Known unfixed issues are at",
+   "2026/12/26 19:36:05 NOTICE: https://github.com/filebrowser/filebrowser/security/advisories",
+   "2026/12/26 19:36:05 Listening on 0.0.0.0:8080"
+  ]
+ },
+ "n8n": {
+  "env": [],
+  "log": [
+   "Initializing n8n process",
+   "n8n's address '::' is not available. Please run n8n with a different address, provide correct address in the environment variables N8N_LISTEN_ADDRESS and/or N8N_WORKER_SERVER_ADDRESS."
+  ]
+ }
+}

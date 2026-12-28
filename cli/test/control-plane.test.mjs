@@ -94,6 +94,39 @@ const noWait = async () => {};
 const quiet = () => {};
 const removals = (calls) => calls.filter((args) => args[0] === "rm" || args[1] === "rm");
 
+test("Agent shutdown stops only managed helpers by ID after the dashboard and preserves their data", async () => {
+  const inventory = [
+    { kind: "container", name: "switchyard" },
+    ...["switchyard-assistant", "switchyard-door", "switchyard-models", "switchyard-voice", "switchyard-backup"].map((name) => ({ kind: "container", name })),
+    { kind: "volume", name: "switchyard-assistant-data" },
+  ];
+  const fake = fakeDocker(inventory, (args) => {
+    if (args.includes("label=switchyard.managed=true")) return { code: 0, stdout: [
+      "switchyard-assistant\t111\trunning\t\t\t",
+      "switchyard-door\t222\trunning\t\t\t",
+      "switchyard-models\t333\texited\t\t\t",
+      "switchyard-voice\t444\trunning\t\tapp-service\t",
+      "switchyard-backup\t555\trunning\tapp-project\t\t",
+    ].join("\n"), stderr: "" };
+    if (args[0] === "stop") return { code: 0, stdout: "", stderr: "" };
+  });
+  await downControlPlane(true, quiet, fake.run, noWait);
+  assert.deepEqual(fake.calls.filter(([command]) => ["rm", "stop"].includes(command)), [
+    ["rm", "-f", "switchyard"], ["stop", "111", "222"],
+  ]);
+  assert.deepEqual(fake.remaining, inventory.slice(1));
+});
+
+test("ongoing and interrupted Agent copies block shutdown before the first removal", async () => {
+  for (const [name, marker] of [["switchyard-backup", ""], ["switchyard-backup-copy", "service:dokploy=1"]]) {
+    const fake = fakeDocker([...controlPlane, { kind: "container", name }], (args) =>
+      args.includes("label=switchyard.managed=true")
+        ? { code: 0, stdout: `${name}\t111\trunning\t\t\t${marker}`, stderr: "" } : undefined);
+    await assert.rejects(downControlPlane(true, quiet, fake.run, noWait), /backup or restore/);
+    assert.deepEqual(removals(fake.calls), []);
+  }
+});
+
 test("fake executor stops only the control plane and preserves every volume", async () => {
   const fake = fakeDocker();
   const logs = [];

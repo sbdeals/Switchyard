@@ -412,6 +412,45 @@ test("in a terminal, `up` says whether a running Dokploy has an account", { time
 const working = { ports: [host(3000)], busy: [3000], accepts: "Fixture-1" };
 const network = (args) => args[0] === "network" ? {} : args[0] === "container" && args[2] === "dokploy-traefik" ? { stdout: "running 0" } : undefined;
 
+test("two-step sign-in leaves the dashboard accessible and reports pending owner access", async (t) => {
+  const { up } = setup(t, { ...working, docker: network });
+  const shown = terminal(t, []);
+  const answer = globalThis.fetch;
+  const requests = [];
+  t.mock.method(globalThis, "fetch", (url, init) => {
+    requests.push(url);
+    if (url.endsWith("/sign-in/email")) return Response.json({ twoFactorRedirect: true }, {
+      headers: { "set-cookie": "better-auth.two_factor=waiting; Max-Age=600; Path=/" },
+    });
+    if (url.endsWith("?deep=1")) return Response.json({
+      ok: false, dokploy: false, error: "Two-step sign-in is on. Sign in to Switchyard as the owner to restore background access.",
+    }, { status: 503 });
+    return answer(url, init);
+  });
+  await up({ httpLogs: false });
+  assert.match(shown(), /Finish two-step sign-in/);
+  assert.match(shown(), /http:\/\/127\.0\.0\.1:3001\/agent/);
+  assert.doesNotMatch(shown(), /Ready|Signed into|two_factor=|waiting;/);
+  assert.ok(!requests.some((url) => /sign-up|project\.all/.test(url)));
+});
+
+test("recovery reaches the Agent container without configuring ingress, HTTP logs or Compose", async (t) => {
+  const before = process.env.SWITCHYARD_RECOVERY;
+  t.after(() => { if (before === undefined) delete process.env.SWITCHYARD_RECOVERY; else process.env.SWITCHYARD_RECOVERY = before; });
+  process.env.SWITCHYARD_RECOVERY = "1";
+  const calls = [];
+  const { up, state } = setup(t, { ...working, platform: "docker-desktop", docker: (args) => {
+    calls.push(args);
+    return services(args) ?? network(args);
+  }, account: { adminEmail: "owner@example.test", adminPassword: working.accepts, localIngress: true } });
+  const shown = terminal(t, []);
+  await up();
+  assert.match(shown(), /Recovery mode/);
+  assert.ok(calls.some((args) => args[0] === "run" && args.includes("switchyard") && args.includes("SWITCHYARD_RECOVERY=1")));
+  assert.ok(!calls.some((args) => args.includes("configure") || args.includes("switchyard-traefik")));
+  assert.ok(!state.requests.some((url) => url.endsWith("project.all")));
+});
+
 test("`up` goes on without HTTP logs when Docker Hub refuses their helper", async (t) => {
   const { up, stored, state } = setup(t, { ...working, docker: (args) => {
     if (args.includes("configure")) return { code: 125, stderr: "docker: Error response from daemon: toomanyrequests: You have reached your pull rate limit.\n" };

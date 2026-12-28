@@ -1,3 +1,4 @@
+import { checkAgentBackup, stopAgentContainers } from "../core/agent-containers.js";
 import { assertHostConfigWritable, DATABASE_VOLUMES, hostConfigPath, loadHostConfig, saveConfig, STORE_VOLUME } from "../core/config.js";
 import { CONTROL_PLANE_RESET_NOTICE, CONTROL_PLANE_STOP_NOTICE } from "../core/control-plane.js";
 import { docker, dockerOk, probeDocker } from "../core/docker.js";
@@ -61,8 +62,10 @@ export async function downCommand(flags: DownFlags): Promise<void> {
   }
 
   if (linux) {
+    const sidecars = await checkAgentBackup("stop");
     p.log.step("Removing the Switchyard container ...");
     await docker(["rm", "-f", CONTAINER_NAME]); // tolerate absence
+    await stopAgentContainers(sidecars);
     await docker(["rm", "-f", LOCAL_INGRESS_CONTAINER]); // opt-in local ingress, if it was running
   }
 
@@ -84,6 +87,7 @@ export async function downCommand(flags: DownFlags): Promise<void> {
     if (adminRemoved) {
       cfg.adminEmail = "";
       cfg.adminPassword = "";
+      cfg.dokployKey = "";
     }
     if (storeRemoved) cfg.storePassword = "";
     saveConfig(cfg, path);
