@@ -24,8 +24,20 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm test
+      - name: Simulate runtime data on the build machine
+        run: |
+          for file in packaging-check/sentinel.json added/test-upload.png agent-sessions/example/added-fixture.txt folders/fixture/version.tar folders/test.zip wire-bus/fixture/test.json switchyard.db; do
+            mkdir -p "data/$(dirname "$file")"
+            printf '%s\n' "fixture-$file" > "data/$file"
+          done
       # `next build` runs the TypeScript check itself.
       - run: npm run build
+      - name: Check the standalone server's files
+        run: |
+          test ! -e .next/standalone/data
+          for helper in door/{door,folder,kit,films}.mjs backup/{backup.sh,README.txt}; do
+            cmp "$helper" ".next/standalone/$helper"
+          done
 
   image:
     runs-on: ubuntu-latest

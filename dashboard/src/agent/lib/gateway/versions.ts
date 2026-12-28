@@ -17,12 +17,12 @@ export interface Way { build?: BuildType; port?: number }
 interface Version extends Way { at: number; content: string; worked: boolean }
 
 const nameOf = ({ at, content, build, port = 0, worked }: Version) => `${at}-${content}${build ? `-${build}-${port}` : ""}${worked ? "" : "-failed"}.zip`;
-const fileOf = (appId: string, version: Version) => path.join(shelf(appId), nameOf(version));
+const fileOf = (appId: string, version: Version) => path.join(/*turbopackIgnore: true*/ shelf(appId), nameOf(version));
 export const contentOf = (zip: Buffer): string => createHash("sha256").update(zip).digest("hex").slice(0, 16);
 
 /** Newest first. The newest is what was put online last, whether it worked or not. */
 export async function versionsOf(appId: string): Promise<Version[]> {
-  const files = await readdir(shelf(appId)).catch(() => []);
+  const files = await readdir(/*turbopackIgnore: true*/ shelf(appId)).catch(() => []);
   return files.flatMap((file) => {
     const [, at, content, build, port, failed] = /^(\d+)-([0-9a-f]+)(?:-([a-z_]+)-(\d+))?(-failed)?\.zip$/.exec(file) ?? [];
     return at ? [{ at: Number(at), content, build: build as BuildType | undefined, port: Number(port) || undefined, worked: !failed }] : [];

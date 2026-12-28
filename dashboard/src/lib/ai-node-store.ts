@@ -20,7 +20,7 @@ export interface AiRecord {
 function fileFor({ projectId, environmentId }: AiScope): string {
   const directory = process.env.SWITCHYARD_AI_NODES_DIR?.trim() || metadataDirectory("ai-nodes");
   const identity = JSON.stringify([process.env.DOKPLOY_URL ?? "", projectId, environmentId]);
-  return join(directory, `${createHash("sha256").update(identity).digest("hex")}.json`);
+  return join(/*turbopackIgnore: true*/ directory, `${createHash("sha256").update(identity).digest("hex")}.json`);
 }
 
 function keyContext({ projectId, environmentId, id, endpointUrl }: AiNode) {
@@ -109,7 +109,7 @@ export function editAiNode(scope: AiScope, data: Record<string, unknown>, previo
 
 export async function readAiNodes(scope: AiScope): Promise<AiRecord[]> {
   try {
-    const records = JSON.parse(await readFile(fileFor(scope), "utf8"));
+    const records = JSON.parse(await readFile(/*turbopackIgnore: true*/ fileFor(scope), "utf8"));
     if (!Array.isArray(records)) throw new Error();
     const ids = new Set<string>();
     // Explicit projection keeps the public DTO separate even on a corrupted read.

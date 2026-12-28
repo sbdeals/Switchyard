@@ -30,7 +30,7 @@ async function exclusive<T>(file: string, operation: () => Promise<T>): Promise<
     // fail closed, including after an interrupted approval. Never steal a lock
     // based on its age, since a backend call can still be in progress.
     const lock = file + ".lock";
-    const handle = await open(lock, "wx", 0o600).catch((error: NodeJS.ErrnoException) => {
+    const handle = await open(/*turbopackIgnore: true*/ lock, "wx", 0o600).catch((error: NodeJS.ErrnoException) => {
       if (error.code === "EEXIST") throw new AgentError(409, "Session is locked. Refresh before trying again.");
       if (missing(error)) throw new AgentError(404, "Session not found.");
       throw error;
@@ -50,7 +50,7 @@ async function exclusive<T>(file: string, operation: () => Promise<T>): Promise<
 function defaultDirectory() {
   const data = process.env.SWITCHYARD_AGENT_KEY_FILE
     ? dirname(process.env.SWITCHYARD_AGENT_KEY_FILE) : join(homedir(), ".switchyard");
-  return process.env.SWITCHYARD_AGENT_SESSIONS_DIR || join(data, "agent-sessions");
+  return process.env.SWITCHYARD_AGENT_SESSIONS_DIR || join(/*turbopackIgnore: true*/ data, "agent-sessions");
 }
 
 async function privateDirectory(path: string, create: boolean) {
@@ -82,13 +82,13 @@ export class AgentSessionStore {
     const derive = (purpose: string) => createHmac("sha256", secret)
       .update(JSON.stringify(["agent-runtime", 2, purpose, process.env.DOKPLOY_URL, owner])).digest();
     const identity = derive("directory").toString("hex");
-    this.directory = resolve(directory, identity);
+    this.directory = resolve(/*turbopackIgnore: true*/ directory, identity);
     this.key = derive("storage");
   }
 
   private file(id: string) {
     checkRecordId(id);
-    return join(this.directory, `${id}.json`);
+    return join(/*turbopackIgnore: true*/ this.directory, `${id}.json`);
   }
 
   private async checkDirectory(create = false) {
@@ -124,7 +124,7 @@ export class AgentSessionStore {
     const encoded = JSON.stringify(record);
     if (Buffer.byteLength(encoded) > MAX_FILE_BYTES) throw new AgentError(409, "Session size limit reached. Start a new session.");
     const temp = `${file}.${randomUUID()}.tmp`;
-    const handle = await open(temp, "wx", 0o600);
+    const handle = await open(/*turbopackIgnore: true*/ temp, "wx", 0o600);
     try {
       try {
         await handle.writeFile(encoded);
@@ -158,7 +158,7 @@ export class AgentSessionStore {
     try {
       const stat = await lstat(file);
       if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_FILE_BYTES) throw new InvalidRecord();
-      const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+      const handle = await open(/*turbopackIgnore: true*/ file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
       try {
         const current = await handle.stat();
         if (!current.isFile() || current.nlink !== 1 || current.size > MAX_FILE_BYTES) throw new InvalidRecord();

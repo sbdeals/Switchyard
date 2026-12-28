@@ -12,8 +12,9 @@ import { dataDir } from "../core/data-dir";
 export const MOST_ADDED = 40 * 1024 * 1024;
 const KEEP_MS = 14 * 24 * 60 * 60_000;
 
-const folder = () => path.join(dataDir(), "added");
-const names = () => readdir(folder()).catch(() => []);
+const folder = () => path.join(/*turbopackIgnore: true*/ dataDir(), "added");
+const attachment = (name: string) => path.join(/*turbopackIgnore: true*/ folder(), name);
+const names = () => readdir(/*turbopackIgnore: true*/ folder()).catch(() => []);
 /** "Power Bill.PDF" and "power-bill.pdf" are the same to somebody who types it. */
 const plain = (name: string) => name.toLowerCase().normalize("NFKC").replace(/[^\p{L}\p{N}]+/gu, "-");
 
@@ -34,9 +35,9 @@ export async function addFile(words: string, bytes: Buffer): Promise<{ name: str
   for (let i = 1; ; i += 1) {
     const name = `${stem}${i > 1 ? ` ${i}` : ""}${ending}`;
     const there = taken.get(plain(name));
-    if (there && !(await readFile(path.join(folder(), there))).equals(bytes)) continue;
+    if (there && !(await readFile(attachment(there))).equals(bytes)) continue;
     const kept = there ?? name;
-    await writeFile(path.join(folder(), kept), bytes, { mode: 0o600 });
+    await writeFile(attachment(kept), bytes, { mode: 0o600 });
     return { name: kept, size: bytes.length };
   }
 }
@@ -44,7 +45,7 @@ export async function addFile(words: string, bytes: Buffer): Promise<{ name: str
 /** The clock of the assistant's tasks calls this all the time. */
 export async function forgetOldFiles(): Promise<void> {
   for (const name of await names()) {
-    const file = path.join(folder(), name);
+    const file = attachment(name);
     if (Date.now() - (await stat(file)).mtimeMs > KEEP_MS) await rm(file);
   }
 }
@@ -54,7 +55,7 @@ export async function forgetFiles(files: ReadonlyMap<string, number>): Promise<v
   const there = await names();
   for (const [words, at] of files) {
     const name = there.find((one) => plain(one) === plain(words));
-    if (name && (await stat(path.join(folder(), name))).mtimeMs <= at) await rm(path.join(folder(), name));
+    if (name && (await stat(attachment(name))).mtimeMs <= at) await rm(attachment(name));
   }
 }
 
@@ -65,7 +66,7 @@ export const forgetAdded = (): Promise<void> => rm(folder(), { recursive: true, 
 export async function addedFile(words: string): Promise<{ name: string; path: string; size: number; at: number; mark: string; bytes: Buffer } | null> {
   const name = (await names()).find((one) => plain(one) === plain(words.trim()));
   if (!name) return null;
-  const file = path.join(folder(), name);
+  const file = attachment(name);
   const [bytes, { mtimeMs }] = await Promise.all([readFile(file), stat(file)]);
   return { name, path: name, size: bytes.length, at: mtimeMs, mark: createHash("sha256").update(bytes).digest("hex"), bytes };
 }

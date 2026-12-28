@@ -14,12 +14,12 @@ function metadataPath(type: string, id: string): string {
   const directory = process.env.SWITCHYARD_PENDING_CHANGES_DIR?.trim()
     || metadataDirectory("pending-changes");
   const identity = pendingChangeHash(JSON.stringify([process.env.DOKPLOY_URL ?? "", type, id]));
-  return path.join(directory, `pending-${identity}.json`);
+  return path.join(/*turbopackIgnore: true*/ directory, `pending-${identity}.json`);
 }
 
 async function load(file: string): Promise<PendingChangesState | null> {
   try {
-    const value: unknown = JSON.parse(await readFile(file, "utf8"));
+    const value: unknown = JSON.parse(await readFile(/*turbopackIgnore: true*/ file, "utf8"));
     if (!validPendingChangesState(value)) throw new Error();
     return value;
   } catch (error) {

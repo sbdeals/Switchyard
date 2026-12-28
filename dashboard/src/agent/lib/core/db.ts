@@ -88,7 +88,7 @@ function troubleIn(error: unknown): Trouble | null {
 }
 
 export function dbFile(): string {
-  return process.env.SWITCHYARD_DB?.trim() || path.join(dataDir(), "switchyard.db");
+  return process.env.SWITCHYARD_DB?.trim() || path.join(/*turbopackIgnore: true*/ dataDir(), "switchyard.db");
 }
 
 export function db(): DatabaseSync {

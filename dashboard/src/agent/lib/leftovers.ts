@@ -11,14 +11,14 @@ import { all, run } from "./core/db";
 import { readProjects } from "./walls/projects";
 
 /** The folders of an app, packed. Without an id: the ones of all apps. */
-export const shelf = (appId = ""): string => path.join(dataDir(), "folders", appId);
+export const shelf = (appId = ""): string => path.join(/*turbopackIgnore: true*/ dataDir(), "folders", appId);
 
 /** An app can be deleted anywhere: by an assistant, on its page, with its project, or in Dokploy. */
 export async function clearLeftovers(): Promise<void> {
   // They are being copied, or have only just been put back.
   if (isBusy()) return;
   // Before the look at what is there: an app that is made just now would seem to be gone.
-  const folders = await readdir(shelf()).catch(() => []);
+  const folders = await readdir(/*turbopackIgnore: true*/ shelf()).catch(() => []);
   const pages = all<{ app_id: string }>("SELECT DISTINCT app_id FROM page_versions");
   if (!folders.length && !pages.length) return;
   const there = new Set((await readProjects()).flatMap(({ apps }) => apps.map(({ id }) => id)));

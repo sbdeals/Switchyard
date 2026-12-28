@@ -26,13 +26,13 @@ function selectionFile(id: string): string {
     ? dirname(process.env.SWITCHYARD_AGENT_KEY_FILE) : join(homedir(), ".switchyard");
   const directory = process.env.SWITCHYARD_BUILDER_STATE_DIR || join(dataDirectory, "builders");
   const key = createHash("sha256").update(`${process.env.DOKPLOY_URL ?? "http://localhost:3000"}\0${id}`).digest("hex");
-  return join(directory, `${key}.json`);
+  return join(/*turbopackIgnore: true*/ directory, `${key}.json`);
 }
 
 export async function readBuilderSelection(id: string): Promise<BuilderSelection | undefined> {
   const transient = transientFailures.get(selectionFile(id));
   try {
-    const text = await readFile(selectionFile(id), "utf8");
+    const text = await readFile(/*turbopackIgnore: true*/ selectionFile(id), "utf8");
     if (text.length > 4096) return transient;
     const value = JSON.parse(text) as BuilderSelection;
     if ((value.mode !== "auto" && value.mode !== "chosen") || typeof value.buildType !== "string") return transient;

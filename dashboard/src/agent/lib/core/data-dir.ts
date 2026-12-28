@@ -7,5 +7,5 @@ export function dataDir(): string {
   if (explicit) return explicit;
   // The CLI has pointed at the volume through this file's name since 0.2.0.
   const file = process.env.SWITCHYARD_AGENT_KEY_FILE?.trim();
-  return file ? path.dirname(file) : path.join(process.cwd(), "data");
+  return file ? path.dirname(file) : path.join(/*turbopackIgnore: true*/ process.cwd(), "data");
 }

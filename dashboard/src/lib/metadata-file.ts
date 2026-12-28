@@ -4,9 +4,11 @@ import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 // The CLI mounts the directory containing the agent key on the data volume.
+// Runtime file paths need turbopackIgnore because the instrumentation trace
+// can include local files even with route-level outputFileTracingExcludes.
 export function metadataDirectory(name: string): string {
   const file = process.env.SWITCHYARD_AGENT_KEY_FILE?.trim();
-  return path.join(file ? path.dirname(file) : path.join(process.cwd(), "data"), name);
+  return path.join(file ? path.dirname(file) : path.join(/*turbopackIgnore: true*/ process.cwd(), "data"), name);
 }
 
 // Share locks across route bundles and hot reloads in the dashboard process.

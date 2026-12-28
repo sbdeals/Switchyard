@@ -36,12 +36,12 @@ export function digest(...fields: string[]) {
 export function defaultDirectory() {
   const key = process.env.SWITCHYARD_AGENT_KEY_FILE?.trim();
   return process.env.SWITCHYARD_WIRE_BUS_DIR?.trim()
-    || path.join(key ? path.dirname(key) : path.join(process.cwd(), "data"), "wire-bus");
+    || path.join(/*turbopackIgnore: true*/ key ? path.dirname(key) : path.join(/*turbopackIgnore: true*/ process.cwd(), "data"), "wire-bus");
 }
 
 export function projectPath(baseDir: string, projectId: string) {
   requireValid(isWireId(projectId));
-  return path.resolve(baseDir, digest(process.env.DOKPLOY_URL ?? "", projectId));
+  return path.resolve(/*turbopackIgnore: true*/ baseDir, digest(process.env.DOKPLOY_URL ?? "", projectId));
 }
 
 function binding(envelope: SwitchyardEnvelope) {
@@ -65,7 +65,7 @@ export class ProjectJournal {
       for (const file of entries) {
         if (file.endsWith(".tmp")) continue;
         if (!/^[0-9a-f]{64}\.json$/.test(file)) throw storageFailure();
-        const location = path.join(directory, file);
+        const location = path.join(/*turbopackIgnore: true*/ directory, file);
         const bytes = readRegular(location, MAX_FILE_BYTES);
         const { receipt, mac }: { receipt: Receipt; mac: string } = JSON.parse(bytes);
         if (file !== receipt.idHash + ".json" || typeof mac !== "string" || !/^[a-f0-9]{64}$/.test(mac)
@@ -114,12 +114,12 @@ export class ProjectJournal {
   // An in-place truncation changes the file without changing the directory
   // stamp. Never acknowledge or replay such a cached receipt.
   private verify(receipt: Receipt) {
-    const file = path.join(this.directory, receipt.idHash + ".json");
+    const file = path.join(/*turbopackIgnore: true*/ this.directory, receipt.idHash + ".json");
     if (readRegular(file, MAX_FILE_BYTES) !== this.encode(receipt)) throw storageFailure();
   }
 
   private persist(receipt: Receipt) {
-    const file = path.join(this.directory, receipt.idHash + ".json");
+    const file = path.join(/*turbopackIgnore: true*/ this.directory, receipt.idHash + ".json");
     const bytes = this.encode(receipt);
     if (Buffer.byteLength(bytes) > MAX_FILE_BYTES) throw new WireBusError(413, "TRACE_TOO_LARGE");
     this.stamp = publish(this.directory, this.stamp, file, bytes);
