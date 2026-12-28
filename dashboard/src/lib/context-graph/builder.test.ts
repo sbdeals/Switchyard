@@ -105,28 +105,6 @@ describe("live context graph", () => {
     expect(JSON.stringify(graph)).not.toContain("canary");
   });
 
-  it("offers a separate review mask with the same runtime, workspace, request and nested kit credentials", async () => {
-    dokploy();
-    vi.stubEnv("SWITCHYARD_AGENT_KITS", JSON.stringify([{
-      projectId: "sample", home: { token: "canary-home", entities: ["light.office"] },
-      films: { token: "canary-film", familyToken: "canary-family", ownerPassword: 'canary "owner"' },
-    }]));
-    readLogs.mockResolvedValue({ lines: [], secrets: ["canary-runtime"] });
-    const safe = 'MODE=check curl https://example.test/path?q=1\nprintf \'{"ok":true}\'';
-    const known = 'canary-project canary-environment canary-build canary-registry canary-db canary-filled '
-      + 'canary-runtime canary-request canary-home canary-film canary-family canary "owner"';
-    try {
-      const receive = vi.fn((normal: (s: string) => string, review: (s: string) => string) => {
-        expect(normal(safe)).not.toContain("example.test");
-        expect(normal(known)).not.toContain("canary");
-        expect(review(safe + "\n" + known)).toEqual(safe + "\n" + Array(12).fill("[REDACTED]").join(" "));
-        expect(review("sample light.office")).toBe("sample light.office");
-      });
-      await buildContextGraph({ ...options, includeLogs: true }, receive, ["canary-request"]);
-      expect(receive).toHaveBeenCalledOnce();
-    } finally { vi.unstubAllEnvs(); }
-  });
-
   it("fails closed on an unauthorized environment before touching service detail or logs", async () => {
     const remote = dokploy();
     await expect(buildContextGraph({ ...options, environmentId: "hidden", includeLogs: true })).rejects.toMatchObject({ status: 403 });

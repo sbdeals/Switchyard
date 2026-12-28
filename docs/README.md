@@ -11,7 +11,7 @@
 | [AI model nodes](ai-nodes.md) | Compare hardware and privacy goals, connect a model and check discovery and latency |
 | [Blueprints](blueprints.md) | Describe, preview and deploy a stack from the dashboard, CLI or MCP |
 | [MCP server](../mcp/README.md) | Connect OpenAI Codex, Claude Code or Cursor to Dokploy |
-| [Agent](../dashboard/AGENT_RUNTIME.md) | Use 57 tools in chat or directly, set approvals, configure integrations and draft automations |
+| [Agent Workbench](../dashboard/AGENT_RUNTIME.md) | Configure model drivers, review project actions and draft automations with an agent |
 | [Wire Bus](../dashboard/README.md#wire-bus-and-compute-routing) | Inspect message history, privacy rules and failed deliveries |
 | [Platform guide](PLATFORM.md) | Build workflows, plan team access to project sites, publish releases and manage health, backups and stacks |
 | [Backup storage](BACKUP_STORAGE.md) | Compare Everything and Data only, configure exporters and verify a backup |

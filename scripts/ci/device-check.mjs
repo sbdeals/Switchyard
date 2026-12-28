@@ -74,60 +74,6 @@ export async function checkDevices(page) {
       return current?.status === "ready" && !current.moving && current.deviceId === deviceId && current;
     }, 180);
   }
-  const deviceTab = name => page.getByRole("main").getByRole("navigation").getByRole("link", { name, exact: true });
-  const dialog = page.getByRole("dialog");
-
-  async function checkMobile() {
-    const desktop = page.viewportSize();
-    await page.setViewportSize({ width: 390, height: 844 });
-    const fits = async name => assert.ok(await page.evaluate(() =>
-      document.documentElement.scrollWidth <= document.documentElement.clientWidth), name + " overflows on mobile");
-
-    await deviceTab("Jobs").click();
-    await page.getByRole("button", { name: "App preview", exact: true }).waitFor();
-    await fits("Jobs");
-    await deviceTab("Models").click();
-    await page.getByRole("heading", { name: "Built-in analyzer", exact: true }).waitFor();
-    await page.getByRole("button", { name: "Connect model", exact: true }).waitFor();
-    await fits("Models");
-    await deviceTab("Access").click();
-    await page.getByRole("button", { name: "Invite", exact: true }).waitFor();
-    await fits("Access");
-    await deviceTab("Computers").click();
-    await page.getByRole("heading", { name: "No computers paired", exact: true }).waitFor();
-    await fits("Computers");
-    await page.getByRole("button", { name: "Pair computer", exact: true }).click();
-    assert.equal(await dialog.getByRole("checkbox", { name: "App hosting with Docker" }).isChecked(), false);
-    const model = dialog.getByRole("checkbox", { name: "A local model" });
-    assert.equal(await model.isChecked(), false);
-    await model.check();
-    await dialog.getByRole("combobox", { name: "Local AI to share" }).waitFor();
-    await dialog.getByRole("button", { name: "Get code", exact: true }).waitFor();
-    assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth), "Pairing overflows on mobile");
-    await page.keyboard.press("Escape");
-    await dialog.waitFor({ state: "hidden" });
-    await page.setViewportSize(desktop);
-  }
-
-  async function launchPreview(projectId, deviceId) {
-    // A host-only worker has no shared pool grant. Its row must target that
-    // computer and its single approved project without another selection.
-    const task = { kind: "app", image: "traefik/whoami:v1.11.0", port: 80 };
-    await page.getByRole("button", { name: "Preview for Test-primary", exact: true }).click();
-    assert.equal(await dialog.getByLabel("Project").inputValue(), projectId);
-    assert.equal(await dialog.getByLabel("Run on").inputValue(), deviceId);
-    await dialog.getByLabel("Docker Hub image").fill(task.image);
-    const [response] = await Promise.all([
-      page.waitForResponse(r => r.url() === origin + "/api/devices" && r.request().method() === "POST"),
-      dialog.getByRole("button", { name: "Start preview", exact: true }).click(),
-    ]);
-    assert.equal(response.status(), 200, "Start preview");
-    jobId = (await response.json()).job.id;
-    assert.deepEqual(response.request().postDataJSON(), { action: "run", projectId, deviceId, task });
-    await dialog.waitFor({ state: "hidden" });
-    assert.equal(await deviceTab("Jobs").getAttribute("aria-current"), "page");
-  }
-
   const open = page.getByRole("button", { name: "Open preview", exact: true });
   async function openOn(deviceId, name) {
     const job = await readyOn(deviceId);
@@ -267,14 +213,14 @@ export async function checkDevices(page) {
     await page.clock.install();
     await page.goto(origin + "/devices");
     await page.getByRole("heading", { name: "Devices & AI" }).waitFor();
-    await checkMobile();
-    const { projects, audit } = await admin();
-    assert.ok(!audit.some(e => e.action === "invite"), "Opening pairing issued a code before Get code");
-    const { projectId } = projects[0];
+    const { projectId } = (await admin()).projects[0];
     const { id: primary } = await pair("Test-primary", projectId, ["host"]);
     const { id: backup } = await pair("Test-backup", projectId, ["host", "failover"]);
     await page.getByRole("heading", { name: "Test-backup" }).waitFor();
-    await launchPreview(projectId, primary);
+    const { job } = await admin({ action: "run", projectId, deviceId: primary,
+      task: { kind: "app", image: "traefik/whoami:v1.11.0", port: 80 } });
+    jobId = job.id;
+    await page.getByRole("link", { name: "Work", exact: true }).click();
     await openOn(primary, "Test-primary");
     await drainWithDialogOpen(primary, backup);
     await openOn(backup, "Test-backup");

@@ -3,13 +3,12 @@ import { getSharedVariables, loadWorkspace } from "../dokploy";
 import { serviceLogSecrets, storedServiceDetail } from "../deployment-log-secrets";
 import { readDeploymentRuntimeLogs } from "../docker";
 import { CONTEXT_ID, projectContext } from "./project";
-import type { ReceiveRedactor } from "./redact";
 import type { ContextGraphOptions, UnifiedContextSnapshot } from "./types";
 
 /** All reads run under the current user's Dokploy session. No background identity. */
 export async function buildContextGraph(
   options: ContextGraphOptions,
-  receiveRedactor?: ReceiveRedactor,
+  receiveRedactor?: (redact: (text: string) => string) => void,
   secrets?: readonly string[],
 ): Promise<UnifiedContextSnapshot> {
   const { projectId, environmentId } = options;

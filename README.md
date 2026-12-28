@@ -30,9 +30,8 @@ https://github.com/user-attachments/assets/60ac31d6-b5f5-452b-a597-b0219133c061
 | A model, spare computer or VM | Open [Devices](docs/devices.md) to connect AI, pair a worker or delegate one project. |
 
 These commands and Devices use the matching CLI and dashboard from this
-branch. For a quick test, open **Devices → Jobs → App preview**, select
-an approved Docker host and run `nginx:alpine` on port 80.
-[Portable apps](docs/devices.md#move-an-app-and-keep-its-address)
+branch. For a quick test, open **Devices → Work** and run an app on an
+approved Docker host. [Portable apps](docs/devices.md#move-an-app-and-keep-its-address)
 keep the same private dashboard link and saved `/data` when they move.
 
 ## What to expect
@@ -48,11 +47,8 @@ view. In either mode, **More tools** (`Cmd+K` or `Ctrl+K`) finds pages and
 actions. Short transitions follow your system's reduced-motion setting.
 
 - In **Workspace**, inspect connections on the canvas, investigate incidents in
-  [Replay](docs/astra-creation.md) and inspect private message routing in
-  [Wire Bus](dashboard/README.md#wire-bus-and-compute-routing).
-- In [Agent](dashboard/AGENT_RUNTIME.md), ask a connected model to use tools
-  or pick one of 57 tools yourself. Set approvals per project and tool,
-  including for shell commands inside running app containers.
+  [Replay](docs/astra-creation.md), review changes in [Agent Workbench](dashboard/AGENT_RUNTIME.md)
+  and inspect private message routing in [Wire Bus](dashboard/README.md#wire-bus-and-compute-routing).
 - In **Automations → Agents**, check a connection and draft a workflow with
   Claude Code, OpenAI Codex or a saved provider. You can also copy the prompt
   and paste your agent's reply for review.

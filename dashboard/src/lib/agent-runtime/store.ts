@@ -5,23 +5,7 @@ import { chmod, lstat, mkdir, open, readdir, rename, unlink } from "node:fs/prom
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { AgentError } from "./errors";
-import { actionReceipt, receiptHistory, type ActionReceipt } from "./receipts";
-import { RECEIPT_LIMIT } from "./types";
 import type { AgentScope, AgentSession } from "./types";
-
-/** Keep the exact pending arguments inside the encrypted journal, separate from
- * the public chat. JSON serialization of a session (including stream and list)
- * cannot include this table. Private form answers never enter it. */
-interface Draft { input: Record<string, unknown>; stamp?: string; binding: string }
-const drafts = new WeakMap<AgentSession, Record<string, Draft>>();
-export function toolDrafts(session: AgentSession): Record<string, Draft> {
-  let table = drafts.get(session);
-  if (!table) {
-    table = Object.create(null) as Record<string, Draft>;
-    drafts.set(session, table);
-  }
-  return table;
-}
 
 const runtime = globalThis as typeof globalThis & { switchyardSessionLocks?: Map<string, Promise<void>> };
 const locks = runtime.switchyardSessionLocks ??= new Map();
@@ -80,11 +64,7 @@ function missing(error: unknown) {
   return error instanceof Error && "code" in error && error.code === "ENOENT";
 }
 
-type RecordScope = Partial<AgentScope> & { id: string };
-type SessionFile = RecordScope & { version: 1; iv: string; tag: string; data: string };
-// Non-UUID keys cannot be retrieved or deleted by the chat endpoints.
-const SETTINGS_ID = "settings";
-const RECEIPTS_ID = "receipts";
+type SessionFile = AgentScope & { version: 1; id: string; iv: string; tag: string; data: string };
 
 /**
  * One directory per verified principal on this Dokploy installation. Encrypt the
@@ -94,7 +74,6 @@ const RECEIPTS_ID = "receipts";
 export class AgentSessionStore {
   private readonly directory: string;
   private readonly key: Buffer;
-  private readonly revisionKey: Buffer;
 
   constructor(owner: string, directory = defaultDirectory(), secret = process.env.SWITCHYARD_SESSION_SECRET) {
     if (!owner || !secret) throw new Error("Session storage identity unavailable.");
@@ -105,12 +84,11 @@ export class AgentSessionStore {
     const identity = derive("directory").toString("hex");
     this.directory = resolve(directory, identity);
     this.key = derive("storage");
-    this.revisionKey = derive("settings-revision");
   }
 
   private file(id: string) {
     checkRecordId(id);
-    return join(/* turbopackIgnore: true */ this.directory, `${id}.json`);
+    return join(this.directory, `${id}.json`);
   }
 
   private async checkDirectory(create = false) {
@@ -129,17 +107,18 @@ export class AgentSessionStore {
     try { await folder.sync(); } finally { await folder.close(); }
   }
 
-  private metadata({ id, projectId, environmentId }: RecordScope) {
+  private metadata({ id, projectId, environmentId }: AgentScope & { id: string }) {
     return Buffer.from(JSON.stringify([1, id, projectId, environmentId]));
   }
 
-  private async persist(file: string, scope: RecordScope, value: unknown, beforeCommit?: () => void) {
+  private async persist(session: AgentSession) {
+    const file = this.file(session.id);
     const iv = randomBytes(12);
     const cipher = createCipheriv("aes-256-gcm", this.key, iv);
-    cipher.setAAD(this.metadata(scope));
-    const data = Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()]);
+    cipher.setAAD(this.metadata(session));
+    const data = Buffer.concat([cipher.update(JSON.stringify(session)), cipher.final()]);
     const record: SessionFile = {
-      version: 1, id: scope.id, projectId: scope.projectId, environmentId: scope.environmentId,
+      version: 1, id: session.id, projectId: session.projectId, environmentId: session.environmentId,
       iv: iv.toString("base64"), tag: cipher.getAuthTag().toString("base64"), data: data.toString("base64"),
     };
     const encoded = JSON.stringify(record);
@@ -153,7 +132,6 @@ export class AgentSessionStore {
       } finally {
         await handle.close();
       }
-      beforeCommit?.();
       await rename(temp, file);
       // Persist the rename before an approved effect can leave this process.
       await this.syncDirectory();
@@ -169,11 +147,12 @@ export class AgentSessionStore {
       if (await lstat(file).catch((error) => { if (!missing(error)) throw error; })) {
         throw new AgentError(409, "Session already exists.");
       }
-      await this.persist(file, session, session);
+      await this.persist(session);
     });
   }
 
-  private async readRecord<T>(file: string, id: string, decode: (value: unknown, record: SessionFile) => T): Promise<T> {
+  async get(id: string): Promise<AgentSession> {
+    const file = this.file(id);
     let raw: string;
     await this.checkDirectory();
     try {
@@ -200,73 +179,16 @@ export class AgentSessionStore {
       decipher.setAAD(this.metadata(record));
       decipher.setAuthTag(Buffer.from(record.tag, "base64"));
       const data = Buffer.concat([decipher.update(Buffer.from(record.data, "base64")), decipher.final()]);
-      return decode(JSON.parse(data.toString("utf8")), record);
-    } catch {
-      // Parser diagnostics may quote file contents. Never propagate them.
-      throw new InvalidRecord();
-    }
-  }
-
-  async get(id: string): Promise<AgentSession> {
-    return this.readRecord(this.file(id), id, (value, record) => {
-      const session = value as AgentSession & { pendingInputs?: Record<string, Draft> };
-      if (session.pendingInputs) {
-        drafts.set(session, Object.assign(Object.create(null), session.pendingInputs));
-        delete session.pendingInputs;
-      }
+      const session: AgentSession = JSON.parse(data.toString("utf8"));
       if (session.id !== id || session.projectId !== record.projectId || session.environmentId !== record.environmentId
         || ![session.resources, session.snapshots, session.turns, session.approvals, session.handoffs].every(Array.isArray)) {
         throw new InvalidRecord();
       }
       return session;
-    });
-  }
-
-  settingsRevision(projectId: string, canEdit: boolean, nameVersion: string, projectVersion: string) {
-    return createHmac("sha256", this.revisionKey)
-      .update(JSON.stringify([projectId, canEdit, nameVersion, projectVersion])).digest("hex");
-  }
-
-  private async readAuxiliary(id: typeof SETTINGS_ID | typeof RECEIPTS_ID): Promise<unknown> {
-    const file = join(/* turbopackIgnore: true */ this.directory, id + ".json");
-    return this.readRecord(file, id, (value, record) => {
-      if (record.projectId !== undefined || record.environmentId !== undefined) throw new InvalidRecord();
-      return value;
-    }).catch(error => {
-      if (!(error instanceof AgentError && error.status === 404)) throw error;
-    });
-  }
-
-  readSettings() {
-    return this.readAuxiliary(SETTINGS_ID);
-  }
-
-  async readReceipts(): Promise<ActionReceipt[]> {
-    const value = await this.readAuxiliary(RECEIPTS_ID);
-    if (value === undefined) return [];
-    const result = receiptHistory.safeParse(value);
-    if (!result.success) throw new InvalidRecord();
-    return result.data;
-  }
-
-  async saveReceipt(receipt: Omit<ActionReceipt, "targetType"> & { targetType?: string }) {
-    const entry = actionReceipt.safeParse(receipt);
-    if (!entry.success) throw new InvalidRecord();
-    const file = join(/* turbopackIgnore: true */ this.directory, RECEIPTS_ID + ".json");
-    await this.checkDirectory(true);
-    await exclusive(file, async () => {
-      const previous = await this.readReceipts();
-      const next = [entry.data, ...previous.filter(item => item.approvalId !== entry.data.approvalId)];
-      await this.persist(file, { id: RECEIPTS_ID }, next.slice(0, RECEIPT_LIMIT));
-    });
-  }
-
-  /** Hold the same lock across a settings change or a permission-dependent operation. */
-  async withSettings<T>(operation: (value: unknown, save: (value: unknown) => Promise<void>) => Promise<T>) {
-    const file = join(/* turbopackIgnore: true */ this.directory, SETTINGS_ID + ".json");
-    await this.checkDirectory(true);
-    return exclusive(file, async () => operation(await this.readSettings(),
-      value => this.persist(file, { id: SETTINGS_ID }, value)));
+    } catch {
+      // Parser diagnostics may quote file contents. Never propagate them.
+      throw new InvalidRecord();
+    }
   }
 
   async list(scope: AgentScope): Promise<AgentSession[]> {
@@ -288,11 +210,7 @@ export class AgentSessionStore {
   }
 
   /** Re-read under the lock. The caller can durably claim an approval before I/O. */
-  async update<T>(
-    id: string,
-    operation: (session: AgentSession, checkpoint: () => Promise<void>, unchanged: () => void) => Promise<T>,
-    beforeCommit?: () => void,
-  ) {
+  async update<T>(id: string, operation: (session: AgentSession, checkpoint: () => Promise<void>) => Promise<T>) {
     const file = this.file(id);
     await this.checkDirectory();
     return exclusive(file, async () => {
@@ -300,21 +218,10 @@ export class AgentSessionStore {
       const checkpoint = async () => {
         if (session.id !== id) throw new InvalidRecord();
         session.updatedAt = new Date().toISOString();
-        const pendingInputs = toolDrafts(session);
-        // Keep decision metadata after expiry and discard raw arguments.
-        for (const turn of session.turns) {
-          for (const call of turn.tools ?? []) {
-            if (call.status === "pending_approval" && !(Date.parse(call.expiresAt) > Date.now())) {
-              delete pendingInputs[call.id];
-              call.preview = "";
-            }
-          }
-        }
-        await this.persist(file, session, Object.keys(pendingInputs).length ? { ...session, pendingInputs } : session, beforeCommit);
+        await this.persist(session);
       };
-      let changed = true;
-      const result = await operation(session, checkpoint, () => { changed = false; });
-      if (changed) await checkpoint();
+      const result = await operation(session, checkpoint);
+      await checkpoint();
       return result;
     });
   }

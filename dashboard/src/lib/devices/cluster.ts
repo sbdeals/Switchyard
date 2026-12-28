@@ -1,7 +1,7 @@
 import "server-only";
 import { credential, digest, event, matches, newId, transaction, type Ledger, type Work } from "./ledger";
 import { acceptReports, currentInventory, DRAIN_MS, finish, HEARTBEAT_MS, moveApp, reconcile, renew, submit } from "./scheduler";
-import type { Device, DeviceAction, DeviceInvitation, DeviceSnapshot, Job, PollResponse, WorkerAction } from "./types";
+import type { Device, DeviceAction, DeviceSnapshot, Job, PollResponse, WorkerAction } from "./types";
 import { denied, DeviceError, invalidCredential, scopeId } from "./validation";
 
 const PAIR_MS = 10 * 60_000;
@@ -138,10 +138,9 @@ export function manage(caller: Principal, input?: DeviceAction) {
       }
       const code = credential(state, "pair");
       const expiresAt = now + PAIR_MS;
-      const deviceId = newId();
-      state.invitations.push({ hash: digest(code), expiresAt, deviceId });
+      state.invitations.push({ hash: digest(code), expiresAt });
       event(state, now, actor, "invite", "device");
-      return { code, expiresAt, deviceId } satisfies DeviceInvitation;
+      return { code, expiresAt };
     }
     const member = state.members.find(m => m.device.id === input.deviceId);
     if (!member) throw denied();
@@ -180,13 +179,13 @@ export function manage(caller: Principal, input?: DeviceAction) {
 function enroll(state: Ledger, now: number, code: string, input: Extract<WorkerAction, { action: "join" }>) {
   const index = state.invitations.findIndex(invite => invite.expiresAt > now && matches(code, invite.hash));
   if (index < 0) throw invalidCredential();
-  const [invitation] = state.invitations.splice(index, 1);
+  state.invitations.splice(index, 1);
   if (state.members.filter(m => !closed(m.device)).length >= 64) throw new DeviceError("Device limit reached.", 409);
   const token = credential(state, "device");
   const tokenHash = digest(token);
   const fingerprint = tokenHash.slice(0, 16).toUpperCase().match(/.{4}/g)!.join("-");
   const device: Device = {
-    id: invitation.deviceId ?? newId(), name: input.name, machine: input.machine, status: "pending", fingerprint,
+    id: newId(), name: input.name, machine: input.machine, status: "pending", fingerprint,
     roles: [], projectIds: [], lastSeenAt: now, expiresAt: now + PAIR_MS,
   };
   state.members.unshift({ device, tokenHash });

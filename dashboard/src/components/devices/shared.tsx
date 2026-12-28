@@ -59,26 +59,18 @@ export function CopyValue({ value, label, privateValue = false }: { value: strin
   </div>;
 }
 
-type AuditProps = {
+export function AuditTrail({ rows, identify }: {
   rows: { actor: string; action: string; target: string; at: number }[];
   identify: (id: string) => string;
-};
-
-export function AuditTrail(props: AuditProps) {
+}) {
   return <details className="sy-card mt-5">
     <summary className="text-sm font-medium">Activity history</summary>
-    <AuditRows {...props} />
-  </details>;
-}
-
-export function AuditRows({ rows, identify }: AuditProps) {
-  return <>
     <ol className="mt-3 max-h-72 divide-y divide-border overflow-auto text-sm">
       {rows.map((row, index) => <li key={index} className="grid gap-1 py-2 sm:grid-cols-[11rem_1fr]">
         <time className="text-fg-muted">{new Date(row.at).toLocaleString()}</time>
-        <span className="wrap-anywhere">{identify(row.actor)} · <strong>{row.action}</strong> · {identify(row.target)}</span>
+        <span>{identify(row.actor)} · <strong>{row.action}</strong> · {identify(row.target)}</span>
       </li>)}
     </ol>
     {!rows.length && <p className="sy-muted">No activity yet.</p>}
-  </>;
+  </details>;
 }

@@ -3,7 +3,6 @@
 import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 
-import { forgetTaskSession } from "@/lib/agent-runtime/tools/task-sessions";
 import { safeNextPath } from "@/lib/deeplink";
 import { signInToDokploy, signOutOfDokploy, signUpToDokploy, TwoFactorError } from "@/lib/dokploy";
 import { PASSWORD_HINT, PASSWORD_PATTERN } from "@/lib/password-rule";
@@ -106,11 +105,8 @@ export async function signupAction(_prev: LoginState, formData: FormData): Promi
 /** Revoke the user's Dokploy session, then clear the browser cookie even on failure. */
 export async function logoutAction(): Promise<void> {
   const store = await cookies();
-  const token = store.get(SESSION_COOKIE)?.value;
-  const session = openSession(token);
-  if (token && session) {
-    // Revoke local scheduler access even if the remote logout times out.
-    forgetTaskSession(token, session.iat);
+  const session = openSession(store.get(SESSION_COOKIE)?.value);
+  if (session) {
     try {
       await signOutOfDokploy(session.dokployCookie);
     } catch {

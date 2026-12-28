@@ -14,7 +14,7 @@ function metadataPath(type: string, id: string): string {
   const directory = process.env.SWITCHYARD_PENDING_CHANGES_DIR?.trim()
     || metadataDirectory("pending-changes");
   const identity = pendingChangeHash(JSON.stringify([process.env.DOKPLOY_URL ?? "", type, id]));
-  return path.join(/* turbopackIgnore: true */ directory, `pending-${identity}.json`);
+  return path.join(directory, `pending-${identity}.json`);
 }
 
 async function load(file: string): Promise<PendingChangesState | null> {

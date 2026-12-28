@@ -64,11 +64,7 @@ const ReplayView = dynamic(() => import("./replay/ReplayView"), {
   loading: () => <p role="status" className="text-sm text-[var(--color-fg-muted)]">Opening Replay…</p>,
 });
 
-const AgentView = dynamic(() => import("./agent-runtime/AgentView").then(lazy => lazy.AgentView), {
-  loading: () => <p role="status" className="text-sm text-fg-muted">Opening Agent…</p>,
-});
-
-type View = "canvas" | "grid" | "agent" | "logs" | "replay";
+type View = "canvas" | "grid" | "logs" | "replay";
 type ProjectPanel = "projects" | "agent" | "wires" | "router" | "activity";
 
 const toolButton = "inline-flex items-center justify-center gap-1.5 rounded-lg border border-border-strong px-3 py-2 text-xs font-medium text-fg-muted enabled:hover:bg-surface enabled:hover:text-fg disabled:cursor-not-allowed disabled:opacity-60 max-lg:min-h-10";
@@ -130,7 +126,6 @@ function WorkspaceContent({
   // A denied poll retains the snapshot for unsaved service edits. Drop scoped
   // tools and their cached data even if the sign-in banner was dismissed.
   if (accessDenied && panel) setPanel(null);
-  if (accessDenied && view === "agent") setView("canvas");
   if (accessDenied && projectTarget) setProjectTarget(undefined);
   if (accessDenied && destination) setDestination(undefined);
   if (accessDenied && launch) setLaunch(undefined);
@@ -269,11 +264,10 @@ function WorkspaceContent({
       if (drawer.service) drawer.close();
       const nonce = ++sequence.current;
       switch (tool) {
-        case "canvas": case "grid": case "agent": case "logs": case "replay":
-          setPanel(null);
+        case "canvas": case "grid": case "logs": case "replay":
           setView(tool);
           return;
-        case "projects": case "wires": case "router": case "activity":
+        case "projects": case "agent": case "wires": case "router": case "activity":
           setPanel(tool);
           return;
         case "variables": case "compare": case "project-settings": case "duplicate-environment": {
@@ -375,14 +369,13 @@ function WorkspaceContent({
       <PlatformNav path="/" navigate={navigate} workspaceCommands={commands} />
       {!accessDenied && <WorkspaceHandoff onOpen={runTool} waitForModels={!!projects.length && !ai.ready} />}
       <header id="workspace-main" tabIndex={-1} className="mb-5 flex flex-wrap items-center gap-x-4 gap-y-3">
-        <h1 className={cn("flex items-center gap-2.5 text-xl font-semibold tracking-tight", view === "agent" && "max-sm:sr-only")}>
+        <h1 className="flex items-center gap-2.5 text-xl font-semibold tracking-tight">
           <span className="rounded-lg bg-brand-soft p-2 text-violet"><Boxes aria-hidden="true" className="size-5" /></span>
           {simple ? "Workspace" : "Services"}
         </h1>
-        <div role="group" aria-label="Workspace controls" className={cn("flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full max-lg:[&_button]:min-h-10 max-lg:[&_button]:min-w-10", simple && "max-sm:order-1", view === "agent" && !launch && "max-sm:hidden")}>
+        <div role="group" aria-label="Workspace controls" className={cn("flex min-w-0 flex-wrap items-center gap-2 max-sm:w-full max-lg:[&_button]:min-h-10 max-lg:[&_button]:min-w-10", simple && "max-sm:order-1")}>
           <select
             aria-label="Current project"
-            hidden={view === "agent"}
             disabled={accessDenied}
             value={currentProject ?? ""}
             onChange={(e) => {
@@ -433,7 +426,7 @@ function WorkspaceContent({
             />}
           </div>
         </div>
-        {((!accessDenied && view !== "agent") || deployOpen) && <div role="group" aria-label="Create resources" className="ml-auto flex flex-wrap items-center gap-2 max-lg:[&_button]:min-h-10">
+        {(!accessDenied || deployOpen) && <div role="group" aria-label="Create resources" className="ml-auto flex flex-wrap items-center gap-2 max-lg:[&_button]:min-h-10">
           {!simple && view === "canvas" && canAddAi && (
             <button
               type="button"
@@ -464,24 +457,21 @@ function WorkspaceContent({
             }} />
         </div>}
         <div className={simple ? "max-sm:order-2 max-sm:w-full sm:contents" : "sy-overlay flex w-full flex-wrap items-center justify-between gap-3"}>
-          <div role="group" aria-label="Service views" className="flex flex-wrap rounded-lg border border-border-strong p-0.5 max-sm:w-full max-[400px]:[&_svg]:hidden">
-            <ViewToggle active={view === "canvas"} onClick={() => runTool("canvas")}>
+          <div role="group" aria-label="Service views" hidden={simple && empty && !hasCanvas} className="flex flex-wrap rounded-lg border border-border-strong p-0.5 max-sm:w-full max-[400px]:[&_svg]:hidden">
+            <ViewToggle active={view === "canvas"} onClick={() => setView("canvas")}>
               <Network className="size-3.5" /> Canvas
             </ViewToggle>
-            <ViewToggle active={view === "grid"} onClick={() => runTool("grid")}>
+            <ViewToggle active={view === "grid"} onClick={() => setView("grid")}>
               <LayoutGrid className="size-3.5" /> Grid
             </ViewToggle>
-            <ViewToggle active={view === "agent"} onClick={() => runTool("agent")}>
-              <Bot aria-hidden className="size-3.5" /> Agent
-            </ViewToggle>
-            <ViewToggle hidden={simple && view !== "logs"} active={view === "logs"} onClick={() => runTool("logs")}>
+            <ViewToggle hidden={simple && view !== "logs"} active={view === "logs"} onClick={() => setView("logs")}>
               <ScrollText className="size-3.5" /> Logs
             </ViewToggle>
-            <ViewToggle hidden={simple && view !== "replay"} active={view === "replay"} onClick={() => runTool("replay")}>
+            <ViewToggle hidden={simple && view !== "replay"} active={view === "replay"} onClick={() => setView("replay")}>
               <History className="size-3.5" /> Replay
             </ViewToggle>
           </div>
-          <div role="group" aria-label="Project tools" hidden={view === "agent" && launch?.id !== "connect"} className={simple ? "contents" : "flex flex-wrap items-center gap-2 max-sm:grid max-sm:w-full max-sm:grid-cols-2"}>
+          <div role="group" aria-label="Project tools" className={simple ? "contents" : "flex flex-wrap items-center gap-2 max-sm:grid max-sm:w-full max-sm:grid-cols-2"}>
             <button
               type="button"
               aria-haspopup="dialog"
@@ -508,7 +498,7 @@ function WorkspaceContent({
             <button
               type="button"
               aria-haspopup="dialog"
-              hidden={simple || view === "agent"}
+              hidden={simple}
               aria-expanded={panel === "agent"}
               disabled={accessDenied}
               onClick={() => openPanel("agent")}
@@ -581,7 +571,7 @@ function WorkspaceContent({
           <button className="sy-button" onClick={() => setAiSetup(undefined)}>Dismiss</button>
         </div>
       )}
-      {!accessDenied && view !== "agent" && (empty || forceGuide) && (
+      {!accessDenied && (empty || forceGuide) && (
         <GettingStarted key={userId} projects={projects} services={services} userId={userId} onNavigate={navigateChecklist}
           canAddAi={canAddAi} hasEnvironment={hasEnvironment} forceGuide={forceGuide} onDismiss={() => setForceGuide(false)}
           onLaunch={(goal, plan) => {
@@ -643,10 +633,6 @@ function WorkspaceContent({
           </PanelErrorBoundary>
         ) : accessDenied ? (
           <p role="alert" className="sy-card text-sm">Workspace access could not be verified. Refresh or sign in again.</p>
-        ) : view === "agent" ? (
-          <PanelErrorBoundary key={JSON.stringify([userId, currentProject])}>
-            <AgentView projects={projects} services={services} selectedProjectId={currentProject} />
-          </PanelErrorBoundary>
         ) : view === "logs" ? (
           <ProjectLogs key={currentProject ?? "all"} projects={projects} selectedProjectId={currentProject} />
         ) : empty ? (
@@ -688,7 +674,7 @@ function WorkspaceContent({
         )}
       </div>
 
-      {!accessDenied && !empty && !forceGuide && view !== "replay" && view !== "agent" && (
+      {!accessDenied && !empty && !forceGuide && view !== "replay" && (
         <GettingStarted key={userId} projects={projects} services={services} userId={userId} onNavigate={navigateChecklist} />
       )}
       {aiDialog && (!aiDialog.id || inspected) && (

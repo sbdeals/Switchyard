@@ -12,7 +12,6 @@ import LoginPage from "../app/login/page";
 import { LoginForm } from "../app/login/LoginForm";
 import { loginAction, signupAction } from "../app/login/actions";
 
-vi.mock("server-only", () => ({}));
 const mocks = vi.hoisted(() => ({
   getCookie: vi.fn(),
   setCookie: vi.fn(),

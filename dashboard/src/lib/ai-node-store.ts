@@ -21,7 +21,7 @@ export interface AiRecord {
 function fileFor({ projectId, environmentId }: AiScope): string {
   const directory = process.env.SWITCHYARD_AI_NODES_DIR?.trim() || metadataDirectory("ai-nodes");
   const identity = JSON.stringify([process.env.DOKPLOY_URL ?? "", projectId, environmentId]);
-  return join(/* turbopackIgnore: true */ directory, `${createHash("sha256").update(identity).digest("hex")}.json`);
+  return join(directory, `${createHash("sha256").update(identity).digest("hex")}.json`);
 }
 
 function keyContext({ projectId, environmentId, id, endpointUrl }: AiNode) {

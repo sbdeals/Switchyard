@@ -9,6 +9,6 @@ export async function GET(request: Request) {
   return agentApi(request, async (principal) => {
     const { actor, canEdit, canManage, connectionOrg } = await identity(principal);
     const choice = canManage && connectionOrg ? await preference(connectionOrg) : undefined;
-    return json({ drivers: await listDrivers(actor, canEdit, request.signal), preference: choice });
+    return json({ drivers: await listDrivers(actor, canEdit), preference: choice });
   });
 }

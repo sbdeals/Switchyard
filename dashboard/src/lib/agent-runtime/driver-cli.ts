@@ -52,8 +52,7 @@ function finalMessage(id: CliId, stdout: string): string {
 }
 
 /** Probes use --version only. A real turn gets its prompt solely over stdin. */
-export async function invokeCli(id: CliId, actorId?: string, prompt?: string, signal?: AbortSignal): Promise<string> {
-  signal?.throwIfAborted();
+export async function invokeCli(id: CliId, actorId?: string, prompt?: string): Promise<string> {
   const dir = process.env.SWITCHYARD_AGENT_CLI_DIR;
   if (!actorId || actorId !== process.env.SWITCHYARD_AGENT_CLI_USER_ID || !dir || !isAbsolute(dir)) {
     throw new Error("CLI unavailable.");
@@ -62,10 +61,8 @@ export async function invokeCli(id: CliId, actorId?: string, prompt?: string, si
   const [name, ...args] = commands[id];
   const cwd = await mkdtemp(join(tmpdir(), "switchyard-turn-"));
   try {
-    signal?.throwIfAborted();
     if (!probe && id === "gemini-cli") {
       await writeFile(join(cwd, "deny-all.toml"), '[[rule]]\ntoolName = "*"\ndecision = "deny"\npriority = 999\n');
-      signal?.throwIfAborted();
     }
     const output = await new Promise<string>((resolve, reject) => {
       const group = process.platform !== "win32";
@@ -79,22 +76,17 @@ export async function invokeCli(id: CliId, actorId?: string, prompt?: string, si
       const chunks: Buffer[] = [];
       let bytes = 0;
       let finished = false;
-      const finish = () => {
-        if (finished) return false;
+      const cancel = () => {
+        if (finished) return;
         finished = true;
         clearTimeout(timeout);
-        signal?.removeEventListener("abort", cancel);
-        return true;
-      };
-      const cancel = () => {
-        if (!finish()) return;
         cli.stdin.destroy();
         cli.stdout.destroy();
         try {
           if (group && cli.pid) process.kill(-cli.pid, "SIGKILL");
           else cli.kill("SIGKILL");
         } catch { /* Already exited. */ }
-        reject(signal?.aborted ? new DOMException("Turn cancelled.", "AbortError") : new Error("CLI unavailable."));
+        reject(new Error("CLI unavailable."));
       };
       const timeout = setTimeout(cancel, probe ? 2000 : 45_000);
       cli.on("error", cancel);
@@ -107,13 +99,13 @@ export async function invokeCli(id: CliId, actorId?: string, prompt?: string, si
         else chunks.push(chunk);
       });
       cli.on("close", (code) => {
-        if (!finish()) return;
+        if (finished) return;
+        finished = true;
+        clearTimeout(timeout);
         if (code === 0) resolve(Buffer.concat(chunks).toString("utf8").trim());
         else reject(new Error("CLI unavailable."));
       });
-      signal?.addEventListener("abort", cancel, { once: true });
-      if (signal?.aborted) cancel();
-      else cli.stdin.end(prompt);
+      cli.stdin.end(prompt);
     });
     return probe ? output : finalMessage(id, output);
   } finally {

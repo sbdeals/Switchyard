@@ -3,12 +3,6 @@ import { containsSwitchyardCredential } from "./credential-pattern";
 // Shared by the dashboard and detached workers. A probe only needs evidence
 // of text generation. Never pass even part of its output back to the caller.
 export type CompletionPurpose = "answer" | "probe";
-// Only direct HTTP calls use the larger tool budget. Detached workers keep
-// their existing answer/probe transport and provider-native limits.
-export type DirectCompletionPurpose = CompletionPurpose | "tools";
-export const TOOL_TOKENS = 8192;
-export const TOOL_TIMEOUT_MS = 180_000;
-export class IncompleteCompletion extends Error {}
 export const PROBE_TOKENS = 64;
 export const AI_PROBE_HEADER = "X-Switchyard-AI-Probe";
 
@@ -45,14 +39,13 @@ export function validInferenceText(value: string) {
 /** Accept exactly one assistant message. Older Ollama servers on direct
  * connections can omit done_reason. Detached workers require it explicitly. */
 export function completionText(response: unknown, protocol: "openai" | "ollama" | "messages",
-  purpose: DirectCompletionPurpose, source: "direct" | "worker"): string {
+  purpose: CompletionPurpose, source: "direct" | "worker"): string {
   const invalid = () => new Error("Invalid completion.");
   if (!record(response) || !textOnly(response)) throw invalid();
   const probe = purpose === "probe";
   let text: unknown;
   if (protocol === "messages") {
     if (response.role !== undefined && response.role !== "assistant") throw invalid();
-    if (purpose === "tools" && response.stop_reason === "max_tokens") throw new IncompleteCompletion();
     if (response.stop_reason !== "end_turn" && !(probe && response.stop_reason === "max_tokens")) throw invalid();
     const blocks = response.content;
     if (!Array.isArray(blocks) || blocks.length !== 1 || !record(blocks[0]) || blocks[0].type !== "text") throw invalid();
@@ -61,7 +54,6 @@ export function completionText(response: unknown, protocol: "openai" | "ollama" 
     let message: unknown;
     if (protocol === "ollama") {
       const reason = response.done_reason;
-      if (purpose === "tools" && (reason === "length" || response.done === false)) throw new IncompleteCompletion();
       if (response.done !== true || !(reason === "stop" || (probe && reason === "length") ||
           (source === "direct" && reason === undefined))) throw invalid();
       message = response.message;
@@ -69,14 +61,12 @@ export function completionText(response: unknown, protocol: "openai" | "ollama" 
       const choices = response.choices;
       if (!Array.isArray(choices) || choices.length !== 1 || !record(choices[0])) throw invalid();
       const { finish_reason: reason } = choices[0];
-      if (purpose === "tools" && (reason === "length" || reason == null)) throw new IncompleteCompletion();
       if (reason !== "stop" && !(probe && reason === "length")) throw invalid();
       message = choices[0].message;
     }
     if (!record(message) || (message.role !== undefined && message.role !== "assistant")) throw invalid();
     text = message.content;
   }
-  if (purpose === "tools" && typeof text === "string" && text.length > 64_000) throw new IncompleteCompletion();
   if (typeof text !== "string" || !validInferenceText(text)) throw invalid();
   // Reserve space in worker polls for health, model names and report metadata.
   if (source === "worker" && Buffer.byteLength(JSON.stringify(text)) > 90 * 1024) throw invalid();

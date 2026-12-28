@@ -156,37 +156,6 @@ describe("device authority", () => {
     expect((await poll(device)).status).toBe("online");
   });
 
-  it("binds each invite to its own pending device even when identical machines join in reverse order", async () => {
-    const first = await admin(invite);
-    const second = await admin(invite);
-    expect(first.deviceId).not.toBe(second.deviceId);
-    const before = await snapshot();
-    expect(before.devices).toEqual([]);
-    expect(JSON.stringify(before)).not.toContain(first.deviceId);
-    await admin(approve(second.deviceId, ["pool"]), 403);
-    await work(second.deviceId, enrollment, 401);
-    await work(first.code, { ...enrollment, deviceId: second.deviceId }, 400);
-
-    const fromSecond = await work(second.code, enrollment);
-    const fromFirst = await work(first.code, enrollment);
-    expect(fromSecond.deviceId).toBe(second.deviceId);
-    expect(fromFirst.deviceId).toBe(first.deviceId);
-    await admin(approve(second.deviceId, ["pool"]));
-    expect((await snapshot()).devices).toMatchObject([
-      { id: first.deviceId, fingerprint: fromFirst.fingerprint, status: "pending", roles: [], projectIds: [] },
-      { id: second.deviceId, fingerprint: fromSecond.fingerprint, status: "online", roles: ["pool"], projectIds: ["a"] },
-    ]);
-  });
-
-  it("still redeems an unexpired code issued before device ID reservation exactly once", async () => {
-    const { code } = await admin(invite);
-    await transaction({ organizationId: "org" }, state => { delete state.invitations[0].deviceId; });
-    const { deviceId } = await work(code, enrollment);
-    expect((await snapshot()).devices).toMatchObject([{ id: deviceId, status: "pending" }]);
-    await admin(approve(deviceId, ["pool"]));
-    await work(code, enrollment, 401);
-  });
-
   it("redeems a code only once under concurrency and never grants dashboard access to compute", async () => {
     const { code } = await admin(invite);
     const replies = await Promise.all([send("devices/worker", enrollment, code), send("devices/worker", enrollment, code)]);

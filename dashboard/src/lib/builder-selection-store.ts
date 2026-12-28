@@ -19,7 +19,7 @@ function selectionFile(id: string): string {
     ? dirname(process.env.SWITCHYARD_AGENT_KEY_FILE) : join(homedir(), ".switchyard");
   const directory = process.env.SWITCHYARD_BUILDER_STATE_DIR || join(dataDirectory, "builders");
   const key = createHash("sha256").update(`${process.env.DOKPLOY_URL ?? "http://localhost:3000"}\0${id}`).digest("hex");
-  return join(/* turbopackIgnore: true */ directory, `${key}.json`);
+  return join(directory, `${key}.json`);
 }
 
 export async function readBuilderSelection(id: string): Promise<BuilderSelection | undefined> {

@@ -4,10 +4,9 @@ import { existsSync } from "node:fs";
 import { invokeCli } from "../agent-runtime/driver-cli";
 import { runModel } from "../agent-runtime/driver-http";
 import { listDrivers } from "../agent-runtime/drivers";
-import { toolReply } from "../agent-runtime/tools/protocol";
 import { builtinDriver, isRegistryDriver, type AgentDriverSpec, type ConnectedDriverId,
   type DriverAvailability, type RegistryDriverId } from "../agent-runtime/types";
-import type { CompletionPurpose, DirectCompletionPurpose } from "../ai-completion";
+import type { CompletionPurpose } from "../ai-completion";
 import { isAiModel } from "../ai-node";
 import { chatWithNode } from "../ai-nodes/chat";
 import { probeAiNode } from "../ai-probe";
@@ -73,16 +72,10 @@ export async function resolveChoice(org: string, actor: string, id: unknown, pro
   throw new ConnectionError("Choose a connection available for this scope.", 409);
 }
 
-async function runSaved(record: RecordWithKey, instructions: string, prompt: string, purpose: DirectCompletionPurpose, signal?: AbortSignal) {
-  signal?.throwIfAborted();
+async function runSaved(record: RecordWithKey, instructions: string, prompt: string, purpose: CompletionPurpose, signal?: AbortSignal) {
   const { key } = record;
   const answer = await chatWithNode(asAiNode(record), key, instructions, prompt, purpose, signal);
-  if (!key) return answer;
-  // The text redactor masks all JSON. Preserve a valid request for the
-  // driver's per-turn gate only after checking for an echoed provider key.
-  const request = toolReply(answer, purpose === "tools", key);
-  if (request) return request.call ? answer : request.text;
-  return contextRedactor([key])(answer);
+  return key ? contextRedactor([key])(answer) : answer;
 }
 
 async function runPool(org: string, projectId: string, choice: PoolModel, instructions: string, prompt: string,
@@ -90,7 +83,6 @@ async function runPool(org: string, projectId: string, choice: PoolModel, instru
   const body = instructions + "\n" + prompt;
   if (body.length > 64_000 || poolId(org, projectId, choice.model) !== choice.id) throw new Error();
   const { runDeviceModel } = await import("../devices/inference");
-  signal?.throwIfAborted();
   return runDeviceModel(org, projectId, choice.model, body, signal, purpose);
 }
 
@@ -99,12 +91,11 @@ export async function testConnection(org: string, actor: string, id: unknown, pr
   const instructions = "Reply in plain text. Do not use tools.";
   const prompt = "Reply with just the word OK.";
   try {
-    signal?.throwIfAborted();
     let answer: string;
     if (isRegistryDriver(id)) {
       answer = id === "local-ollama" || id === "openai-compatible"
-        ? await runModel(id, instructions, prompt, "probe", signal)
-        : await invokeCli(id, actor, instructions + "\n" + prompt, signal);
+        ? await runModel(id, instructions, prompt, "probe")
+        : await invokeCli(id, actor, instructions + "\n" + prompt);
     } else if (typeof id === "string" && id.startsWith("ai-")) {
       answer = await runSaved(await saved(org, id), instructions, prompt, "probe", signal);
     } else {
@@ -113,11 +104,9 @@ export async function testConnection(org: string, actor: string, id: unknown, pr
       answer = await runPool(org, projectId, choice, instructions, prompt, "probe", signal);
     }
     // Provider text and diagnostics stay out of the admin API and test history.
-    signal?.throwIfAborted();
     if (!answer.trim()) throw new Error();
     return { ok: true, latencyMs: Math.round(performance.now() - started) };
   } catch (error) {
-    if (signal?.aborted) throw new ConnectionError("Connection test cancelled.", 409);
     if (error instanceof ConnectionError) throw error;
     throw new ConnectionError("No valid text reply. Check the loaded model, credentials and network access, then retry.", 502);
   }
@@ -144,11 +133,10 @@ export async function preference(org: string, projectId?: string): Promise<Optio
  * choice for every turn. A removed or reassigned model may only fail locally. */
 export async function runSelected(
   org: string, projectId: string, id: ConnectedDriverId, instructions: string, prompt: string, signal?: AbortSignal,
-  tools?: true,
 ) {
   const { choice, model } = await selected(org, projectId);
   if (choice?.id !== id) throw new Error();
   if ("model" in choice) return runPool(org, projectId, choice, instructions, prompt, "answer", signal);
   if (!model || model.id !== id) throw new Error();
-  return runSaved(model, instructions, prompt, tools ? "tools" : "answer", signal);
+  return runSaved(model, instructions, prompt, "answer", signal);
 }

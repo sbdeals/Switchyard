@@ -1,4 +1,4 @@
-# Devices & AI
+# Devices and AI
 
 Open **Devices** as a workspace owner or admin. Use the dashboard and CLI
 from the same build. A computer can contribute capacity without a dashboard
@@ -8,29 +8,15 @@ build its [matching dashboard image](macos-verification.md#check-this-branch).
 
 ## Start with a model
 
-Open **Devices → Models** to see the workspace default and each project's
-choice. The **Built-in analyzer** checks apps locally. Open-ended chat
-requires a connected model.
-
-1. Choose **Connect model → Discover** and pick a model under **Found on
-   the dashboard host**. To enter the details yourself, choose **Connect
-   model → Add endpoint**. Check the protocol, server address, model ID and
-   display name, then choose **Save connection**. This saves the connection
-   for the workspace without sending a prompt or changing the default.
-2. To check the connection, choose **Test → Run test**. It sends one short
-   request without project data and may use credits.
-3. Choose **Review** beside the model to set the workspace default. To
-   change just one project, close the list, choose **Override** or **Edit**
-   beside the project, then **Review** beside the model. Check who can
-   receive chat history and project details, then choose **Confirm selection**.
-
-New Workbench chats and workflow drafts use this choice. Existing chats
-keep their driver. **Change** reopens the workspace model list.
-**Pin here** keeps a project's current model even if the default changes.
-To undo a pin, choose **Edit → Follow workspace default → Confirm selection**.
-Failed replies use built-in checks. **Remove connection**
-deletes the saved key across the workspace and switches affected settings to
-the built-in analyzer. The model stays on its host.
+1. Open **AI connections**. Pick a model under **Found nearby**, or enter a
+   server address, protocol and model ID. Click **Save connection**.
+2. Click **Test** to send a short request. A paid endpoint can charge for this.
+   Saving a connection by itself does not generate a reply.
+3. Choose **Switchyard default** or one project under **Use for**, then use
+   the model. New Workbench sessions and workflow drafts use the selection.
+   A project can pin a model or return to the workspace default. Existing
+   conversations keep their driver. A failed model never authorizes switching
+   to a different external provider.
 
 Discovery checks the dashboard host's loopback and, inside Docker,
 `host.docker.internal`. It tries Ollama on 11434, LM Studio on 1234,
@@ -38,8 +24,8 @@ llama.cpp on 8080 and vLLM on 8000. A server listening only on your laptop's
 loopback cannot be reached from a remote dashboard or a separate container.
 Use a worker on the laptop to share it. For other servers, enter an
 OpenAI-compatible chat, Ollama or Anthropic-compatible Messages endpoint.
-API keys require HTTPS or loopback. Switchyard stores keys encrypted and
-displays only whether a key is set.
+Use HTTPS for credentials. Switchyard stores keys encrypted and displays only
+whether a key is set.
 
 To use a local GGUF file, install llama.cpp with `llama-server` on PATH and run
 `switchyard ai load "./my-model.gguf"`. The process serves the file on
@@ -54,7 +40,7 @@ Keep subscription credentials, dashboard sessions and app secrets separate.
 
 ### What a successful test means
 
-**Run test** and `switchyard ai test <id>` check whether the selected model
+**Test** and `switchyard ai test <id>` check whether the selected model
 generates text. For a project pool, use
 `switchyard ai test <id> --project <project-id>` with the `id` under
 `pool` from `switchyard ai discover --project <project-id>`. These commands need
@@ -70,20 +56,14 @@ Update older workers to use the shorter test on shared models.
 
 ## Pair a computer
 
-1. Open **Devices → Computers → Pair computer**. Enable **App hosting with
-   Docker**, **A local model**, or both. For health checks alone, leave both
-   off. If sharing a model, choose the server running on that computer.
-2. Choose **Get code**. Run the displayed command on the computer you're
-   pairing and paste the one-time code at the private prompt within ten
-   minutes. Keep the terminal open. The same steps work on Linux, Windows
-   and macOS.
-3. When the computer connects, choose **Review device**. If you closed the
-   dialog, choose **Review** in the list. Check the address and compare the
-   fingerprint with the one in the terminal. Check the box if they match.
-4. Select roles and at least one project, or leave all roles off for health
-   checks alone. Membership defaults to **Until revoked**. Set a shorter
-   duration if needed, then choose **Approve device**. If the ten-minute
-   review window expires, pair again.
+1. Select **Computers → Pair a computer**. Choose any local AI server and
+   whether to allow Docker previews. Run the displayed command on the
+   invited machine, then paste the one-time code at its private prompt.
+   The code expires in ten minutes. A VM, laptop, desktop or server uses
+   the same command on Linux, Windows and macOS.
+2. Compare the terminal fingerprint and network address with **Review**.
+   Choose projects, roles and an optional end time. Click **Approve device**.
+   With no roles or projects the computer only reports health.
 
 Use HTTPS for a remote dashboard or a private loopback tunnel. A localhost
 address always means the machine running the CLI. Pairing authenticates the
@@ -93,9 +73,8 @@ Docker socket access to the controller or shell access to the worker.
 Keep the join command running. Ctrl+C disconnects it. Run the same command
 again to resume an enrollment. To replace it, revoke the old membership
 first and add `--pair`. Pair again to authorize a different LAN address.
-Open **…** beside a computer to see its CPU, RAM, storage, GPU when detected,
-IP, platform, models and job slots. Choose **Manage access** to change its
-roles, projects or expiry. Only approve computers you trust with project inputs.
+CPU, RAM, disk, GPU when detectable, IP, platform and model availability are
+reported by the worker. Only approve computers you trust with project inputs.
 
 | Role | What it does |
 | --- | --- |
@@ -132,20 +111,16 @@ connections over SSH or TCP are rejected. AI-only workers can omit both flags.
 1. Join two computers with `--allow-apps`. Approve **Host apps** on both for
    the same project. Give the standby **Provide failover**. For a shared pool,
    select **Share capacity** on each host instead.
-2. In **Devices → Jobs → App preview**, choose the project. **Run on**
-   defaults to **Shared pool**. Choose the first computer to target it, or
-   start from **Preview** beside that computer. Check for **Portable**, try
-   `nginx:alpine` on port 80 or an approved app that writes to `/data`, then
-   choose **Start preview**.
-3. In **Recent jobs**, choose **Open app** and bookmark the link. Sign in as a
-   workspace admin to open it from another computer. When the app is ready,
-   choose **Details → Move**, select a destination and choose **Move app**.
-   Picking a specific computer takes a pooled app out of the pool and ends
-   project operators' control of it.
-4. Switchyard pauses requests, saves `/data` and restores the app on the
-   new computer. Check **Recent jobs** for the host and last save. Keep
-   using the same link. **Stop app** closes the link and permanently deletes
-   the saved files and databases once you confirm.
+2. In **Devices → Work**, select the project and first computer. Try
+   `nginx:alpine` on port 80 or an approved app that writes to `/data`.
+   Choose **Open app** and bookmark the link. It uses the dashboard address
+   and job ID. Sign in as a workspace admin to open it from another computer.
+3. Choose **Move** and a destination. Switchyard reserves a slot, pauses
+   requests, saves the source and restores the app on the other computer.
+   The link stays the same. **Drain** moves all eligible work off a device.
+   If no standby is available, saved apps wait for a compatible host.
+4. Check **Recent work** for the host and last save. Keep using the same
+   link after the switch. Stopping a portable app deletes its saved data.
 
 The dashboard is the only route to a portable app. Each worker makes outbound
 connections and runs the app on a private Docker network with no published
@@ -191,52 +166,37 @@ hosts you trust with the project's app and data.
 
 ## Send a prompt
 
-Share a local model with `--ollama http://127.0.0.1:11434` or
-`--openai http://127.0.0.1:8080/v1`. In **Devices → Jobs → AI request**,
-choose a project, the shared pool or a computer, and a local model. Enter
-your prompt and choose **Send request**. The computer handling the request
-can read your prompt. Leave out secrets. Only you can open **View reply**
-in **Recent jobs**.
-
-To use that model for project chats, grant **Share capacity** for the
-project. In **Models**, choose **Override** or **Edit** beside the project,
-then **Discover**. Look under **Project computers**.
+For AI, share a loopback model with `--ollama http://127.0.0.1:11434` or
+`--openai http://127.0.0.1:8080/v1`. Under **Work**, choose **AI request**
+and select a model. Choose **Share capacity** to make the model available
+to the project's AI picker. Prompts go to the approved computer. Only the
+requesting identity can retrieve the reply. Keep secrets out of prompts.
 
 A worker accepts one concurrent job by default. Set `--slots` from 1 to 16.
 Each identity can have eight active jobs including two previews. Each project
 can have sixteen including four previews. The workspace limit is 64 jobs.
-Closing a tab leaves the job running. Under **Details**, choose **Stop
-preview** for a direct preview or **Stop app** for a portable app.
+Closing a tab does not stop a preview. Use **Stop preview** to release it.
 
-Under **Computers → …**, **Drain** stops new assignments and gives apps up
-to a minute to move. Saved apps wait for a compatible host if needed. Use
-**Manage and resume → Save and resume** to accept jobs again. Draining
-starts automatically one minute before expiry. A lost heartbeat invalidates
-placements after 30 seconds.
+**Drain** stops new assignments. For expiring devices, draining starts one
+minute before expiry. A lost heartbeat invalidates placements after 30 seconds.
 A replacement requires a compatible online device with spare capacity.
 In-flight AI work may restart. **Revoke** invalidates
 the worker credential. A disconnected worker stops when its lease expires.
 
 ## Give a teammate access
 
-Open **Devices → Access → Invite**. Name the person or agent and choose one
-project. The default is **Viewer** for one day. Access can last up to 30 days.
-Choose **Review access → Create access token**. Copy it before closing the
-dialog and share it privately. Anyone holding it can use the role until
-expiry or revocation.
-
-A viewer can read project job status. An operator can submit and cancel
-shared work, send app requests, move between pool hosts and resume a paused
-pool app. Stopping a pooled app deletes its saved data, even when a teammate
-started it. Neither role can manage computers, choose a specific host,
-change AI settings, invite people, read other users' replies or administer
-the dashboard.
+Open **Team** to invite a named person, agent or automation account to one
+project for up to 30 days. Share the one-time token privately. A viewer can
+read project job status. An operator can submit and cancel shared work,
+send app requests, move between pool hosts and resume a paused pool app.
+Choosing a specific host as an admin removes the job from the pool.
+Neither can manage computers, choose a specific host, change AI settings,
+invite people, read other users' replies or administer the dashboard.
 
 Use the token as `SWITCHYARD_TEAM_TOKEN` in a separate account with the
 [CLI](../cli/README.md#manage-devices-and-ai) or
-[scoped MCP tools](../mcp/README.md#dashboard-jobs-and-ai). Under **Access**,
-check **History** or choose **Revoke** beside the token. Revocation ends
-access immediately. Submitted jobs continue. For permission to
+[scoped MCP tools](../mcp/README.md#dashboard-jobs-and-ai). Review the
+activity history and revoke the identity under **Team**. For permission to
 start or stop a deployed service, use a separate
 [service grant](../mcp/README.md#share-one-project).
 

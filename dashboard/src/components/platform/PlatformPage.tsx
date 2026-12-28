@@ -28,12 +28,11 @@ export async function PlatformPage({ path, children, siteDirectory = false }: {
       <LogoutButton />
       <SessionExpiredBanner />
       <PlatformNav path={path} />
-      <main id="platform-main" tabIndex={-1} className={path === "/devices" ? "mx-auto max-w-[60rem] pt-1 sm:pt-6" : undefined}>
-        {path === "/devices" ? <h1 className="mb-5 text-3xl font-semibold tracking-tight sm:mb-7 sm:text-4xl">{title}</h1> :
+      <main id="platform-main" tabIndex={-1}>
         <h1 className="mb-5 flex items-center gap-3 text-xl font-semibold tracking-tight">
           <span className="rounded-lg bg-brand-soft p-2 text-violet"><Icon aria-hidden="true" className="size-5" /></span>
           {title}
-        </h1>}
+        </h1>
         {actor instanceof Response
           ? <p className="sy-card" role="alert">{actor.status === 403
             ? "An owner or administrator can open this area. Ask your team for access."

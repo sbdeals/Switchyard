@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from "vitest";
 import type { Device, DeviceSnapshot, Job } from "@/lib/devices/types";
 import { appLink } from "@/lib/devices/app-link";
 import { MoveDialog } from "./PortableApp";
-import { initialPlacement, StartJob } from "./StartJob";
 import { Work, workPlacement } from "./Work";
 
 const id = "c335bc3d-75a5-4605-bd83-d86a868ce1b9";
@@ -24,86 +23,6 @@ const snapshot = (job: Job, devices: Device[]): DeviceSnapshot => ({
 const render = (job = app, devices = [host]) => renderToStaticMarkup(createElement(Work, {
   busy: false, submit: vi.fn(), data: snapshot(job, devices),
 }));
-const launch = (data: DeviceSnapshot, kind: "app" | "ai" = "app", initialDeviceId?: string) =>
-  renderToStaticMarkup(createElement(StartJob, {
-    data, kind, initialDeviceId, busy: false, submit: vi.fn(), filter: "", sent: vi.fn(), close: vi.fn(),
-  }));
-
-describe("starting a job", () => {
-  it("opens a computer's preview on the one eligible project without starting a job", () => {
-    const data = snapshot({ ...app, pooled: undefined }, [{ ...host, roles: ["host"], projectIds: ["p"] }]);
-    data.projects.unshift({ projectId: "other", name: "Elsewhere" });
-    const submit = vi.fn();
-    const preview = renderToStaticMarkup(createElement(Work, { data, busy: false, submit, initialDeviceId: host.id }));
-    expect(preview).toContain('aria-label="Preview on Studio"');
-    expect(preview).toContain('value="p" selected=""');
-    expect(preview).toContain('value="one" selected=""');
-    expect(preview).toContain("Signed-in admins");
-    expect(preview).toContain("Stopping deletes the saved data");
-    expect(preview).toContain("No outbound network");
-    expect(preview).not.toContain("Project operators");
-    expect(submit).not.toHaveBeenCalled();
-    data.devices[0].projectIds.push("other");
-    expect(initialPlacement(data, "app", host.id)).toMatchObject({ projectId: "", target: host.id });
-    expect(launch(data, "app", host.id)).toContain("Choose a project to continue");
-  });
-
-  it("keeps the selected computer when a poll withdraws eligibility or changes storage", () => {
-    const other = { ...host, id: "two", name: "Laptop" };
-    const direct = { ...host, machine: { ...host.machine, portable: undefined } };
-    const choice = initialPlacement(snapshot(app, [host]), "app", host.id);
-    for (const d of [{ ...host, status: "offline" as const }, { ...host, roles: [] },
-      { ...host, projectIds: ["other"] }, { ...host, machine: { ...host.machine, docker: false } }, direct]) {
-      expect(workPlacement([d, other], choice.projectId, "app", choice.target, choice.portable).available).toEqual([]);
-    }
-    expect(workPlacement([direct], "p", "app", "", true)).toMatchObject({ changed: true, available: [] });
-    expect(workPlacement([host], "p", "app", host.id, false)).toMatchObject({ changed: true, available: [] });
-    const offline = snapshot(app, [{ ...host, status: "offline" }, other]);
-    expect(initialPlacement(offline, "app", host.id)).toMatchObject({ projectId: "", target: host.id });
-    expect(launch(offline, "app", host.id)).toContain("Studio is offline");
-    expect(launch(offline, "app", "gone")).toContain("no longer available");
-  });
-
-  it("offers an explicit named destination only for eligible computers", () => {
-    const solo = snapshot(app, [{ ...host, roles: ["host"] }]);
-    expect(launch(solo)).toContain("Use Studio");
-    expect(launch(solo)).toContain('value="" selected="">Shared pool');
-    expect(launch(snapshot(app, []))).toContain("Manage computers");
-    expect(launch({ ...solo, projects: [] })).toContain('href="/?tool=projects"');
-    const model = { ...host.machine, models: ["llama3.2"] };
-    const direct = snapshot(app, [{ ...host, machine: model, roles: ["delegate"] }]);
-    expect(launch(direct)).not.toContain("Use Studio");
-    expect(launch(direct, "ai")).toContain("Use Studio");
-    const shared = snapshot(app, [{ ...host, machine: model, roles: ["pool"] }]);
-    expect(workPlacement(shared.devices, "p", "ai", host.id).available).toEqual([]);
-    expect(launch(shared, "ai")).toContain("llama3.2");
-    expect(launch(shared, "ai")).toContain("Leave out secrets");
-    expect(launch(shared, "ai")).not.toContain("Start preview");
-  });
-
-  it("identifies same-name machines and warns before a direct preview", () => {
-    const direct: Device = { ...host, roles: ["host"], machine: { ...host.machine, portable: undefined } };
-    const second = { ...direct, id: "two", fingerprint: "EEEE-FFFF-0000-1111" };
-    const data = snapshot(app, [direct, second]);
-    const pool = launch(data);
-    expect(pool).toContain("Use Studio · " + host.fingerprint);
-    expect(pool).toContain("Studio · " + second.fingerprint);
-    expect(pool).toContain("direct previews without saved data");
-    const chosen = launch(data, "app", direct.id);
-    expect(chosen).toContain("Direct preview only");
-    expect(chosen).toContain("without signing in");
-    expect(chosen).not.toContain("Stopping deletes the saved data");
-  });
-
-  it("keeps recent jobs visible at rest with forms and replies one step away", () => {
-    const html = render({ ...app, kind: "ai", result: "A <script>reply", status: "done", portable: undefined });
-    expect(html).toContain("Recent jobs");
-    expect(html).toContain("View reply");
-    expect(html).toContain("A &lt;script&gt;reply");
-    expect(html).not.toContain("<form");
-    expect(html).not.toContain("Stop app");
-  });
-});
 
 describe("portable app controls", () => {
   it("pins portable mode to the approved pool even when only direct workers are online", () => {
@@ -111,7 +30,7 @@ describe("portable app controls", () => {
     const offline = { ...host, status: "offline" as const };
     const mixed = [direct, offline];
     expect(workPlacement(mixed, "p", "app", "")).toMatchObject({ portable: true, available: [] });
-    expect(launch(snapshot(app, mixed))).toContain("No portable host in the pool is online");
+    expect(render(app, mixed)).toContain("No portable host in the pool is online");
     expect(workPlacement([direct, host], "p", "app", "")).toMatchObject({ portable: true, available: [host] });
     expect(workPlacement([host], "p", "app", host.id).portable).toBe(true);
     expect(workPlacement(mixed, "p", "app", direct.id)).toMatchObject({ portable: false, available: [direct] });
@@ -134,8 +53,7 @@ describe("portable app controls", () => {
 
   it("keeps one private link through handoff and shows the latest saved data", () => {
     const ready = render();
-    expect(launch(snapshot(app, [host]))).toContain("SQLite");
-    expect(ready).toContain("Portable");
+    expect(ready).toContain("SQLite");
     expect(ready).toContain("1 KiB");
     expect(ready).toContain("Stop app");
     expect(ready).toContain(">Move<");

@@ -91,7 +91,7 @@ function NavTools({ path, navigate, workspaceCommands }: Props) {
   return (
     <div className="ml-auto flex flex-wrap items-center gap-2">
       <div className="max-sm:absolute max-sm:left-[max(1rem,env(safe-area-inset-left))] max-sm:top-[max(1rem,env(safe-area-inset-top))]">
-        {path !== "/devices" && <DensitySwitch />}
+        <DensitySwitch />
       </div>
       <CommandPalette commands={commands} />
     </div>

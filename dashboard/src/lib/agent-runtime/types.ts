@@ -1,5 +1,4 @@
-import type { ContextCursor, ServiceContextNode, UnifiedContextSnapshot } from "../context-graph/types";
-import type { ToolName } from "./tools/catalog";
+import type { ContextCursor, UnifiedContextSnapshot } from "../context-graph/types";
 
 export const DRIVER_IDS = ["codex-cli", "claude-code", "gemini-cli", "local-ollama", "openai-compatible"] as const;
 export type RegistryDriverId = typeof DRIVER_IDS[number];
@@ -40,21 +39,15 @@ export const builtinDriver: AgentDriverSpec & DriverAvailability = {
   capabilities: ["context.read", "diagnosis.run", "plan.propose"],
 };
 
-type ServiceObservation = Pick<ServiceContextNode, "status" | "health">;
-
 export interface DriverInput {
-  tools?: true;
-  observations?: readonly { name: ToolName; text: string; ok: boolean }[];
   kind: TurnKind;
   prompt: string;
   snapshot: UnifiedContextSnapshot;
   history: readonly string[];
-  focus?: "clarify" | { serviceId: string; previous?: ServiceObservation };
   plan?: Pick<ProposedAction, "kind" | "targetName" | "risk">;
 }
 
 export interface DriverResult {
-  call?: ToolRequest;
   text: string;
   source: "builtin" | "external";
 }
@@ -66,15 +59,9 @@ export interface AgentScope {
 
 export type MutationKind = "service.deploy" | "service.restart" | "env.update" | "blueprint.apply";
 export type TurnRequest = {
-  tools?: true;
-  tool?: ToolRequest;
   expectedDriverId?: AgentDriverId;
-  /** Client-generated UUID, reused only for retries of this exact request. */
-  requestId?: string;
   kind: TurnKind;
   prompt?: string;
-  runNow?: true;
-  settingsRevision?: string;
   targetServiceId?: string;
   action?: MutationKind;
   envKey?: string;
@@ -92,12 +79,7 @@ export interface DiagnosisArtifact {
 }
 
 export interface AgentTurn {
-  manual?: true;
-  tools?: ToolCallRecord[];
   id: string;
-  requestId?: string;
-  /** Keyed fingerprint, including fields hidden by prompt redaction. */
-  requestFingerprint?: string;
   kind: TurnKind;
   driverId: AgentDriverId;
   source: DriverResult["source"];
@@ -105,8 +87,6 @@ export interface AgentTurn {
   cursor: ContextCursor;
   prompt: string;
   response: string;
-  /** Local read context only. Never part of the handoff packet or an action. */
-  readFocus?: ServiceObservation & { serviceId: string; binding: string };
   artifact: DiagnosisArtifact;
   approvalIds: string[];
 }
@@ -127,34 +107,8 @@ export type ProposedAction = {
 );
 
 export type ApprovalDecision = "approve" | "reject";
-export interface ToolRequest {
-  name: ToolName;
-  input: Record<string, unknown>;
-}
-
-export interface ToolCallRecord {
-  /** ID resolved on the server for a successful delete_app request. */
-  removedServiceId?: string;
-  id: string;
-  name: ToolName;
-  status: ApprovalRecord["status"] | "denied";
-  mode: "ask" | "allow" | "deny";
-  /** Redacted review text. The execution payload is never read back from the client. */
-  preview: string;
-  actionDigest: string;
-  graphRevision: string;
-  settingsRevision: string;
-  createdAt: string;
-  expiresAt: string;
-  decidedAt?: string;
-  completedAt?: string;
-  output?: string;
-  secretField?: string;
-}
-export const RECEIPT_LIMIT = 100;
 export interface ApprovalRecord {
   id: string;
-  runNow?: true;
   action: ProposedAction;
   actionDigest: string;
   status: "pending_approval" | "approved" | "executed" | "failed" | "rejected";
@@ -195,11 +149,3 @@ export interface AgentSession extends AgentScope {
   handoffs: DriverHandoffPacket[];
   approvals: ApprovalRecord[];
 }
-
-export type TurnPhase = "context" | "driver" | "saving";
-/** No provider text is emitted before redaction and a successful journal commit. */
-export type AgentTurnEvent = AgentScope & { sessionId: string; requestId: string } & (
-  | { type: "phase"; phase: TurnPhase; characters?: number }
-  | { type: "result"; session: AgentSession; snapshot: UnifiedContextSnapshot; replayed?: true }
-  | { type: "error"; status: number; error: string; code?: string }
-);

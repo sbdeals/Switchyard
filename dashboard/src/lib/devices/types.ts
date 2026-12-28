@@ -67,13 +67,6 @@ export interface DeviceSnapshot {
   projects: { projectId: string; name: string }[];
 }
 
-/** Returned only when an admin creates a code. The ID grants no access. */
-export interface DeviceInvitation {
-  code: string;
-  expiresAt: number;
-  deviceId: string;
-}
-
 interface DeviceGrant {
   deviceId: string;
   roles: Role[];

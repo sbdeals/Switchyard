@@ -53,14 +53,14 @@ describe("project invitations", () => {
     expect((await admin(invite)).status).toBe(403);
   });
   it("keeps identities separate, logs the human decision and revokes immediately", async () => {
-    const { id, token, expiresAt } = await (await admin(invite)).json();
+    const { token } = await (await admin(invite)).json();
     expect(token).toMatch(/^sy_team_[\w-]{43}$/);
     expect(proxy(api(token)).headers.get("x-middleware-next")).toBe("1");
     const use = vi.fn(async () => Response.json({ ok: true }));
     expect((await withTeamAccess(api(token, true), use, { action: "run" })).status).toBe(403);
     expect((await withTeamAccess(api(token), use)).status).toBe(200);
     const snapshot = await (await admin()).json();
-    expect(snapshot.members[0]).toMatchObject({ id, expiresAt });
+    const id = snapshot.members[0].id;
     expect(use).toHaveBeenCalledExactlyOnceWith({ actor: "team:" + id, organizationId: "one", projectId: "project", role: "viewer", expiresAt: snapshot.members[0].expiresAt });
     expect(JSON.stringify(snapshot)).not.toContain(token);
     expect(snapshot.members[0]).not.toHaveProperty("digest");

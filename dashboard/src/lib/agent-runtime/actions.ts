@@ -39,39 +39,10 @@ function versionOf(value: unknown) {
   return createHmac("sha256", secret).update("agent-runtime:state:v1\0").update(JSON.stringify(value)).digest("hex");
 }
 
-/** All callers bind the same raw settings and resolved references to review.
- * These values stay on the server. Only the opaque version may be stored. */
-export async function reviewServiceState(projectId: string, node: ServiceContextNode) {
-  const type = serviceType(node);
-  const { serviceId: targetId, environmentId } = node;
-  // Recheck the target's location, settings and shared variables even for
-  // databases, where workspace pending-change tracking can be unavailable.
-  const [detail, shared] = await Promise.all([
-    request<Record<string, unknown>>(`${type}.one?${type}Id=${encodeURIComponent(targetId)}`),
-    getSharedVariables(projectId, environmentId),
-  ]);
-  if (detail.environmentId !== environmentId || detail[`${type}Id`] !== targetId
-    || (detail.projectId !== undefined && detail.projectId !== projectId)) forbidden();
-  // Pending-change tracking normalizes dotenv, skips hidden credentials and
-  // doesn't cover moving a workload to another server. Bind those inputs too.
-  const version = async (env?: string) => {
-    // Resolution reads the caller's authorized siblings without saving anything.
-    // Rotating a referenced database password need not change the public graph.
-    const resolved = env && env.includes("${{") ? await prepareReferenceEnvironment(request, type, targetId, env) : env;
-    return versionOf([type, targetId, environmentId, detail.serverId, detail.appName,
-      configurationHashes(detail), detail.env, detail.buildArgs, detail.buildSecrets, detail.password, detail.rootPassword,
-      detail.domains, detail.isolatedDeployment, detail.buildServerId, detail.composePath, detail.gitlabBuildPath,
-      detail.bitbucketBuildPath, detail.giteaBuildPath, detail.azureDevopsBuildPath, detail.dropBuildPath,
-      detail.updateConfigSwarm, detail.rollbackConfigSwarm, shared, resolved]);
-  };
-  return { detail, shared, version };
-}
-
 /** Only structured user choices reach this allowlist. Model output has no effect authority. */
 export async function prepareAction(
   graph: UnifiedContextSnapshot, input: TurnRequest, idempotencyKey: string, redact: (text: string) => string,
-): Promise<PreparedAction> {
-  if (input.kind !== "plan") throw new AgentError(400, "Choose an action.");
+): Promise<PreparedAction | undefined> {
   const { graphRevision, scope } = graph;
   const common = { idempotencyKey, graphRevision };
   if (input.action === "blueprint.apply") {
@@ -98,19 +69,38 @@ export async function prepareAction(
     };
   }
 
-  // Older review-only clients could omit a lone target. Never select an
-  // operation implicitly or infer a target for immediate execution.
   const node = input.targetServiceId
     ? graph.services.find((item) => item.serviceId === input.targetServiceId)
-    : !input.runNow && graph.services.length === 1 ? graph.services[0] : undefined;
-  if (!node && input.targetServiceId) forbidden();
-  if (!input.action) throw new AgentError(400, "Choose an action.");
-  if (!node) throw new AgentError(400, "Choose a target service.");
-  const kind = input.action;
+    : graph.services.length === 1 ? graph.services[0] : undefined;
+  if (!node) {
+    if (input.targetServiceId) forbidden();
+    if (input.action) throw new AgentError(400, "Choose a target service.");
+    return;
+  }
+  const kind = input.action ?? "service.deploy";
   const type = serviceType(node);
   const { serviceId: targetId, name: targetName, environmentId } = node;
-  const { detail, shared, version } = await reviewServiceState(scope.projectId, node);
+  // Recheck the target's location, settings and shared variables even for
+  // databases, where workspace pending-change tracking can be unavailable.
+  const [detail, shared] = await Promise.all([
+    request<Record<string, unknown>>(`${type}.one?${type}Id=${encodeURIComponent(targetId)}`),
+    getSharedVariables(scope.projectId, environmentId),
+  ]);
+  if (detail.environmentId !== environmentId || detail[`${type}Id`] !== targetId
+    || (detail.projectId !== undefined && detail.projectId !== scope.projectId)) forbidden();
+  // Pending-change tracking normalizes dotenv, skips hidden credentials and
+  // doesn't cover moving a workload to another server. Bind those inputs too.
   const target = { ...common, targetId, targetName, environmentId };
+  const version = async (env?: string) => {
+    // Resolution reads the caller's authorized siblings without saving anything.
+    // Rotating a referenced database password need not change the public graph.
+    const resolved = env && env.includes("${{") ? await prepareReferenceEnvironment(request, type, targetId, env) : env;
+    return versionOf([type, targetId, environmentId, detail.serverId, detail.appName,
+      configurationHashes(detail), detail.env, detail.buildArgs, detail.buildSecrets, detail.password, detail.rootPassword,
+      detail.domains, detail.isolatedDeployment, detail.buildServerId, detail.composePath, detail.gitlabBuildPath,
+      detail.bitbucketBuildPath, detail.giteaBuildPath, detail.azureDevopsBuildPath, detail.dropBuildPath,
+      detail.updateConfigSwarm, detail.rollbackConfigSwarm, shared, resolved]);
+  };
   if (kind === "env.update") {
     const { envKey, referenceScope, referenceKey } = input;
     if (!envKey || !referenceScope || !referenceKey || redact(envKey) !== envKey || redact(referenceKey) !== referenceKey

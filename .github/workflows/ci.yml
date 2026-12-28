@@ -25,14 +25,7 @@ jobs:
       - run: npm run lint
       - run: npm test
       # `next build` runs the TypeScript check itself.
-      - name: Build the dashboard and check runtime data stays out of the bundle
-        run: |
-          mkdir -p data/packaging-check
-          printf '%s\n' '{"fixture":true}' > data/packaging-check/sentinel.json
-          printf '%s\n' 'runtime fixture' > data/packaging-check/sentinel.txt
-          npm run build
-          test -s .next/standalone/server.js
-          test ! -e .next/standalone/data
+      - run: npm run build
 
   image:
     runs-on: ubuntu-latest

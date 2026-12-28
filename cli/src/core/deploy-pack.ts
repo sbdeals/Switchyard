@@ -164,17 +164,6 @@ export async function packDirectory(path: string, { maxBytes = DEFAULT_DEPLOY_MA
     try {
       const metadata = await stat(absolute, { bigint: true });
       protectedInodes.add(`${metadata.dev}:${metadata.ino}`);
-      // Some Windows Node versions report dev=0 for paths. Also record
-      // the handle identity that readBounded checks before reading any bytes.
-      if (process.platform === "win32" && metadata.isFile()) {
-        const handle = await open(absolute, constants.O_RDONLY);
-        try {
-          const opened = await handle.stat({ bigint: true });
-          protectedInodes.add(`${opened.dev}:${opened.ino}`);
-        } finally {
-          await handle.close();
-        }
-      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }

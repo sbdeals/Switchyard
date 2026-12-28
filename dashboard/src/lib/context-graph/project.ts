@@ -4,9 +4,7 @@ import { linkedAppNames, readReferenceEnvironment } from "../reference-environme
 import { buildServiceReferenceGraph, type ReferenceService } from "../service-references";
 import type { SharedVariables } from "../shared-variables";
 import { isSecretLogKey, urlLogSecrets, type StoredVariables } from "../log-secret-policy";
-import {
-  contextRedactor, envShapes, MAX_LOG_SERVICES, type ReceiveRedactor, sanitizeLogExcerpt, serverSecrets, toolRedactor,
-} from "./redact";
+import { contextRedactor, envShapes, MAX_LOG_SERVICES, sanitizeLogExcerpt, serverSecrets } from "./redact";
 import { variableSecrets } from "./secret-fragments";
 import type {
   ContextEdge, ContextGraphOptions, DeploymentStatusSummary, PendingChangesSummary,
@@ -67,7 +65,7 @@ interface ContextInput {
   shared: Map<string, SharedVariables>;
   secrets?: readonly string[];
   readLogs?: (appName: string) => Promise<ContextLogTail>;
-  receiveRedactor?: ReceiveRedactor;
+  receiveRedactor?: (redact: (text: string) => string) => void;
 }
 
 function timestamp(input?: string | null): string | null {
@@ -273,7 +271,7 @@ export async function projectContext(
   const runtime = tails.flatMap((item) => item?.tail.secrets ?? []);
   if (runtime.length) verifyIdentifiers(runtime);
   const redactLog = runtime.length ? contextRedactor([...secrets, ...runtime]) : redact;
-  input.receiveRedactor?.(redactLog, toolRedactor([...secrets, ...runtime]));
+  input.receiveRedactor?.(redactLog);
   const logs = tails.flatMap((item) => {
     if (!item?.tail.lines.length) return [];
     const excerpt = sanitizeLogExcerpt(item.id, item.tail.lines, redactLog);

@@ -3,12 +3,10 @@ import { randomUUID } from "node:crypto";
 import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-// These paths and dynamic JSON joins refer to runtime data. Turbopack can
-// otherwise include local records in the standalone instrumentation bundle
-// even when the page and route tracing exclusions match the data directory.
+// The CLI mounts the directory containing the agent key on the data volume.
 export function metadataDirectory(name: string): string {
   const file = process.env.SWITCHYARD_AGENT_KEY_FILE?.trim();
-  return path.join(file ? path.dirname(file) : path.join(/* turbopackIgnore: true */ process.cwd(), "data"), name);
+  return path.join(file ? path.dirname(file) : path.join(process.cwd(), "data"), name);
 }
 
 // Share locks across route bundles and hot reloads in the dashboard process.
