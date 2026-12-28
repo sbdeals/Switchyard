@@ -53,7 +53,7 @@ async function desktop({ preferences, platform = "win32", writable = true, argv 
         return contents.session;
       },
     }, dialog: {
-      showMessageBoxSync: () => 0,
+      showMessageBoxSync: (_, options) => { updates.prompt = options; return updates.response ?? 0; },
       showMessageBox: async (options) => {
         updates.prompt = options;
         return { response: updates.response ?? options.defaultId };
@@ -223,6 +223,76 @@ test("normal launches ignore other arguments and second launches preserve the cu
   app.emit("second-instance", {}, ["--agent"]);
   assert.equal(win.focused, true);
   assert.deepEqual(dashboards, [dashboardUrl]);
+});
+
+async function runningWindow() {
+  const desktopWindow = await desktop();
+  const dashboardUrl = "http://127.0.0.1:3101";
+  desktopWindow.orch.snapshot = () => ({ phase: "ready", dashboardUrl });
+  desktopWindow.orch.emit("ready", { cfg: {}, dashboardUrl });
+  await setImmediate();
+  return { ...desktopWindow, dashboardUrl };
+}
+
+test("a main-frame socket loss offers Retry without replaying an action or recording a URL", async () => {
+  const { dashboardUrl, contents, ipc, dashboards, file, sent, log } = await runningWindow();
+  const fail = (url, main = true, code = -15) => contents.emit("did-fail-load", {}, code, "ERR_SOCKET_NOT_CONNECTED", url, main);
+  fail(dashboardUrl + "/agent/brain", false);
+  fail(dashboardUrl + "/agent/brain", true, -3);
+  assert.equal(contents.getURL(), dashboardUrl);
+  for (const [route, destination] of [
+    ["/agent/brain?key=private-fixture#secret", "/agent/brain"],
+    ["/agent?c=private-fixture", "/agent"],
+    ["/api/agent/assistant?key=private-fixture", ""],
+    ["/agent/unknown/act", ""],
+    ["/", ""],
+    ["https://external.invalid/agent/brain", ""],
+    ["http://private-fixture@127.0.0.1:3101/agent/brain", ""],
+  ]) {
+    const before = dashboards.length;
+    fail(route.startsWith("/") ? dashboardUrl + route : route);
+    await setImmediate();
+    assert.equal(dashboards.length, before);
+    const source = { senderFrame: contents.mainFrame };
+    const status = ipc.getState(source);
+    assert.equal(status.phase, "error");
+    assert.equal(status.error.actions[0].label, "Retry");
+    log("waiting for a click");
+    assert.equal(sent.at(-1)[1].phase, "error");
+    await ipc.action(source, status.error.actions[0].id, "https://external.invalid/");
+    await ipc.action(source, "openDashboard");
+    assert.equal(dashboards.length, before + 1);
+    assert.equal(dashboards.at(-1), dashboardUrl + destination);
+  }
+  assert.doesNotMatch(JSON.stringify([file, sent, dashboards]), /private-fixture|secret|external\.invalid/);
+});
+
+test("Retry expires on quit, navigation or a change of installation", async () => {
+  for (const change of ["quit", "navigate", "stop", "replace"]) {
+    const { dashboardUrl, app, contents, orch, dashboards, ipc } = await runningWindow();
+    contents.emit("did-fail-load", {}, -15, "ERR_SOCKET_NOT_CONNECTED", dashboardUrl + "/agent/brain", true);
+    const source = { senderFrame: contents.mainFrame };
+    if (change === "quit") app.emit("before-quit", {});
+    if (change === "navigate") contents.mainFrame = { url: dashboardUrl + "/agent/apps" };
+    if (change === "stop") orch.emit("state", { phase: "stopped" });
+    if (change === "replace") orch.emit("ready", { cfg: {}, dashboardUrl: "http://127.0.0.1:3102" });
+    await ipc.action(source, "openDashboard");
+    await setImmediate();
+    assert.ok(!dashboards.includes(dashboardUrl + "/agent/brain"));
+  }
+});
+
+test("client-only Retry opens the safe local page without loading a privileged status view", async () => {
+  const { contents, dashboards, updates, events } = await desktop({ argv: ["--connect-local", "--agent"], local: { file: separate } });
+  const base = "http://127.0.0.1:4222";
+  const fail = () => contents.emit("did-fail-load", {}, -15, "ERR_SOCKET_NOT_CONNECTED", base + "/agent/brain?key=private-fixture", true);
+  fail();
+  assert.equal(updates.prompt.buttons[0], "Retry");
+  assert.deepEqual(dashboards, [base + "/agent", base + "/agent/brain"]);
+  updates.response = 1;
+  fail();
+  assert.equal(events.at(-1), "quit");
+  assert.equal(dashboards.length, 2);
 });
 
 test("Windows tray confirms Beta, preserves login settings across restarts and restores Stable immediately", async () => {

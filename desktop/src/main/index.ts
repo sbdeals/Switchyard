@@ -38,6 +38,7 @@ const EXTERNAL_URL_ALLOWLIST = [DOCKER_LICENSE_URL, DOCKER_INSTALL_DOCS_URL];
 let win: BrowserWindow | null = null;
 let currentView: "status" | "dashboard" = "status";
 let ready: ReadyInfo | null = null;
+let retryPage: string | undefined;
 let signedInAt = 0;
 let signingIn = Promise.resolve(false);
 let quitting = false;
@@ -290,18 +291,38 @@ function createWindow(show: boolean): void {
       if (quitting) target.once("closed", () => app.quit());
     } else quitting = false;
   });
-  win.webContents.on("did-fail-load", (_e, code, desc, url, mainFrame) => {
-    if (shouldShowStatusOnLoadFailure(currentView, code)) {
-      if (client) {
-        if (mainFrame) clientFailure("The local dashboard stopped responding. Check the connection and open Switchyard again.");
-        return;
-      }
-      log(`Dashboard window failed to load (${code} ${desc} at ${url}) — showing status view.`);
-      void loadStatusView();
+  win.webContents.on("did-fail-load", (_e, code, _desc, url, mainFrame) => {
+    if (!mainFrame || quitting || !ready || !shouldShowStatusOnLoadFailure(currentView, code)) return;
+    // Retry opens a known page with a new GET. Never replay the failed request
+    // or keep a URL that might include an action, credentials or a query.
+    const path = URL.parse(url)?.pathname ?? "";
+    const page = isAgentPage(url, ready.dashboardUrl) && /^\/agent(?:\/(?:activity|apps|brain|kits|settings))?$/.test(path)
+      ? ready.dashboardUrl + path : ready.dashboardUrl;
+    log(`Dashboard window failed to load (${code}).`);
+    if (client) {
+      const target = liveWindow();
+      if (!target) return;
+      const answer = dialog.showMessageBoxSync(target, {
+        type: "warning", message: "Could not reach the local dashboard.", buttons: ["Retry", "Quit"], cancelId: 1,
+      });
+      if (answer === 0) void loadDashboard(page);
+      else app.quit();
+      return;
     }
+    retryPage = page;
+    void loadStatusView();
   });
 
   if (!client) void loadStatusView();
+}
+
+function statusForWindow(state: UiState): UiState {
+  if (!retryPage || state.phase !== "ready") return state;
+  return { ...state, phase: "error", error: {
+    title: "Could not reach the dashboard",
+    message: "Retry opens the page again. Check Activity before repeating your last action.",
+    actions: [{ id: "openDashboard", label: "Retry", kind: "primary" }],
+  } };
 }
 
 async function loadStatusView(): Promise<void> {
@@ -333,6 +354,7 @@ async function leavePage(current: () => boolean): Promise<boolean> {
 async function loadDashboard(url: string): Promise<void> {
   const target = liveWindow();
   if (!target || quitting) return;
+  retryPage = undefined;
   currentView = "dashboard";
   await target.loadURL(url).catch(() => {});
 }
@@ -383,6 +405,7 @@ function wireOrchestrator(): void {
   let stopWatching: (() => void) | undefined;
   const disconnect = () => {
     ready = null;
+    retryPage = undefined;
     stopWatching?.();
     stopWatching = undefined;
   };
@@ -397,7 +420,7 @@ function wireOrchestrator(): void {
       void loadStatusView(); // a restart/stop/error pulls the window back to status
     } else if (currentView === "status") {
       try {
-        target.webContents.send("state", state);
+        target.webContents.send("state", statusForWindow(state));
       } catch (e) {
         // A native window can disappear during the send. Surface unrelated errors.
         if (liveWindow() === target) throw e;
@@ -433,7 +456,7 @@ function wireOrchestrator(): void {
 function wireIpc(): void {
   ipcMain.handle("getState", (e) => {
     if (quitting || !isTrustedIpcSender(e.senderFrame, liveWindow()?.webContents.mainFrame, STATUS_FILE_PATH)) return null;
-    return orchestrator.snapshot();
+    return statusForWindow(orchestrator.snapshot());
   });
   ipcMain.handle("action", async (e, id: unknown, payload: unknown) => {
     // The dashboard is web content — only the bundled status view may drive the app.
@@ -459,8 +482,7 @@ async function dispatchAction(id: string, payload?: unknown): Promise<void> {
       return;
     }
     case "openDashboard": {
-      const dash = orchestrator.snapshot().dashboardUrl;
-      if (dash) await loadDashboard(dash);
+      if (ready && retryPage && currentView === "status") await loadDashboard(retryPage);
       return;
     }
     case "quit":
