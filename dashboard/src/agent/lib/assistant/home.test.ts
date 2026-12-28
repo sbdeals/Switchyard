@@ -35,6 +35,27 @@ describe("which brain the engine is told to use", () => {
     expect(configOf(home(null)).model).toMatchObject({ default: "none" });
   });
 
+  it.each(["codex", "responses"] as const)("keeps %s on Responses at the internal door with a named Hermes provider", (speaks) => {
+    const plan = { ...brain(speaks), model: "gpt-6.3-astra", id: speaks === "codex" ? "chatgpt" as const : "openai" as const };
+    const files = homeFiles({ ...home(plan), token: "door-token", engine });
+    const config = JSON.parse(String(files.find(file => file.path === "config.yaml")!.content));
+    const base_url = `http://switchyard-door:8080/${speaks === "codex" ? "codex" : "v1"}`;
+    expect(config.model).toMatchObject({
+      provider: "custom:switchyard", default: plan.model, base_url, api_mode: "codex_responses", api_key: "${SWITCHYARD_DOOR_TOKEN}",
+    });
+    expect(config.providers).toEqual({
+      switchyard: { base_url, api_mode: "codex_responses", key_env: "SWITCHYARD_DOOR_TOKEN" },
+    });
+  });
+
+  it("leaves Chat Completions and Anthropic independent of the Responses endpoint", () => {
+    for (const model of [brain("chat"), brain("anthropic"), null]) {
+      const config = configOf(home(model));
+      expect(config.model).toMatchObject({ provider: "custom" });
+      expect(config).not.toHaveProperty("providers");
+    }
+  });
+
   it("only believes it can look at pictures if that brain can", () => {
     const told = (vision: boolean) => homeFiles({ ...home({ ...brain("chat"), vision }), token: "t", engine }).find(({ path }) => path === "SOUL.md")!.content;
     expect(told(true)).toContain("read_owner_file reads it by its name. Pictures you see yourself, without a tool.\n");

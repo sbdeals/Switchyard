@@ -120,8 +120,8 @@ function assistantBox(): Box {
       { path: `${HELPER_HOME}/`, content: "", mode: 0o700, owner: HELPER_USER },
     ],
     // What it only reads when it starts.
-    // A box from before dashboard-managed memory must restart with both engine stores disabled.
-    stamp: sha256(JSON.stringify([ETC, tokenFor("api"), tokenFor("session"), "dashboard-memory"])),
+    // Restart older engines once to reload the named Responses endpoint and dashboard-managed memory.
+    stamp: sha256(JSON.stringify([ETC, tokenFor("api"), tokenFor("session"), "dashboard-memory", "named-responses"])),
     user: `${ASSISTANT_USER}:${ASSISTANT_USER}`, groups: [String(SHARED_GROUP)], readOnly: true,
     // For the assistant alone: what it puts there for a moment isn't for its helpers, and what they put there could be run by it.
     tmpfs: { "/tmp": `uid=${ASSISTANT_USER},gid=${ASSISTANT_USER},mode=700,size=256m` },

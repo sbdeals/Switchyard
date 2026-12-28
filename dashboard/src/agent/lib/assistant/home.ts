@@ -41,9 +41,16 @@ const WAYS: Record<ActiveBrain["speaks"], { path: string; api_mode?: string }> =
 
 function modelSettings(brain: ActiveBrain | null): Record<string, unknown> {
   const { path, ...mode } = WAYS[brain?.speaks ?? "chat"];
+  const base_url = `http://${DOOR}:8080/${path}`;
+  // Hermes drops codex_responses on a bare custom provider at an internal
+  // host. A named endpoint keeps the Responses protocol through the relay.
+  const responses = mode.api_mode === "codex_responses";
   return {
-    provider: "custom", base_url: `http://${DOOR}:8080/${path}`, ...mode, api_key: "${SWITCHYARD_DOOR_TOKEN}",
-    default: brain?.model ?? "none", context_length: brain?.contextLength ?? 65_536, supports_vision: brain?.vision ?? false,
+    model: {
+      provider: responses ? "custom:switchyard" : "custom", base_url, ...mode, api_key: "${SWITCHYARD_DOOR_TOKEN}",
+      default: brain?.model ?? "none", context_length: brain?.contextLength ?? 65_536, supports_vision: brain?.vision ?? false,
+    },
+    ...(responses && { providers: { switchyard: { base_url, ...mode, key_env: "SWITCHYARD_DOOR_TOKEN" } } }),
   };
 }
 
@@ -59,7 +66,7 @@ export function configOf({ settings, brain, timezone }: Home): Record<string, un
   return {
     _config_version: 61,
     timezone,
-    model: modelSettings(brain),
+    ...modelSettings(brain),
     mcp_servers: {
       switchyard: {
         url: `http://${DOOR}:8080/mcp`,
