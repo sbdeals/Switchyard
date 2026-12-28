@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { ArrowLeft, ArrowRight, Eye, KeyRound, NotebookPen, Sparkles } from "lucide-react";
 import { BrainPicker } from "@/agent/components/brain/BrainPicker";
@@ -8,7 +8,10 @@ import { Mark } from "@/agent/components/shell/Mark";
 import { api, problemText } from "@/agent/components/shell/api";
 import { useAssistant } from "@/agent/components/shell/assistant";
 import { useLive } from "@/agent/components/shell/live";
+import { useAgain } from "@/agent/components/shell/use-load";
 import { button, field, Problem } from "@/agent/components/shell/panel-ui";
+import type { AssistantInfo } from "@/agent/lib/assistant/types";
+import { awaySince, subscribeReach } from "@/agent/lib/reach";
 import { cn } from "@/agent/lib/utils";
 import { Plan } from "./Plan";
 
@@ -17,36 +20,52 @@ const STEPS: readonly Step[] = ["name", "brain", "wake"];
 const NAMES = ["Friday", "Robin", "Juno", "Ada"];
 const big = cn(button.strong, "rounded-xl px-5 py-3 text-[15px]");
 
-/** The first start: a name, a brain, and it wakes up. `onAwake`: it has said its first words, in this conversation. */
-export function Welcome({ apps, onAwake }: { apps: number; onAwake: (conversationId: string) => void }) {
-  const { info, reload } = useAssistant();
+type OpenChat = (conversationId: string | null) => void;
+
+/** A lost response can mean the assistant is already starting. Retry reads, never the owner's action. */
+export function useWelcome(onAwake: OpenChat) {
+  const { info, reload, saved } = useAssistant();
   const [step, setStep] = useState<Step>("name");
-  const [name, setName] = useState(info?.name ?? NAMES[0]);
-  const [ownerName, setOwnerName] = useState(info?.ownerName ?? "");
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
   const waking = info?.on ?? false;
-  const brain = info?.brain ?? null;
-  const clean = name.trim();
-
+  const greeting = info?.greeting;
+  useEffect(() => {
+    if (greeting !== undefined) onAwake(greeting);
+  }, [greeting, onAwake]);
+  // A greeting is sent once. The connection may first open (or reopen) after it.
+  useEffect(() => subscribeReach(() => { if (awaySince() === null) void reload(); }), [reload]);
   useLive((event) => {
-    if (event.type === "message" && event.message.role === "assistant") onAwake(event.message.conversationId);
-  });
+    if (event.type === "message" && event.message.role === "assistant") void reload();
+  }, undefined, () => void reload());
+  useAgain(waking || (step === "wake" && Boolean(problem)), reload);
 
   const save = async (body: Record<string, unknown>, next?: Step) => {
     setProblem("");
     setBusy(true);
     try {
-      await api("/api/agent/assistant", { body });
-      await reload();
+      const nextInfo = await api<AssistantInfo>("/api/agent/assistant", { body, signal: AbortSignal.timeout(15_000) });
+      if (!nextInfo) throw new Error("Switchyard didn't confirm that change.");
+      saved(nextInfo);
       if (next) setStep(next);
     } catch (error) {
       setProblem(problemText(error));
+      if (body.on) void reload();
     } finally {
       setBusy(false);
     }
   };
   const wake = () => save({ on: true, timezone: Intl.DateTimeFormat().resolvedOptions().timeZone });
+  return { info, reload, step, setStep, problem: waking ? "" : problem, busy, waking, save, wake };
+}
+
+/** The first start: a name, a brain, and it wakes up. */
+export function Welcome({ apps, onAwake }: { apps: number; onAwake: OpenChat }) {
+  const { info, reload, step, setStep, problem, busy, waking, save, wake } = useWelcome(onAwake);
+  const [name, setName] = useState(info?.name ?? NAMES[0]);
+  const [ownerName, setOwnerName] = useState(info?.ownerName ?? "");
+  const brain = info?.brain ?? null;
+  const clean = name.trim();
   const now = waking ? "wake" : step;
   const back = STEPS[STEPS.indexOf(now) - 1];
 
@@ -124,7 +143,7 @@ export function Welcome({ apps, onAwake }: { apps: number; onAwake: (conversatio
                   <div className="mt-6"><Problem text={problem || (waking && info?.presence === "problem" ? info.note : "")} /></div>
                   {waking ? <Waking note={info?.presence === "problem" ? "Trying again" : info?.note || "One moment"} /> : (
                     <>
-                      <button type="button" disabled={busy || !brain} onClick={() => void wake()} className={big}><Sparkles className="size-4" aria-hidden="true" /> Wake {clean} up</button>
+                      <button type="button" disabled={busy || !brain} onClick={() => void wake()} className={big}><Sparkles className="size-4" aria-hidden="true" /> {busy ? "Starting…" : `Wake ${clean} up`}</button>
                       <p className="mt-3 text-[13.5px] text-[var(--color-fg-subtle)]">The first time, this downloads 1.4 GB. That can take a few minutes.</p>
                     </>
                   )}

@@ -8,6 +8,8 @@ export interface AssistantInfo {
   on: boolean;
   /** It was never on before: the owner sees the welcome. */
   isNew: boolean;
+  /** Absent until the greeting starts. Null if it predates this field or was deleted. */
+  greeting?: string | null;
   name: string;
   ownerName: string;
   presence: Presence;

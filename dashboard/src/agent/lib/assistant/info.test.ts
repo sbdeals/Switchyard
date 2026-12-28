@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { askOwner } from "../core/approvals";
 import { closeDb } from "../core/db";
+import { changeSettings } from "../core/settings";
 import { closeIncident, ignoreIncident, openIncident } from "../watch/incidents";
+import { createConversation, deleteConversation } from "./conversations";
 import { assistantInfo, privacyOf } from "./info";
 
 vi.mock("server-only", () => ({}));
@@ -9,6 +11,18 @@ vi.mock("./engine", () => ({ report: vi.fn() }));
 
 beforeEach(() => vi.stubEnv("SWITCHYARD_DB", ":memory:"));
 afterEach(() => { closeDb(); vi.unstubAllEnvs(); });
+
+it("recovers the greeting by ID and keeps older or deleted greetings out of setup", () => {
+  expect(assistantInfo().greeting).toBeUndefined();
+  changeSettings("assistant", { on: true, greeted: true });
+  expect(assistantInfo()).toMatchObject({ isNew: false, greeting: null });
+  const { id } = createConversation({ title: "Hello" });
+  changeSettings("assistant", { greeting: id });
+  createConversation({ title: "Hello" });
+  expect(assistantInfo().greeting).toBe(id);
+  deleteConversation(id);
+  expect(assistantInfo()).toMatchObject({ isNew: false, greeting: null });
+});
 
 it("counts what waits for the owner and what is wrong, but not what they know about or what is over", async () => {
   expect(assistantInfo()).toMatchObject({ waiting: 0, wrong: 0 });

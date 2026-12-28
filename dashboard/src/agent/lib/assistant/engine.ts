@@ -823,8 +823,8 @@ export async function greet(): Promise<void> {
   // Asked last: two signs of waking up can come together.
   const { greeted, ownerName } = getSettings("assistant");
   if (greeted) return;
-  changeSettings("assistant", { greeted: true });
   const { id } = createConversation({ title: "Hello" });
+  changeSettings("assistant", { greeted: true, greeting: id });
   await tell(id, [
     `You have just been switched on for the very first time. ${ownerName || "The owner"} is looking at this page right now.`,
     "Call list_apps once to see what is there. Then say hello in two or three short sentences: your name, what you found, and what you can do for them.",

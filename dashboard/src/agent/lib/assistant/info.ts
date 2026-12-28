@@ -4,6 +4,7 @@ import { listApprovals } from "../core/approvals";
 import { getSettings, type Settings } from "../core/settings";
 import { listIncidents } from "../watch/incidents";
 import { CODERS } from "./coder-list";
+import { getConversation } from "./conversations";
 import { getPresence } from "./presence";
 import type { AssistantInfo } from "./types";
 
@@ -28,6 +29,7 @@ export function assistantInfo(brain: AssistantInfo["brain"] = null): AssistantIn
   return {
     on: settings.on,
     isNew: !settings.on && !settings.greeted,
+    ...(settings.greeted && { greeting: settings.greeting && getConversation(settings.greeting) ? settings.greeting : null }),
     name: settings.name,
     ownerName: settings.ownerName,
     presence: settings.on ? presence : "off",

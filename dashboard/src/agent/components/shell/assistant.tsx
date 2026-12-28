@@ -10,8 +10,9 @@ interface AssistantContextValue {
   /** null: this person may not use the assistant, or it could not be loaded. */
   info: AssistantInfo | null;
   reload(): Promise<void>;
+  saved(next: AssistantInfo): void;
 }
-const AssistantContext = createContext<AssistantContextValue>({ info: null, reload: async () => {} });
+const AssistantContext = createContext<AssistantContextValue>({ info: null, reload: async () => {}, saved: () => {} });
 
 export function AssistantProvider({ initial, children }: { initial: AssistantInfo | null; children: React.ReactNode }) {
   const [info, setInfo] = useState(initial);
@@ -19,13 +20,22 @@ export function AssistantProvider({ initial, children }: { initial: AssistantInf
   if (!info && initial) setInfo(initial);
   const loading = useRef<Promise<void> | null>(null);
   const asked = useRef(false);
+  const revision = useRef(0);
+  const saved = useCallback((next: AssistantInfo) => {
+    // A GET started before this save may still arrive and undo the new selection.
+    revision.current++;
+    setInfo(next);
+  }, []);
   const reload = useCallback(() => {
     // Several events can arrive for one change: one request at a time, and one more for what came during it.
     asked.current = true;
     loading.current ??= (async () => {
       while (asked.current) {
         asked.current = false;
-        await api<AssistantInfo>("/api/agent/assistant").then(setInfo, () => { /* Keep what was there; the next event tries again. */ });
+        const before = revision.current;
+        await api<AssistantInfo>("/api/agent/assistant", { signal: AbortSignal.timeout(15_000) }).then((next) => {
+          if (next && before === revision.current) setInfo(next);
+        }, () => { /* Keep what was there; the next event tries again. */ });
       }
       loading.current = null;
     })();
@@ -38,7 +48,7 @@ export function AssistantProvider({ initial, children }: { initial: AssistantInf
       void reload();
     }
   }, () => void reload());
-  return <AssistantContext.Provider value={{ info, reload }}>{children}</AssistantContext.Provider>;
+  return <AssistantContext.Provider value={{ info, reload, saved }}>{children}</AssistantContext.Provider>;
 }
 
 export const useAssistant = (): AssistantContextValue => useContext(AssistantContext);

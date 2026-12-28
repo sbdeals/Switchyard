@@ -34,6 +34,8 @@ export interface Settings {
     timezone: string;
     /** It has said its first words. */
     greeted: boolean;
+    /** Lets a setup page that missed the live greeting recover the right conversation. */
+    greeting: string | null;
   };
   brain: {
     /** Null: not chosen yet. */
@@ -102,7 +104,7 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   memory: { enabled: false, memories: [], imported: false },
   assistant: {
-    on: false, name: "Friday", ownerName: "", care: "risky", projects: "all", internet: false, folders: [], coders: [], watch: true, timezone: "", greeted: false,
+    on: false, name: "Friday", ownerName: "", care: "risky", projects: "all", internet: false, folders: [], coders: [], watch: true, timezone: "", greeted: false, greeting: null,
   },
   brain: { id: null, model: null, private: false, monthlyLimit: null, url: null, choices: {}, options: {}, here: [], pieces: {} },
   voice: { on: false, voice: "Hadley", speak: "spoken" },

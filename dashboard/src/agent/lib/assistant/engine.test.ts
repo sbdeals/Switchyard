@@ -68,7 +68,7 @@ import { finishActivity, listActivity, recordActivity } from "../core/activity";
 import { listApprovals } from "../core/approvals";
 import { closeDb, db } from "../core/db";
 import { publish, subscribe } from "../core/live";
-import { changeSettings } from "../core/settings";
+import { changeSettings, getSettings } from "../core/settings";
 import type { LiveEvent, Step } from "../core/types";
 import * as registry from "../gateway/registry";
 import * as dokploy from "../dokploy";
@@ -1107,6 +1107,7 @@ describe("telling it something", () => {
     await Promise.all([greet(), greet()]);
     await settled();
     expect(listConversations().map(({ title }) => title)).toEqual(["Hello"]);
+    expect(getSettings("assistant").greeting).toBe(listConversations()[0].id);
   });
 
   it("says hello once in its life, as soon as it has a brain", async () => {
