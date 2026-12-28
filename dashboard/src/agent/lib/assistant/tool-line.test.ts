@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EngineError } from "./link";
-import { bringTools, lookAtTools, toolLine } from "./tool-line";
+import { bringTools, lookAtTools, toolLine, toolsNeedRefresh } from "./tool-line";
 
 type Ours = { connected: boolean; status: string; tools: number };
 const up: Ours = { connected: true, status: "connected", tools: 33 };
@@ -31,6 +31,53 @@ describe("the engine's list of Switchyard's tools", () => {
     const line = engine(up);
     expect(await bringTools(line, async () => now)).toBe("there");
     expect(line.calls).toEqual(["mcp.servers.status", "reload.mcp"]);
+  });
+
+  it("lets a surviving engine answer after restart, then refreshes open chats on the first real read", async () => {
+    toolLine.wasRead(null);
+    const line = engine(up);
+    const done = bringTools(line, async () => now);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await done).toBe("unverified");
+    expect(toolLine.isOld(now.stamp)).toBe(true);
+    expect(await toolsNeedRefresh(line, now)).toBe(false);
+    expect(await toolsNeedRefresh(line, { ...now, stamp: "changed" })).toBe(true);
+    expect(line.calls).not.toContain("reload.mcp");
+    toolLine.wasRead(now.stamp);
+    expect(await toolsNeedRefresh(line, now)).toBe(true);
+    expect(await bringTools(line, async () => now)).toBe("there");
+    expect(await toolsNeedRefresh(line, now)).toBe(false);
+    expect(line.calls.filter(call => call === "reload.mcp")).toHaveLength(1);
+  });
+
+  it("uses the notification stream when it comes back during the grace period", async () => {
+    toolLine.wasRead(null);
+    const line = engine(up);
+    const done = bringTools(line, async () => now);
+    await vi.advanceTimersByTimeAsync(500);
+    const tell = vi.fn(() => toolLine.wasRead(now.stamp));
+    const stop = toolLine.listen(tell);
+    try {
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await done).toBe("there");
+      expect(tell).toHaveBeenCalledOnce();
+      expect(line.calls.at(-1)).toBe("reload.mcp");
+    } finally { stop(); }
+  });
+
+  it("keeps waiting on a known stale stamp or a different count even without a listener", async () => {
+    for (const was of ["before", null]) {
+      toolLine.wasRead(was);
+      const line = engine(was === null ? { ...up, tools: 32 } : up);
+      const finished = vi.fn();
+      const done = bringTools(line, async () => now).then(finished);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(finished).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(45_000);
+      await done;
+      expect(finished).toHaveBeenCalledWith("old");
+      expect(line.calls).not.toContain("reload.mcp");
+    }
   });
 
   it("is read again if it is another one, also if only the words are different", async () => {

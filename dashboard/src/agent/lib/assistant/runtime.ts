@@ -22,7 +22,7 @@ import { settleHelpers } from "./helper-home";
 import { EngineLink, type EngineEvent } from "./link";
 import { recoverMemories } from "./memory";
 import { tokenFor } from "./tokens";
-import { bringTools, lookAtTools, type Now } from "./tool-line";
+import { bringTools, toolsNeedRefresh, type Now } from "./tool-line";
 
 /** Hermes Agent 1.1.1. Pinned: the live line uses its inner protocol. Try the tests in runtime.live.test.ts before changing it. */
 const IMAGE = process.env.SWITCHYARD_ASSISTANT_IMAGE || "nousresearch/hermes-agent@sha256:ddd4943cdf27b97202d3d045490bc4413cddfffd7d91ba7b04f06964b977ec6f";
@@ -139,7 +139,7 @@ async function toolsNow(): Promise<Now> {
 /** Without its tools it could only say that it can't do anything. */
 async function giveTools(link: EngineLink): Promise<void> {
   const are = await bringTools(link, toolsNow);
-  if (are === "there") return;
+  if (are === "there" || are === "unverified") return;
   console.warn(`[assistant] its engine doesn't have Switchyard's tools yet (${are})`);
   if (are !== "stuck" || Date.now() - state.unstuck < UNSTICK_EVERY_MS) return; // The next look tries again.
   state.unstuck = Date.now();
@@ -287,7 +287,7 @@ export function keepAssistant(): void {
     try {
       if (!state.link?.connected) return await bringAssistant();
       await syncDoor();
-      if (!state.tools && await lookAtTools(state.link, await toolsNow()) !== "there") await refreshTools();
+      if (!state.tools && await toolsNeedRefresh(state.link, await toolsNow())) await refreshTools();
     } catch { /* bringAssistant has said why; the next look tries again */ } finally { busy = false; }
   };
   state.loop = setInterval(look, LOOK_EVERY_MS);
