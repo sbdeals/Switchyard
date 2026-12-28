@@ -53,6 +53,41 @@ restart the client. Desktop and the CLI share the same local configuration.
 The copied command contains no credentials. See the [MCP guide](../mcp/README.md)
 for the tools this makes available.
 
+## Connect to a second local installation
+
+Use `--connect-local` when Switchyard and Dokploy are already running on
+separate, trusted loopback ports. Add `--agent` to open Agent directly. The
+window title shows the dashboard port. The tray offers **Show** and **Quit**.
+
+Set `SWITCHYARD_CONFIG` for this launch to the absolute path of the second
+installation's private JSON profile. It must contain `dashboardPort`,
+`dokployPort`, `adminEmail`, `adminPassword` and `sessionSecret` from that
+installation. Specify both ports as numbers. Leave `dokployUrl` empty or
+use the matching local HTTP address. Keep the file private and never copy
+credentials between installations.
+
+From a PowerShell window in the directory containing the executable, run
+
+```powershell
+$previous = $env:SWITCHYARD_CONFIG
+try {
+  $env:SWITCHYARD_CONFIG = (Resolve-Path -LiteralPath '.\second\config.json').Path
+  Start-Process -FilePath '.\Switchyard.exe' -ArgumentList '--connect-local', '--agent'
+} finally {
+  $env:SWITCHYARD_CONFIG = $previous
+}
+```
+
+The app keeps Electron data beside the profile in `config.json.desktop` and
+uses a fresh in-memory session. It checks dashboard and Dokploy readiness,
+signs in using the profile, and verifies the session against the dashboard.
+If those checks fail or sign-in requires a verification code, the client
+stops. For interactive sign-in, open the local dashboard in a browser.
+
+This mode skips Docker setup, repairs, desktop updates and the Windows
+login setting. Dashboard actions still affect the connected installation
+with the signed-in account's permissions. Signing out closes the client.
+
 Stop keeps deployed workloads running and preserves all volumes; ingress
 stops, so app URLs may be unavailable. Reset deletes Dokploy metadata and
 control-plane data, leaving workloads and their volumes orphaned. Remove

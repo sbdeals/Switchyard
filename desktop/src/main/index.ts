@@ -16,12 +16,13 @@ import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Menu, Notification, s
 import { CONTROL_PLANE_RESET_NOTICE } from "../../../cli/src/core/control-plane.js";
 import { watchApprovals } from "./approvals.js";
 import { establishDashboardSession, SESSION_COOKIE } from "./autologin.js";
+import { clientSession, connectLocalClient, prepareLocalClient } from "./local-client.js";
 import { initLogging, log, logFilePath } from "./logging.js";
 import type { ReadyInfo, UiState } from "./orchestrator.js";
 import { Orchestrator } from "./orchestrator.js";
 import { augmentPath, DOCKER_INSTALL_DOCS_URL, DOCKER_LICENSE_URL } from "./prereqs.js";
 import { loadSettings, saveSettings } from "./settings.js";
-import { createTray, refreshTray, TrayDeps } from "./tray.js";
+import { createClientTray, createTray, refreshTray, TrayDeps } from "./tray.js";
 import { checkForUpdatesInteractive, initUpdater, setUpdateChannel } from "./updater.js";
 import { isAgentPage, isTrustedIpcSender, navigationDecision, pageAfterSignIn, permissionDecision, shouldShowStatusOnLoadFailure } from "./url-policy.js";
 import { DESKTOP_VERSION } from "./version.js";
@@ -42,8 +43,9 @@ let signingIn = Promise.resolve(false);
 let quitting = false;
 let asking = false;
 
-const orchestrator = new Orchestrator();
-const settings = loadSettings();
+let client: ReadyInfo | undefined;
+let orchestrator: Orchestrator;
+let settings: ReturnType<typeof loadSettings>;
 
 // Smoke mode runs windowless (often in headless/sandboxed environments where
 // no GPU exists); --gpu-safe / SWITCHYARD_DISABLE_GPU cover machines and
@@ -71,54 +73,87 @@ app.on("child-process-gone", (_e, details) => {
   }
 });
 
-if (!app.requestSingleInstanceLock()) {
-  app.quit();
-} else {
+launch();
+
+function launch(): void {
+  if (process.argv.includes("--connect-local")) {
+    try {
+      client = prepareLocalClient();
+    } catch {
+      return clientFailure("Set SWITCHYARD_CONFIG to the absolute path of a separate local profile with both ports and sign-in details.");
+    }
+  } else {
+    orchestrator = new Orchestrator();
+    settings = loadSettings();
+  }
+  if (!app.requestSingleInstanceLock()) return app.quit();
   // A second launch must not navigate away from work in the existing window.
   app.on("second-instance", () => showWindow());
   void main();
 }
 
+function clientFailure(message: string): void {
+  if (quitting) return;
+  dialog.showErrorBox("Switchyard local connection", message);
+  app.quit();
+}
+
 async function main(): Promise<void> {
   await app.whenReady();
-  app.setAppUserModelId("dev.switchyard.desktop");
+  app.setAppUserModelId(client ? "dev.switchyard.desktop.local" : "dev.switchyard.desktop");
   initLogging();
-  augmentPath();
+  if (!client) augmentPath();
 
-  if (SMOKE) {
+  if (SMOKE && !client) {
     runSmoke();
     return;
   }
 
   if (app.isPackaged && process.platform !== "darwin") Menu.setApplicationMenu(null);
-  applyLoginItem();
-
-  const hiddenLaunch = !openAgent &&
-    (process.argv.includes("--hidden") || app.getLoginItemSettings().wasOpenedAtLogin);
-
-  createWindow(!hiddenLaunch);
-  createTray(trayDeps());
-  initUpdater(leavePage, settings.updateChannel);
-  wireOrchestrator();
-  wireIpc();
-
   app.on("activate", () => showWindow()); // macOS dock click
   app.on("before-quit", (e) => {
     if (asking) e.preventDefault();
     else quitting = true;
   });
-  // On a Mac, an update closes the window before "before-quit".
-  autoUpdater.on("before-quit-for-update", () => {
-    quitting = true;
-  });
   app.on("window-all-closed", () => {
     /* keep running in the tray on every platform */
   });
 
+  if (client) {
+    try {
+      await connectLocalClient(client, openAgent);
+      if (quitting) return;
+      ready = client;
+      createWindow(true);
+      createClientTray(clientTitle(client), showWindow, () => app.quit());
+      const stop = watchApprovals(clientSession(), client.dashboardUrl, notify);
+      win?.once("closed", stop);
+      await loadDashboard(client.dashboardUrl + (openAgent ? "/agent" : ""));
+    } catch {
+      clientFailure("Could not connect to the local dashboard. Check that both services are running and this profile can sign in.");
+    }
+    return;
+  }
+
+  applyLoginItem();
+  const hiddenLaunch = !openAgent &&
+    (process.argv.includes("--hidden") || app.getLoginItemSettings().wasOpenedAtLogin);
+  createWindow(!hiddenLaunch);
+  createTray(trayDeps());
+  initUpdater(leavePage, settings.updateChannel);
+  wireOrchestrator();
+  wireIpc();
+  // On a Mac, an update closes the window before "before-quit".
+  autoUpdater.on("before-quit-for-update", () => {
+    quitting = true;
+  });
   void orchestrator.run({ agent: openAgent });
 }
 
 // ---- window ------------------------------------------------------------------
+
+const clientTitle = (info: ReadyInfo) => `Switchyard · Local connection · 127.0.0.1:${info.cfg.dashboardPort}`;
+const dashboardOrigin = () => client?.dashboardUrl ?? orchestrator.snapshot().dashboardUrl;
 
 // Electron can destroy the contents before "closed". Updater logs can arrive
 // even later, after both the renderer and the native window are gone.
@@ -137,13 +172,14 @@ function createWindow(show: boolean): void {
     show,
     backgroundColor: "#0b101c",
     icon: join(__dirname, "window.png"),
-    title: "Switchyard",
+    title: client ? clientTitle(client) : "Switchyard",
     webPreferences: {
-      preload: join(__dirname, "preload.cjs"),
+      ...(client ? { session: clientSession() } : { preload: join(__dirname, "preload.cjs") }),
       contextIsolation: true,
       nodeIntegration: false,
     },
   });
+  if (client) win.on("page-title-updated", (event) => event.preventDefault());
   win.once("closed", () => {
     win = null;
   });
@@ -160,8 +196,8 @@ function createWindow(show: boolean): void {
   // Only the local status view and the dashboard render inside the app —
   // everything else (deployed app URLs, GitHub, Dokploy) opens in the browser.
   const decideNavigation = (url: string) =>
-    navigationDecision(url, STATUS_FILE_PATH, orchestrator.snapshot().dashboardUrl);
-  const afterSignIn = (url: string) => pageAfterSignIn(url, orchestrator.snapshot().dashboardUrl);
+    navigationDecision(url, STATUS_FILE_PATH, dashboardOrigin());
+  const afterSignIn = (url: string) => pageAfterSignIn(url, dashboardOrigin());
   let answering = false;
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (afterSignIn(url)) {
@@ -169,17 +205,21 @@ function createWindow(show: boolean): void {
       if (answering) return { action: "deny" };
       answering = true;
       void signInAgain().then(async (ok) => {
-        if (!ok && !(await signingIn)) return loadDashboard(url);
+        if (!ok && !(await signingIn)) {
+          if (client) return clientFailure("Could not sign in again with the local profile.");
+          return loadDashboard(url);
+        }
         const target = liveWindow();
         if (target && !quitting) await dialog.showMessageBox(target, { type: "info", title: "Switchyard", message: "You're signed in again.", detail: "Repeat your last step." });
       }).finally(() => { answering = false; });
-    } else if (decideNavigation(url) !== "deny") {
+    } else if (!client && decideNavigation(url) !== "deny") {
       const { protocol } = new URL(url);
       if (protocol === "http:" || protocol === "https:") void shell.openExternal(url);
     }
     return { action: "deny" };
   });
   const guardNavigation = (e: { preventDefault(): void }, url: string) => {
+    if (client && !url.startsWith(client.dashboardUrl + "/")) return e.preventDefault();
     const decision = decideNavigation(url);
     if (decision !== "allow") {
       e.preventDefault();
@@ -188,7 +228,11 @@ function createWindow(show: boolean): void {
   };
   const onNavigated = (_e: unknown, url: string) => {
     const page = afterSignIn(url);
-    if (page) void signInAgain().then((ok) => { if (ok) void loadDashboard(page); });
+    if (page) void signInAgain().then(async (ok) => {
+      if (ok) void loadDashboard(page);
+      else if (client && !(await signingIn)) clientFailure("Could not sign in again with the local profile.");
+    });
+    else if (client && url.split(/[?#]/)[0] === client.dashboardUrl + "/login") app.quit();
   };
   win.webContents.on("did-navigate", onNavigated);
   win.webContents.on("did-navigate-in-page", onNavigated);
@@ -207,7 +251,7 @@ function createWindow(show: boolean): void {
         permission,
         requestingUrl,
         STATUS_FILE_PATH,
-        orchestrator.snapshot().dashboardUrl,
+        dashboardOrigin(),
         details.isMainFrame && contents && isAgentPage(contents.getURL(), ready?.dashboardUrl) ? [details.mediaType] : undefined,
       );
     },
@@ -217,7 +261,7 @@ function createWindow(show: boolean): void {
     const requestingUrl = details.requestingUrl || (details.isMainFrame ? contents.getURL() : "");
     const media = "mediaTypes" in details && details.isMainFrame && isAgentPage(contents.getURL(), ready?.dashboardUrl)
       ? details.mediaTypes : undefined;
-    const allowed = permissionDecision(permission, requestingUrl, STATUS_FILE_PATH, orchestrator.snapshot().dashboardUrl, media);
+    const allowed = permissionDecision(permission, requestingUrl, STATUS_FILE_PATH, dashboardOrigin(), media);
     if (allowed && permission === "media" && process.platform === "darwin") {
       void systemPreferences.askForMediaAccess("microphone").then(callback, () => callback(false));
     } else callback(allowed);
@@ -246,14 +290,18 @@ function createWindow(show: boolean): void {
       if (quitting) target.once("closed", () => app.quit());
     } else quitting = false;
   });
-  win.webContents.on("did-fail-load", (_e, code, desc, url) => {
+  win.webContents.on("did-fail-load", (_e, code, desc, url, mainFrame) => {
     if (shouldShowStatusOnLoadFailure(currentView, code)) {
+      if (client) {
+        if (mainFrame) clientFailure("The local dashboard stopped responding. Check the connection and open Switchyard again.");
+        return;
+      }
       log(`Dashboard window failed to load (${code} ${desc} at ${url}) — showing status view.`);
       void loadStatusView();
     }
   });
 
-  void loadStatusView();
+  if (!client) void loadStatusView();
 }
 
 async function loadStatusView(): Promise<void> {
@@ -296,7 +344,7 @@ async function loadDashboard(url: string): Promise<void> {
 async function signInAgain(): Promise<boolean> {
   if (!ready || ready.needsOwner || Date.now() - signedInAt < 60_000) return false;
   signedInAt = Date.now();
-  signingIn = establishDashboardSession(session.defaultSession, ready.cfg);
+  signingIn = establishDashboardSession(client ? clientSession() : session.defaultSession, ready.cfg);
   return signingIn;
 }
 

@@ -10,7 +10,7 @@ import ts from "typescript";
 
 // Use the real log -> Orchestrator -> Electron listeners. Substitute only the
 // native surfaces and the startup work, with no engine, installer or file writes.
-const scripts = ["logging", "settings", "tray", "url-policy", "orchestrator", "index"].map((name) => {
+const scripts = ["logging", "settings", "tray", "url-policy", "orchestrator", "local-client", "index"].map((name) => {
   const source = readFileSync(new URL(`../src/main/${name}.ts`, import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -18,26 +18,41 @@ const scripts = ["logging", "settings", "tray", "url-policy", "orchestrator", "i
   return [name, outputText];
 });
 
-async function desktop({ preferences, platform = "win32", writable = true, argv = [] } = {}) {
+const ordinary = path.resolve("default", "config.json");
+const separate = path.resolve("client", "config.json");
+const profile = { dokployPort: 4111, dashboardPort: 4222, adminEmail: "client@example.invalid", adminPassword: "fixture", sessionSecret: "fixture" };
+
+async function desktop({ preferences, platform = "win32", writable = true, argv = [], local = {} } = {}) {
+  const events = [];
   const app = Object.assign(new EventEmitter(), {
-    isPackaged: true, requestSingleInstanceLock: () => true, whenReady: async () => {},
-    getPath: () => ".", getLoginItemSettings: () => ({}), setLoginItemSettings() {}, setAppUserModelId() {},
+    isPackaged: true, requestSingleInstanceLock: () => { events.push("lock"); return true; }, whenReady: async () => {},
+    setPath: (name, dir) => events.push([name, dir]), quit: () => events.push("quit"),
+    getPath: () => ".", getLoginItemSettings: () => ({}), setLoginItemSettings() { events.push("login-item"); }, setAppUserModelId() {},
   });
   const autoUpdater = new EventEmitter();
   const ipc = {}, sent = [], file = [], dashboards = [];
   const updates = { preferences, channels: [], errors: [] };
-  const state = { app, autoUpdater, ipc, sent, file, dashboards, watchers: [], notifications: [], signIns: [], updates };
+  const state = { app, autoUpdater, ipc, sent, file, dashboards, watchers: [], notifications: [], signIns: [], updates, events };
   const contents = Object.assign(new EventEmitter(), {
     isDestroyed: () => !!contents.destroyed,
     getURL: () => contents.mainFrame.url,
     session: {
+      async fetch(url, options) {
+        events.push([url, options.credentials, options.redirect]);
+        return Response.json({}, { status: local.rejected ? 401 : 200 });
+      },
       setPermissionCheckHandler(handler) { this.check = handler; },
       setPermissionRequestHandler(handler) { this.request = handler; },
     },
     setWindowOpenHandler() {}, send: (...args) => sent.push(args),
   });
   const electron = {
-    app, autoUpdater, session: {}, dialog: {
+    app, autoUpdater, session: {
+      fromPartition: (name) => {
+        assert.equal(name, "local-client");
+        return contents.session;
+      },
+    }, dialog: {
       showMessageBoxSync: () => 0,
       showMessageBox: async (options) => {
         updates.prompt = options;
@@ -59,7 +74,7 @@ async function desktop({ preferences, platform = "win32", writable = true, argv 
       setContextMenu(menu) { assert.ok(!this.destroyed); this.menu = menu; }
     },
     BrowserWindow: class extends EventEmitter {
-      constructor(options) { super(); state.win = this; state.opened = options.show; }
+      constructor(options) { super(); state.win = this; state.opened = options.show; state.options = options; }
       isDestroyed() { return !!this.destroyed; }
       get webContents() { assert.ok(!this.destroyed); return contents; }
       isVisible() { assert.ok(!this.destroyed); return !!this.visible; }
@@ -73,18 +88,39 @@ async function desktop({ preferences, platform = "win32", writable = true, argv 
     },
   };
   const modules = {
-    electron, "node:path": path, "node:url": url, "node:events": { EventEmitter },
+    electron, "node:path": path, "node:url": url, "node:events": { EventEmitter }, "node:os": { homedir: () => "." },
     "node:fs": {
       mkdirSync() {}, appendFileSync: (_, line) => file.push(line),
-      existsSync: () => updates.preferences != null, readFileSync: () => updates.preferences,
+      realpathSync: (name) => name === separate && local.alias ? ordinary : name,
+      statSync: () => ({ nlink: local.links ?? 1, isFile: () => true }),
+      existsSync: (name) => name === ordinary || updates.preferences != null,
+      readFileSync: (name) => {
+        if (name === separate) return JSON.stringify({ ...profile, ...local.fields });
+        events.push("ordinary-read");
+        return updates.preferences;
+      },
       writeFileSync: (name, value) => {
         if (!writable || path.basename(name) !== "desktop.json") throw Error("read only");
         updates.preferences = value;
       },
     },
-    "../../../cli/src/core/config.js": { configPath: () => "config.json" },
+    "../../../cli/src/core/config.js": {
+      configPath: () => "config.json", configPathFor: () => ordinary, defaultConfig: () => ({}),
+      validateConfigPorts(cfg) { if (cfg.dashboardPort > 65535) throw Error("bad port"); },
+      assertLocalDokployEndpoint(cfg) { if (cfg.dokployUrl) throw Error("external"); },
+    },
+    "../../../cli/src/core/switchyard-container.js": {
+      waitSwitchyardHealthy: (port) => {
+        events.push(["health", port]);
+        return { shallow: true, deep: !local.offline, version: "1.2.1" };
+      },
+    },
     "./prereqs.js": { augmentPath() {} },
-    "./autologin.js": { establishDashboardSession: async () => { state.signIns.push(true); return true; } },
+    "./autologin.js": { establishDashboardSession: async (ses, cfg) => {
+      if (local.file) events.push(["login", ses === contents.session, cfg.adminEmail, cfg.dokployPort]);
+      state.signIns.push(true);
+      return !local.denied;
+    } },
     "./approvals.js": { watchApprovals: (_, dashboardUrl, notify) => {
       const watcher = { dashboardUrl, notify, stopped: false };
       state.watchers.push(watcher);
@@ -98,7 +134,7 @@ async function desktop({ preferences, platform = "win32", writable = true, argv 
   for (const [name, script] of scripts) {
     const exports = {};
     runInNewContext(script, {
-      exports, __dirname: ".", URL, process: { platform, env: {}, argv },
+      exports, __dirname: ".", URL, AbortSignal, process: { platform, env: { SWITCHYARD_CONFIG: local.file }, argv },
       require: (id) => modules[id] ?? {},
     });
     modules[`./${name}.js`] = exports;
@@ -107,6 +143,54 @@ async function desktop({ preferences, platform = "win32", writable = true, argv 
   await setImmediate();
   return { ...state, contents, ...modules["./logging.js"] };
 }
+
+test("--connect-local isolates storage before locking, verifies the profile and exposes only Show and Quit", async () => {
+  const client = await desktop({ argv: ["--connect-local", "--agent", "https://external.invalid/"], local: { file: separate } });
+  const { events, contents, options, win, tray, dashboards, ipc, updates, run } = client;
+  const base = "http://127.0.0.1:4222";
+  assert.deepEqual(events, [
+    ["userData", separate + ".desktop"], ["sessionData", separate + ".desktop"], "lock",
+    ["health", 4222], ["login", true, profile.adminEmail, 4111], [base + "/api/agent/assistant", "include", "error"],
+  ]);
+  assert.deepEqual(dashboards, [base + "/agent"]);
+  assert.equal(options.webPreferences.session, contents.session);
+  assert.equal(options.webPreferences.preload, undefined);
+  assert.match(options.title, /Local connection.*127\.0\.0\.1:4222/);
+  assert.deepEqual(Array.from(tray.menu, (item) => item.label), ["Show", "Quit"]);
+  assert.deepEqual(updates.channels, []);
+  assert.equal(run, undefined);
+  assert.deepEqual(ipc, {});
+  let blocked = 0;
+  win.emit("page-title-updated", { preventDefault: () => blocked++ });
+  contents.emit("will-navigate", { preventDefault: () => blocked++ }, "http://127.0.0.1:3001/agent");
+  assert.equal(blocked, 2);
+  contents.emit("did-navigate", {}, base + "/login?next=%2Fagent");
+  await setImmediate();
+  assert.deepEqual(events.at(-1), ["login", true, profile.adminEmail, 4111]);
+  assert.deepEqual(dashboards, [base + "/agent", base + "/agent"]);
+  contents.emit("did-navigate", {}, base + "/login");
+  assert.equal(events.at(-1), "quit");
+});
+
+test("--connect-local never falls back to normal startup, a default profile or a different account", async () => {
+  for (const local of [
+    {}, { file: "relative.json" }, { file: ordinary }, { file: separate, alias: true }, { file: separate, links: 2 },
+    { file: separate, fields: { adminPassword: "" } }, { file: separate, fields: { dashboardPort: undefined } },
+    { file: separate, fields: { dashboardPort: 77777 } }, { file: separate, fields: { dashboardPort: 4111 } },
+    { file: separate, fields: { dokployUrl: "https://external.invalid" } },
+    { file: separate, offline: true }, { file: separate, denied: true }, { file: separate, rejected: true },
+  ]) {
+    const { events, updates, dashboards, run, win } = await desktop({ argv: ["--connect-local"], local });
+    assert.equal(events.at(-1), "quit");
+    assert.ok(!events.includes("login-item") && !events.includes("ordinary-read"));
+    assert.equal(updates.errors.length, 1);
+    assert.doesNotMatch(updates.errors[0], /fixture|client@example/);
+    assert.deepEqual(updates.channels, []);
+    assert.deepEqual(dashboards, []);
+    assert.equal(run, undefined);
+    assert.equal(win, undefined);
+  }
+});
 
 test("--agent opens the signed-in local Agent once and leaves two-step verification intact", async () => {
   const dashboardUrl = "http://127.0.0.1:3101";

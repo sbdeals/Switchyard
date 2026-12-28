@@ -183,7 +183,7 @@ describe("the graphics card", () => {
   });
 
   it("has at least a name when no running container can use it", async () => {
-    put("proc/driver/nvidia/gpus/0000:01:00.0/information", "Model: \t\t NVIDIA GeForce RTX 3090\nIRQ:   \t\t 45\n");
+    put(`proc/driver/nvidia/gpus/${process.platform === "win32" ? "0000-01-00.0" : "0000:01:00.0"}/information`, "Model: \t\t NVIDIA GeForce RTX 3090\nIRQ:   \t\t 45\n");
     docker.containers = [{ Id: "broken", Env: ["NVIDIA_VISIBLE_DEVICES=all"] }];
     expect((await readMachine(roots())).gpu).toEqual({ name: "NVIDIA GeForce RTX 3090", used: null, memoryUsed: null, memoryTotal: null, temperature: null });
   });

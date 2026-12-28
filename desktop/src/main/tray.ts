@@ -112,6 +112,16 @@ async function showMcpSetup({ name, command }: typeof mcpClients[number]): Promi
   }
 }
 
+export function createClientTray(title: string, show: () => void, quit: () => void): void {
+  tray = new Tray(nativeImage.createFromPath(join(__dirname, "tray.png")));
+  tray.setToolTip(title);
+  tray.on("click", show);
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: "Show", click: show },
+    { label: "Quit", click: quit },
+  ]));
+}
+
 export function createTray(deps: TrayDeps): void {
   const image = nativeImage.createFromPath(join(__dirname, "tray.png"));
   tray = new Tray(image);
