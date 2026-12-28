@@ -196,7 +196,7 @@ const papersRead = tool<{ paper: number; part?: number }>({
     return {
       ok: true, summary: `Read “${paper.title}”${parts.length > 1 ? `, part ${part} of ${parts.length}` : ""}`,
       text: [
-        quoted(`paper ${id}`, [...fileOf(paper, about), "", text || "(There is no text on it.)"].join("\n")),
+        quoted(`paper ${id}`, ["Current record in Papers", ...fileOf(paper, about), "", "Original document text", text || "(There is no text on it.)"].join("\n")),
         part < parts.length ? `Read part ${part + 1} of ${parts.length} to go on.` : "", link ? `The owner sees the paper itself at ${link}` : "",
       ].filter(Boolean).join("\n"),
     };
@@ -209,9 +209,11 @@ function fileOf(paper: Paper, { senders, kinds }: { senders: Map<number, string>
   const field = (id: string | number) => paper.custom_fields.find((one) => one.field === id)?.value;
   const money = moneyOf(field(ids.amount));
   const due = field(ids.due);
+  const toPay = paper.tags.includes(Number(ids.toPay));
   return [
     `Title: ${paper.title}`, `Date: ${dayWords(paper.created)}`, senders.has(paper.correspondent ?? 0) ? `From: ${senders.get(paper.correspondent!)}` : "", kinds.has(paper.document_type ?? 0) ? `Kind: ${kinds.get(paper.document_type!)}` : "",
-    money ? `Amount: ${moneyWords(money)}` : "", due ? `${paper.tags.includes(Number(ids.toPay)) ? "To pay by" : "Was to pay by"}: ${dayWords(due)}` : "", paper.tags.includes(Number(ids.toPay)) && !due ? "Still to pay" : "",
+    money ? `Amount: ${moneyWords(money)}` : "", due ? `${toPay ? "To pay by" : "Was to pay by"}: ${dayWords(due)}` : "", toPay && !due ? "Still to pay" : "",
+    due && !toPay ? "Not marked as outstanding in Papers." : "",
   ].filter(Boolean);
 }
 

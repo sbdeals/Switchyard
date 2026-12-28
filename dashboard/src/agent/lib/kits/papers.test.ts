@@ -120,6 +120,22 @@ describe("reading a paper", () => {
     expect((await call("papers_read", { paper: 1, part: 9 })).text).toContain("Paper 1 has only 2 parts.");
     expect((await call("papers_read", { paper: 77 })).text).toContain("There is no paper 77.");
   });
+
+  it("distinguishes the current record from an invoice that still says unpaid after filing it as paid", async () => {
+    const original = "Flour invoice. Total $329.40. Due January 25, 2027. Payment status: Unpaid";
+    await office([{ title: "Flour invoice", content: original, document_type: 1, ...bill("USD329.40", "2027-01-25") }]);
+    const outstanding = async () => (await call("papers_to_pay", { until: "2028-01-31" })).text;
+    expect(await outstanding()).toContain("Together $329.40");
+    await call("papers_file", { paper: 1, paid: true });
+    const { text } = await call("papers_read", { paper: 1 });
+    expect(text).toContain("Current record in Papers\nTitle: Flour invoice");
+    expect(text).toContain("Amount: $329.40\nWas to pay by: Jan 25, 2027\nNot marked as outstanding in Papers.");
+    expect(text).toContain(`Original document text\n${original}`);
+    expect(await outstanding()).toContain("Nothing is marked as to pay");
+    await call("papers_file", { paper: 1, paid: false });
+    expect(await outstanding()).toContain("Together $329.40");
+    expect((await call("papers_read", { paper: 1 })).text).not.toContain("Not marked as outstanding");
+  });
 });
 
 describe("what is to pay", () => {
