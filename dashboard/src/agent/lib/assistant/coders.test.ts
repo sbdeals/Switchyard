@@ -17,7 +17,7 @@ const box = vi.hoisted(() => ({
 const calls = box.calls as Call[];
 let brain: Partial<ActiveBrain> | null = null;
 
-const removeWorker = vi.hoisted(() => vi.fn(async (_name: string) => {}));
+const removeWorker = vi.hoisted(() => vi.fn<(name: string) => Promise<void>>().mockResolvedValue());
 vi.mock("../containers", async (original) => ({
   ...(await original<typeof import("../containers")>()),
   removeDisposableBox: removeWorker,

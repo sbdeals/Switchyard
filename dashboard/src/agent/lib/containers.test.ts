@@ -2,7 +2,7 @@ import { Readable } from "node:stream";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
-const remove = vi.hoisted(() => vi.fn(async (_id: string, _options: object) => {}));
+const remove = vi.hoisted(() => vi.fn<(id: string, options: object) => Promise<void>>().mockResolvedValue());
 /** A pretend Docker, as the real ones were seen: 26 writes the option down and ignores it, 27 refuses it, 28 does it. */
 const docker = vi.hoisted(() => ({ version: "28.0.4", api: "1.48", platform: "Docker Engine - Community", networks: new Map<string, object>(), made: 0, download: [] as object[], box: null as { State: { Running: boolean } } | null }));
 vi.mock("dockerode", async () => {
