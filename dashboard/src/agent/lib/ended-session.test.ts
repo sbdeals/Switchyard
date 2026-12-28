@@ -35,6 +35,7 @@ const input: Partial<Record<keyof typeof actions, unknown[]>> = {
   generateComposeDomainAction: ["stack", "web", "shop", 80],
   generateDomainAction: ["app", "shop", 80],
   getDatabaseConnectionAction: ["postgres", "database"],
+  lifecycleAction: ["postgres", "database", "start"],
   loadComposeExportAction: ["Xk3_dQ8vTq1mZrYbN0aLw"],
   loadServiceCommandsAction: ["application", "app"],
   loadServiceEnvAction: ["application", "app"],
