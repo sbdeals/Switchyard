@@ -39,15 +39,20 @@ test("ensureSwitchyard rejects invalid replacement ports before any Docker calls
   }
 });
 
-test("the Agent gets host memory and local time without changing default container fingerprints", () => {
+test("Desktop adds the Agent bridge at dashboard creation and migrates overlay-only installs", () => {
   const cfg = defaultConfig("docker-desktop");
   const desktop = renderContainer(cfg, "1.0.0");
   const linux = renderContainer({ ...cfg, platform: "linux" }, "1.0.0");
+  const networks = ({ runArgs }) => runArgs.flatMap((arg, i) => arg === "--network" ? [runArgs[i + 1]] : []);
+  assert.deepEqual(networks(linux), ["dokploy-network"]);
+  assert.deepEqual(networks(desktop), ["dokploy-network", "name=switchyard-core,alias=switchyard"]);
+  assert.ok(desktop.runArgs.includes("127.0.0.1:3001:3001"));
   assert.ok(desktop.runArgs.includes(`SWITCHYARD_COMPUTER_MEMORY=${totalmem()}`));
   assert.ok(!linux.runArgs.some((arg) => arg.startsWith("SWITCHYARD_COMPUTER_MEMORY=")));
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   if (zone) assert.ok(linux.runArgs.includes(`TZ=${zone}`));
-  assert.equal(desktop.hash, linux.hash);
+  assert.notEqual(desktop.hash, linux.hash);
+  assert.equal(desktop.hash, renderContainer(cfg, "1.0.0").hash);
 });
 
 test("only an enabled alternate Desktop ingress port changes Agent app links", () => {
@@ -154,7 +159,8 @@ test("legacy HTTP logs mount only access.log, never the dynamic directory contai
   assert.ok(!plan.runArgs.some((arg) => arg.includes("source=/etc/dokploy/traefik/dynamic,")));
   const dedicated = renderContainer({ ...cfg, httpLogsSource: "/etc/dokploy/traefik/dynamic/switchyard-access/access.log" }, "1.0.0");
   assert.notEqual(plan.hash, dedicated.hash);
-  assert.equal(plan.hash, renderContainer({ ...cfg, platform: "docker-desktop" }, "1.0.0").hash);
+  const desktop = renderContainer({ ...cfg, platform: "docker-desktop" }, "1.0.0");
+  assert.equal(plan.runArgs[plan.runArgs.indexOf("--mount") + 1], desktop.runArgs[desktop.runArgs.indexOf("--mount") + 1]);
 });
 
 test("replacing a legacy log file recreates its bind while dedicated directory hashes stay stable", () => {

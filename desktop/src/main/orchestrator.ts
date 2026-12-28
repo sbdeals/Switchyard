@@ -22,7 +22,9 @@ import { nextFreePort, portFree } from "../../../cli/src/core/ports.js";
 import { serviceExists, servicePublishedPort } from "../../../cli/src/core/swarm.js";
 import {
   CONTAINER_NAME,
+  CORE_NETWORK,
   ensureSwitchyard,
+  inspectDesktopCoreNetwork,
   NETWORK_NAME,
   oldDashboardNote,
   renderContainer,
@@ -119,17 +121,19 @@ async function runningDashboard(cfg: SwitchyardConfig) {
     "{{.State.Running}}", "{{.Config.Image}}", '{{index .Config.Labels "switchyard.managed"}}',
     '{{index .Config.Labels "switchyard.config-hash"}}',
     `{{with index .NetworkSettings.Networks "${NETWORK_NAME}"}}{{.NetworkID}}{{end}}`,
+    `{{with index .NetworkSettings.Networks "${CORE_NETWORK}"}}{{.NetworkID}}{{end}}`,
     "{{json .NetworkSettings.Ports}}",
   ].join("|");
   const container = await docker(["container", "inspect", CONTAINER_NAME, "--format", format], { timeout: 5_000 });
   if (container.code !== 0) return;
-  const [running, image, managed, hash, networkId, ports] = container.stdout.trim().split("|");
-  if (running !== "true" || image !== plan.image || managed !== "true" || hash !== plan.hash || !networkId || !ports) return;
+  const [running, image, managed, hash, networkId, coreId, ports] = container.stdout.trim().split("|");
+  if (running !== "true" || image !== plan.image || managed !== "true" || hash !== plan.hash || !networkId || !coreId || !ports) return;
   const bindings = JSON.parse(ports)?.["3001/tcp"];
   if (!Array.isArray(bindings) || bindings.length !== 1 || bindings[0]?.HostIp !== "127.0.0.1" ||
       bindings[0].HostPort !== String(cfg.dashboardPort)) return;
   const network = await docker(["network", "inspect", NETWORK_NAME, "--format", "{{.Id}}"], { timeout: 5_000 });
   if (network.code !== 0 || network.stdout.trim() !== networkId) return;
+  if (await inspectDesktopCoreNetwork() !== coreId) return;
   if ((await servicePublishedPort("dokploy"))?.PublishedPort !== cfg.dokployPort) return;
   const health = await waitSwitchyardHealthy(cfg.dashboardPort, 5_000);
   if (health.shallow && health.version === CLI_VERSION && (health.deep || health.needsOwner)) return health;

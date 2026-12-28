@@ -51,11 +51,12 @@ async function start(env, failAt, signIn = "ok", health = healthy, agent) {
         }
         assert.equal(name, "switchyard");
         assert.match(fields, /switchyard.config-hash/);
+        assert.match(fields, /\.NetworkSettings\.Networks "switchyard-core"/);
         assert.doesNotMatch(fields, /Env|fixture/);
         const bindings = [{ HostIp: "127.0.0.1", HostPort: "3001" }];
         return { code: 0, stdout: [
           agent.running ?? true, agent.image ?? "test:" + version, agent.managed ?? true,
-          agent.hash ?? "expected", agent.network ?? "active",
+          agent.hash ?? "expected", agent.network ?? "active", agent.core ?? "bridge",
           JSON.stringify({ "3001/tcp": agent.bindings ?? bindings }),
         ].join("|") };
       },
@@ -76,7 +77,12 @@ async function start(env, failAt, signIn = "ok", health = healthy, agent) {
     "repair.js": { repairComposeStacks: () => { record("repair"); return { repaired: [], failures: [] }; } },
     "http-logs.js": { ensureHttpLogs: async () => record("http-logs") },
     "switchyard-container.js": {
-      CONTAINER_NAME: "switchyard", NETWORK_NAME: "dokploy-network",
+      CONTAINER_NAME: "switchyard", NETWORK_NAME: "dokploy-network", CORE_NETWORK: "switchyard-core",
+      inspectDesktopCoreNetwork: () => {
+        record("core");
+        if (agent.unsafeCore) throw new Error("Incompatible network");
+        return agent.missingCore ? null : "bridge";
+      },
       renderContainer: (cfg, tag) => {
         assert.equal(cfg, config);
         assert.equal(tag, version);
@@ -103,7 +109,7 @@ test("--agent reuses an exact running dashboard without writes, repairs or provi
     assert.equal(ready.dashboardUrl, "http://127.0.0.1:3001");
     assert.equal(ready.dokployUrl, "http://localhost:3000");
     assert.equal(ready.needsOwner, health.needsOwner);
-    assert.deepEqual(calls, ["container", "network", "health"]);
+    assert.deepEqual(calls, ["container", "network", "core", "health"]);
     assert.doesNotMatch(logs.join("\n"), /fixture/);
   }
 });
@@ -112,6 +118,7 @@ test("--agent falls back to normal startup for a mismatched, unverified or unhea
   for (const agent of [
     { existed: false }, { config: { expose: true } }, { env: { DOCKER_HOST: "ssh://external.invalid" } },
     { running: false }, { image: "other" }, { managed: false }, { hash: "different" }, { network: "obsolete" },
+    { core: "" }, { core: "obsolete" }, { missingCore: true }, { unsafeCore: true },
     { published: 8080 }, { bindings: [] }, { bindings: [{ HostIp: "0.0.0.0", HostPort: "3001" }] },
     { bindings: [{ HostIp: "127.0.0.1", HostPort: "3002" }] },
     { health: { version: "1.2.0" } }, { health: { deep: false } }, { health: { shallow: false } },

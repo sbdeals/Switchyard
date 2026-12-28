@@ -17,6 +17,9 @@ import { sha256, sleep } from "./util.js";
 
 export const CONTAINER_NAME = "switchyard";
 export const NETWORK_NAME = "dokploy-network";
+// Same bridge and ownership label as dashboard/src/agent/lib/containers.ts.
+export const CORE_NETWORK = "switchyard-core";
+const MANAGED_LABEL = "switchyard.managed";
 const HASH_LABEL = "switchyard.config-hash";
 
 export interface ContainerPlan {
@@ -96,6 +99,10 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
   const spec = {
     image,
     network: NETWORK_NAME,
+    // On Docker Desktop, attaching the first bridge to a running overlay-only
+    // container can break its published port. Include this in the fingerprint
+    // even when Agent already attached it late, so those installs migrate too.
+    ...(cfg.platform === "docker-desktop" ? { coreNetwork: `name=${CORE_NETWORK},alias=${CONTAINER_NAME}` } : {}),
     publish: `${bindHost}:${cfg.dashboardPort}:3001`,
     socket: "/var/run/docker.sock:/var/run/docker.sock",
     data: `${DATA_VOLUME_NAME}:/app/data`,
@@ -115,6 +122,7 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
     spec.restart,
     "--network",
     spec.network,
+    ...(spec.coreNetwork ? ["--network", spec.coreNetwork] : []),
     "-p",
     spec.publish,
     "-v",
@@ -128,7 +136,7 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
     ...hostClock(),
     ...(cfg.platform === "docker-desktop" ? ["-e", `SWITCHYARD_COMPUTER_MEMORY=${totalmem()}`] : []),
     "-l",
-    "switchyard.managed=true",
+    `${MANAGED_LABEL}=true`,
     "-l",
     `${HASH_LABEL}=${hash}`,
     image,
@@ -147,6 +155,32 @@ function hostClock(): string[] {
 
 export type EnsureResult = "unchanged" | "created" | "recreated";
 
+/** Also used by Desktop's read-only startup check. Only a confirmed absence returns null. */
+export async function inspectDesktopCoreNetwork(): Promise<string | null> {
+  const result = await docker(["network", "inspect", CORE_NETWORK, "--format",
+    `{{.Id}}|{{.Driver}}|{{.Scope}}|{{.Internal}}|{{.ConfigOnly}}|{{with .Labels}}{{index . "${MANAGED_LABEL}"}}{{if index . "com.docker.compose.project"}}-compose{{end}}{{end}}`,
+  ], { timeout: 5_000 });
+  if (result.code !== 0) {
+    if (/\b(?:network switchyard-core not found|no such network: switchyard-core)$/i.test(result.stderr.trim())) return null;
+    throw new UserError(`Docker could not inspect ${CORE_NETWORK}. Check your Docker context and permissions, then retry.`);
+  }
+  const id = /^([a-f0-9]{64})\|bridge\|local\|false\|false\|true$/.exec(result.stdout.trim())?.[1];
+  if (!id) throw new UserError(`An incompatible ${CORE_NETWORK} already exists. Switchyard needs its own managed, non-internal local bridge. Check the Docker context and network ownership before retrying.`);
+  return id;
+}
+
+async function ensureDesktopCoreNetwork(): Promise<string> {
+  const existing = await inspectDesktopCoreNetwork();
+  if (existing) return existing;
+  const created = await docker(["network", "create", "--driver", "bridge", "--label", `${MANAGED_LABEL}=true`, CORE_NETWORK]);
+  // Also validate the winner of a concurrent create before using its network.
+  if (created.code === 0 || /already exists/i.test(created.stderr)) {
+    const id = await inspectDesktopCoreNetwork();
+    if (id) return id;
+  }
+  throw new UserError(`Docker could not create ${CORE_NETWORK}. Check Docker's network settings and permissions, then retry.`);
+}
+
 export async function ensureSwitchyard(
   cfg: SwitchyardConfig,
   cliVersion: string,
@@ -162,15 +196,23 @@ export async function ensureSwitchyard(
     );
   }
 
+  const coreId = cfg.platform === "docker-desktop" ? await ensureDesktopCoreNetwork() : undefined;
+  const desktopFields = coreId
+    ? `{{with .Config.Labels}}{{index . "${MANAGED_LABEL}"}}{{end}}|{{ with index .NetworkSettings.Networks "${CORE_NETWORK}" }}{{ .NetworkID }}{{ end }}|`
+    : "";
   const existing = await docker([
     "inspect",
     CONTAINER_NAME,
     "--format",
-    `{{ index .Config.Labels "${HASH_LABEL}" }}|{{ .State.Running }}|{{ with index .NetworkSettings.Networks "${NETWORK_NAME}" }}{{ .NetworkID }}{{ end }}`,
+    `${desktopFields}{{ index .Config.Labels "${HASH_LABEL}" }}|{{ .State.Running }}|{{ with index .NetworkSettings.Networks "${NETWORK_NAME}" }}{{ .NetworkID }}{{ end }}`,
   ]);
   const exists = existing.code === 0;
+  if (coreId && exists && !existing.stdout.startsWith("true|")) {
+    throw new UserError(`A container named ${CONTAINER_NAME} is not managed by Switchyard. Check the Docker context and container ownership before retrying.`);
+  }
   // Leaving the Swarm deletes the network. A new one has the same name, but nobody reaches this container through it.
-  if (existing.stdout.trim() === `${plan.hash}|true|${network.stdout.trim()}`) return "unchanged";
+  const expected = `${coreId ? `true|${coreId}|` : ""}${plan.hash}|true|${network.stdout.trim()}`;
+  if (exists && existing.stdout.trim() === expected) return "unchanged";
 
   // Pull first so the old container keeps serving until the swap.
   log(`Pulling ${plan.image} ...`);

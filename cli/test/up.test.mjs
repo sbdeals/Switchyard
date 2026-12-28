@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 
-import { defaultConfig, ensureLocalIngress, ensureSwitchyard, isStrongPassword, loadConfig, portFree, saveConfig, upCommand } from "../dist/lib.js";
+import { defaultConfig, ensureLocalIngress, ensureSwitchyard, isStrongPassword, loadConfig, portFree, renderContainer, saveConfig, upCommand } from "../dist/lib.js";
 
 const host = (port) => ({ Protocol: "tcp", TargetPort: 3000, PublishedPort: port, PublishMode: "host" });
 
@@ -410,7 +410,9 @@ test("in a terminal, `up` says whether a running Dokploy has an account", { time
 
 /** Lets `up` get to its end. */
 const working = { ports: [host(3000)], busy: [3000], accepts: "Fixture-1" };
-const network = (args) => args[0] === "network" ? {} : args[0] === "container" && args[2] === "dokploy-traefik" ? { stdout: "running 0" } : undefined;
+const coreId = "a".repeat(64);
+const coreNetwork = (id = coreId) => ({ stdout: `${id}|bridge|local|false|false|true\n` });
+const network = (args) => args[0] === "network" ? (args[2] === "switchyard-core" ? coreNetwork() : {}) : args[0] === "container" && args[2] === "dokploy-traefik" ? { stdout: "running 0" } : undefined;
 
 test("two-step sign-in leaves the dashboard accessible and reports pending owner access", async (t) => {
   const { up } = setup(t, { ...working, docker: network });
@@ -551,6 +553,68 @@ test("`up` says when the settings keep the dashboard on an old version", async (
   }
 });
 
+test("Desktop prepares the bridge before replacing the dashboard, then checks both attachments on every start", async (t) => {
+  const cfg = defaultConfig("docker-desktop");
+  const calls = [];
+  let id;
+  let hash = renderContainer({ ...cfg, platform: "linux" }, "1.0.0").hash;
+  let connected = "";
+  setup(t, { docker: (args) => {
+    calls.push(args);
+    if (args[0] === "network" && args[2] === "dokploy-network") return { stdout: "overlay" };
+    if (args[0] === "network" && args[1] === "create") {
+      id = coreId;
+      return { stdout: id };
+    }
+    if (args[0] === "network") return id ? coreNetwork(id) : { code: 1, stderr: "Error response from daemon: network switchyard-core not found" };
+    if (args[0] === "inspect") return { stdout: `true|${connected}|${hash}|true|overlay` };
+    if (args[0] === "run") {
+      hash = args.find((arg) => arg.startsWith("switchyard.config-hash=")).split("=")[1];
+      connected = id;
+    }
+    return {};
+  } });
+  const ensure = () => ensureSwitchyard(cfg, "1.0.0", () => {});
+  assert.equal(await ensure(), "recreated");
+  assert.deepEqual(calls[2], ["network", "create", "--driver", "bridge", "--label", "switchyard.managed=true", "switchyard-core"]);
+  assert.ok(calls[3].at(-1).includes("switchyard.managed"));
+  assert.ok(calls[4].at(-1).includes('.NetworkSettings.Networks "switchyard-core"'));
+  assert.equal(await ensure(), "unchanged");
+  // Same name, different bridge. A detached endpoint must be repaired too.
+  id = "b".repeat(64);
+  assert.equal(await ensure(), "recreated");
+  connected = "";
+  assert.equal(await ensure(), "recreated");
+  assert.equal(await ensure(), "unchanged");
+  assert.deepEqual(calls.filter((a) => a[0] === "rm"), Array(3).fill(["rm", "-f", "switchyard"]));
+  assert.equal(calls.filter((a) => a[1] === "create").length, 1);
+  assert.ok(!calls.some((a) => a[0] === "network" && !["inspect", "create"].includes(a[1])));
+});
+
+test("the Desktop dashboard never takes over a conflicting network or container", async (t) => {
+  for (const [what, result] of [
+    ["unmanaged bridge", { stdout: coreId + "|bridge|local|false|false|" }],
+    ["internal bridge", { stdout: coreId + "|bridge|local|true|false|true" }],
+    ["Swarm network", { stdout: coreId + "|overlay|swarm|false|false|true" }],
+    ["configuration only", { stdout: coreId + "|bridge|local|false|true|true" }],
+    ["Compose project", { stdout: coreId + "|bridge|local|false|false|true-compose" }],
+    ["ambiguous identity", { stdout: coreNetwork().stdout.repeat(2) }],
+    ["inspection denied", { code: 1, stderr: "permission denied" }],
+    ["unmanaged dashboard", coreNetwork()],
+  ]) {
+    await t.test(what, async (t) => {
+      const calls = [];
+      setup(t, { docker: (args) => {
+        calls.push(args);
+        if (args[0] === "network") return args[2] === "switchyard-core" ? result : { stdout: "overlay" };
+        return { stdout: "|existing-app" };
+      } });
+      await assert.rejects(ensureSwitchyard(defaultConfig("docker-desktop"), "1.0.0", () => {}), /switchyard-core|not managed/);
+      assert.ok(calls.every((args) => args.includes("inspect")));
+    });
+  }
+});
+
 for (const [what, ensure, name] of [
   ["dashboard", (cfg, log) => ensureSwitchyard(cfg, "0.3.0", log), "switchyard"],
   ["local ingress", ensureLocalIngress, "switchyard-traefik"],
@@ -559,10 +623,12 @@ for (const [what, ensure, name] of [
     let network = "first";
     let container, format;
     setup(t, { docker: (args) => {
+      if (args[0] === "network" && args[2] === "switchyard-core") return coreNetwork();
       if (args[0] === "network") return { stdout: `${network}\n` };
       if (args[0] === "inspect" && args[1] === name) {
         format = args.at(-1);
-        return container ? { stdout: `${container.hash}|true|${container.network}\n` } : { code: 1 };
+        const core = name === "switchyard" ? `true|${coreId}|` : "";
+        return container ? { stdout: `${core}${container.hash}|true|${container.network}\n` } : { code: 1 };
       }
       if (args.includes("--name")) container = { hash: args.find((arg) => arg.startsWith("switchyard.config-hash=")).split("=")[1], network };
       return { stdout: "" };
