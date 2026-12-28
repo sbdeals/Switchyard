@@ -59,7 +59,7 @@ const machineStatus = tool<{ details?: "memory" | "disk" }>({
   description: "Shows how the computer itself is doing: processor, memory, disk, graphics card and temperature. With details it also lists what uses the most memory or disk.",
   input: {
     type: "object",
-    properties: { details: { type: "string", enum: ["memory", "disk"], description: "Leave it out unless you need to know what uses it. disk can take a minute" } },
+    properties: { details: { type: "string", enum: ["memory", "disk"], description: "Use memory or disk to list the largest consumers. Omit for an overview." } },
   },
   doing: ({ details }) => (details ? `Looking at what uses the ${details}` : "Looking at how this computer is doing"),
   run: async ({ details }, { actor }) => {

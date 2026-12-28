@@ -17,7 +17,8 @@ vi.mock("server-only", () => ({}));
 const yard = vi.hoisted(() => {
   const RUNS = { health: "running", running: 1, desired: 1, total: 1 };
   const OFF = { health: "stopped", running: 0, desired: 0, total: 0 };
-  const state = { services: [] as Record<string, unknown>[], mounts: {} as Record<string, object[]>, next: 0 };
+  type Service = Record<string, unknown> & { runtime: typeof RUNS; domains: { host: string }[]; startedAt?: number };
+  const state = { services: [] as Service[], mounts: {} as Record<string, object[]>, next: 0 };
   const address = (name: string, port = 80) => ({ host: `${name.toLowerCase().replace(/ /g, "-")}.localhost`, port, https: false, path: "/", domainId: `${name}-d` });
   const app = (name: string, extra: object = {}) => ({
     kind: "application", id: name, name, appName: `${name.toLowerCase().replace(/ /g, "-")}-k3x`, projectId: "p1", projectName: "My Project", environmentId: "e1", status: "done", env: "", mounts: [],
@@ -32,7 +33,7 @@ const yard = vi.hoisted(() => {
   };
   const power = async (id: string, action: string) => {
     if (action === "remove") state.services = state.services.filter((one) => one.id !== id);
-    else find(id).runtime = action === "stop" ? OFF : RUNS;
+    else Object.assign(find(id), { runtime: action === "stop" ? OFF : RUNS, startedAt: Date.now() });
   };
   return { state, app, find, add, power, address };
 });
@@ -79,6 +80,7 @@ vi.mock("../containers", async (original) => ({ ...(await original<object>()), o
 // No call in this exam should get the real client, even on a machine that has it.
 vi.mock("dockerode", () => ({
   default: class {
+    async info() { return { OperatingSystem: "Linux" }; }
     async listContainers() { return []; }
     async listNetworks() { return []; }
     async listServices() { return []; }
@@ -87,21 +89,41 @@ vi.mock("dockerode", () => ({
     }
   },
 }));
+// Listing backups asks Docker where copies go. Making one must never start a real helper.
+vi.mock("../backup/work", async (original) => ({
+  ...(await original<object>()),
+  makeCopy: () => startJob({ kind: "backup", subject: "everything", title: "Making a copy of everything" }, async () => "Copy made"),
+}));
 vi.mock("../docker", async (original) => ({
   ...(await original<object>()),
   runningContainers: async () => [], findContainerId: async () => null,
   readImageVolumes: async () => [], holdImage: async () => async () => {},
   // read_logs asks which parts are up before it reads their lines.
   containersOf: async (appName: string) => yard.state.services.filter((app) => app.appName === appName).map(({ id, runtime }) => ({
-    Id: id, Labels: { "com.docker.swarm.service.name": appName }, State: (runtime as { running: number }).running ? "running" : "exited",
+    Id: id, Labels: { "com.docker.swarm.service.name": appName }, State: runtime.running ? "running" : "exited",
   })),
-  readRecentLogs: async (app: string) => (app.startsWith("shop") ? SHOP_LOG : ["Ready", "GET / 200"]).map((text) => ({ ts: Date.now(), text })),
+  readRecentLogs: async (app: string) => {
+    const running = yard.state.services.find((one) => one.appName === app)?.runtime.running;
+    const lines = !running ? ["Stopped"] : app.startsWith("shop") ? SHOP_LOG : ["Ready", "GET / 200"];
+    return lines.map((text) => ({ ts: Date.now(), text }));
+  },
 }));
-vi.mock("../docker-tasks", () => ({ lastWords: async () => "", readRunState: async () => ({ running: 1, wanted: 1, leaving: 0, stopped: 0, lastStop: null, upSince: 0, reason: null, container: null }) }));
+vi.mock("../docker-tasks", () => ({
+  lastWords: async () => "",
+  readRunState: async ({ appName }: { appName: string }) => {
+    const app = yard.state.services.find((one) => one.appName === appName);
+    const { running = 0, desired = 0 } = app?.runtime ?? {};
+    return { running, wanted: desired, leaving: 0, stopped: 0, lastStop: null, upSince: running ? app?.startedAt ?? 0 : null, reason: null, container: null };
+  },
+}));
 vi.mock("../watch/page-check", () => {
-  const check = async ({ host }: { host: string }) => (host.startsWith("shop-website")
-    ? { state: "broken", ok: false, url: `http://${host}`, status: 500, title: null, ms: 40, words: "answers with an error (500)" }
-    : { state: "opens", ok: true, url: `http://${host}`, status: 200, title: null, ms: 40, words: "opens" });
+  const check = async ({ host }: { host: string }) => {
+    const page = { url: `http://${host}`, title: null, ms: 40 };
+    const app = yard.state.services.find((one) => one.domains.some((domain) => domain.host === host));
+    if (!app?.runtime.running) return { ...page, state: "silent", ok: false, status: 502, words: "doesn't answer (502)" };
+    if (host.startsWith("shop-website")) return { ...page, state: "broken", ok: false, status: 500, words: "answers with an error (500)" };
+    return { ...page, state: "opens", ok: true, status: 200, words: "opens" };
+  };
   const wait = async (address: { host: string }, { forMs }: { forMs: number }) => {
     const seen = await check(address);
     if (!seen.ok) await new Promise((later) => { setTimeout(later, forMs); });
@@ -118,6 +140,7 @@ const SHOP_LOG = [
 import { answerApproval } from "../gateway/run";
 import { listApprovals } from "../core/approvals";
 import { closeDb } from "../core/db";
+import { startJob } from "../core/jobs";
 import type { Actor } from "../core/types";
 import { findTool } from "../gateway/registry";
 import { callTool } from "../gateway/run";

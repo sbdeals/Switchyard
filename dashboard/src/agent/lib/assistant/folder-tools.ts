@@ -91,7 +91,7 @@ const read = new Map<string, string[]>();
 
 const readFile = tool<{ file: string; part?: number }>({
   name: "read_owner_file", title: "Read a file in an open folder", risk: "look", only: "assistant",
-  description: "Reads a text, PDF, Word or Excel file that the owner added to the conversation, or one from their open folders. A long one comes in parts.",
+  description: "Read text, PDF, Word or Excel from attachments or open folders. Long files come in parts.",
   input: { type: "object", required: ["file"], properties: { file: { type: "string", description: ADDED_OR_FILE, maxLength: 1000 }, part: { type: "integer", description: "1 is the beginning" } } },
   doing: ({ file }) => `Reading ${nameOf(file)}`,
   async run({ file, part = 1 }, { signal }) {
@@ -114,7 +114,7 @@ const readFile = tool<{ file: string; part?: number }>({
 
 const takeCopy = tool<{ file: string }>({
   name: "copy_owner_file", title: "Take a copy into its own computer", risk: "look", only: "assistant", advanced: true,
-  description: "Copies a file that the owner added, or a file or folder from their open folders, into your own computer, where you can work on it. The original isn't touched.",
+  description: "Copy an attachment or shared file or folder to your computer. The original stays intact.",
   input: { type: "object", required: ["file"], properties: { file: { type: "string", description: ADDED_OR_FILE, maxLength: 1000 } } },
   doing: ({ file }) => `Taking a copy of ${nameOf(file)}`,
   async run({ file }, { signal }) {
@@ -201,7 +201,7 @@ const tidyFiles = tool<Tidy>({
   input: {
     type: "object",
     properties: {
-      move: { type: "object", additionalProperties: { type: "string" }, description: 'From where to where: {"Downloads/a.pdf": "Documents/Bills/a.pdf"}' },
+      move: { type: "object", additionalProperties: { type: "string" }, description: "Map each exact source path to the destination path the owner gave you." },
       trash: { type: "array", items: { type: "string" }, description: "What to throw away" },
     },
   },
@@ -232,11 +232,11 @@ const bothOpen = (folders: string[], internet: boolean): string[] =>
 
 const askForAccess = tool<{ to: "internet" | "folder"; folder?: string; change?: boolean }>({
   name: "ask_for_access", title: "Ask for a door to be opened", risk: "danger", only: "assistant",
-  description: "Asks the owner to open the internet for your own computer, or one of their folders for you. Use it when you need it for what they asked, and say why before you call it.",
+  description: "Ask the owner for access to a folder or for outbound web access from your own computer. Outbound access cannot publish an app or make a .localhost link work on another computer. Explain why you need the access before asking.",
   input: {
     type: "object", required: ["to"],
     properties: {
-      to: { type: "string", enum: ["internet", "folder"], description: "What you need" },
+      to: { type: "string", enum: ["internet", "folder"], description: "internet for outgoing requests, folder for the owner's files" },
       folder: { type: "string", description: "The folder's full path on the owner's computer. Never guess it: ask them", maxLength: 1000 },
       change: { type: "boolean", description: "true if you also have to change files in there" },
     },

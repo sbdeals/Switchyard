@@ -160,14 +160,14 @@ interface AddStack { name: string; file: string; variables?: Record<string, stri
 
 const addStack = tool<AddStack>({
   name: "add_stack", title: "Add an app from a compose file", risk: "danger", advanced: true,
-  description: "Deploys an app of several parts from the text of a docker-compose file.",
+  description: "Create a Docker Compose stack. Write the complete Compose YAML for the requested services in file.",
   input: {
     type: "object", required: ["name", "file"],
     properties: {
       name: { type: "string", description: "Short name", maxLength: 60 },
-      file: { type: "string", description: "The whole file. Named volumes for data, no ports", maxLength: 60_000 },
+      file: { type: "string", description: "Full YAML text starting with services: and containing the requested service names and images. Use named volumes for data. Omit published ports.", maxLength: 60_000 },
       service: { type: "string", description: "Which part has the web page", maxLength: 80 },
-      port: { type: "integer", description: "The port of that page" },
+      port: { type: "integer", description: "Internal port of the web service. Omit when there is no web page." },
       variables: VARIABLES, project: PROJECT,
     },
   },

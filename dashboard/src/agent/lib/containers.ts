@@ -5,7 +5,7 @@
  */
 import "server-only";
 import { createHash } from "node:crypto";
-import { hostname } from "node:os";
+import { hostname, platform } from "node:os";
 import { PassThrough, type Readable } from "node:stream";
 import { createInterface } from "node:readline";
 import Docker from "dockerode";
@@ -13,7 +13,9 @@ import { isHeld, LIST, STORAGE_KEEPER, wakeFrozen } from "./backup/wake";
 import { Refusal } from "./core/route";
 import { demuxDockerFrames } from "./docker";
 
-const docker = new Docker({ socketPath: process.env.DOCKER_SOCKET ?? "/var/run/docker.sock" });
+const socketPath = process.env.DOCKER_SOCKET ?? "/var/run/docker.sock";
+const windowsPipe = platform() === "win32" && socketPath.replaceAll("\\", "/").toLowerCase().startsWith("//./pipe/");
+const docker = new Docker({ socketPath });
 
 /**
  * Where the dashboard and the assistant's door meet. Apps are not on it. The model engine and voice each have a closed
@@ -534,15 +536,21 @@ export async function boxUse(name: string): Promise<BoxUse> {
 export interface Ran { code: number; out: string; err: string; /** What it wrote, as it is. */ bytes: Buffer }
 const MOST_OUTPUT = 4 * MB;
 
-/** Runs a program in one of our containers. No shell: the words are passed on as they are. */
+/** Runs a program in one of our containers. The command and its arguments are always passed as separate words. */
 export async function runInBox(
   name: string, command: string[],
   { user, signal, input, onLine, most = MOST_OUTPUT }: { user?: string; signal?: AbortSignal; input?: Buffer; onLine?: (line: string) => void; most?: number } = {},
 ): Promise<Ran> {
   if (!(await ours(name))) throw new Error(`${name} isn't there.`);
   signal?.throwIfAborted();
+  // A Windows named pipe closes both directions on end(). Give the child EOF
+  // after the exact byte count instead. Input stays on stdin, never in argv.
+  const framed = windowsPipe && input !== undefined;
+  const cmd = framed
+    ? ["/bin/sh", "-c", 'count=$1; shift; head -c "$count" | exec "$@"', "sh", String(input.length), ...command]
+    : command;
   const run = await docker.getContainer(name).exec({
-    Cmd: command, AttachStdout: true, AttachStderr: true, AttachStdin: input !== undefined, Tty: false, ...(user ? { User: user } : {}),
+    Cmd: cmd, AttachStdout: true, AttachStderr: true, AttachStdin: input !== undefined, Tty: false, ...(user ? { User: user } : {}),
   });
   const stream = await run.start({ hijack: true, stdin: input !== undefined });
   const abort = () => stream.destroy();
@@ -556,7 +564,7 @@ export async function runInBox(
     from.on("data", (chunk: Buffer) => { if ((size += chunk.length) <= most) parts[key].push(chunk); });
   }
   if (onLine) createInterface({ input: out }).on("line", onLine);
-  if (input) { stream.write(input); stream.end(); }
+  if (input) { stream.write(input); if (!framed) stream.end(); }
   try {
     await new Promise<void>((resolve, reject) => {
       stream.on("end", resolve);
@@ -565,6 +573,7 @@ export async function runInBox(
     });
   } finally {
     signal?.removeEventListener("abort", abort);
+    if (framed) stream.destroy();
     out.end();
     err.end();
   }

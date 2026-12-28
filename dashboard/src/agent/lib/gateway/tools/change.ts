@@ -7,6 +7,7 @@ import { Refusal } from "../../core/route";
 import { getSettings } from "../../core/settings";
 import { serviceDeleteImpact } from "../../delete-impact";
 import { findContainerId, runExec } from "../../docker";
+import { readRunState } from "../../docker-tasks";
 import { isValidDomainHost } from "../../domain-status";
 import { checkDomainStatus } from "../../domain-status-network";
 import {
@@ -32,7 +33,7 @@ import { decidedBy, ownPort } from "../reach";
 import { quotedOutput } from "../redact";
 import { tool } from "../registry";
 import { originOf, rememberTyped } from "../typed";
-import type { PlanWithStamp, Tool } from "../types";
+import type { PlanWithStamp, Tool, ToolResult } from "../types";
 import { changeVariables, checkName, typeOf, variableNames } from "../variables";
 import { domainsOf, findApp, findProject, forgetWorkspace, stateOf, targetOf, visible } from "../workspace";
 import { appInput } from "./look";
@@ -112,11 +113,27 @@ const connect = tool<{ app: string; database: string; variable?: string }>({
   async run(input, context) {
     const { service, database, variable, reference } = await whatToConnect(input, context.actor);
     let noted: ReturnType<typeof noteOld> | undefined;
+    // An app can serve its page even if the database never started.
+    const report = async (result: ToolResult): Promise<ToolResult> => {
+      if (!result.ok) return result;
+      const run = database.serverId ? null : await readRunState(database).catch(() => null);
+      const status = !run ? `Could not check whether ${database.name} is running`
+        : !run.running ? `${database.name} is not running` : "";
+      if (status) return {
+        ...result, ok: false, summary: `${result.summary}. ${status}`,
+        text: `Connection settings saved. ${status}. The connection is unverified.\n${result.text.replace(/^DONE\. /, "")}`,
+      };
+      return { ...result, text: `${result.text} ${database.name} is running. The app's database login was not tested.` };
+    };
     const link = async (address: string) => {
       const set = { [variable]: address };
       const { before, undo } = await changeVariables(service, { set });
       const { short, was } = noted ??= noteOld(whatGoes(service, before, set));
-      return deployAndCheck(await findApp(service.id, context.actor), context, { title: `Linked ${service.name} to ${database.name}${short}`, undo, was });
+      let pending = false;
+      const result = await deployAndCheck(await findApp(service.id, context.actor), {
+        ...context, later(work) { pending = true; context.later(work.then(report)); },
+      }, { title: `Configured ${service.name} to use ${database.name}${short}`, undo, was });
+      return pending ? result : report(result);
     };
     const result = await link(reference);
     if (result.ok || database.engine !== "postgres" || !/SSL is not enabled on the server/i.test(result.text)) return result;
@@ -497,7 +514,7 @@ const LONGEST_RUN_MS = 60_000;
 
 const runInApp = tool<{ app: string; command: string }>({
   name: "run_in_app", title: "Run a command inside an app", risk: "danger", advanced: true,
-  description: "Runs one shell command inside an app's container (exec) and returns what it prints. Prefer the other tools.",
+  description: "Run a shell command inside an app's container and return its output. For a routine health check, check_app tests the live site and read_logs shows errors without shell access.",
   input: { type: "object", required: ["app", "command"], properties: { app: APP, command: { type: "string", description: "For sh, at most one minute", maxLength: 2_000 } } },
   doing: ({ app }) => `Running a command in ${app}`,
   async plan({ app, command }, { actor }) {

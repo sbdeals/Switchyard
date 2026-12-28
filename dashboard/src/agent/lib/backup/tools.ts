@@ -48,7 +48,7 @@ async function sight(actor: Actor): Promise<{ services: Awaited<ReturnType<typeo
 
 const listBackups = tool<Record<string, never>>({
   name: "list_backups", title: "Look at your copies", risk: "look",
-  description: "Which copies of the apps' saved data there are, whether they were tested, what is in them, and where they are kept.",
+  description: "List existing backups, their contents, test results and storage locations.",
   input: { type: "object", properties: {} },
   doing: () => "Looking at your copies",
   async run(_input, { actor }) {
@@ -78,7 +78,7 @@ const listBackups = tool<Record<string, never>>({
 const backupNow = tool<Record<string, never>>({
   name: "backup_now", title: "Make a copy of everything", risk: "change",
   project: null, // it touches every app, and names the one that didn't work
-  description: "Copies all apps with their saved data and settings right now, and tests the copy. Takes minutes. For example before a change that could go wrong.",
+  description: "On request, pause each app briefly to back up its data and settings, then test the copy. Takes minutes. For questions use list_backups.",
   input: { type: "object", properties: {} },
   doing: () => "Making a copy of everything",
   async plan() {

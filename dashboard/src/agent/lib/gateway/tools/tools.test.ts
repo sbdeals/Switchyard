@@ -199,7 +199,7 @@ vi.mock("../../dokploy", async () => {
     listTemplates: async () => [
       { id: "pwpush", name: "Password Pusher", description: "Shares a password once.", tags: ["password"] }, { id: "mcsmanager", name: "MCSManager", description: "A manager for game servers.", tags: ["manager"] },
       { id: "vaultwarden", name: "Vaultwarden", description: "A lightweight password manager.", tags: [] }, { id: "passbolt", name: "Passbolt", description: "Built for teams.", tags: ["password-manager"] },
-      { id: "jellyfin", name: "Jellyfin", description: "Watch your films anywhere", tags: ["media"] },
+      { id: "jellyfin", name: "Jellyfin", description: "Manage a personal media server", tags: ["media"] },
       { id: "immich", name: "Immich", description: "Photos and films from your phone", tags: ["photos"] },
     ],
   };
@@ -240,7 +240,13 @@ vi.mock("../../walls/state", () => ({
 vi.mock("../../walls/docker", () => ({ look: async () => ({ networks: [{ name: "films_default" }], places: yard.state.places, routers: [] }) }));
 vi.mock("../../docker-tasks", () => ({
   // Like the real one: what ended before the given time doesn't count.
-  readRunState: async (_: object, since = 0) => (yard.state.run.lastStop !== null && yard.state.run.lastStop < since ? { ...yard.state.run, stopped: 0, reason: null, container: null, wentBack: false } : yard.state.run),
+  readRunState: async ({ kind, appName }: { kind: string; appName: string }, since = 0) => {
+    if (kind === "database") {
+      const db = yard.state.services.find((one) => one.appName === appName);
+      if (db?.runtime?.running === 0) return { ...yard.state.run, running: 0 };
+    }
+    return yard.state.run.lastStop !== null && yard.state.run.lastStop < since ? { ...yard.state.run, stopped: 0, reason: null, container: null, wentBack: false } : yard.state.run;
+  },
   lastWords: async () => yard.state.words,
 }));
 vi.mock("../../domain-status-network", () => ({ checkDomainStatus: async () => ({ dns: yard.state.dns }) }));
@@ -408,6 +414,8 @@ describe("looking", () => {
     const [immich, jellyfin] = (await use("find_in_catalogue", { words: "films photos" })).text.split("\n");
     expect(immich).not.toContain("kit");
     expect(jellyfin).toMatch(/^- id jellyfin: .*Don't install this one: it comes as a kit/);
+    // The upstream description can omit the word used on Switchyard's own kit.
+    expect((await use("find_in_catalogue", { words: "films" })).text).toContain("id jellyfin:");
     // Whatever is all of it comes before what only shares a word.
     const ids = ({ text }: { text: string }) => [...text.matchAll(/^- id (\S+):/gm)].map(([, id]) => id);
     expect(ids(await use("find_in_catalogue", { words: "password manager" }))).toEqual(["passbolt", "vaultwarden", "pwpush", "mcsmanager"]);
@@ -684,7 +692,20 @@ describe("saying that it works", () => {
 describe("changing", () => {
   it("links a database without showing its password", async () => {
     state.services.push(service("news-db", { kind: "database", engine: "postgres", name: "news-db" }));
-    expect((await use("connect", { app: "shop", database: "news-db" })).ok).toBe(true);
+    const result = await use("connect", { app: "shop", database: "news-db" });
+    expect(result.ok).toBe(true);
+    expect(result.text).toContain("news-db is running. The app's database login was not tested.");
+    expect(state.env.shop).toContain("DATABASE_URL=${{news-db-x1.DATABASE_URL}}");
+  });
+
+  it("distinguishes a saved connection setting from a running database even if the app opens", async () => {
+    state.services.push(service("news-db", {
+      kind: "database", engine: "postgres", runtime: { health: "stopped", running: 0, desired: 0, total: 0 },
+    }));
+    const result = await use("connect", { app: "shop", database: "news-db" });
+    expect(result.ok).toBe(false);
+    expect(result.summary).toContain("news-db is not running");
+    expect(result.text).toContain("Connection settings saved. news-db is not running.");
     expect(state.env.shop).toContain("DATABASE_URL=${{news-db-x1.DATABASE_URL}}");
   });
 
@@ -1167,7 +1188,7 @@ describe("a setting that gets another value", () => {
   it("isn't replaced by the address of a database without a word either", async () => {
     await use("connect", { app: "shop", database: "db", variable: "MAIL" });
     expect(lastQuestion().plan).toMatchObject({ final: true, why: expect.stringContaining("what MAIL is now") });
-    expect((await use("connect", { app: "shop", database: "db", variable: "GREETING" })).summary).toBe("Linked shop to db (before: “Hello”): it opens at shop.localhost");
+    expect((await use("connect", { app: "shop", database: "db", variable: "GREETING" })).summary).toBe("Configured shop to use db (before: “Hello”): it opens at shop.localhost");
   });
 });
 
@@ -1460,8 +1481,10 @@ describe("a folder of source code", () => {
     const until = async (there: () => boolean) => {
       for (let turn = 0; !there(); turn++) {
         if (turn > 5_000) throw new Error("It never came.");
-        await vi.advanceTimersByTimeAsync(turn < 1_500 ? 1_000 : 0);
-        // What goes to the disk takes its own time.
+        // Skip the four-minute wait in larger steps only for the deliberately
+        // stalled deployment. Real disk writes still need a timer turn on Windows.
+        const step = state.deployment === "running" ? 15_000 : 1_000;
+        await vi.advanceTimersByTimeAsync(turn < 1_500 ? step : 0);
         await new Promise((next) => { real(next, 1); });
       }
     };

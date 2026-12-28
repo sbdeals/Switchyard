@@ -46,6 +46,14 @@ describe.runIf(process.env.SWITCHYARD_LIVE_DOCKER === "1")("our own containers",
   it("run programs, with input, errors and a stop", async () => {
     expect(await runInBox(NAME, ["sh", "-c", "echo out; echo err >&2; exit 3"])).toMatchObject({ code: 3, out: "out\n", err: "err\n" });
     expect((await runInBox(NAME, ["wc", "-c"], { input: Buffer.alloc(100_000, 97) })).out.trim()).toBe("100000");
+    expect((await runInBox(NAME, ["wc", "-c"], { input: Buffer.alloc(0) })).out.trim()).toBe("0");
+    const binary = Buffer.alloc(1_048_893);
+    for (let i = 0; i < binary.length; i++) binary[i] = i % 256;
+    const literal = 'a b "$(printf literal)" $HOME';
+    const echoed = await runInBox(NAME, ["sh", "-c", 'printf "%s" "$1" >&2; cat; exit 17', "sh", literal], { input: binary });
+    expect(echoed.bytes.equals(binary)).toBe(true);
+    expect(echoed.err).toBe(literal);
+    expect(echoed.code).toBe(17);
     const stop = new AbortController();
     setTimeout(() => stop.abort(new Error("enough")), 300);
     await expect(runInBox(NAME, ["sleep", "20"], { signal: stop.signal })).rejects.toThrow("enough");

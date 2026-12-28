@@ -8,6 +8,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 interface Shown { name: string; folders: { from: string; at: string; write: boolean }[]; networks: string[]; capabilities?: string[] }
 const world = vi.hoisted(() => ({ root: "", box: null as Shown | null, boxes: [] as string[], missing: [] as string[], local: false, vision: false }));
 
+// The real box runs Linux. Adapt only path fields in the folder protocol's
+// first JSON line when running on Windows. Leave file and archive bytes alone.
+function boxPaths(bytes: Buffer) {
+  const end = bytes.indexOf(10);
+  if (path.sep === "/" || end < 0) return bytes;
+  const reply = JSON.parse(bytes.subarray(0, end).toString());
+  const unix = (name: string) => name.split(path.sep).join("/");
+  for (const entry of reply.states ?? reply.hits ?? []) entry.path = unix(entry.path);
+  if (reply.old) reply.old = unix(reply.old);
+  if (reply.trash) reply.trash = reply.trash.map(unix);
+  return Buffer.concat([Buffer.from(JSON.stringify(reply)), bytes.subarray(end)]);
+}
+
 vi.mock("server-only", () => ({}));
 vi.mock("../dokploy", () => ({ withSystemSession: (work: () => unknown) => work(), loadWorkspace: async () => ({ services: [], projects: [] }) }));
 vi.mock("../deployment-log-secrets", () => ({ serviceLogSecrets: () => [] }));
@@ -29,13 +42,21 @@ vi.mock("../containers", () => ({
     if (name === "switchyard-folders" && !world.box) return reject(new Error("no such container"));
     const own = path.join(world.root, "own");
     mkdirSync(path.join(own, "workspace"), { recursive: true });
-    const [program, ...args] = command.map((one) => one.replaceAll("/opt/data", own));
-    const child = spawn(program === "node" ? process.execPath : program, args, { env: { ...process.env, FOLDERS: path.join(world.root, "folders") } });
+    const [program, ...args] = command.map((one) => one.replaceAll("/opt/data", own.split(path.sep).join("/")));
+    const env: NodeJS.ProcessEnv = { ...process.env, FOLDERS: path.join(world.root, "folders") };
+    // Git for Windows must pass the literal --exclude pattern to tar as Linux
+    // does. MSYS otherwise expands ".*" into names, including "." and "..".
+    if (process.platform === "win32" && program === "node") env.MSYS = "noglob";
+    const child = spawn(program === "node" ? process.execPath : program, args, { env });
     const [out, err]: [Buffer[], Buffer[]] = [[], []];
     child.stdout.on("data", (part: Buffer) => out.push(part));
     child.stderr.on("data", (part: Buffer) => err.push(part));
     child.on("error", reject);
-    child.on("close", (code) => { const bytes = Buffer.concat(out); resolve({ code, bytes, out: bytes.toString(), err: Buffer.concat(err).toString() }); });
+    child.on("close", (code) => {
+      const output = Buffer.concat(out);
+      const bytes = program === "node" ? boxPaths(output) : output;
+      resolve({ code, bytes, out: bytes.toString(), err: Buffer.concat(err).toString() });
+    });
     child.stdin.end(input);
   }),
 }));
@@ -88,7 +109,8 @@ describe("opening a folder", () => {
   it("shows the box only what is open, without a network", async () => {
     await callAsOwner(() => openFolder("/home/sam/Documents/", false));
     expect(world.box).toMatchObject({ networks: ["none"], folders: [{ from: "/home/sam/Documents", at: "/folders/Documents", write: false }] });
-    expect(getSettings("assistant").folders).toEqual([{ name: "Documents", path: "/home/sam/Documents", write: false, uid: process.getuid!(), gid: process.getgid!() }]);
+    const { uid, gid } = statSync(file("Documents"));
+    expect(getSettings("assistant").folders).toEqual([{ name: "Documents", path: "/home/sam/Documents", write: false, uid, gid }]);
     await callAsOwner(() => openFolder("/home/kim/Documents", true));
     expect(world.box?.folders.map(({ at, write }) => [at, write])).toEqual([["/folders/Documents", false], ["/folders/Documents 2", true]]);
     await callAsOwner(() => openFolder("/home/sam/Documents", true));

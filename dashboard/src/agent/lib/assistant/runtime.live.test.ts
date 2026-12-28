@@ -185,7 +185,11 @@ describe.runIf(process.env.SWITCHYARD_LIVE_DOCKER === "1")("the assistant with i
     const [{ messages, tools: offered = [] }] = asked;
     // It knows who it is, and has nothing that its box can't give it.
     expect(textOf(messages[0])).toContain("Edith");
-    expect(offered.map((one) => one.function.name)).toEqual(expect.arrayContaining(["terminal", "memory", "look_at_lamp", "list_apps"]));
+    const names = offered.map((one) => one.function.name);
+    expect(names).toEqual(expect.arrayContaining(["terminal", "look_at_lamp", "list_apps"]));
+    // The owner controls saved notes in Switchyard. Hermes cannot write or search them itself.
+    expect(names).not.toContain("memory");
+    expect(names).not.toContain("session_search");
   }, 400_000);
 
   let conversation = "";

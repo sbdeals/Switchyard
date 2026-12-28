@@ -166,7 +166,7 @@ const checkApp = tool<{ app: string }>({
   },
 });
 
-const isKit = (name: string) => Object.values(PARTS).some(({ app }) => name.toLowerCase().startsWith(app.toLowerCase()));
+const kitFor = (name: string) => Object.values(PARTS).find(({ app }) => name.toLowerCase().startsWith(app.toLowerCase()));
 const KIT = " Don't install this one: it comes as a kit. Tell the owner to look at the page Kits.";
 
 const findInCatalogue = tool<{ words: string }>({
@@ -180,7 +180,9 @@ const findInCatalogue = tool<{ words: string }>({
     const wanted = words.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) => word.length > 1);
     const phrase = wanted.length > 1 ? wanted.join(" ") : null;
     const score = (template: (typeof templates)[number]) => {
-      const [name, id, about, tags] = [template.name, template.id, template.description ?? "", (template.tags ?? []).join("  ")].map((text) => text.toLowerCase());
+      const kit = kitFor(template.name);
+      const description = [template.description, kit?.name, kit?.line].filter(Boolean).join("  ");
+      const [name, id, about, tags] = [template.name, template.id, description, (template.tags ?? []).join("  ")].map((text) => text.toLowerCase());
       const points = wanted.map((word) => (name === word || id === word ? 20 : 0) + (name.includes(word) || id.includes(word) ? 6 : 0) + (tags.includes(word) ? 3 : 0) + (about.includes(word) ? 2 : 0));
       const all = points.reduce((sum, one) => sum + one, 0) + (phrase && `${name}  ${tags.replaceAll("-", " ")}  ${about}`.includes(phrase) ? 10 : 0);
       // Whoever wants a password manager has no use for everything that is some manager.
@@ -190,7 +192,7 @@ const findInCatalogue = tool<{ words: string }>({
       .sort((a, b) => b.points - a.points).slice(0, 8);
     return {
       ok: true, summary: `Searched the catalog for “${words}”: ${best.length ? `${best.length} found` : "nothing found"}`,
-      text: best.length ? best.map(({ template: { id, name, description } }) => `- id ${id}: ${name}. ${(description ?? "").slice(0, 160)}${isKit(name) ? KIT : ""}`).join("\n")
+      text: best.length ? best.map(({ template: { id, name, description } }) => `- id ${id}: ${name}. ${(description ?? "").slice(0, 160)}${kitFor(name) ? KIT : ""}`).join("\n")
         : "Nothing found. Try one simpler word in English.",
     };
   },
