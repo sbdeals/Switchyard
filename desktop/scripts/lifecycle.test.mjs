@@ -10,7 +10,7 @@ import ts from "typescript";
 
 // Use the real log -> Orchestrator -> Electron listeners. Substitute only the
 // native surfaces and the startup work, with no engine, installer or file writes.
-const scripts = ["logging", "tray", "url-policy", "orchestrator", "index"].map((name) => {
+const scripts = ["logging", "settings", "tray", "url-policy", "orchestrator", "index"].map((name) => {
   const source = readFileSync(new URL(`../src/main/${name}.ts`, import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
@@ -18,14 +18,15 @@ const scripts = ["logging", "tray", "url-policy", "orchestrator", "index"].map((
   return [name, outputText];
 });
 
-async function desktop() {
+async function desktop({ preferences, platform = "win32", writable = true, argv = [] } = {}) {
   const app = Object.assign(new EventEmitter(), {
     isPackaged: true, requestSingleInstanceLock: () => true, whenReady: async () => {},
     getPath: () => ".", getLoginItemSettings: () => ({}), setLoginItemSettings() {}, setAppUserModelId() {},
   });
   const autoUpdater = new EventEmitter();
   const ipc = {}, sent = [], file = [], dashboards = [];
-  const state = { app, autoUpdater, ipc, sent, file, dashboards, watchers: [], notifications: [], signIns: [] };
+  const updates = { preferences, channels: [], errors: [] };
+  const state = { app, autoUpdater, ipc, sent, file, dashboards, watchers: [], notifications: [], signIns: [], updates };
   const contents = Object.assign(new EventEmitter(), {
     isDestroyed: () => !!contents.destroyed,
     getURL: () => contents.mainFrame.url,
@@ -36,29 +37,36 @@ async function desktop() {
     setWindowOpenHandler() {}, send: (...args) => sent.push(args),
   });
   const electron = {
-    app, autoUpdater, session: {}, dialog: { showMessageBoxSync: () => 0 },
+    app, autoUpdater, session: {}, dialog: {
+      showMessageBoxSync: () => 0,
+      showMessageBox: async (options) => {
+        updates.prompt = options;
+        return { response: updates.response ?? options.defaultId };
+      },
+      showErrorBox: (_, message) => updates.errors.push(message),
+    },
     Notification: class extends EventEmitter {
       static isSupported() { return true; }
       show() { state.notifications.push(this); }
       close() { this.closed = true; }
     },
     ipcMain: { handle: (id, handler) => { ipc[id] = handler; } },
-    nativeImage: { createFromPath() {} }, Menu: { setApplicationMenu() {}, buildFromTemplate() {} },
+    nativeImage: { createFromPath() {} }, Menu: { setApplicationMenu() {}, buildFromTemplate: (menu) => menu },
     Tray: class extends EventEmitter {
       constructor() { super(); state.tray = this; }
       isDestroyed() { return !!this.destroyed; }
       setToolTip() { assert.ok(!this.destroyed); }
-      setContextMenu() { assert.ok(!this.destroyed); }
+      setContextMenu(menu) { assert.ok(!this.destroyed); this.menu = menu; }
     },
     BrowserWindow: class extends EventEmitter {
-      constructor() { super(); state.win = this; }
+      constructor(options) { super(); state.win = this; state.opened = options.show; }
       isDestroyed() { return !!this.destroyed; }
       get webContents() { assert.ok(!this.destroyed); return contents; }
       isVisible() { assert.ok(!this.destroyed); return !!this.visible; }
       isFocused() { assert.ok(!this.destroyed); return !!this.focused; }
       show() { this.visible = true; }
       hide() { this.visible = false; }
-      focus() {}
+      focus() { this.focused = true; }
       isMinimized() { return false; }
       async loadFile(file) { contents.mainFrame = { url: url.pathToFileURL(file).href }; }
       async loadURL(target) { contents.mainFrame = { url: target }; dashboards.push(target); }
@@ -66,28 +74,110 @@ async function desktop() {
   };
   const modules = {
     electron, "node:path": path, "node:url": url, "node:events": { EventEmitter },
-    "node:fs": { mkdirSync() {}, appendFileSync: (_, line) => file.push(line) },
-    "./prereqs.js": { augmentPath() {} }, "./settings.js": { loadSettings: () => ({}) },
+    "node:fs": {
+      mkdirSync() {}, appendFileSync: (_, line) => file.push(line),
+      existsSync: () => updates.preferences != null, readFileSync: () => updates.preferences,
+      writeFileSync: (name, value) => {
+        if (!writable || path.basename(name) !== "desktop.json") throw Error("read only");
+        updates.preferences = value;
+      },
+    },
+    "../../../cli/src/core/config.js": { configPath: () => "config.json" },
+    "./prereqs.js": { augmentPath() {} },
     "./autologin.js": { establishDashboardSession: async () => { state.signIns.push(true); return true; } },
     "./approvals.js": { watchApprovals: (_, dashboardUrl, notify) => {
       const watcher = { dashboardUrl, notify, stopped: false };
       state.watchers.push(watcher);
       return () => { watcher.stopped = true; };
     } },
-    "./updater.js": { initUpdater: (leave) => { state.leave = leave; } },
+    "./updater.js": {
+      initUpdater: (leave, channel) => { state.leave = leave; updates.channels.push(channel); },
+      setUpdateChannel: (channel) => updates.channels.push(channel),
+    },
   };
   for (const [name, script] of scripts) {
     const exports = {};
     runInNewContext(script, {
-      exports, __dirname: ".", URL, process: { platform: "win32", env: {}, argv: [] },
+      exports, __dirname: ".", URL, process: { platform, env: {}, argv },
       require: (id) => modules[id] ?? {},
     });
     modules[`./${name}.js`] = exports;
-    if (name === "orchestrator") exports.Orchestrator.prototype.run = function () { state.orch = this; };
+    if (name === "orchestrator") exports.Orchestrator.prototype.run = function (opts) { state.orch = this; state.run = opts; };
   }
   await setImmediate();
   return { ...state, contents, ...modules["./logging.js"] };
 }
+
+test("--agent opens the signed-in local Agent once and leaves two-step verification intact", async () => {
+  const dashboardUrl = "http://127.0.0.1:3101";
+  for (const needsOwner of [false, true]) {
+    const { app, orch, run, dashboards, opened, signIns, watchers, win } =
+      await desktop({ argv: ["--hidden", "--agent", "https://external.invalid/"] });
+    assert.equal(run.agent, true);
+    assert.equal(opened, true);
+    orch.emit("ready", { cfg: {}, dashboardUrl, needsOwner });
+    await setImmediate();
+    assert.equal(signIns.length, needsOwner ? 0 : 1);
+    assert.equal(watchers[0].dashboardUrl, dashboardUrl);
+    assert.deepEqual(dashboards, [dashboardUrl + "/agent"]);
+    app.emit("second-instance", {}, ["--agent", "https://external.invalid/"]);
+    assert.equal(win.focused, true);
+    assert.equal(dashboards.length, 1);
+    orch.emit("ready", { cfg: {}, dashboardUrl, needsOwner });
+    await setImmediate();
+    assert.deepEqual(dashboards, [dashboardUrl + "/agent", dashboardUrl]);
+  }
+});
+
+test("normal launches ignore other arguments and second launches preserve the current page", async () => {
+  const { app, orch, run, dashboards, opened, win } = await desktop({ argv: ["--hidden", "--agent=https://external.invalid/"] });
+  const dashboardUrl = "http://127.0.0.1:3101";
+  assert.equal(run.agent, false);
+  assert.equal(opened, false);
+  orch.emit("ready", { cfg: {}, dashboardUrl });
+  await setImmediate();
+  app.emit("second-instance", {}, ["--agent"]);
+  assert.equal(win.focused, true);
+  assert.deepEqual(dashboards, [dashboardUrl]);
+});
+
+test("Windows tray confirms Beta, preserves login settings across restarts and restores Stable immediately", async () => {
+  const { tray, updates } = await desktop({ preferences: '{"openAtLogin":false}' });
+  const channel = (tray) => tray.menu.find((item) => item.label?.startsWith("Update channel"));
+  assert.equal(channel(tray).label, "Update channel (Stable)");
+  assert.equal(channel(tray).submenu[0].checked, true);
+  channel(tray).submenu[1].click();
+  await setImmediate();
+  assert.equal(updates.prompt.type, "warning");
+  assert.equal(updates.prompt.buttons[updates.prompt.defaultId], "Cancel");
+  assert.deepEqual(updates.channels, ["stable"]);
+  assert.equal(channel(tray).submenu[0].checked, true);
+  updates.response = 0;
+  channel(tray).submenu[1].click();
+  await setImmediate();
+  assert.equal(channel(tray).label, "Update channel (Beta)");
+  assert.deepEqual(updates.channels, ["stable", "beta"]);
+  assert.deepEqual(JSON.parse(updates.preferences), { openAtLogin: false, updateChannel: "beta" });
+
+  const again = await desktop({ preferences: updates.preferences });
+  assert.equal(channel(again.tray).submenu[1].checked, true);
+  channel(again.tray).submenu[0].click();
+  assert.deepEqual(again.updates.channels, ["beta", "stable"]);
+  assert.equal(JSON.parse(again.updates.preferences).updateChannel, "stable");
+  assert.equal(channel((await desktop({ platform: "darwin" })).tray), undefined);
+});
+
+test("missing, invalid and unwritable preferences cannot opt into Beta", async () => {
+  for (const preferences of [undefined, "bad json", '{"updateChannel":"alpha"}', '{"updateChannel":true}']) {
+    const { tray, updates } = await desktop({ preferences, writable: false });
+    updates.response = 0;
+    tray.menu.find((item) => item.label === "Update channel (Stable)").submenu[1].click();
+    await setImmediate();
+    assert.deepEqual(updates.channels, ["stable"]);
+    assert.equal(updates.errors.length, 1);
+    assert.equal(updates.preferences, preferences);
+  }
+});
 
 test("late updater logs survive renderer, tray and window destruction without touching native UI", async () => {
   const { win, contents, tray, log, recentLogs, orch, sent, file, ipc, leave } = await desktop();
@@ -98,7 +188,7 @@ test("late updater logs survive renderer, tray and window destruction without to
   assert.match(sent[0][1].logTail.at(-1), /checking/);
   contents.destroyed = true;
   assert.equal(ipc.getState(event), null);
-  assert.equal(await leave(), false);
+  assert.equal(await leave(() => true), false);
   log("contents gone");
   win.destroyed = tray.destroyed = true;
   orch.emit("state", { phase: "error" });
@@ -137,12 +227,24 @@ test("quit suppresses sends, Keep editing resumes them, and a hidden error still
 test("dashboard navigation and update confirmation stop if the window closes mid-await", async () => {
   const { win, orch, leave, dashboards, watchers } = await desktop();
   orch.emit("ready", { cfg: {}, dashboardUrl: "http://127.0.0.1" });
-  const leaving = leave();
+  const leaving = leave(() => true);
   win.emit("closed");
   assert.equal(await leaving, false);
   await setImmediate();
   assert.deepEqual(dashboards, []);
   assert.deepEqual(watchers, []);
+});
+
+test("a channel change during restart navigation returns to the ready dashboard", async () => {
+  const { orch, leave, dashboards } = await desktop();
+  const dashboardUrl = "http://127.0.0.1:3001";
+  orch.emit("ready", { cfg: {}, dashboardUrl });
+  await setImmediate();
+  let current = true;
+  const leaving = leave(() => current);
+  current = false;
+  assert.equal(await leaving, false);
+  assert.deepEqual(dashboards, [dashboardUrl, dashboardUrl]);
 });
 
 test("clicking an approval opens Agent activity and a stopped dashboard cannot reopen", async () => {
@@ -201,9 +303,9 @@ test("a live window still loads the dashboard and only the status view receives 
   assert.equal(sent.length, 0);
   const load = win.loadFile;
   win.loadFile = async () => { throw Error("ERR_ABORTED"); };
-  assert.equal(await leave(), false);
+  assert.equal(await leave(() => true), false);
   win.loadFile = load;
-  assert.equal(await leave(), true);
+  assert.equal(await leave(() => true), true);
   orch.emit("state", { phase: "ready" });
   assert.equal(sent.length, 1);
 });

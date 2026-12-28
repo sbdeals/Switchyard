@@ -12,7 +12,7 @@ import { EventEmitter } from "node:events";
 
 import type { LoadedConfig, SwitchyardConfig } from "../../../cli/src/core/config.js";
 import { assertLocalDokployEndpoint, loadHostConfig, saveConfig } from "../../../cli/src/core/config.js";
-import { dockerAvailability, dockerOk, withDesktopDockerContext } from "../../../cli/src/core/docker.js";
+import { docker, dockerAvailability, dockerOk, withDesktopDockerContext } from "../../../cli/src/core/docker.js";
 import { hasNoAdmin, replaceWeakPassword, signInProbe, signUp, waitHttpReady } from "../../../cli/src/core/dokploy-api.js";
 import { clearSession } from "../../../cli/src/core/dokploy-session.js";
 import { repairComposeStacks } from "../../../cli/src/core/repair.js";
@@ -23,7 +23,9 @@ import { serviceExists, servicePublishedPort } from "../../../cli/src/core/swarm
 import {
   CONTAINER_NAME,
   ensureSwitchyard,
+  NETWORK_NAME,
   oldDashboardNote,
+  renderContainer,
   waitSwitchyardHealthy,
 } from "../../../cli/src/core/switchyard-container.js";
 import { generatePassword, PASSWORD_RULE, randomSecret } from "../../../cli/src/core/util.js";
@@ -102,6 +104,35 @@ export interface ReadyInfo {
   dashboardUrl: string;
   dokployUrl: string;
   needsOwner?: boolean;
+}
+
+// Explicit Agent launches can use a healthy installation without provisioning
+// or repairing anything. Inspect only identity and routing fields, never env.
+async function runningDashboard(cfg: SwitchyardConfig) {
+  // withDesktopDockerContext pins a verified local engine unless overridden.
+  if (process.env.DOCKER_HOST || process.env.DOCKER_CONTEXT || cfg.platform !== "docker-desktop" ||
+      cfg.expose || !cfg.adminEmail || !cfg.adminPassword || !cfg.sessionSecret ||
+      cfg.dashboardPort === cfg.dokployPort) return;
+
+  const plan = renderContainer(cfg, CLI_VERSION);
+  const format = [
+    "{{.State.Running}}", "{{.Config.Image}}", '{{index .Config.Labels "switchyard.managed"}}',
+    '{{index .Config.Labels "switchyard.config-hash"}}',
+    `{{with index .NetworkSettings.Networks "${NETWORK_NAME}"}}{{.NetworkID}}{{end}}`,
+    "{{json .NetworkSettings.Ports}}",
+  ].join("|");
+  const container = await docker(["container", "inspect", CONTAINER_NAME, "--format", format], { timeout: 5_000 });
+  if (container.code !== 0) return;
+  const [running, image, managed, hash, networkId, ports] = container.stdout.trim().split("|");
+  if (running !== "true" || image !== plan.image || managed !== "true" || hash !== plan.hash || !networkId || !ports) return;
+  const bindings = JSON.parse(ports)?.["3001/tcp"];
+  if (!Array.isArray(bindings) || bindings.length !== 1 || bindings[0]?.HostIp !== "127.0.0.1" ||
+      bindings[0].HostPort !== String(cfg.dashboardPort)) return;
+  const network = await docker(["network", "inspect", NETWORK_NAME, "--format", "{{.Id}}"], { timeout: 5_000 });
+  if (network.code !== 0 || network.stdout.trim() !== networkId) return;
+  if ((await servicePublishedPort("dokploy"))?.PublishedPort !== cfg.dokployPort) return;
+  const health = await waitSwitchyardHealthy(cfg.dashboardPort, 5_000);
+  if (health.shallow && health.version === CLI_VERSION && (health.deep || health.needsOwner)) return health;
 }
 
 export class Orchestrator extends EventEmitter {
@@ -186,7 +217,7 @@ export class Orchestrator extends EventEmitter {
 
   // ---- the main flow --------------------------------------------------------
 
-  async run(opts: { force?: boolean } = {}): Promise<void> {
+  async run(opts: { force?: boolean; agent?: boolean } = {}): Promise<void> {
     if (this.busy) return;
     this.busy = true;
     const recovery = process.env.SWITCHYARD_RECOVERY === "1";
@@ -197,6 +228,14 @@ export class Orchestrator extends EventEmitter {
         throw new UserError(
           "This desktop app drives Docker Desktop (Windows/macOS). On Linux, use `npx switchyard-cli up`.",
         );
+      }
+      if (opts.agent && !opts.force && loaded.existed) {
+        const live = await runningDashboard(cfg).catch(() => undefined);
+        if (live) {
+          log("Opening Agent on the running Switchyard dashboard.");
+          this.state.steps = freshSteps().map((step) => ({ ...step, status: "done" }));
+          return this.ready(cfg, live.needsOwner);
+        }
       }
       if (!cfg.sessionSecret) cfg.sessionSecret = randomSecret();
 
@@ -323,10 +362,7 @@ export class Orchestrator extends EventEmitter {
         }
       }
 
-      const dashboardUrl = `http://127.0.0.1:${cfg.dashboardPort}`;
-      log(`Ready — dashboard on ${dashboardUrl}, Dokploy on ${base}.`);
-      this.set({ phase: "ready", dashboardUrl, dokployUrl: base });
-      this.emit("ready", { cfg, dashboardUrl, dokployUrl: base, needsOwner: signIn === "two-factor" || health.needsOwner } satisfies ReadyInfo);
+      this.ready(cfg, signIn === "two-factor" || health.needsOwner);
     };
 
     try {
@@ -346,6 +382,14 @@ export class Orchestrator extends EventEmitter {
     } finally {
       this.busy = false;
     }
+  }
+
+  private ready(cfg: SwitchyardConfig, needsOwner?: boolean): void {
+    const dashboardUrl = `http://127.0.0.1:${cfg.dashboardPort}`;
+    const dokployUrl = `http://localhost:${cfg.dokployPort}`;
+    log(`Ready — dashboard on ${dashboardUrl}, Dokploy on ${dokployUrl}.`);
+    this.set({ phase: "ready", dashboardUrl, dokployUrl });
+    this.emit("ready", { cfg, dashboardUrl, dokployUrl, needsOwner } satisfies ReadyInfo);
   }
 
   // ---- prereq wizard ---------------------------------------------------------

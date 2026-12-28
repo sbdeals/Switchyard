@@ -101,13 +101,26 @@ quit and launch normally to resume automatic repairs.
 
 ## Desktop updates
 
+**Stable** is the default on Windows. To try early builds, open the Switchyard
+tray menu, choose **Update channel (Stable) → Beta** and confirm **Use Beta**.
+Switchyard saves your choice and checks for an update. Beta builds may be
+less reliable. This channel also accepts newer stable releases.
+
+The Windows updater looks at the first compatible release in the GitHub feed.
+If a stable patch ships after a higher-numbered beta, that patch can take
+precedence in the feed until the next beta ships. A fresh check also clears
+a pending install if it finds that the release was withdrawn.
+
+To leave Beta, choose **Update channel (Beta) → Stable**. Your installed
+version stays in place until a newer stable release is available. For example,
+if you're on `1.2.1-beta.1`, switching back skips `1.2.1-beta.2` and accepts
+`1.2.1` when it ships. macOS receives stable releases only.
+
 Packaged builds check [GitHub Releases](https://github.com/sbdeals/Switchyard/releases)
-on launch and every six hours. The tray's **Check for updates** uses the same
-feed. A version in a pull request becomes available only after release.
-Windows uses `latest.yml` and the versioned NSIS installer. macOS uses
-`latest-mac.yml` and a signed, notarized ZIP. A manual check reports a failed
-download or verification so you can retry. **Later** keeps the stack running
-and lets the update apply when you quit.
+on launch and every six hours. Use **Check for updates…** in the tray to
+retry a failed download or verification. **Later** lets the update apply
+when you quit. Changing channels cancels a pending install from the previous
+channel. A pull request becomes available to the updater only after release.
 
 To verify an update on Windows, compare the newest startup version in
 `%APPDATA%\Switchyard\logs\switchyard-desktop.log` with the release.
@@ -138,15 +151,36 @@ PNGs for docs/design review: `npx electron scripts/ui-shot-main.cjs`.
 ## Releasing
 
 The desktop app, CLI, dashboard, MCP server and both kits share one version.
-Update their manifests and lockfiles, the MCP server version and the
-`## X.Y.Z` section in [CHANGELOG.md](../CHANGELOG.md). From the repo root,
-run `node --test scripts/release/*.test.mjs` to check that they agree.
+Update their manifests and lockfiles, the MCP server version and the matching
+heading in [CHANGELOG.md](../CHANGELOG.md). For example, a Windows beta tagged
+`v1.2.1-beta.1` uses version `1.2.1-beta.1` and heading `## 1.2.1-beta.1`.
+From the repo root, run `node --test scripts/release/*.test.mjs` to check
+that the versions agree. Run `npm test` in `desktop/` to check installer metadata.
 
-For a release from `main`, the workflow checks that the `vX.Y.Z` tag matches
-the CLI and desktop versions and waits for all tests of that commit to pass.
-Then it builds NSIS + DMG/zip on Windows/macOS runners and
-uploads them with the auto-update feed to a draft GitHub release. A clean
-Windows runner verifies the installer's size and checksums against `latest.yml`,
+| Tag | GitHub release | Desktop updater files | npm tag |
+| --- | --- | --- | --- |
+| `vX.Y.Z` | Stable | `latest.yml` on Windows and `latest-mac.yml` on macOS | `latest` |
+| `vX.Y.Z-beta.N` | Windows prerelease | `beta.yml` | `beta` |
+
+Use a nonnegative integer for `N`, starting with `0` or `1`. The beta installer
+keeps its versioned name, such as `Switchyard-Setup-1.2.1-beta.1.exe`. A beta
+gets its own versioned dashboard image. GitHub Latest, the `latest` Docker tag,
+the README download buttons and WinGet stay on stable releases.
+
+The release workflow checks the tag against the CLI and desktop versions.
+Only the upstream repository can publish. Both CI and server-test must
+pass for the exact tagged commit. Stable uses push checks on `main`.
+Beta can use checks on `beta` or `main`, or the checks that a numbered beta
+tag starts itself. Pull request checks cannot authorize a release. Published
+betas use separate versioned engine and voice images. Local builds keep their
+usual helper defaults.
+
+The workflow can resume an unpublished draft with the same tag, channel and
+release ID. A published release requires a new version. A moved or deleted tag
+blocks the upload. The workflow uploads the installer,
+blockmap and channel metadata to a draft GitHub release. For stable versions
+it also builds the Mac DMG and ZIP. A clean Windows runner verifies the
+installer's size and checksums against the selected feed,
 installs it silently and opens the installed app twice in smoke mode. Each run
 must sign in and receive HTTP 200 from the dashboard. The runner also tests
 the published CLI's MCP viewer, gateway and grant revocation before the
@@ -218,7 +252,7 @@ OSI-license requirement. One-time setup:
 The workflow then builds the exe unpublished, submits it to SignPath, waits
 for the signature (release policies typically require a one-click approval
 in the SignPath UI — the job pauses until then), regenerates the
-blockmap + `latest.yml` hashes the signing invalidated, and uploads all
+blockmap and checksums in `latest.yml` or `beta.yml`, and uploads all
 three to the draft release.
 
 **Option B — Azure Trusted Signing.** ~$10/month, SmartScreen trusts it
@@ -294,4 +328,4 @@ One-time setup:
    merge it.
 2. **Add the repo secret** `WINGET_TOKEN`: a classic GitHub PAT with the
    `public_repo` scope (it only needs to fork winget-pkgs and open PRs
-   there). Every later release tag then bumps the manifest automatically.
+   there). Each new stable release that becomes Latest then updates the manifest.

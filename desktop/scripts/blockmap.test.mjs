@@ -53,3 +53,22 @@ test("a stale release feed fails before rewriting metadata", async (t) => {
   assert.equal(await readFile(join(dir, "latest.yml"), "utf8"), feed);
   assert.equal(await readFile(join(dir, exe + ".blockmap"), "utf8"), "old map");
 });
+
+test("signing a beta refreshes only beta.yml and its own blockmap", async (t) => {
+  const dir = await fixture(t);
+  const beta = "1.2.1-beta.1";
+  const name = "Switchyard-Setup-" + beta + ".exe";
+  const bytes = Buffer.alloc(123_456, 0x42);
+  await writeFile(join(dir, name), bytes);
+  await writeFile(join(dir, "beta.yml"), feed.replaceAll(version, beta));
+  await refreshWindowsUpdate(dir, beta);
+
+  const updated = load(await readFile(join(dir, "beta.yml"), "utf8"));
+  const sha512 = createHash("sha512").update(bytes).digest("base64");
+  assert.equal(updated.sha512, sha512);
+  assert.deepEqual(updated.files, [{ url: name, sha512, size: bytes.length }]);
+  const map = JSON.parse(gunzipSync(await readFile(join(dir, name + ".blockmap"))));
+  assert.equal(map.files[0].sizes.reduce((total, size) => total + size, 0), bytes.length);
+  assert.equal(await readFile(join(dir, "latest.yml"), "utf8"), feed);
+  assert.equal(await readFile(join(dir, exe + ".blockmap"), "utf8"), "old map");
+});

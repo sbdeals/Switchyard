@@ -27,7 +27,7 @@ function tray() {
   const exports = {};
   runInNewContext(outputText, { exports, __dirname: ".", require: (id) => id === "electron" ? electron : path });
   const account = { adminEmail: "local@example.test", adminPassword: "local-password-fixture" };
-  const deps = { getPhase: () => "ready", getOpenAtLogin: () => false, getSignIn: () => account };
+  const deps = { getPhase: () => "ready", getOpenAtLogin: () => false, getSignIn: () => account, getUpdateChannel: () => undefined };
   exports.createTray(deps);
   const menu = items.find((item) => item.submenu);
   const signIn = items.find((item) => item.label === "Show sign-in details…");

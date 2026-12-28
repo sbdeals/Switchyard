@@ -1,4 +1,5 @@
 name: server-test
+run-name: ${{ github.event_name == 'push' && format('Test {0}', github.ref) || '' }}
 
 # Installs this checkout on new Ubuntu servers the way the README says, and uses
 # it there: see scripts/ci/server-test.mjs. They run inside GitHub's machines, and
@@ -8,7 +9,8 @@ name: server-test
 
 on:
   push:
-    branches: [main] # A release waits for this.
+    branches: [main, beta]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+']
   pull_request:
     paths:
       - "install.sh"

@@ -138,6 +138,11 @@ control-plane-only scope.
 > [Docker's backup/restore guide](https://docs.docker.com/desktop/settings-and-maintenance/backup-and-restore/)
 > and [Dokploy database backups](https://docs.dokploy.com/docs/core/databases/backups).
 
+Windows updates default to **Stable**. To try preview builds, open the
+Switchyard tray menu and choose **Update channel (Stable) → Beta → Use Beta**.
+Switching back waits for a newer stable release. See
+[desktop updates](desktop/README.md#desktop-updates) for details.
+
 Source lives in [`desktop/`](desktop/). It drives the exact same converge
 logic as the CLI below, so the app and `switchyard up` can be used
 interchangeably on the same machine.

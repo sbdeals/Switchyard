@@ -55,6 +55,9 @@ mac:
 
 publish:
   provider: github
+  # GitHub publishing needs an explicit channel. The macro expands to
+  # latest for a stable version and beta for an X.Y.Z-beta.N version.
+  channel: ${channel}
   owner: sbdeals
   # The repo's CANONICAL name (renamed again from the long
   # "Switchyard-The-Open-Source-Railway-Alternative" slug; GitHub redirects old

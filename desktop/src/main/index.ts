@@ -22,11 +22,12 @@ import { Orchestrator } from "./orchestrator.js";
 import { augmentPath, DOCKER_INSTALL_DOCS_URL, DOCKER_LICENSE_URL } from "./prereqs.js";
 import { loadSettings, saveSettings } from "./settings.js";
 import { createTray, refreshTray, TrayDeps } from "./tray.js";
-import { checkForUpdatesInteractive, initUpdater } from "./updater.js";
+import { checkForUpdatesInteractive, initUpdater, setUpdateChannel } from "./updater.js";
 import { isAgentPage, isTrustedIpcSender, navigationDecision, pageAfterSignIn, permissionDecision, shouldShowStatusOnLoadFailure } from "./url-policy.js";
 import { DESKTOP_VERSION } from "./version.js";
 
 const SMOKE = process.env.SWITCHYARD_DESKTOP_SMOKE === "1";
+let openAgent = process.argv.includes("--agent");
 const SMOKE_TIMEOUT_MS = 12 * 60_000;
 const STATUS_FILE_PATH = join(__dirname, "index.html");
 
@@ -73,6 +74,7 @@ app.on("child-process-gone", (_e, details) => {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
+  // A second launch must not navigate away from work in the existing window.
   app.on("second-instance", () => showWindow());
   void main();
 }
@@ -91,12 +93,12 @@ async function main(): Promise<void> {
   if (app.isPackaged && process.platform !== "darwin") Menu.setApplicationMenu(null);
   applyLoginItem();
 
-  const hiddenLaunch =
-    process.argv.includes("--hidden") || app.getLoginItemSettings().wasOpenedAtLogin;
+  const hiddenLaunch = !openAgent &&
+    (process.argv.includes("--hidden") || app.getLoginItemSettings().wasOpenedAtLogin);
 
   createWindow(!hiddenLaunch);
   createTray(trayDeps());
-  initUpdater(leavePage);
+  initUpdater(leavePage, settings.updateChannel);
   wireOrchestrator();
   wireIpc();
 
@@ -113,7 +115,7 @@ async function main(): Promise<void> {
     /* keep running in the tray on every platform */
   });
 
-  void orchestrator.run();
+  void orchestrator.run({ agent: openAgent });
 }
 
 // ---- window ------------------------------------------------------------------
@@ -262,7 +264,7 @@ async function loadStatusView(): Promise<void> {
 }
 
 /** Before an update's installer starts, which waits for no answer. False if unsaved text should stay. */
-async function leavePage(): Promise<boolean> {
+async function leavePage(current: () => boolean): Promise<boolean> {
   const target = liveWindow();
   if (!target || quitting) return false;
   try {
@@ -272,6 +274,11 @@ async function leavePage(): Promise<boolean> {
   }
   if (quitting || liveWindow() !== target) return false;
   currentView = "status";
+  if (!current()) {
+    // Changing channels during navigation cancelled the pending installer.
+    if (ready) await loadDashboard(ready.dashboardUrl);
+    return false;
+  }
   return true;
 }
 
@@ -366,7 +373,9 @@ function wireOrchestrator(): void {
       if (!info.needsOwner) await establishDashboardSession(session.defaultSession, info.cfg);
       if (quitting || ready !== info || !liveWindow()) return;
       stopWatching = watchApprovals(session.defaultSession, info.dashboardUrl, notify);
-      await loadDashboard(info.dashboardUrl);
+      const destination = openAgent ? info.dashboardUrl + "/agent" : info.dashboardUrl;
+      openAgent = false;
+      await loadDashboard(destination);
     })();
   });
 }
@@ -433,6 +442,15 @@ function trayDeps(): TrayDeps {
       if (file) shell.showItemInFolder(file);
     },
     checkForUpdates: () => void checkForUpdatesInteractive(),
+    getUpdateChannel: () => process.platform === "win32" ? settings.updateChannel : undefined,
+    setUpdateChannel: (channel) => {
+      if (!saveSettings({ ...settings, updateChannel: channel })) {
+        dialog.showErrorBox("Switchyard", "Could not save the update channel. Your previous choice is still in use.");
+        return;
+      }
+      settings.updateChannel = channel;
+      void setUpdateChannel(channel);
+    },
     getOpenAtLogin: () => settings.openAtLogin,
     setOpenAtLogin: (value: boolean) => {
       settings.openAtLogin = value;
