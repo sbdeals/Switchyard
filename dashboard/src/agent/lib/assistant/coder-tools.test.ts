@@ -12,7 +12,11 @@ let finish: (report: Partial<Report>) => void;
 vi.mock("./coders", () => ({
   readyCoders: async () => world.ready as CoderId[],
   lastCoder: () => world.last,
-  thinksWith: async (id: string) => (id === "claude" ? "With your account at Anthropic (sam@example.test). What it works on goes there." : "With GPT-6 from OpenAI."),
+  thinksWith: async (id: string) => {
+    if (id === "claude") return { line: "With your account at Anthropic (sam@example.test). What it works on goes there." };
+    const brain = (await import("../models/brain")).chosenBrain();
+    return { line: `With ${brain?.label ?? "GPT-6 from OpenAI"}.`, responsesPath: brain?.responsesPath };
+  },
   jobFolder: (folder: string) => folder,
   letWork: async (work: Work) => {
     world.works.push(work);
@@ -144,5 +148,30 @@ describe("handing a job to Claude Code or Codex", () => {
     answerApproval(request.id, "approved", "Sam");
     expect(await answer).toMatchObject({ ok: false, text: expect.stringContaining("Something changed") });
     expect(world.works).toEqual([]);
+  });
+
+  it("binds a pending Codex approval to the selected custom server even when the model label stays the same", async () => {
+    world.ready = ["codex"];
+    changeSettings("assistant", { care: DEFAULT_SETTINGS.assistant.care });
+    const model = { model: "demo", name: "Demo", contextLength: 65_536, maxOutput: null, price: null, vision: false, supportsResponses: true };
+    changeSettings("brain", { id: "custom", model: model.model, choices: { custom: model }, url: "https://first.example.test/v1" });
+    const input = { folder: "inventory", job: "Build the stock page." };
+    const answer = give(input);
+    const first = await question();
+    expect(first.plan.lines).toContain("With Demo on your own server.");
+    expect(JSON.stringify(first)).not.toMatch(/example\.test|v1\/custom|responsesPath|"stamp"/);
+    changeSettings("brain", { url: "https://second.example.test/v1" });
+    answerApproval(first.id, "approved", "Sam");
+    expect(await answer).toMatchObject({ ok: false, text: expect.stringContaining("Something changed") });
+    expect(world.works).toEqual([]);
+
+    const retry = give(input);
+    const second = await question();
+    expect(second.plan).toEqual(first.plan);
+    answerApproval(second.id, "approved", "Sam");
+    await started();
+    finish({});
+    expect((await retry).ok).toBe(true);
+    expect(world.works).toHaveLength(1);
   });
 });

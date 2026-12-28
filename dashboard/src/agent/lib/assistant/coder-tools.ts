@@ -59,17 +59,22 @@ export async function coderTools(): Promise<Tool[]> {
       const folder = jobFolder(input.folder);
       const { name, internet } = getSettings("assistant");
       const online = internet && !getSettings("brain").private;
+      const { line, responsesPath } = await thinksWith(id);
+      const lines = [
+        `It works in ${name}'s own computer, in the work folder. If ${name} put copies of your files there, it can read them.`,
+        "For this job it can run commands and change files there without further prompts. Your client settings stay unchanged.",
+        online ? "Your internet setting allows web access through Switchyard. Your home network stays closed."
+          : "General internet access is off. The helper can still reach its model.",
+        `It can't open your apps, your folders, or what ${name} knows and remembers.`,
+        line, `The job: ${input.job}`,
+      ];
       return {
         // It runs what it finds in that folder, with the owner's sign-in at hand. So the assistant can't send it there by itself.
         title: `Let ${CODERS[id].name} work on “${folder}”`, risk: "danger", verb: "Let it work",
-        lines: [
-          `It works in ${name}'s own computer, in the work folder. If ${name} put copies of your files there, it can read them.`,
-          "For this job it can run commands and change files there without further prompts. Your client settings stay unchanged.",
-          online ? "Your internet setting allows web access through Switchyard. Your home network stays closed."
-            : "General internet access is off. The helper can still reach its model.",
-          `It can't open your apps, your folders, or what ${name} knows and remembers.`,
-          await thinksWith(id), `The job: ${input.job}`,
-        ],
+        lines,
+        // Different servers can advertise the same model name. The private
+        // stamp adds the route fingerprint without exposing the server URL.
+        ...(responsesPath ? { stamp: JSON.stringify([lines, responsesPath]) } : {}),
       };
     },
     async run(input, { actor, signal, note, later }) {

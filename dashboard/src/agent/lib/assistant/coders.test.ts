@@ -80,7 +80,7 @@ vi.mock("../models/brain", () => ({ activeBrain: async () => brain }));
 const told = vi.hoisted(() => vi.fn<typeof import("./engine").cameBack>(async () => {}));
 vi.mock("./engine", () => ({ cameBack: told }));
 
-const { codersInfo, fetchCoder, forgetJobs, removeCoder, coderShell, letWork, readyCoders, sayWhy, startCoders } = await import("./coders");
+const { codersInfo, fetchCoder, forgetJobs, removeCoder, coderShell, letWork, readyCoders, sayWhy, startCoders, thinksWith } = await import("./coders");
 const { createConversation, deleteConversation } = await import("./conversations");
 const { openHosts } = await import("./door");
 const { closeDb, one, run } = await import("../core/db");
@@ -279,10 +279,11 @@ describe("what it thinks with", () => {
   it("offers Codex for a custom model only with its declared Responses route, keeping credentials outside", async () => {
     box.versions.codex = "0.174.0";
     changeSettings("assistant", { coders: ["codex"] });
-    brain = { id: "custom", speaks: "chat", model: "--literal-model" };
+    brain = { id: "custom", speaks: "chat", model: "--literal-model", label: "Demo on your own server" };
     expect(await readyCoders()).toEqual([]);
     brain.responsesPath = `v1/custom/${"a".repeat(64)}`;
     expect(await readyCoders()).toEqual(["codex"]);
+    expect(await thinksWith("codex")).toEqual({ line: "With Demo on your own server.", responsesPath: brain.responsesPath });
     box.works = async (_call, say) => { say({ type: "thread.started", thread_id: session }); return { code: 0 }; };
     const job = await letWork({ id: "codex", folder: "demo", job: "Build two pages." });
     expect(await job.report).toMatchObject({ state: "finished" });

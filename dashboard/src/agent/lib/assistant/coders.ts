@@ -188,11 +188,12 @@ function note(title: string): void {
   if (actor) recordActivity({ actor, action: "coder.door", title, target: { kind: "computer", id: "computer", name: "its own computer" }, result: "done" });
 }
 
-/** For the owner's OK. */
-export async function thinksWith(id: CoderId): Promise<string> {
+/** Keep a borrowed server's identity separate from its public display name. */
+export async function thinksWith(id: CoderId): Promise<{ line: string; responsesPath?: string }> {
   const { account } = await stateOf(id);
-  if (account) return `With your account at ${CODERS[id].maker} (${account}). What it works on goes there.`;
-  return `With ${(await activeBrain())?.label ?? "your brain"}.`;
+  if (account) return { line: `With your account at ${CODERS[id].maker} (${account}). What it works on goes there.` };
+  const brain = await activeBrain();
+  return { line: `With ${brain?.label ?? "your brain"}.`, responsesPath: brain?.responsesPath };
 }
 
 // ---- getting and removing ------------------------------------------------------------------------------------------
