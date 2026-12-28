@@ -6,6 +6,7 @@ import { Bell } from "lucide-react";
 import { conversationHref, serviceHref } from "@/agent/lib/deeplink";
 import type { Approval, Incident } from "@/agent/lib/core/types";
 import { ApprovalCard } from "@/agent/components/talk/ApprovalCard";
+import { updatedApprovals } from "@/agent/components/talk/conversation-state";
 import { useMinute } from "@/agent/components/shell/use-minute";
 import { api, problemText } from "@/agent/components/shell/api";
 import { useAssistant } from "@/agent/components/shell/assistant";
@@ -32,18 +33,20 @@ const CALM_MS = 600;
 /** What waits for an OK: the same cards as in the conversation. */
 export function WaitingForYou() {
   const { info } = useAssistant();
-  const { data, problem, load } = useLast<{ approvals: Approval[] }>("/api/agent/approvals", { again: (event) => event.type === "approval" });
+  const { data, problem, load, loading } = useLast<{ approvals: Approval[] }>("/api/agent/approvals", { again: (event) => event.type === "approval" });
   const [answered, setAnswered] = useState<Approval[]>([]);
   const over = useRef(new Set<string>());
   const pointed = useRef(false);
   /** Never while somebody points at the cards: the next one would slide under the finger. */
   const tidy = () => { if (!pointed.current) setAnswered((list) => list.filter(({ id }) => !over.current.has(id))); };
   const note = (approval: Approval) => {
-    if (approval.status === "waiting") return;
-    setAnswered((list) => [...list.filter(({ id }) => id !== approval.id), approval]);
+    if (approval.status === "waiting" || over.current.has(approval.id)) return;
+    setAnswered((list) => updatedApprovals(list, approval));
     if (approval.status !== "approved") window.setTimeout(() => { over.current.add(approval.id); tidy(); }, ANSWERED_MS);
   };
-  useLive((event) => { if (event.type === "approval") note(event.approval); }, () => setAnswered([]));
+  useLive((event) => { if (event.type === "approval") note(event.approval); }, () => setAnswered([]), () => {
+    if (loading || data?.approvals.length) void load();
+  });
 
   const place = useRef<HTMLElement>(null);
 

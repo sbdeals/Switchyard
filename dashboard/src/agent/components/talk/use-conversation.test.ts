@@ -5,8 +5,8 @@ import type { Loaded } from "./use-conversation";
 
 const { api } = vi.hoisted(() => ({ api: vi.fn() }));
 vi.mock("@/agent/components/shell/api", async (load) => ({ ...(await load<typeof import("@/agent/components/shell/api")>()), api }));
-const line = vi.hoisted(() => ({ isBack: () => {} }));
-vi.mock("@/agent/components/shell/live", () => ({ useLive: (_onEvent: unknown, onBack: () => void) => { line.isBack = onBack; } }));
+const line = vi.hoisted(() => ({ isBack: () => {}, opens: () => {} }));
+vi.mock("@/agent/components/shell/live", () => ({ useLive: (_onEvent: unknown, onBack: () => void, onOpen: () => void) => { line.isBack = onBack; line.opens = onOpen; } }));
 import { ApiProblem } from "@/agent/components/shell/api";
 import { useConversation } from "./use-conversation";
 
@@ -36,6 +36,17 @@ async function open(first: string | null = "c1", initial: Loaded | null = shown)
   await vi.waitFor(() => expect(talk.now).toBeDefined());
   return talk;
 }
+
+it.each(["waiting", "approved"] as const)("catches up when a finished answer was still %s before the live connection opened", async (status) => {
+  const pending = { ...shown, messages: [{ id: "m", status: "done" }], approvals: [{ id: "a", status, actor: { conversationId: "c1" } }] } as Loaded;
+  api.mockResolvedValue(pending);
+  const talk = await open("c1", pending);
+  // Back from Activity may reuse an old page on an already open connection.
+  await vi.waitFor(() => expect(api).toHaveBeenCalledWith("/api/agent/conversations/c1"));
+  api.mockResolvedValue({ ...pending, approvals: [{ ...pending.approvals[0], status: "done" }] });
+  line.opens();
+  await vi.waitFor(() => expect(talk.now.approvals[0].status).toBe("done"));
+});
 
 it("stops the question that is still on its way, too", async () => {
   let arrives!: (loaded: Loaded) => void;

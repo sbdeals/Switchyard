@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Approval, LiveEvent, Message, Step } from "@/agent/lib/core/types";
-import { applyLive, applyNews, caughtUp, further, reloaded, settled, stillThinking, toAskAgain } from "./conversation-state";
+import { applyLive, applyNews, caughtUp, further, reloaded, settled, stillThinking, toAskAgain, withApproval } from "./conversation-state";
 
 const message = (id: string, change: Partial<Message> = {}): Message => ({
   id, conversationId: "talk", role: "assistant", content: "", steps: [], status: "streaming", model: null, createdAt: 0, finishedAt: null, ...change,
@@ -73,6 +73,14 @@ describe("a conversation on the screen", () => {
     expect(later.approvals.map(({ status }) => status)).toEqual(["done"]);
     expect(applyNews(shown, { type: "approval", approval: approval("a2", "talk") })!.approvals).toHaveLength(2);
     for (const other of ["elsewhere", null]) expect(applyNews(shown, { type: "approval", approval: approval("a3", other) })).toBe(shown);
+  });
+
+  it.each(["done", "failed", "expired", "refused"] as const)("keeps a %s decision when an older answer arrives late", (status) => {
+    const ended = applyNews(shown, { type: "approval", approval: approval("a1", "talk", status) })!;
+    // A fast action may finish over the live connection before the POST returns.
+    const late = withApproval(ended, approval("a1", "talk", "approved"));
+    expect(late.approvals[0].status).toBe(status);
+    expect(caughtUp(ended, [{ type: "approval", approval: shown.approvals[0] }]).approvals).toEqual(ended.approvals);
   });
 
   it("takes its new title, and not that of another one", () => {

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react"
 import type { Approval, ConversationSource, LiveEvent } from "@/agent/lib/core/types";
 import { api, ApiProblem, problemText } from "@/agent/components/shell/api";
 import { useLive } from "@/agent/components/shell/live";
-import { applyNews, caughtUp, further, reloaded, withApproval, type Shown } from "./conversation-state";
+import { applyNews, caughtUp, further, pendingApproval, reloaded, withApproval, type Shown } from "./conversation-state";
 
 /** GET /api/agent/conversations/:id, and the answer to sending something. */
 export type Loaded = Shown;
@@ -70,7 +70,9 @@ export function useConversation(id: string | null, initial: Loaded | null, onSta
   }, [id, first, put]);
 
   const loadedId = loaded?.conversation.id ?? null;
-  const isLoaded = useEffectEvent((which: string) => loadedId === which);
+  // Back from Activity can bring back a page from before somebody answered an OK.
+  const pending = current?.approvals.some(pendingApproval);
+  const isLoaded = useEffectEvent((which: string) => loadedId === which && !pending);
   useEffect(() => {
     if (!id || isLoaded(id)) return;
     const timer = setTimeout(() => void load(id));
@@ -85,8 +87,8 @@ export function useConversation(id: string | null, initial: Loaded | null, onSta
     if (next) put(() => next);
     else void load(id);
   }, () => { setProblem(""); if (id) void load(id, true); }, () => {
-    // An answer that ended while the page was being built would look unfinished for ever.
-    if (id && (loading.current || current?.messages.at(-1)?.status === "streaming")) void load(id, true);
+    // Either an answer or its approval may have finished while the page was being built.
+    if (id && (loading.current || pending || current?.messages.at(-1)?.status === "streaming")) void load(id, true);
   });
 
   // It can have arrived all the same. Under the same name it is the same question when the owner sends it again.

@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 
 vi.mock("server-only", () => ({}));
 
-import type { Message, Step } from "@/agent/lib/core/types";
+import type { Approval, Message, Step } from "@/agent/lib/core/types";
 import { MessageView } from "./Messages";
 import { linkNote, Prose } from "./Prose";
 import { Steps } from "./Steps";
@@ -29,6 +29,24 @@ describe("what the assistant writes", () => {
     expect(answer({ content: "Both have" })).toMatch(/Both have.*Stopped/);
     expect(answer({ problem: "It was restarted." })).not.toContain("Stopped");
     expect(answer({ status: "done", content: "Both have" })).not.toContain("Stopped");
+  });
+
+  it.each([
+    ["done", "Done", "Done with your OK"],
+    ["failed", "Didn't work", "You said OK, but it didn't work"],
+    ["expired", "Not done", "Too old to answer"],
+    ["refused", "Not done", "You said no"],
+  ] as const)("shows a later %s decision on the card and the step after the turn has ended", (status, label, words) => {
+    const step: Step = { id: "s", state: "waiting", title: "Restart shop", approvalId: "a", startedAt: 0, ms: null };
+    const approval = { id: "a", status, plan: { title: step.title } } as Approval;
+    const page = renderToStaticMarkup(createElement(MessageView, {
+      message: { id: "m", conversationId: "c", role: "assistant", content: "", steps: [step], status: "done", model: null, createdAt: 0, finishedAt: 1 },
+      approvals: new Map([["a", approval]]), onApproval: () => {}, onStopHelper: () => {},
+    })).replaceAll("&#x27;", "'");
+    expect(page).toContain(`aria-label="${label}"`);
+    expect(page).toContain(words);
+    expect(page).not.toMatch(/waiting|<form/i);
+    expect(step.state).toBe("waiting");
   });
 
   it("says why there is no answer yet, if that is known", () => {

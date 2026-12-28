@@ -91,7 +91,7 @@ function StepIcon({ state }: { state: Step["state"] }) {
   }
   const [Icon, color, label] = state === "done" ? [Check, "var(--color-ok)", "Done"] as const
     : state === "waiting" ? [Hand, "var(--color-warn)", "Waiting for your OK"] as const
-      : state === "refused" ? [Hand, "var(--color-fg-subtle)", "You said no"] as const
+      : state === "refused" ? [Hand, "var(--color-fg-subtle)", "Not done"] as const
         : [X, "var(--color-danger)", "Didn't work"] as const;
   return <Icon className="mt-0.5 size-4 shrink-0" style={{ color }} strokeWidth={2.4} role="img" aria-label={label} />;
 }

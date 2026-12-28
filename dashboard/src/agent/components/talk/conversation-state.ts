@@ -37,17 +37,25 @@ interface Page { messages: Message[]; earlier: boolean }
 /** A conversation on the screen. */
 export interface Shown extends Page { conversation: Conversation; approvals: Approval[] }
 
-export const withApproval = <T extends Shown>(shown: T, approval: Approval): T => {
-  const at = shown.approvals.findIndex(({ id }) => id === approval.id);
-  return { ...shown, approvals: at < 0 ? [...shown.approvals, approval] : shown.approvals.with(at, approval) };
-};
+export const pendingApproval = ({ status }: Approval) => status === "waiting" || status === "approved";
+
+/** A fast action can finish over the live connection before the reply to the OK arrives. */
+export function updatedApprovals(list: Approval[], approval: Approval): Approval[] {
+  const at = list.findIndex(({ id }) => id === approval.id);
+  if (at < 0) return [...list, approval];
+  if (approval.status === "waiting" || !pendingApproval(list[at])) return list;
+  return list.with(at, approval);
+}
+
+export const withApproval = <T extends Shown>(shown: T, approval: Approval): T =>
+  approval.actor.conversationId === shown.conversation.id ? { ...shown, approvals: updatedApprovals(shown.approvals, approval) } : shown;
 
 /** The news, whatever they are about. null: something is missing before them, so the page has to load the conversation again. */
 export function applyNews<T extends Shown>(shown: T, event: LiveEvent): T | null {
   const { id } = shown.conversation;
   if (event.type === "conversation") return event.conversation.id === id ? { ...shown, conversation: event.conversation } : shown;
   // Another assistant can wait for an OK as well, and so can another conversation.
-  if (event.type === "approval") return event.approval.actor.conversationId === id ? withApproval(shown, event.approval) : shown;
+  if (event.type === "approval") return withApproval(shown, event.approval);
   const messages = applyLive(shown.messages, id, event, shown.earlier);
   return messages && (messages === shown.messages ? shown : { ...shown, messages });
 }
