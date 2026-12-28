@@ -10,8 +10,12 @@ import { DAYS, EVERY, ruleProblem, ruleWords, type Rule } from "./when";
 
 interface PlanTask extends Rule { title: string; task: string }
 
-const about = ({ id, title, rule, on, nextAt }: Schedule) =>
-  `${title} (${id}): ${ruleWords(rule)}${on && nextAt ? `, next ${moment(nextAt, Date.now(), ownerZone())}` : ", switched off"}`;
+function about({ id, title, rule, on, nextAt, lastAt }: Schedule): string {
+  const task = `${title} (${id}): ${ruleWords(rule)}.`;
+  if (!on || nextAt === null) return `${task} Switched off.`;
+  const zone = ownerZone();
+  return `${task} Enabled. ${lastAt === null ? "First" : "Next"} run scheduled for ${moment(nextAt, Date.now(), zone)} (${zone}).`;
+}
 
 const planTask = tool<PlanTask>({
   name: "plan_task", title: "Do something later or regularly", risk: "change", only: "assistant",
@@ -35,7 +39,7 @@ const planTask = tool<PlanTask>({
   },
   async run({ title, task, every, at, on }) {
     const schedule = addSchedule({ title, prompt: task, rule: { every, at, ...(on ? { on } : {}) } });
-    return { ok: true, text: `DONE. ${about(schedule)}. You will be told when it is time.`, summary: `Set up “${schedule.title}”: ${ruleWords(schedule.rule)}` };
+    return { ok: true, text: `DONE. ${about(schedule)}`, summary: `Set up “${schedule.title}”: ${ruleWords(schedule.rule)}` };
   },
 });
 

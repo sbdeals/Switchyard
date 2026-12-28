@@ -220,9 +220,29 @@ describe("the assistant's own way to it", () => {
     expect((await use("plan_task", { title: "Water", task: "Remind me to water the plants.", every: "week", at: "09:00", on: "monday" })).text).toMatch(/^DONE\. Water .*Every Monday at 9:00 AM/);
     // On its own clock, not on the one of the backups.
     changeSettings("backup", { timezone: "America/New_York" });
-    expect((await use("planned_tasks", {})).text).toMatch(/^Water \(\S+\): Every Monday at 9:00 AM, next December 28, 9:00 AM$/);
+    expect((await use("planned_tasks", {})).text).toMatch(/^Water \(\S+\): Every Monday at 9:00 AM\. Enabled\. First run scheduled for December 28, 9:00 AM \(Europe\/Berlin\)\.$/);
     expect((await use("cancel_task", { task: "water" })).text).toBe('DONE. Removed "Water".');
     expect((await use("planned_tasks", {})).text).toBe("There are none.");
     await expect(use("cancel_task", { task: "water" })).rejects.toThrow(/There are none/);
+  });
+
+  it("confirms a one-time schedule before it runs and reports when it is switched off", async () => {
+    const made = await use("plan_task", { title: "Check", task: "Report the weather.", every: "once", on: "2035-06-23", at: "11:20" });
+    const [schedule] = listSchedules();
+    expect(schedule).toMatchObject({ on: true, nextAt: Date.parse("2035-06-23T09:20:00Z"), lastAt: null });
+    const task = `Check (${schedule.id}): Once, on June 23, 2035 at 11:20 AM.`;
+    const enabled = `${task} Enabled. First run scheduled for June 23, 2035, 11:20 AM (Europe/Berlin).`;
+    expect(made.text).toBe(`DONE. ${enabled}`);
+    expect((await use("planned_tasks", {})).text).toBe(enabled);
+    switchSchedule(schedule.id, false);
+    expect((await use("planned_tasks", {})).text).toBe(`${task} Switched off.`);
+    expect(tell).not.toHaveBeenCalled();
+  });
+
+  it("labels a subsequent run after a recurring task has started", async () => {
+    const task = addSchedule(daily);
+    vi.setSystemTime(task.nextAt!);
+    await runDue();
+    expect((await use("planned_tasks", {})).text).toContain("Enabled. Next run scheduled for December 28, 8:00 AM (Europe/Berlin).");
   });
 });
