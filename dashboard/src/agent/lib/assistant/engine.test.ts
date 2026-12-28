@@ -577,6 +577,9 @@ describe("which conversation a tool call belongs to", () => {
   });
 
   describe("when the gateway receives a call seconds before tool.start", () => {
+    // newId keeps a process-wide monotonic clock. Stay behind wall time so
+    // these simulated delays cannot move IDs in subsequent tests into the future.
+    const startClock = () => vi.useFakeTimers({ now: Date.now() - 60_000 });
     const execute = vi.fn();
     const door = async (place: Awaited<ReturnType<typeof placeOfCall>>) => callTool("home_door", { room: "Studio" }, {
       actor: { kind: "assistant", name: "Test assistant", conversationId: place.conversationId },
@@ -601,7 +604,7 @@ describe("which conversation a tool call belongs to", () => {
       const one = await talk("Look here");
       other.begin();
       one.begin();
-      vi.useFakeTimers();
+      startClock();
       say(other.session, "tool.start", { tool_id: "other", name: "mcp__switchyard__" + name, args: { app: "Other" } });
       const pending = placeOfCall(name, args);
       await vi.advanceTimersByTimeAsync(delay);
@@ -618,7 +621,7 @@ describe("which conversation a tool call belongs to", () => {
     it("leaves a pair of indistinguishable pending reads unassigned", async () => {
       const chats = [await talk("First"), await talk("Second")];
       chats.forEach(chat => chat.begin());
-      vi.useFakeTimers();
+      startClock();
       const pending = chats.map(() => placeOfCall("list_apps", {}));
       await vi.advanceTimersByTimeAsync(2_000);
       for (const chat of chats) say(chat.session, "tool.start", { tool_id: chat.id, name: "mcp__switchyard__list_apps", args: {} });
@@ -631,7 +634,7 @@ describe("which conversation a tool call belongs to", () => {
 
     it("does not borrow a matching announcement from a chat opened after the read", async () => {
       (await talk("First")).begin();
-      vi.useFakeTimers();
+      startClock();
       const pending = placeOfCall("list_apps", {});
       await vi.advanceTimersByTimeAsync(1_500);
       const next = talk("Second");
@@ -647,7 +650,7 @@ describe("which conversation a tool call belongs to", () => {
     it("withdraws a late lock approval from the right chat on Stop", async () => {
       const chat = await talk("Lock Studio");
       chat.begin();
-      vi.useFakeTimers();
+      startClock();
       const pending = placeOfCall("home_door", { room: "Studio" });
       await vi.advanceTimersByTimeAsync(5_000);
       say(chat.session, "tool.start", { tool_id: "lock", name: "mcp__switchyard__home_door", args: { room: "Studio" } });
@@ -667,7 +670,7 @@ describe("which conversation a tool call belongs to", () => {
     it("never creates an orphan if the call is still in flight on Stop", async () => {
       const chat = await talk();
       chat.begin();
-      vi.useFakeTimers();
+      startClock();
       const read = placeOfCall("home_devices", { room: "Studio" });
       const change = placeOfCall("home_door", { room: "Studio" });
       await vi.advanceTimersByTimeAsync(1_500);
@@ -682,7 +685,7 @@ describe("which conversation a tool call belongs to", () => {
     it("does not assign an unannounced change to another chat using the same tool", async () => {
       const other = await talk("Lock Hall");
       other.begin();
-      vi.useFakeTimers();
+      startClock();
       say(other.session, "tool.start", { tool_id: "hall", name: "mcp__switchyard__home_door", args: { room: "Hall" } });
       const pending = placeOfCall("home_door", { room: "Studio" });
       await vi.advanceTimersByTimeAsync(16_000);

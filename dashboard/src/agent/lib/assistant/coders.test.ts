@@ -10,6 +10,7 @@ interface Call { words: string[]; env: Record<string, string>; folder: string; o
 
 /** A pretend box: programs that are there, and what they say. */
 const box = vi.hoisted(() => ({
+  sandboxProblem: "",
   users: new Set<string | undefined>(), calls: [] as unknown[], files: {} as Record<string, string>, versions: {} as Record<string, string>, accounts: {} as Record<string, string>, npm: 0, half: false, off: false, changes: "",
   works: null as unknown as (call: { words: string[] }, say: (line: object) => void, signal?: AbortSignal) => Promise<{ code: number; err?: string }>,
 }));
@@ -29,6 +30,22 @@ vi.mock("../containers", async (original) => ({
     const words = rest.slice(at);
     const call: Call = { words, env: Object.fromEntries(rest.slice(1, at).map((pair) => [pair.slice(0, pair.indexOf("=")), pair.slice(pair.indexOf("=") + 1)])), folder, options, hosts: openHosts() };
     calls.push(call);
+    if (words[1] === "sandbox") return ran(box.sandboxProblem ? 1 : 0, "", box.sandboxProblem);
+    if (words[1] === "app-server") {
+      options.onInput?.((value) => {
+        if (!value) return;
+        const { id, method, params } = JSON.parse(value);
+        const emit = (message: object) => options.onLine?.(JSON.stringify(message));
+        if (method === "initialize") emit({ id, result: {} });
+        if (method === "config/read") emit({ id, result: { config: {} } });
+        if (method === "thread/start") emit({ id, result: { thread: { id: session }, sandbox: { type: "readOnly" }, model: params.model, modelProvider: params.modelProvider } });
+        if (method === "turn/start") {
+          emit({ method: "item/completed", params: { threadId: session, item: { type: "agentMessage", text: "Checked the folder." } } });
+          emit({ method: "turn/completed", params: { threadId: session, turn: { status: "completed" } } });
+        }
+      });
+      return ran(0);
+    }
     if (words[0] === "npm") {
       if (box.npm) return ran(box.npm, "", "npm error network");
       const which = words.join(" ").includes("codex") ? "codex" : "claude";
@@ -51,6 +68,8 @@ vi.mock("../containers", async (original) => ({
 const ended = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("../core/end-programs", () => ({ endPrograms: ended }));
 const shared = vi.hoisted(() => vi.fn(async () => {}));
+const worker = vi.hoisted(() => vi.fn());
+vi.mock("./coder-worker", async (original) => ({ ...(await original<typeof import("./coder-worker")>()), withCoderWorker: worker }));
 vi.mock("./helper-home", async (original) => ({ ...(await original<typeof import("./helper-home")>()), shareWorkspace: shared }));
 const refreshed = vi.hoisted(() => vi.fn(async () => {}));
 vi.mock("./runtime", () => ({ connected: async () => {}, refreshTools: refreshed }));
@@ -79,7 +98,7 @@ const works = () => calls.filter(({ words }) => words[1] === "-p" || words[1] ==
 
 beforeEach(() => {
   vi.stubEnv("SWITCHYARD_DB", ":memory:");
-  Object.assign(box, { versions: {}, accounts: {}, npm: 0, half: false, off: false, changes: "index.html\nserver.js\n" });
+  Object.assign(box, { versions: {}, accounts: {}, npm: 0, half: false, off: false, sandboxProblem: "", changes: "index.html\nserver.js\n" });
   box.works = async (_call, say) => {
     say({ type: "system", subtype: "init", session_id: session });
     say({ type: "assistant", message: { content: [{ type: "tool_use", name: "Write", input: { file_path: "/x/index.html" } }] } });
@@ -329,6 +348,23 @@ describe("what it thinks with", () => {
 });
 
 describe("a job", () => {
+  it("selects a separate worker before the first model request when the native shell cannot start", async () => {
+    box.versions.codex = "0.180.0";
+    box.sandboxProblem = "error building bubblewrap command: Permission denied (os error 13)";
+    brain = { id: "custom", speaks: "chat", model: "--literal-model", responsesPath: "v1/custom/" + "a".repeat(64) };
+    changeSettings("assistant", { coders: ["codex"] });
+    worker.mockImplementationOnce((_opts, work) => work({ folder: "/workspace/books", run: vi.fn() }));
+    const { job, report } = await letWork({ id: "codex", folder: "books", job: "Inspect the folder." });
+    expect(await report).toMatchObject({ state: "finished", said: "Checked the folder." });
+    expect(worker).toHaveBeenCalledWith(expect.objectContaining({ jobId: job.id, folder: "books" }), expect.any(Function));
+    expect(works()).toEqual([]);
+    const call = calls.find(({ words }) => words[1] === "app-server")!;
+    expect(call.folder).toBe("/home/helper");
+    expect(call.env.SWITCHYARD_KEY).toBe("token-helper");
+    expect(call.words.join(" ")).not.toMatch(/--literal-model|token-helper|Inspect the folder/);
+    expect(call.words.join(" ")).toContain("http://switchyard-door:8080/v1/custom/");
+  });
+
   it("fails a zero-exit Codex turn when the patch failed and no file changed, but permits recovery and read-only work", async () => {
     box.versions.codex = "0.174.0";
     box.accounts.codex = "Logged in using ChatGPT";
