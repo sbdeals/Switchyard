@@ -47,7 +47,7 @@ export function AssistantProvider({ initial, children }: { initial: AssistantInf
     } else if (event.type === "approval" || event.type === "incident" || event.type === "settings") {
       void reload();
     }
-  }, () => void reload());
+  }, () => void reload(), () => { if (info?.waiting) void reload(); });
   return <AssistantContext.Provider value={{ info, reload, saved }}>{children}</AssistantContext.Provider>;
 }
 
