@@ -1,5 +1,6 @@
 # Tag-driven release: `git tag v0.1.0 && git push --tags` publishes
 #   1. ghcr.io/<owner>/switchyard:<version>             (dashboard image)
+#      ghcr.io/<owner>/switchyard:engine-N and :voice-N (new Agent helpers only)
 #   2. switchyard-cli@<version> to npm                  (needs NPM_TOKEN secret)
 #   3. desktop installers (NSIS + DMG/zip) + latest.yml onto the GitHub
 #      release — electron-updater's auto-update feed
@@ -122,8 +123,55 @@ jobs:
               --draft --title "${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
           fi
 
-  image:
+  # Agent downloads these only when someone chooses local inference or voice.
+  # Read the version from the runtime so a release cannot drift from its tags.
+  helpers:
     needs: tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - { image: voice, module: voice }
+          - { image: engine, module: models }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: helper
+        name: Check the helper tag
+        env:
+          HELPER: ${{ matrix.image }}
+          MODULE: ${{ matrix.module }}
+        run: |
+          tag=$(grep -oE "ghcr\.io/[^/]+/switchyard:${HELPER}-[0-9]+" "dashboard/src/agent/lib/$MODULE/box.ts")
+          name="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/switchyard:${tag##*:}"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          if ! result=$(docker buildx imagetools inspect "$name" 2>&1); then
+            case "$result" in
+              *"not found"*|*"manifest unknown"*) echo "missing=true" >> "$GITHUB_OUTPUT" ;;
+              *) echo "$result" >&2; exit 1 ;;
+            esac
+          fi
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+        if: steps.helper.outputs.missing == 'true'
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        if: steps.helper.outputs.missing == 'true'
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        if: steps.helper.outputs.missing == 'true'
+        with:
+          context: ${{ matrix.image }}
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ steps.helper.outputs.name }}
+
+  image:
+    needs: [tests, helpers]
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.meta.outputs.tags }}
