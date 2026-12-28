@@ -35,6 +35,12 @@ ENV NODE_ENV=production \
 # Set by the release workflow; surfaced at /api/health.
 ARG SWITCHYARD_VERSION=dev
 ENV SWITCHYARD_VERSION=$SWITCHYARD_VERSION
+# The release workflow supplies the helper images it built. Local builds use
+# the runtime's existing defaults, even with a preview version string.
+ARG SWITCHYARD_ENGINE_IMAGE=""
+ARG SWITCHYARD_VOICE_IMAGE=""
+ENV SWITCHYARD_ENGINE_IMAGE=$SWITCHYARD_ENGINE_IMAGE \
+    SWITCHYARD_VOICE_IMAGE=$SWITCHYARD_VOICE_IMAGE
 
 COPY --from=build /app/.next/standalone ./
 COPY --from=build /app/.next/static ./.next/static

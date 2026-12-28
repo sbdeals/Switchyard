@@ -31,6 +31,12 @@ describe("what runs here", () => {
     expect(await aboutThis()).toMatchObject({ desktop: true, computer: "Docker Desktop, aarch64, 4 processors, 7.7 GB of memory" });
   });
 
+  it("shows the full installed beta version without checking for updates", async () => {
+    vi.stubEnv("SWITCHYARD_VERSION", "1.2.1-beta.12");
+    expect((await aboutThis()).version).toBe("1.2.1-beta.12");
+    expect(fetched).not.toHaveBeenCalled();
+  });
+
   it("says as much as it can when something doesn't answer", async () => {
     info.mockRejectedValue(new Error("no socket"));
     request.mockRejectedValue(new Error("down"));
@@ -49,6 +55,16 @@ describe("a newer version", () => {
     expect(isNewer("0.4.0", "dev")).toBe(false);
   });
 
+  it("ranks the stable release above its own betas and below the next version's betas", () => {
+    expect(isNewer("1.2.1", "1.2.1-beta.0")).toBe(true);
+    expect(isNewer("1.2.1", "1.2.1-beta.12")).toBe(true);
+    expect(isNewer("1.2.1", "1.2.0-beta.3")).toBe(true);
+    expect(isNewer("1.2.1", "1.2.2-beta.1")).toBe(false);
+    expect(isNewer("1.2.1", "1.2.1-beta.01")).toBe(false);
+    expect(isNewer("1.2.1", "1.2.1-rc.1")).toBe(false);
+    expect(isNewer("1.2.1-beta.2", "1.2.1-beta.1")).toBe(false);
+  });
+
   it("asks where Switchyard is published, and tells it nothing", async () => {
     fetched.mockResolvedValue(Response.json({ name: "switchyard-cli", version: "0.4.1" }));
     expect(await newestVersion()).toBe("0.4.1");
@@ -60,7 +76,7 @@ describe("a newer version", () => {
   it("says so when it can't be asked, or answers something else", async () => {
     fetched.mockRejectedValue(new TypeError("fetch failed"));
     await expect(newestVersion()).rejects.toThrow(/connected to the internet/);
-    for (const body of [{ version: "<script>" }, { nothing: true }, null]) {
+    for (const body of [{ version: "<script>" }, { version: "1.2.1-beta.1" }, { nothing: true }, null]) {
       fetched.mockResolvedValue(Response.json(body));
       await expect(newestVersion()).rejects.toThrow(/connected to the internet/);
     }

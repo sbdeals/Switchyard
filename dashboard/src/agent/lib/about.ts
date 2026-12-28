@@ -32,19 +32,21 @@ export async function aboutThis(): Promise<About> {
   };
 }
 
-const partsOf = (version: string) => /^(\d+)\.(\d+)\.(\d+)$/.exec(version)?.slice(1).map(Number);
+const stableParts = (version: string) => /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(version)?.slice(1).map(Number);
 
+/** npm's latest is stable. The installed dashboard may still be a beta of that release. */
 export function isNewer(version: string, than: string): boolean {
-  const [ours, theirs] = [partsOf(than), partsOf(version)];
+  const base = than.replace(/-beta\.(?:0|[1-9]\d*)$/, "");
+  const [ours, theirs] = [stableParts(base), stableParts(version)];
   if (!ours || !theirs) return false;
   const place = theirs.findIndex((number, index) => number !== ours[index]);
-  return place >= 0 && theirs[place] > ours[place];
+  return place === -1 ? base !== than : theirs[place] > ours[place];
 }
 
 /** Only when somebody asks: Switchyard doesn't report anywhere by itself. */
 export async function newestVersion(): Promise<string> {
   const answer = await fetch(PUBLISHED, { signal: AbortSignal.timeout(10_000), cache: "no-store" })
     .then((response) => (response.ok ? response.json() : null)).catch(() => null) as { version?: unknown } | null;
-  if (typeof answer?.version !== "string" || !partsOf(answer.version)) throw new Refusal("Switchyard couldn't look for a new version. Is this computer connected to the internet?", 502);
+  if (typeof answer?.version !== "string" || !stableParts(answer.version)) throw new Refusal("Switchyard couldn't look for a new version. Is this computer connected to the internet?", 502);
   return answer.version;
 }

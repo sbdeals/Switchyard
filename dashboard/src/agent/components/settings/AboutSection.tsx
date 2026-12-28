@@ -70,23 +70,24 @@ function Version({ about: { version, desktop } }: { about: About }) {
     }
   };
   const update = `${desktop ? "" : "sudo "}npx switchyard-cli@latest up`;
+  const status = !found ? "This page checks npm for stable releases only when you ask."
+    : found.isNewer ? `Stable version ${found.newest} is available.`
+    : `The latest stable version is ${found.newest}.`;
   return (
     <Row
       title={version === "dev" ? "Switchyard, built from its source" : `Switchyard ${version}`}
-      line={found ? (found.isNewer ? `Version ${found.newest} is there. Your apps and everything else stay as they are.` : version === "dev" ? `The newest published version is ${found.newest}.` : "This is the newest version.")
-        : "It never looks for a new version by itself, because that would tell somebody outside that you use it."}
-      action={!found?.isNewer && <button type="button" disabled={busy} onClick={() => void look()} className={button.plain}>{busy ? "Looking" : "Look for a new version"}</button>}
+      line={<>{status}{desktop && " For beta updates on Windows, choose Beta under Update channel in the Switchyard tray menu."}</>}
+      action={!found?.isNewer && <button type="button" disabled={busy} onClick={() => void look()} className={button.plain}>{busy ? "Checking" : "Check for stable updates"}</button>}
     >
       {(failed || found?.isNewer) && (
         <div aria-live="polite" className="grid gap-3 text-[13.5px] leading-relaxed text-[var(--color-fg-muted)]">
           <Problem text={failed} />
           {found?.isNewer && (
             <>
-              <p>Run this on the computer where Switchyard lives. <Out to={`${HOME}/releases`}>What is new</Out></p>
+              <p>{desktop && "In the desktop app, choose Check for updates in the tray menu. "}To update from the command line, run this on the computer where Switchyard lives. <Out to={`${HOME}/releases/latest`}>What is new</Out></p>
               <p className="flex items-center justify-between gap-3 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-bg)] py-1.5 pl-3 pr-2 font-mono text-[13px] text-[var(--color-fg)]">
                 <span className="overflow-x-auto whitespace-nowrap">{update}</span><CopyButton text={update} />
               </p>
-              {desktop && <p>With the desktop app you don&apos;t need this: on Windows it updates itself, on a Mac you <Out to={`${HOME}/releases/latest`}>download it again</Out>.</p>}
             </>
           )}
         </div>
