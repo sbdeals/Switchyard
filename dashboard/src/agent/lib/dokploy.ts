@@ -30,6 +30,7 @@ import { rememberName } from "./core/names";
 import { normalizeDeploymentMetadata, type DeploymentMetadata } from "./deployment-metadata";
 import { SESSION_COOKIE, openSession, sessionFromRequest, type SwitchyardSession } from "./session";
 import { authCookies, sortCookies, type SignIn } from "@/lib/dokploy-cookies";
+import { dokployProcedureUrl } from "@/lib/dokploy-procedure";
 import { openSystemKeyStore, systemKeys } from "@/lib/dokploy-system-key";
 import { canUseSystemKey, matchesActiveOrganization } from "@/lib/dokploy";
 import { canAdministerWorkspace } from "@/lib/workspace-access";
@@ -745,6 +746,7 @@ function formOf(fields: unknown, zip: Buffer): FormData {
 
 /** Explicit credentials: API authorization never consults the system context. */
 async function fetchDokploy<T>(auth: DokployAuth, path: string, init: ReqInit = {}): Promise<T> {
+  const url = dokployProcedureUrl(BASE, path);
   const timeoutMs = STARTS_DATABASE.test(path) ? DATABASE_TIMEOUT_MS : DOKPLOY_TIMEOUT_MS;
   let res: Response;
   try {
@@ -754,7 +756,7 @@ async function fetchDokploy<T>(auth: DokployAuth, path: string, init: ReqInit = 
     const body = init.zip ? formOf(init.body, init.zip) : init.body !== undefined ? JSON.stringify(init.body) : undefined;
     let attempt: Response | null = null;
     for (const origin of candidates) {
-      attempt = await fetch(`${BASE}/api/${path}`, {
+      attempt = await fetch(url, {
         method: init.method ?? "GET",
         headers: {
           // A form names its own type, with the line between its parts.
@@ -1308,6 +1310,7 @@ const innerName = (name: string): { appName?: string } => {
 /** Create a database record. Returns the new id. Field set depends on the engine. */
 export async function createDatabase(input: CreateDatabaseInput): Promise<string> {
   const { engine, name, environmentId, databasePassword, dockerImage } = input;
+  if (!ENGINES.includes(engine)) throw new Error("Invalid database engine.");
   const body: Record<string, unknown> = { name, ...innerName(name), environmentId, databasePassword };
   if (dockerImage) body.dockerImage = dockerImage;
   // redis has no databaseName/User; mongo has no databaseName.
@@ -1322,10 +1325,12 @@ export async function createDatabase(input: CreateDatabaseInput): Promise<string
 }
 
 /** Lifecycle actions shared by every service kind. */
-export type Action = "deploy" | "start" | "stop" | "remove";
+const ACTIONS = ["deploy", "start", "stop", "remove"] as const;
+export type Action = (typeof ACTIONS)[number];
 
 /** Run a lifecycle action against a database. */
 export async function databaseAction(engine: Engine, id: string, action: Action): Promise<void> {
+  if (!ENGINES.includes(engine) || !ACTIONS.includes(action)) throw new Error("Invalid database action.");
   await request(`${engine}.${action}`, {
     method: "POST",
     body: { [idKey(engine)]: id },

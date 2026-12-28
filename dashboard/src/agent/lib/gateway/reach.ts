@@ -67,11 +67,33 @@ const COMPUTER = "gets full control over this computer";
 const folder = (who: string, from: string, readOnly: boolean): string[] =>
   isOwnPlace(from) ? [] : [holdsDocker(from) ? `${who} ${DOCKER}` : `${who} can read ${readOnly ? "" : "and change "}the folder ${shown(from)}`];
 
+/** Split Compose short syntax once, skipping colons in drive letters, IPv6 addresses and variable defaults. */
+function shortFields(text: string, kind: "volume" | "port"): string[] {
+  const parts: string[] = [];
+  let start = 0, depth = 0;
+  let address = false;
+  for (let i = kind === "volume" && /^[a-z]:[\\/]/i.test(text) ? 2 : 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "$" && text[i + 1] === "$") i++;
+    else if (c === "$" && text[i + 1] === "{") { depth++; i++; }
+    else if (c === "}" && depth) depth--;
+    else if (depth) continue;
+    else if (kind === "port" && c === "[") address = true;
+    else if (c === "]") address = false;
+    else if (c === ":" && !address) {
+      parts.push(text.slice(start, i));
+      start = i + 1;
+      if (kind === "volume") break;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
 /** What a part sees of this computer. Null: it is storage that Docker looks after. */
 function bindOf(entry: unknown): { from: string; readOnly: boolean } | null {
   if (isRecord(entry)) return entry.type === "bind" ? { from: String(entry.source ?? "$"), readOnly: entry.read_only === true } : null;
-  // C:\Users:/inside has one more colon than others, and so has ${HERE:-./data}:/inside.
-  const [, from = "", rest = ""] = /^((?:[a-z]:[\\/])?(?:\$\{[^}]*\}|[^:])*)(?::(.*))?$/i.exec(String(entry)) ?? [];
+  const [from, rest] = shortFields(String(entry), "volume");
   return /^([./~$]|[a-z]:[\\/])/i.test(from) && rest ? { from, readOnly: /(^|[:,])ro(,|$)/.test(rest) } : null;
 }
 
@@ -112,8 +134,7 @@ function links(services: readonly (readonly [string, Fields])[], file: Fields): 
 /** Which port of this computer, and at which of its addresses. */
 function doorOf(entry: unknown, fill = (text: string) => text): { port: string; at: string } {
   if (isRecord(entry)) return { port: fill(String(entry.published ?? "")), at: String(entry.host_ip ?? "") };
-  // [::1] and ${PORT:-80} have colons of their own.
-  const parts = (fill(String(entry)).replace(/\/\w+$/, "").match(/(?:\$\{[^}]*\}|\[[^\]]*\]|[^:])+|(?<=:)(?=:)/g) ?? []);
+  const parts = shortFields(fill(String(entry)).replace(/\/\w+$/, ""), "port");
   return { port: parts.at(-2) ?? "", at: (parts.at(-3) ?? "").replace(/^\[|\]$/g, "") };
 }
 

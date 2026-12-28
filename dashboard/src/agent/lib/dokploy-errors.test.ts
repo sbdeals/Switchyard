@@ -20,7 +20,7 @@ vi.mock("./docker", () => ({
   listRuntimeStates: vi.fn(),
 }));
 
-import { listProjects, request, updateDatabase } from "./dokploy";
+import { createDatabase, databaseAction, listProjects, request, updateDatabase, type Action, type Engine } from "./dokploy";
 import { classifyWorkspaceError } from "./workspace-error";
 
 beforeEach(() => {
@@ -34,6 +34,15 @@ afterEach(() => {
 });
 
 describe("Dokploy request failures", () => {
+  it("checks the engine and lifecycle action before selecting a database procedure", async () => {
+    const engine = "application" as Engine;
+    await expect(createDatabase({ engine, name: "example", environmentId: "env", databasePassword: "fixture" }))
+      .rejects.toThrow("Invalid database engine.");
+    await expect(databaseAction(engine, "id", "deploy")).rejects.toThrow("Invalid database action.");
+    await expect(databaseAction("postgres", "id", "update" as Action)).rejects.toThrow("Invalid database action.");
+    expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
   it("sends secret-bearing mutations only to the configured Dokploy endpoint", async () => {
     mocks.fetch.mockImplementation(async () => Response.json({}));
     await request("application.saveEnvironment", {

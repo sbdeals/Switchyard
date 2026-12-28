@@ -102,6 +102,16 @@ secrets: { word: { file: ../files/word } }`)).toEqual({
     for (const volume of ["${WHERE}", "${WHERE}:/x", "a${WHERE}:/x", "{ type: '${T}', source: '/', target: /x }", "{ type: npipe, source: x, target: y }"]) expect(doors(`volumes: [ ${volume.startsWith("{") ? volume : `'${volume}'`} ]`), volume).toHaveLength(1);
   });
 
+  it("separates bind paths from their target after drive letters and nested variable defaults", () => {
+    expect(doors("volumes: [ 'D:\\work\\logs:/logs:ro', '${DATA:-${ROOT:-./db}}:/db' ]")).toEqual([
+      "web can read the folder D:\\work\\logs",
+      "web can read and change the folder ${DATA:-${ROOT:-./db}}",
+    ]);
+    expect(doors("volumes: [ '/srv/$${literal:/data:ro' ]")).toEqual(["web can read the folder /srv/$${literal"]);
+    const long = "${DIR:-tmp}".repeat(1_000);
+    expect(doors("volumes: [ '" + long + ":/files:ro' ]")).toEqual(["web can read the folder " + long.slice(0, 90)]);
+  });
+
   it("names a folder that a part could turn into a way to any other: Docker follows a link that somebody put there", () => {
     const turns = (path: string, who = "web") => `${who} can make ${path} lead to any other place on this computer`;
     const other = (part: string, rest = "") => reachesOf(`services:\n  web: { image: a, volumes: [ './own:/own' ] }\n  db: { image: b, ${part} }\n${rest}`).doors;
