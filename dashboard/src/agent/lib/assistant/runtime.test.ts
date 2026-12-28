@@ -52,6 +52,10 @@ it("keeps the keys of the assistant where only the assistant can read them, and 
   // What a box has in its environment, every program in there gets, whoever runs it.
   for (const name of ["door", "helper", "api", "session"] as const) expect(JSON.stringify([door, box]), name).not.toContain(tokenFor(name));
   expect(door.env!.TOOLS_KEY_HASH).toMatch(/^[0-9a-f]{64}$/);
+  expect(door.env!.CODER_PROXY_SOCKET).toBe("/coder-proxy/web.sock");
+  expect(door.volumes!["switchyard-assistant-proxy"]).toBe("/coder-proxy");
+  expect(door.first).toEqual([{ path: "/coder-proxy/", content: "", mode: 0o755, owner: 1000 }]);
+  expect(box.volumes).not.toHaveProperty("switchyard-assistant-proxy");
   const written = Object.fromEntries(docker.files.map(({ path, mode, owner, content }) => [path, { mode, owner, content }]));
   expect(written["/assistant/"]).toMatchObject({ mode: 0o700, owner: 10_000 });
   expect(written["/assistant/.env"]).toMatchObject({ mode: 0o400, owner: 10_000 });

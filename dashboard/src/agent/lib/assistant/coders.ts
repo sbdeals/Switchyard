@@ -300,8 +300,7 @@ export function jobFolder(folder: string): string {
   return name;
 }
 
-const RULES = (folder: string): string => {
-  const { internet } = getSettings("assistant");
+const RULES = (folder: string, internet: boolean): string => {
   return `You work in the folder ${HELPER_WORKSPACE}/${folder} of a closed computer. Stay in this folder. Nobody can answer questions while you work, so decide small things yourself.
 - ${internet ? "You can use the internet. The home network is closed." : "The internet is closed: use what is installed here (Node.js, Python, git). A Dockerfile may fetch packages, because it is built later, where the internet is open."}
 - This folder is later put online as it is. For that it needs, at its top, an index.html, a Dockerfile with EXPOSE, or a package.json with a start script. A program has to listen on 0.0.0.0 and the port in PORT. Don't put it online yourself, and never write a password or key into a file.
@@ -328,7 +327,7 @@ function wordsFor(id: CoderId, text: string, session: string | null, flags: read
 }
 
 /** Both helpers run as their own user in the assistant's closed computer. */
-async function attempt(id: CoderId, folder: string, text: string, session: string | null, job: JobHandle, signal: AbortSignal): Promise<{ ran: Ran; heard: Heard }> {
+async function attempt(id: CoderId, folder: string, text: string, session: string | null, job: JobHandle, signal: AbortSignal, internet: boolean): Promise<{ ran: Ran; heard: Heard }> {
   const brain = (await stateOf(id)).account ? null : await lendBrain(id);
   const progress = (doing: string) => job.progress(null, doing);
   const remember = (value: string) => { run("UPDATE coder_jobs SET session = ? WHERE id = ?", value, job.id); };
@@ -339,7 +338,8 @@ async function attempt(id: CoderId, folder: string, text: string, session: strin
       env: { [NAME]: job.id }, signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
     });
     if (probe.code !== 0 && /bubblewrap|\bbwrap\b/i.test(probe.err)) {
-      return withCoderWorker({ folder, jobId: job.id, signal }, async (worker) => {
+      const online = internet && getSettings("assistant").internet && !homeOnly();
+      return withCoderWorker({ folder, jobId: job.id, signal, internet: online }, async (worker) => {
         const server = coderServer({ worker, signal, text, model: brain?.model, session, progress, remember });
         const ran = await inBox(serverWords(brain?.url), { signal, env, most: 64_000, onLine: server.onLine, onInput: server.onInput });
         return server.finish(ran);
@@ -377,7 +377,7 @@ async function changedFiles(folder: string, since: number): Promise<string[]> {
   return out.split("\n").filter(Boolean);
 }
 
-async function doWork({ id, folder, job: text }: Work, job: JobHandle): Promise<Report> {
+async function doWork({ id, folder, job: text }: Work, job: JobHandle, internet: boolean): Promise<Report> {
   const startedAt = Date.now();
   const tooLong = AbortSignal.timeout(LONGEST_MS);
   const signal = AbortSignal.any([job.signal, tooLong]);
@@ -385,10 +385,10 @@ async function doWork({ id, folder, job: text }: Work, job: JobHandle): Promise<
   try {
     await shareWorkspace();
     // The assistant knows that folder by another name.
-    const whole = `${RULES(folder)}${text.replaceAll(WORKSPACE, HELPER_WORKSPACE)}`;
+    const whole = `${RULES(folder, internet)}${text.replaceAll(WORKSPACE, HELPER_WORKSPACE)}`;
     const earlier = lastSession(id, folder);
-    let tried = await attempt(id, folder, whole, earlier, job, signal);
-    if (earlier && LOST_SESSION.test(`${tried.heard.problem} ${tried.ran.err}`)) tried = await attempt(id, folder, whole, null, job, signal);
+    let tried = await attempt(id, folder, whole, earlier, job, signal, internet);
+    if (earlier && LOST_SESSION.test(`${tried.heard.problem} ${tried.ran.err}`)) tried = await attempt(id, folder, whole, null, job, signal, internet);
     const { ran, heard } = tried;
     if (ran.code !== 0 || heard.problem) return await done("failed", heard.said, whys.get(job.id) ?? whyFailed(id, tried));
     const report = await done("finished", heard.said);
@@ -414,6 +414,7 @@ export async function letWork(work: Work): Promise<{ job: Job; report: Promise<R
   const { name } = CODERS[id];
   if (homeOnly()) throw new Refusal(RESTING, 409);
   const folder = jobFolder(work.folder);
+  const { internet } = getSettings("assistant");
   if (!(await readyCoders()).includes(id)) throw new Refusal(`${name} isn't there, or nobody is signed in to it. The owner can change that beside the conversation, under Computer.`, 409);
   const busy = runningJob("coding", id);
   if (busy) throw new Refusal(`${busy.title}, and it does one job at a time. Wait until that is done, or tell the owner that they can stop it.`, 409);
@@ -427,7 +428,7 @@ export async function letWork(work: Work): Promise<{ job: Job; report: Promise<R
       actor: { kind: "agent", name: `${getSettings("assistant").name}'s ${name}`, conversationId }, action: "coder.work", target: { kind: "computer", id: "computer", name: "its own computer" },
       title: `Work on ${folder}`, result: "waiting",
     });
-    const result = await doWork({ ...work, folder }, handle);
+    const result = await doWork({ ...work, folder }, handle, internet);
     run("UPDATE coder_jobs SET finished_at = ? WHERE id = ?", Date.now(), handle.id);
     const { state, problem, ms, files } = result;
     finishActivity(line.id, {

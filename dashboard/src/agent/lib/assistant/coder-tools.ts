@@ -57,13 +57,16 @@ export async function coderTools(): Promise<Tool[]> {
     async plan(input) {
       const id = chosen(input);
       const folder = jobFolder(input.folder);
-      const { name } = getSettings("assistant");
+      const { name, internet } = getSettings("assistant");
+      const online = internet && !getSettings("brain").private;
       return {
         // It runs what it finds in that folder, with the owner's sign-in at hand. So the assistant can't send it there by itself.
         title: `Let ${CODERS[id].name} work on “${folder}”`, risk: "danger", verb: "Let it work",
         lines: [
           `It works in ${name}'s own computer, in the work folder. If ${name} put copies of your files there, it can read them.`,
           "For this job it can run commands and change files there without further prompts. Your client settings stay unchanged.",
+          online ? "Your internet setting allows web access through Switchyard. Your home network stays closed."
+            : "General internet access is off. The helper can still reach its model.",
           `It can't open your apps, your folders, or what ${name} knows and remembers.`,
           await thinksWith(id), `The job: ${input.job}`,
         ],

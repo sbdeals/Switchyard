@@ -111,7 +111,7 @@ import { listMessages } from "./conversations";
 import { ask, onEvent, terminalLines } from "./engine";
 import { assistantInfo } from "./info";
 import { removeAssistant, whatIsThere } from "./remove";
-import { DATA_VOLUME, HELPER_VOLUME, HOME_VOLUME } from "./runtime";
+import { CODER_PROXY_VOLUME, DATA_VOLUME, HELPER_VOLUME, HOME_VOLUME } from "./runtime";
 import { addSchedule } from "./schedules";
 
 const IMAGE = "nousresearch/hermes-agent@sha256:ddd4943cdf27b97202d3d045490bc4413cddfffd7d91ba7b04f06964b977ec6f";
@@ -143,11 +143,11 @@ beforeEach(() => {
   boxes.clear();
   for (const [name, one] of Object.entries({
     "switchyard-assistant": box(IMAGE, { volumes: [DATA_VOLUME, HOME_VOLUME, HELPER_VOLUME], networks: ["switchyard-assistant"] }),
-    "switchyard-door": box("node:22-alpine", { volumes: [HOME_VOLUME], networks: ["switchyard-core", "switchyard-assistant"] }),
+    "switchyard-door": box("node:22-alpine", { volumes: [HOME_VOLUME, CODER_PROXY_VOLUME], networks: ["switchyard-core", "switchyard-assistant"] }),
     "switchyard-folders": box("node:22-alpine"),
     "switchyard-voice": box("speaches"), "shop-x1": box("shop", { volumes: ["shop-data"], ours: false }),
   })) boxes.set(name, one);
-  world.volumes = new Set([DATA_VOLUME, HOME_VOLUME, HELPER_VOLUME, "switchyard-models", "shop-data"]);
+  world.volumes = new Set([DATA_VOLUME, HOME_VOLUME, HELPER_VOLUME, CODER_PROXY_VOLUME, "switchyard-models", "shop-data"]);
   world.networks = new Set(["switchyard-assistant", "switchyard-core"]);
   world.images = new Map([[IMAGE, "hermes"], ["node:22-alpine", "node"], ["shop", "shop"]]);
   Object.assign(link, { connected: true, sent: [], ended: 0 });
@@ -225,7 +225,7 @@ describe("removing the assistant", () => {
     await remove();
     expect(world.did).toEqual([
       "its helper has stopped", "in switchyard-assistant: claude auth logout", "remove switchyard-folders",
-      "remove switchyard-assistant", "remove switchyard-door", `remove volume ${DATA_VOLUME}`, `remove volume ${HELPER_VOLUME}`, `remove volume ${HOME_VOLUME}`,
+      "remove switchyard-assistant", "remove switchyard-door", `remove volume ${DATA_VOLUME}`, `remove volume ${HELPER_VOLUME}`, `remove volume ${HOME_VOLUME}`, `remove volume ${CODER_PROXY_VOLUME}`,
       "remove network switchyard-assistant", `remove image ${IMAGE}`,
     ]);
     const last = heard.findLast((event) => event.type === "message");
@@ -245,7 +245,7 @@ describe("removing the assistant", () => {
     await vi.waitFor(() => expect(world.did.at(-1)).toBe("fetch"));
     expect(await remove()).toMatchObject({ state: "done" });
     expect(g.__switchyardAssistant).toMatchObject({ bringing: null, link: null, problem: null });
-    expect(world.did).toEqual(["start switchyard-door", expect.stringContaining("in switchyard-door"), "fetch", "remove switchyard-door", `remove volume ${DATA_VOLUME}`, `remove volume ${HELPER_VOLUME}`, `remove volume ${HOME_VOLUME}`, "remove network switchyard-assistant"]);
+    expect(world.did).toEqual(["start switchyard-door", expect.stringContaining("in switchyard-door"), "fetch", "remove switchyard-door", `remove volume ${DATA_VOLUME}`, `remove volume ${HELPER_VOLUME}`, `remove volume ${HOME_VOLUME}`, `remove volume ${CODER_PROXY_VOLUME}`, "remove network switchyard-assistant"]);
   });
 
   it("leaves its programs where something else uses them, and says so", async () => {

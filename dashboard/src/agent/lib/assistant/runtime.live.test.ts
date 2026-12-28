@@ -40,7 +40,7 @@ import { addFile, MOST_ADDED } from "./added";
 import { ask, startEngine, stopAnswer } from "./engine";
 import { ASSISTANT, ASSISTANT_USER, DOOR } from "./home";
 import { removeAssistant } from "./remove";
-import { DATA_VOLUME, HELPER_VOLUME, HOME_VOLUME, refreshTools, restartAssistant, sendAssistantHome } from "./runtime";
+import { CODER_PROXY_VOLUME, DATA_VOLUME, HELPER_VOLUME, HOME_VOLUME, refreshTools, restartAssistant, sendAssistantHome } from "./runtime";
 
 // ---- the pretend model --------------------------------------------------------------------------------------------
 
@@ -150,7 +150,7 @@ describe.runIf(process.env.SWITCHYARD_LIVE_DOCKER === "1")("the assistant with i
   beforeAll(async () => {
     const { Volumes } = await new Docker().listVolumes();
     // Also one that is only switched off: its memory is in there, and this test removes it at the end.
-    if (await boxState(ASSISTANT) || await boxState(DOOR) || Volumes.some(({ Name }) => [DATA_VOLUME, HELPER_VOLUME, HOME_VOLUME].includes(Name))) {
+    if (await boxState(ASSISTANT) || await boxState(DOOR) || Volumes.some(({ Name }) => [DATA_VOLUME, HELPER_VOLUME, HOME_VOLUME, CODER_PROXY_VOLUME].includes(Name))) {
       throw new Error("This computer has an assistant already. Run this test somewhere else: it would take its place.");
     }
     mine = true;
@@ -169,7 +169,7 @@ describe.runIf(process.env.SWITCHYARD_LIVE_DOCKER === "1")("the assistant with i
     changeSettings("assistant", { on: false });
     await sendAssistantHome();
     for (const name of [ASSISTANT, DOOR]) await removeBox(name);
-    for (const name of [DATA_VOLUME, HELPER_VOLUME, HOME_VOLUME]) await removeVolume(name);
+    for (const name of [DATA_VOLUME, HELPER_VOLUME, HOME_VOLUME, CODER_PROXY_VOLUME]) await removeVolume(name);
     await new Docker().getNetwork(ASSISTANT).remove();
     closeDb();
     vi.unstubAllEnvs();
@@ -263,7 +263,7 @@ describe.runIf(process.env.SWITCHYARD_LIVE_DOCKER === "1")("the assistant with i
 
       expect([await boxState(ASSISTANT), await boxState(DOOR)]).toEqual([null, null]);
       const { Volumes } = await docker.listVolumes();
-      expect(Volumes.filter(({ Name }) => [DATA_VOLUME, HELPER_VOLUME, HOME_VOLUME].includes(Name))).toEqual([]);
+      expect(Volumes.filter(({ Name }) => [DATA_VOLUME, HELPER_VOLUME, HOME_VOLUME, CODER_PROXY_VOLUME].includes(Name))).toEqual([]);
       await expect(docker.getNetwork(ASSISTANT).inspect()).rejects.toThrow("not found");
       expect(listConversations()).toEqual([]);
       expect(getSettings("brain")).toMatchObject({ id: "custom", model: "pretend" });

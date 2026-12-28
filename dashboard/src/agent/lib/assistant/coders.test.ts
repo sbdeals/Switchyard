@@ -348,15 +348,15 @@ describe("what it thinks with", () => {
 });
 
 describe("a job", () => {
-  it("selects a separate worker before the first model request when the native shell cannot start", async () => {
+  it.each([true, false])("selects a worker with the approved internet setting (%s) before asking a model when the native shell cannot start", async (internet) => {
     box.versions.codex = "0.180.0";
     box.sandboxProblem = "error building bubblewrap command: Permission denied (os error 13)";
     brain = { id: "custom", speaks: "chat", model: "--literal-model", responsesPath: "v1/custom/" + "a".repeat(64) };
-    changeSettings("assistant", { coders: ["codex"] });
+    changeSettings("assistant", { coders: ["codex"], internet });
     worker.mockImplementationOnce((_opts, work) => work({ folder: "/workspace/books", run: vi.fn() }));
     const { job, report } = await letWork({ id: "codex", folder: "books", job: "Inspect the folder." });
     expect(await report).toMatchObject({ state: "finished", said: "Checked the folder." });
-    expect(worker).toHaveBeenCalledWith(expect.objectContaining({ jobId: job.id, folder: "books" }), expect.any(Function));
+    expect(worker).toHaveBeenCalledWith(expect.objectContaining({ jobId: job.id, folder: "books", internet }), expect.any(Function));
     expect(works()).toEqual([]);
     const call = calls.find(({ words }) => words[1] === "app-server")!;
     expect(call.folder).toBe("/home/helper");

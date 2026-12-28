@@ -7,8 +7,8 @@ import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { boxState, removeBox, runInBox, startOnce, type Ran } from "../containers";
 import { HELPER } from "./helper-home";
-import { ASSISTANT, HELPER_HOME, HELPER_USER, HELPER_WORKSPACE, SHARED_GROUP } from "./home";
-import { DATA_VOLUME, HELPER_VOLUME } from "./runtime";
+import { ASSISTANT, CODER_PROXY, HELPER_HOME, HELPER_USER, HELPER_WORKSPACE, SHARED_GROUP } from "./home";
+import { CODER_PROXY_VOLUME, DATA_VOLUME, HELPER_VOLUME } from "./runtime";
 
 export const isJobFolderName = (name: string): boolean => typeof name === "string" && /^[\p{L}\p{N}_][\p{L}\p{N} ._-]{0,59}$/u.test(name);
 
@@ -23,7 +23,23 @@ const ENV = {
   HOME: "/tmp", TMPDIR: "/tmp", XDG_RUNTIME_DIR: "/tmp",
   PATH: "/opt/hermes/.venv/bin:/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8",
 };
-const CLEAN = ["env", "-i", ...Object.entries(ENV).map(([key, value]) => `${key}=${value}`)];
+const proxy = "http://127.0.0.1:3128";
+const direct = "localhost,127.0.0.1";
+const PROXIED = { ...ENV, HTTP_PROXY: proxy, HTTPS_PROXY: proxy, http_proxy: proxy, https_proxy: proxy, NO_PROXY: direct, no_proxy: direct };
+
+// Standard web clients expect a TCP proxy. Only the local end is reachable,
+// and the door rechecks every destination and closes tunnels on revocation.
+const BRIDGE = `
+const { createServer, connect } = require("node:net");
+createServer({ allowHalfOpen: true }, (client) => {
+  const door = connect({ path: "${CODER_PROXY}/web.sock", allowHalfOpen: true });
+  const end = () => { client.destroy(); door.destroy(); };
+  client.on("error", end).on("close", end);
+  door.on("error", end).on("close", end);
+  client.pipe(door).pipe(client);
+}).listen(3128, "127.0.0.1");
+setTimeout(() => process.exit(0), 7200000);
+`;
 
 /**
  * Docker mounts a volume subpath by name. Refuse links on the way there, and
@@ -81,11 +97,12 @@ os.execvp(command[0], command)
 
 export interface CoderWorker {
   readonly folder: string;
+  readonly internet?: boolean;
   run(options: { command: string[]; cwd?: string; input?: Buffer; signal?: AbortSignal }): Promise<Ran>;
 }
 
 export async function withCoderWorker<T>(
-  { folder, jobId, signal }: { folder: string; jobId: string; signal: AbortSignal },
+  { folder, jobId, signal, internet = false }: { folder: string; jobId: string; signal: AbortSignal; internet?: boolean },
   work: (worker: CoderWorker) => Promise<T>,
 ): Promise<T> {
   signal.throwIfAborted();
@@ -96,12 +113,17 @@ export async function withCoderWorker<T>(
   const root = `${HELPER_WORKSPACE}/${folder}`;
   const before = await check(ASSISTANT, root, BINARIES.map((file) => `${HELPER_HOME}/${file}`), signal);
   const name = `switchyard-coder-${createHash("sha256").update(jobId).digest("hex").slice(0, 24)}`;
+  const env = internet ? PROXIED : ENV;
+  const clean = ["env", "-i", ...Object.entries(env).map(([key, value]) => `${key}=${value}`)];
   signal.throwIfAborted();
   await startOnce({
     name, image: assistant.imageId, networks: ["none"], readOnly: true,
-    user: HELPER, groups: [String(SHARED_GROUP)], workdir: "/", env: ENV,
+    user: HELPER, groups: [String(SHARED_GROUP)], workdir: "/", env,
     // Expire even if the dashboard dies. No work or prompts go to Docker's logs.
-    entrypoint: ["/bin/sleep"], command: ["7200"], autoRemove: true,
+    ...(internet
+      ? { entrypoint: ["node"], command: ["-e", BRIDGE], volumes: { [CODER_PROXY_VOLUME]: `${CODER_PROXY}:ro` } }
+      : { entrypoint: ["/bin/sleep"], command: ["7200"] }),
+    autoRemove: true,
     init: true, memoryMb: 1024, pids: 256, stopSeconds: 1,
     tmpfs: { "/tmp": `uid=${HELPER_USER},gid=${HELPER_USER},mode=700,size=256m` },
     files: [
@@ -121,7 +143,7 @@ export async function withCoderWorker<T>(
     if (mounted.identity !== before.identity) throw new Error("The work folder or Codex executable changed while starting.");
     signal.throwIfAborted();
     const result = await work({
-      folder: root,
+      folder: root, internet,
       async run({ command, cwd = root, signal: local, input }) {
         const stopped = local ? AbortSignal.any([signal, local]) : signal;
         stopped.throwIfAborted();
@@ -133,7 +155,7 @@ export async function withCoderWorker<T>(
         if (!command[0] || command.some((word) => word.includes("\0"))) throw new Error("The command is missing or invalid.");
         local?.addEventListener("abort", cancel, { once: true });
         try {
-          const ran = await runInBox(name, [...CLEAN, "python3", "-I", "-S", "-c", RUN, root, directory, ...command], {
+          const ran = await runInBox(name, [...clean, "python3", "-I", "-S", "-c", RUN, root, directory, ...command], {
             user: HELPER, signal: stopped, input, most: 128 * 1024,
           });
           stopped.throwIfAborted();

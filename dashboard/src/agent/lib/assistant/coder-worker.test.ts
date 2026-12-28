@@ -8,7 +8,7 @@ import { withCoderWorker, type CoderWorker } from "./coder-worker";
 
 vi.mock("server-only", () => ({}));
 vi.mock("../containers", () => ({ boxState: vi.fn(), removeBox: vi.fn(), runInBox: vi.fn(), startOnce: vi.fn() }));
-vi.mock("./runtime", () => ({ DATA_VOLUME: "data", HELPER_VOLUME: "helpers" }));
+vi.mock("./runtime", () => ({ DATA_VOLUME: "data", HELPER_VOLUME: "helpers", CODER_PROXY_VOLUME: "proxy" }));
 
 const ready = { running: true, image: "local:latest", imageId: "sha256:running-image" } as BoxState;
 const job = { jobId: "job_id", folder: "My site", signal: new AbortController().signal };
@@ -59,6 +59,23 @@ describe("a coding worker", () => {
     run.mockResolvedValueOnce(ran("1" + identity.slice(1)));
     await withCoderWorker(job, async () => {});
     expect(mounted().files?.[1].file).toContain("codex-linux-arm64/vendor/aarch64-unknown-linux-musl/bin/codex");
+  });
+
+  it("mounts only the door's web socket on a grant and keeps the worker off every network", async () => {
+    await withCoderWorker({ ...job, internet: true }, async (worker) => {
+      expect(worker.internet).toBe(true);
+      return worker.run({ command: ["pwd"] });
+    });
+    const box = mounted();
+    expect(box.networks).toEqual(["none"]);
+    expect(box.volumes).toEqual({ proxy: "/coder-proxy:ro" });
+    expect(box.entrypoint).toEqual(["node"]);
+    expect(box.command![1]).toContain("/coder-proxy/web.sock");
+    for (const key of ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"]) {
+      expect(box.env![key]).toBe("http://127.0.0.1:3128");
+      expect(run.mock.calls[2][1]).toContain(`${key}=http://127.0.0.1:3128`);
+    }
+    expect(JSON.stringify(box)).not.toMatch(/SWITCHYARD_KEY|CONTROL_KEY|OPENAI_API_KEY|switchyard-assistant|\/home\/helper/);
   });
 
   it("refuses an unverified folder, executable, mount identity or architecture", async () => {

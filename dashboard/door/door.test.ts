@@ -1,7 +1,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, request, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { connect, createServer as createTcp, type AddressInfo, type Server as TcpServer, type Socket } from "node:net";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -37,8 +39,9 @@ async function openDoor(more: Record<string, string> = {}) {
 }
 
 /** What a program behind the proxy gets for "CONNECT host:port". */
-const tunnel = (proxy: number, target: string) => new Promise<{ status: number; text: string; socket: Socket }>((resolve, reject) => {
-  const socket = connect(proxy, "127.0.0.1", () => socket.write(`CONNECT ${target} HTTP/1.1\r\nhost: ${target}\r\n\r\n`));
+const tunnel = (proxy: number | string, target: string) => new Promise<{ status: number; text: string; socket: Socket }>((resolve, reject) => {
+  const socket = typeof proxy === "string" ? connect(proxy) : connect(proxy, "127.0.0.1");
+  socket.once("connect", () => socket.write(`CONNECT ${target} HTTP/1.1\r\nhost: ${target}\r\n\r\n`));
   socket.once("data", (data) => resolve({ status: Number(data.toString().split(" ")[1]), text: data.toString(), socket }));
   socket.on("error", reject);
 });
@@ -208,6 +211,38 @@ describe("the way to the internet", () => {
     expect((await proxied.tell({ internet: false })).hosts).toEqual([]);
     await makerCut;
     upstream.close();
+  });
+
+  it.runIf(process.platform === "linux")("limits worker sockets to the web grant and cuts even an allowed maker when revoked", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "door-"));
+    const socketPath = path.join(dir, "web.sock");
+    const upstream = createServer();
+    const asked: string[] = [];
+    upstream.on("connect", (req, socket) => { asked.push(req.url!); socket.write("HTTP/1.1 200 OK\r\n\r\nhello"); });
+    try {
+      const web = await openDoor({ CODER_PROXY_SOCKET: socketPath, DASHBOARD_URL: "http://127.0.0.1:9", UPSTREAM_PROXY: `http://127.0.0.1:${await listening(upstream)}` });
+      const hosts = ["93.184.216.34"];
+      const target = hosts[0] + ":443";
+      await web.tell({ internet: false, hosts });
+      expect((await tunnel(socketPath, target)).status).toBe(403);
+      await web.tell({ internet: true, hosts });
+      expect((await tunnel(socketPath, "127.0.0.1:443")).status).toBe(403);
+      const plain = await new Promise((resolve, reject) => request({ socketPath, path: "http://10.0.0.1/" }, (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      }).on("error", reject).end());
+      expect(plain).toBe(403);
+      const active = await tunnel(socketPath, target);
+      expect(active.status).toBe(200);
+      const closed = new Promise((resolve) => active.socket.once("close", resolve));
+      await web.tell({ internet: false, hosts });
+      await closed;
+      expect((await tunnel(socketPath, target)).status).toBe(403);
+      expect(asked).toEqual([target]);
+    } finally {
+      upstream.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("has no way home for a helper either", async () => {

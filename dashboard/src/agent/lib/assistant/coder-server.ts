@@ -1,7 +1,7 @@
 /**
  * Some Docker hosts cannot nest Codex's Linux sandbox. Keep the signed-in process
  * read-only with no execution environment. Only the disposable worker gets commands,
- * in a container that has the approved folder and no account, network or other folders.
+ * in a container that has the approved folder, no account and no other job folders.
  */
 import type { BoxInput, Ran } from "../containers";
 import type { Heard } from "./coder-lines";
@@ -22,8 +22,8 @@ const operation = (name: string, field: string, description: string) => ({
   inputSchema: { type: "object", properties: { [field]: { type: "string" } }, required: [field], additionalProperties: false },
 });
 
-const tools = [
-  operation("run_command", "cmd", "Run a shell command in the job directory in an isolated container. No internet or other projects. Returns its exit code and output."),
+const operations = (connection: string) => [
+  operation("run_command", "cmd", "Run a shell command in the job directory in an isolated container. " + connection + " Returns its exit code and output."),
   operation("edit_files", "patch", "Edit files in the job directory. Send one full patch from *** Begin Patch to *** End Patch. Use *** Add File: name and prefix each new line with +, or use *** Update File: name and @@ hunks."),
 ];
 
@@ -58,6 +58,8 @@ interface Message {
 }
 
 export function coderServer({ worker, signal, text, model, session, progress, remember }: Job) {
+  const connection = worker.internet ? "Use the HTTP or HTTPS proxy for public web access. The home network is closed." : "No internet access.";
+  const tools = operations(connection);
   const heard: Heard = {};
   let send: Parameters<BoxInput>[0];
   let closed = false;
@@ -114,7 +116,7 @@ export function coderServer({ worker, signal, text, model, session, progress, re
           remember(heard.session);
           write({ id: 4, method: "turn/start", params: {
             threadId: heard.session, environments: [],
-            input: [{ type: "text", text: text + "\n\nUse the supplied edit_files and run_command tools in the isolated job directory. It has no internet. Use $TMPDIR for temporary files." }],
+            input: [{ type: "text", text: text + "\n\nUse the supplied edit_files and run_command tools in the isolated job directory. " + connection + " Use $TMPDIR for temporary files." }],
           } });
         }
       } else if (id != null) {

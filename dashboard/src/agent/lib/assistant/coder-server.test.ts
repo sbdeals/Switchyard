@@ -3,12 +3,12 @@ import { coderServer, serverWords } from "./coder-server";
 import type { CoderWorker } from "./coder-worker";
 
 const result = (code = 0, out = "") => ({ code, out, bytes: Buffer.from(out), err: "" });
-function fixture(session: string | null = null, model?: string) {
+function fixture(session: string | null = null, model?: string, internet = false) {
   const run = vi.fn<CoderWorker["run"]>().mockResolvedValue(result(0, "real output"));
   const controller = new AbortController();
   const remember = vi.fn();
   const server = coderServer({
-    worker: { folder: "/workspace/demo", run }, signal: controller.signal, session, text: "Build an inventory.", model, remember, progress: vi.fn(),
+    worker: { folder: "/workspace/demo", run, internet }, signal: controller.signal, session, text: "Build an inventory.", model, remember, progress: vi.fn(),
   });
   const messages: unknown[] = [];
   server.onInput((line) => messages.push(line === null ? null : JSON.parse(line)));
@@ -29,6 +29,14 @@ function fixture(session: string | null = null, model?: string) {
 }
 
 describe("the isolated Codex worker", () => {
+  it.each([true, false])("keeps the tool and job instructions consistent with the worker's internet grant (%s)", (internet) => {
+    const r = fixture(null, undefined, internet);
+    r.start();
+    const description = internet ? "Use the HTTP or HTTPS proxy" : "No internet access.";
+    expect(JSON.stringify(r.messages.at(-2))).toContain(description);
+    expect(JSON.stringify(r.messages.at(-1))).toContain(description);
+  });
+
   it("uses only the chosen model, keeps execution off the account server and waits for actual worker output", async () => {
     const r = fixture(null, "--literal-model");
     r.start();

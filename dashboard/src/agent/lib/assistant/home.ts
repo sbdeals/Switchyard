@@ -19,6 +19,8 @@ export const HELPER_HOME = "/home/helper";
 export const SHARED_GROUP = 10_002;
 export const WORKSPACE = "/opt/data/workspace";
 export const HELPER_WORKSPACE = "/workspace";
+/** The door keeps only its web proxy socket here. */
+export const CODER_PROXY = "/coder-proxy";
 export const DOOR = "switchyard-door";
 const HOUR = 3600;
 

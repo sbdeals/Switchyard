@@ -16,7 +16,7 @@ import "../gateway/tools";
 import { activeBrain } from "../models/brain";
 import { DOOR_PROGRAM, doorProgram, syncDoor } from "./door";
 import { START } from "./engine-files";
-import { ASSISTANT, ASSISTANT_USER, DOOR, ETC, HELPER_HOME, HELPER_USER, HELPER_WORKSPACE, homeFiles, SHARED_GROUP, WORKSPACE } from "./home";
+import { ASSISTANT, ASSISTANT_USER, CODER_PROXY, DOOR, ETC, HELPER_HOME, HELPER_USER, HELPER_WORKSPACE, homeFiles, SHARED_GROUP, WORKSPACE } from "./home";
 import { restFolders } from "./folders";
 import { settleHelpers } from "./helper-home";
 import { EngineLink, type EngineEvent } from "./link";
@@ -30,6 +30,7 @@ export const DATA_VOLUME = "switchyard-assistant-data";
 export const HOME_VOLUME = "switchyard-assistant-config";
 /** The home of Claude Code and Codex, with the owner's sign-in. */
 export const HELPER_VOLUME = "switchyard-assistant-helpers";
+export const CODER_PROXY_VOLUME = "switchyard-assistant-proxy";
 const CHARACTER = "SOUL.md";
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 const WAKES_WITHIN_MS = 5 * 60_000;
@@ -79,10 +80,12 @@ async function doorBox(): Promise<{ box: Box; program: string }> {
       env: {
         NODE_ENV: "production", DASHBOARD_URL: dashboard, CONTROL_KEY: tokenFor("control"), ASSISTANT_HOST: ASSISTANT,
         TOOLS_KEY_HASH: sha256(`Bearer ${tokenFor("door")}`),
+        CODER_PROXY_SOCKET: `${CODER_PROXY}/web.sock`,
         ...(process.env.SWITCHYARD_UPSTREAM_PROXY ? { UPSTREAM_PROXY: process.env.SWITCHYARD_UPSTREAM_PROXY } : {}),
       },
       // Through here the dashboard writes what the assistant can only read.
-      volumes: { [HOME_VOLUME]: "/assistant" },
+      volumes: { [HOME_VOLUME]: "/assistant", [CODER_PROXY_VOLUME]: CODER_PROXY },
+      first: [{ path: `${CODER_PROXY}/`, content: "", mode: 0o755, owner: 1000 }],
       ports: [9120, 8642, 8099], memoryMb: 128, pids: 64, stopSeconds: 2,
       ...(self ? {} : { hosts: ["host.docker.internal:host-gateway"] }),
       stamp: sha256(program),
@@ -325,7 +328,7 @@ export async function throwAway(): Promise<boolean> {
   // It may be made from an older one than today's.
   const images = new Set([IMAGE, (await boxState(ASSISTANT))?.image ?? IMAGE]);
   for (const name of [ASSISTANT, DOOR]) await removeBox(name);
-  for (const name of [DATA_VOLUME, HELPER_VOLUME, HOME_VOLUME]) await removeVolume(name);
+  for (const name of [DATA_VOLUME, HELPER_VOLUME, HOME_VOLUME, CODER_PROXY_VOLUME]) await removeVolume(name);
   await removeNetwork(ASSISTANT);
   let gone = true;
   for (const image of images) gone = await removeImage(image) && gone;

@@ -22,6 +22,7 @@
  */
 import { createHash, timingSafeEqual } from "node:crypto";
 import { lookup } from "node:dns/promises";
+import { lstatSync, unlinkSync } from "node:fs";
 import { Agent, createServer, request } from "node:http";
 import { BlockList, connect, createServer as createRelay, isIP } from "node:net";
 
@@ -119,7 +120,9 @@ const inside = createServer(safely((req, res) => {
 
 let internet = false;
 let hosts = new Set();
-const isOpen = ({ host, port }) => internet || (port === 443 && hosts.has(host));
+// A job's commands never inherit the model client's provider exceptions.
+const workerSockets = new WeakSet();
+const isOpen = ({ host, port, worker }) => internet || (!worker && port === 443 && hosts.has(host));
 /** Every open connection, and where it leads. */
 const tunnels = new Map();
 const MOST_TUNNELS = 256;
@@ -154,11 +157,11 @@ function writeDown(host, port, allowed, reason = "") {
 }
 
 /** Looks the name up once and hands on the addresses, so that it cannot lead somewhere else a moment later. */
-async function mayVisit(rawHost, port) {
+async function mayVisit(rawHost, port, worker) {
   const host = rawHost.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "").slice(0, 255);
   const no = (reason) => { writeDown(host, port, false, reason); return { reason }; };
   if (!/^[\w.:-]+$/.test(host)) return { reason: "this is not an address" };
-  if (!isOpen({ host, port })) return no("the internet door is closed");
+  if (!isOpen({ host, port, worker })) return no("the internet door is closed");
   if (port !== 443 && port !== 80) return no("only web pages can be reached (ports 80 and 443)");
   let addresses;
   if (isIP(host)) addresses = [{ address: host, family: isIP(host) }];
@@ -168,10 +171,10 @@ async function mayVisit(rawHost, port) {
     if (!addresses.length && !UPSTREAM) return no("there is no such address");
   }
   if (addresses.some(({ address }) => !isPublic(address))) return no(HOME);
-  if (!isOpen({ host, port })) return no("the internet door is closed");
+  if (!isOpen({ host, port, worker })) return no("the internet door is closed");
   if (tunnels.size >= MOST_TUNNELS) return no("too many connections at once");
   writeDown(host, port, true);
-  return { host, port, addresses };
+  return { host, port, addresses, worker };
 }
 
 function dial({ host, port, addresses }) {
@@ -199,7 +202,7 @@ const outside = createServer(safely(async (req, res) => {
   const url = URL.parse(req.url);
   if (url?.protocol !== "http:") return json(res, 400, { error: "This is a proxy for http and https." });
   const port = Number(url.port || 80);
-  const visit = await mayVisit(url.hostname, port);
+  const visit = await mayVisit(url.hostname, port, workerSockets.has(req.socket));
   if (visit.reason) { res.writeHead(403, { "content-type": "text/plain" }); return res.end(refusal(visit.reason)); }
   const headers = without(req.headers, "proxy-connection", "proxy-authorization", "connection");
   let socket;
@@ -221,7 +224,7 @@ outside.on("connect", safely(async (req, socket, head) => {
   socket.on("error", () => socket.destroy());
   const [, host, port] = /^(\[[\da-f:.]+\]|[^:]+):(\d+)$/i.exec(req.url) ?? [];
   if (!host) return socket.end("HTTP/1.1 400 Bad Request\r\n\r\n");
-  const visit = await mayVisit(host, Number(port));
+  const visit = await mayVisit(host, Number(port), workerSockets.has(socket));
   if (visit.reason) {
     const text = refusal(visit.reason);
     return socket.end(`HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\ncontent-length: ${Buffer.byteLength(text)}\r\n\r\n${text}`);
@@ -285,6 +288,16 @@ function relay(from, to = from) {
 for (const server of [inside, outside, control]) Object.assign(server, { requestTimeout: 0, timeout: 0, keepAliveTimeout: 65_000 });
 inside.listen(INSIDE);
 outside.listen(INTERNET);
+// Workers have no network. This separate volume holds only the proxy socket,
+// so they cannot contact the assistant, control port or model endpoints.
+if (env.CODER_PROXY_SOCKET) {
+  const path = env.CODER_PROXY_SOCKET;
+  if (lstatSync(path, { throwIfNoEntry: false })?.isSocket()) unlinkSync(path);
+  createRelay({ allowHalfOpen: true }, (socket) => {
+    workerSockets.add(socket);
+    outside.emit("connection", socket);
+  }).listen({ path, writableAll: true });
+}
 control.listen(CONTROL, () => console.log("The door is there. The internet is closed."));
 for (const [from, to] of RELAYED) relay(from, to);
 for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => process.exit(0));

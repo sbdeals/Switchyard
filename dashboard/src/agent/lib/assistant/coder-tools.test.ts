@@ -24,7 +24,7 @@ vi.mock("../core/jobs", async (original) => ({ ...(await original<typeof import(
 
 const { coderTools } = await import("./coder-tools");
 const { addTools, offeredTools } = await import("../gateway/registry");
-const { callTool, onLateOutcome } = await import("../gateway/run");
+const { answerApproval, callTool, onLateOutcome } = await import("../gateway/run");
 const { closeDb } = await import("../core/db");
 const { changeSettings, DEFAULT_SETTINGS } = await import("../core/settings");
 const { listApprovals } = await import("../core/approvals");
@@ -131,6 +131,18 @@ describe("handing a job to Claude Code or Codex", () => {
     expect(plan.title).toBe("Let Claude Code work on “recipes”");
     expect(plan.lines.join("\n")).toContain("A page with our recipes");
     expect(plan.lines.join("\n")).toContain("What it works on goes there.");
+    expect(world.works).toEqual([]);
+  });
+
+  it.each([true, false])("shows and rechecks internet access before handing off a job (internet %s)", async (internet) => {
+    world.ready = ["codex"];
+    changeSettings("assistant", { care: DEFAULT_SETTINGS.assistant.care, internet });
+    const answer = give({ folder: "inventory", job: "Build the stock page." });
+    const request = await question();
+    expect(request.plan.lines.join("\n")).toContain(internet ? "allows web access through Switchyard" : "General internet access is off");
+    changeSettings("assistant", { internet: !internet });
+    answerApproval(request.id, "approved", "Sam");
+    expect(await answer).toMatchObject({ ok: false, text: expect.stringContaining("Something changed") });
     expect(world.works).toEqual([]);
   });
 });
