@@ -132,18 +132,22 @@ export const containers = {
       yard.given.push(wishes);
     }
     const args = command.slice(1);
+    let env: NodeJS.ProcessEnv | undefined;
     if (wishes.do === "piece" && yard.filmFreeBytes !== undefined) {
-      // The film program runs in a separate Node process. Keep its real file I/O.
+      // The film program keeps its real file I/O. Supply only the free-space count as data.
+      if (!Number.isSafeInteger(yard.filmFreeBytes) || yard.filmFreeBytes < 0) throw new Error("Invalid test disk size");
+      env = { ...process.env, SWITCHYARD_TEST_FILM_FREE_BYTES: String(yard.filmFreeBytes) };
       const fixture = [
         'import fs from "node:fs";',
         'import { syncBuiltinESMExports } from "node:module";',
-        `fs.statfsSync = () => ({ bavail: ${JSON.stringify(yard.filmFreeBytes)}, bsize: 1 });`,
+        'const free = Number(process.env.SWITCHYARD_TEST_FILM_FREE_BYTES);',
+        'fs.statfsSync = () => ({ bavail: free, bsize: 1 });',
         'syncBuiltinESMExports();',
       ].join("\n");
       args.unshift("--import", `data:text/javascript,${encodeURIComponent(fixture)}`);
     }
     signal?.throwIfAborted();
-    const child = spawn(process.execPath, args, { signal });
+    const child = spawn(process.execPath, args, { signal, env });
     let out = "";
     child.on("error", reject);
     // A cancelled setup can close the pipe before the child's input is flushed.

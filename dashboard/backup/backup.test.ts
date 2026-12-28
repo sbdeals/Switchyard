@@ -226,6 +226,14 @@ describe.skipIf(process.platform !== "linux")("while files change places", () =>
     try { const { said, code } = await shell(what, `${before}${docker}`); return { said, code, did }; } finally { close(); }
   }
 
+  it("distinguishes literal container names, restore aliases and substring filters", async () => {
+    const names = ["shop.web", "shop-web", "switchyard-new", "switchyard-before", "switchyard-newer", "dokploy-postgres"];
+    const all = yard({ containers: names.map((name, i) => ({ id: String(i + 1), name, on: false, volumes: [] })) });
+    expect(await ask(all, `docker ps -aq -f 'name=^/?shop.web$'
+docker ps -aq -f 'name=^/?switchyard-(new|before)$'
+docker ps -aq -f name=dokploy`)).toEqual({ code: 0, said: ["1", "3", "4", "6"], did: [] });
+  });
+
   it("everybody who uses them is off, and afterwards as it was", async () => {
     const all = yard();
     expect(await ask(all, words)).toEqual({ code: 0, said: ["shop changes", "orders changes", "changed"], did: [`off ${orders}`, "off shop-web-1", "off crashes", "on shop-web-1", "on crashes", `on ${orders}`, "nobody waits anymore"] });

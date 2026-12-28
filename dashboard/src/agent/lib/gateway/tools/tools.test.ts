@@ -1739,7 +1739,12 @@ describe("a folder of source code", () => {
       const { agent } = createAgentKey({ name: `Claude ${++talk}`, kind: "claude-code", access, projects });
       return { agent, actor: { kind: "agent", name: agent.name, keyId: agent.id } as Actor };
     };
-    const tokenOf = (text: string) => new RegExp(`${HERE.replace(/[{}]/g, "\\$&")}/api/agent/mcp/upload/([\\w-]+)`).exec(text)![1];
+    const tokenOf = (text: string) => {
+      const suffix = text.split(`${HERE}/api/agent/mcp/upload/`, 2)[1];
+      const token = suffix?.match(/^[\w-]+/)?.[0];
+      if (!token) throw new Error("Missing folder upload token");
+      return token;
+    };
     const send = async (token: string, body: Buffer) => {
       const lines: string[] = [];
       const arrived = await receiveFolder(token, async () => body);

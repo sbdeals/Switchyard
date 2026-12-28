@@ -133,7 +133,7 @@ export function describeChange(path: string, body: unknown, answer?: unknown): {
   if (!phrase && verb.startsWith("manualBackup")) phrase = "Made a backup of a database";
   phrase ??= "Changed something in Dokploy, which runs the apps";
   const name = target?.name ?? text(values.name) ?? (router === "project" || router === "environment" ? "" : "an app");
-  return { action, title: phrase.replace("%", () => name).trim(), target };
+  return { action, title: phrase.replaceAll("%", () => name).trim(), target };
 }
 
 /** What Dokploy calls a deployment that comes without a title. Only these go on after the answer. */

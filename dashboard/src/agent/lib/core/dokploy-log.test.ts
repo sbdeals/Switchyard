@@ -41,7 +41,7 @@ describe("what a call to Dokploy means", () => {
   });
 
   it("does not treat a name with $& in it as a pattern", () => {
-    expect(describeChange("project.create", { name: "$& Co" })?.title).toBe("Made the project $& Co");
+    expect(describeChange("project.create", { name: "100% $& Co" })?.title).toBe("Made the project 100% $& Co");
   });
 
   it("keeps quiet about calls that change nothing", () => {

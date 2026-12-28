@@ -403,7 +403,7 @@ async function allBack(job: JobHandle, ended: Ended, startedAt: number): Promise
     switchyard: "Switchyard's own notes couldn't be put back", secret: "Dokploy can't read its saved passwords",
   };
   const troubles = (copy ? await nowIntoStorage(job, copy, nameOf, problems) : problems)
-    .map(({ kind, owner, name, why }) => `${(words[kind] ?? kind).replace("*", () => `“${nameOf(owner || name)}”`)}${why ? `: ${why}` : ""}`);
+    .map(({ kind, owner, name, why }) => `${(words[kind] ?? kind).replaceAll("*", () => `“${nameOf(owner || name)}”`)}${why ? `: ${why}` : ""}`);
   note({
     action: "backup.restore", title, detail: [...troubles, ...(newer.length ? [`Newer than the copy, so deleted: ${list(newer)}`] : [])].join("\n"),
     result: troubles.length ? "failed" : "done", error: troubles[0] ?? null, ms: Date.now() - startedAt,

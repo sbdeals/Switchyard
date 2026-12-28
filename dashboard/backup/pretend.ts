@@ -49,6 +49,13 @@ export interface Yard {
 
 const KEEPER = "switchyard-backup-copy";
 
+/** Model the three name filters used by backup.sh. Container names are literal. */
+function matchesName(name: string, filter: string): boolean {
+  if (filter === "^/?switchyard-(new|before)$") return name === "switchyard-new" || name === "switchyard-before";
+  if (filter.startsWith("^/?") && filter.endsWith("$")) return name === filter.slice(3, -1);
+  return `/${name}`.includes(filter);
+}
+
 /** A Docker like that. `did`: everything that changed, in order. `docker`: the program that asks it. */
 export async function dockerWith(root: string, yard: Yard): Promise<{ docker: string; did: string[]; close: () => void }> {
   const did: string[] = [];
@@ -66,7 +73,7 @@ export async function dockerWith(root: string, yard: Yard): Promise<{ docker: st
       case "ps": {
         const volumes = filter("volume"), service = filter("label").find((one) => one.startsWith("com.docker.swarm.service.name="))?.split("=")[1], [name] = filter("name");
         return lines(yard.containers.filter((one) => (one.on || second === "-aq" || words.includes("-a")) && (!volumes.length || one.volumes.some((volume) => volumes.includes(volume)))
-          && (!service || one.service === service) && (!name || new RegExp(name).test(`/${one.name}`))).map(({ id }) => id));
+          && (!service || one.service === service) && (!name || matchesName(one.name, name))).map(({ id }) => id));
       }
       case "inspect": {
         if (names[0] === KEEPER) return yard.keeper ? `${yard.keeper.list}\n` : fail("No such object");
