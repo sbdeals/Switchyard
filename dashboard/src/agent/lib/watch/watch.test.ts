@@ -6,6 +6,7 @@ vi.mock("server-only", () => ({}));
 /** A small computer: apps, their pages, and a Docker that says what happens. */
 const lab = vi.hoisted(() => ({
   services: [] as Record<string, unknown>[], loads: 0,
+  router: "dokploy-traefik", routerChecks: 0, routedThrough: new Set<string>(),
   pages: {} as Record<string, Record<string, unknown>>, asked: [] as { host: string; at: number }[], now: 0, most: 0, slow: 0,
   docker: null as import("node:stream").PassThrough | null, away: false, slowDocker: false, since: [] as unknown[],
   /** Of each container, and how long ago it wrote that. */
@@ -27,6 +28,10 @@ vi.mock("dockerode", () => ({
   default: class {
     async getEvents({ since }: { since?: unknown }) { lab.since.push(since); if (lab.away) throw new Error("no Docker"); return (lab.docker = new PassThrough()); }
     async listContainers({ all, filters }: { all?: boolean; filters?: Record<string, string[]> } = {}) {
+      if (filters?.name?.includes("dokploy-traefik")) {
+        lab.routerChecks++;
+        return lab.router ? [{ Id: "router", Names: [`/${lab.router}`], State: "running", Labels: {} }] : [];
+      }
       if (lab.slowDocker && (filters?.health || filters?.status)) throw new Error("Docker didn't answer in time.");
       if (filters?.health) return lab.sick;
       if (filters?.status?.includes("paused")) return lab.paused;
@@ -83,7 +88,8 @@ vi.mock("../assistant/runaway", () => ({
   },
 }));
 vi.mock("./page-check", () => ({
-  checkPage: async ({ host }: { host: string }) => {
+  checkPage: async ({ host }: { host: string }, options?: { router?: string }) => {
+    if (options?.router) lab.routedThrough.add(options.router);
     lab.asked.push({ host, at: Date.now() });
     lab.most = Math.max(lab.most, ++lab.now);
     if (lab.slow) await new Promise((resolve) => setTimeout(resolve, lab.slow));
@@ -158,6 +164,9 @@ const newStart = () => {
 };
 
 beforeEach(async () => {
+  lab.router = "dokploy-traefik";
+  lab.routerChecks = 0;
+  lab.routedThrough.clear();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"], now: Date.UTC(2026, 11, 26, 8) });
   for (const table of ["incidents", "activity", "settings"]) run(`DELETE FROM ${table}`);
   Object.assign(lab, { services: [app("shop")], dokploy: "there", loads: 0, pages: {}, asked: [], now: 0, most: 0, slow: 0, away: false, slowDocker: false, since: [], logs: {}, quiet: {}, env: {}, limit: {}, tasks: {}, sick: [], paused: [], doors: [], walled: ["p1"], uptime: 100_000,
@@ -239,6 +248,24 @@ describe("the yard", () => {
 });
 
 describe("a page", () => {
+  it("skips page and certificate DNS when local ingress is off, then discovers the desktop router", async () => {
+    lab.router = "";
+    lab.services = Array.from({ length: 12 }, (_, i) => app(`app${i}`, {
+      domains: [`app${i}.example.com`, `www.app${i}.example.com`].map((host) => ({ domainId: host, host, https: true, path: "/" })),
+    }));
+    await start();
+    await pass(120);
+    expect(lab.asked).toEqual([]);
+    expect(lab.routerChecks).toBeGreaterThan(1);
+    expect(lab.routerChecks).toBeLessThanOrEqual(10);
+    expect(incidents()).toEqual([]);
+    lab.router = "switchyard-traefik";
+    await pass(65);
+    expect(lab.asked.some(({ host }) => host === "app0.example.com")).toBe(true);
+    expect(lab.asked.some(({ host }) => host === "www.app0.example.com")).toBe(true);
+    expect([...lab.routedThrough]).toEqual(["switchyard-traefik"]);
+  });
+
   it("is asked about every half minute, never twice at once, and at most six are asked at a time", async () => {
     lab.services = Array.from({ length: 9 }, (_, i) => app(`app${i}`, { domains: [`app${i}.example.com`, `www.app${i}.example.com`].map((host) => ({ domainId: host, host, https: true, path: "/" })) }));
     lab.slow = 4_000;
@@ -580,6 +607,20 @@ describe("a page", () => {
     await pass(120);
     expect(listIncidents()[0].detail).toBe("http://cloud.localhost answers with an error (500: a problem inside the app). Before, it opened. Probably: something it needs doesn't answer, usually its database.");
     expect(lab.report.mock.calls[0][0].text).toContain("The app itself runs.");
+  });
+
+  it("reports one outage when a previously working router disappears from Docker without more DNS probes", async () => {
+    lab.services = [app("shop"), app("blog")];
+    await start();
+    lab.router = "";
+    const before = lab.asked.length;
+    await pass(120);
+    expect(lab.asked).toHaveLength(before);
+    expect(incidents()).toEqual(["page: No page opens right now"]);
+    expect((await getYard()).health.shop.page).toMatchObject({ ok: false, problem: "No address works right now." });
+    lab.router = "dokploy-traefik";
+    await pass(60);
+    expect(incidents()).toEqual([]);
   });
 
   it("fails for all apps when the router is gone: one incident about the computer", async () => {

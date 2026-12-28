@@ -73,7 +73,7 @@ interface Watch {
   asking: number;
   lookedAt: number;
   lookAt: number;
-  router: { bad: number; good: number; since: number };
+  router: { bad: number; good: number; since: number; checking?: Promise<string | null>; retryAt?: number };
   /** Since when the disk is short, and when the owner was told how much is free. `complete`: also what takes the room. */
   short?: { since: number; told?: { at: number; free: number; complete: boolean } };
   /** The most that was free on the disk in each minute of the last day. */

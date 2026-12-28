@@ -4,9 +4,11 @@ import { moment } from "../backup/words";
 import { findTraefik } from "../docker";
 import type { AppDomain } from "../dokploy";
 import { domainsOf, targetOf } from "../gateway/workspace";
+import { listContainers, routerIn, ROUTERS } from "../labels";
 import { isBreakdown } from "../watch-types";
 import { conditionOf, deployedAt, heldSince, isSettled, lastChange, lookOnceMore, runOf, SETTLE_MS } from "./apps";
 import { lookAtCertificate } from "./certificates";
+import { docker, within } from "./docker";
 import { evidence, lastMoments, likelyReason } from "./evidence";
 import { closeIncident, markMended, notOver, openIncident, PROOF_MS } from "./incidents";
 import { tellPages, watch, type WatchedApp } from "./memory";
@@ -27,30 +29,60 @@ const BAD_FOR_MS = 30_000;
 
 const complain = (error: unknown) => console.warn("[watch] a page check failed:", error instanceof Error ? error.message : error);
 
+// Desktop's router is optional. Looking up missing Docker names for every
+// page can occupy all of Node's DNS workers, even after the requests time out.
+// Check Docker once per batch and share a short pause when there is no router.
+async function localRouter(): Promise<string | null> {
+  const { router } = watch();
+  if (Date.now() < (router.retryAt ?? 0)) return null;
+  return router.checking ??= within(listContainers(docker, { filters: { name: ROUTERS }, abortSignal: AbortSignal.timeout(LIMIT_MS) }), LIMIT_MS)
+    .then(async (containers) => {
+      const host = ROUTERS.find((name) => containers.some((item) => item.State === "running" && routerIn(item) === name));
+      if (host) return host;
+      router.retryAt = Date.now() + PACE_BAD_MS;
+      // A router that used to answer and disappeared is still one outage.
+      if (router.good || router.bad) {
+        const words = "can't be reached because the router isn't running";
+        for (const app of watch().apps.values()) {
+          if (app.page && !app.asking) take(app, { state: "no-router", words, url: app.page.url, ok: false, status: null, title: null, ms: 0, said: null, certificateEnds: null });
+        }
+        await judgeRouter({ state: "no-router", words });
+      }
+      return null;
+    })
+    .finally(() => { router.checking = undefined; });
+}
+
 /** Asks those whose turn it is. Called every second. */
-export function askPages(): void {
+export async function askPages(): Promise<void> {
   const w = watch();
   const now = Date.now();
   const due = [...w.apps.values()]
     .filter((app) => app.address && !app.asking && app.nextAt <= now && conditionOf(app.service) !== "off")
     .sort((a, b) => a.nextAt - b.nextAt);
-  for (const app of due.slice(0, Math.max(0, AT_ONCE - w.asking))) void ask(app).catch(complain);
+  if (!due.length || w.asking >= AT_ONCE) return;
+  const host = await localRouter();
+  if (!host) return;
+  for (const app of due) {
+    if (w.asking >= AT_ONCE) break;
+    if (!app.asking && app.address && w.apps.get(app.service.id) === app) void ask(app, host).catch(complain);
+  }
 }
 
-async function visit(app: WatchedApp, address: AppDomain): Promise<PageCheck> {
+async function visit(app: WatchedApp, address: AppDomain, router: string): Promise<PageCheck> {
   const w = watch();
   app.asking = true;
   w.asking++;
   try {
-    return await checkPage(address, { timeoutMs: LIMIT_MS });
+    return await checkPage(address, { timeoutMs: LIMIT_MS, router });
   } finally {
     app.asking = false;
     w.asking--;
   }
 }
 
-async function ask(app: WatchedApp): Promise<void> {
-  const page = await visit(app, app.address!);
+async function ask(app: WatchedApp, host: string): Promise<void> {
+  const page = await visit(app, app.address!, host);
   // It may have been deleted or got another address in the meantime.
   if (watch().apps.get(app.service.id) !== app) return;
   take(app, page);
@@ -141,7 +173,7 @@ async function blame(app: WatchedApp, page: PageCheck): Promise<void> {
 }
 
 /** Without the router no address works. That is one problem, not one for each app. */
-async function judgeRouter({ state, words }: PageCheck): Promise<void> {
+async function judgeRouter({ state, words }: Pick<PageCheck, "state" | "words">): Promise<void> {
   const { router, apps, machine } = watch();
   const now = Date.now();
   if (state !== "no-router") {
@@ -167,13 +199,17 @@ async function judgeRouter({ state, words }: PageCheck): Promise<void> {
 /** The other addresses of an app only matter for their certificates, so once in a while is enough, or soon again if one is in trouble. */
 export async function askOtherAddresses(): Promise<void> {
   const w = watch();
+  let host: string | undefined;
   const troubled = new Set(notOver().map(({ fingerprint }) => fingerprint));
   for (const app of w.apps.values()) {
     if (app.service.serverId || conditionOf(app.service) !== "up") continue;
     for (const address of domainsOf(app.service).filter(({ https, host }) => https && host !== app.address?.host)) {
       const pace = troubled.has(`certificate:${address.host}`) ? 10 * 60_000 : 6 * 3600_000;
       if (app.asking || w.asking >= AT_ONCE || Date.now() - (w.certificates.get(address.host) ?? 0) < pace) continue;
-      await lookAtCertificate(app, address, await visit(app, address));
+      host ??= await localRouter() ?? undefined;
+      if (!host) return;
+      if (app.asking || w.asking >= AT_ONCE || w.apps.get(app.service.id) !== app) continue;
+      await lookAtCertificate(app, address, await visit(app, address, host));
     }
   }
 }

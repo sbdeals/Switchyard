@@ -178,6 +178,12 @@ it("says when the router itself is gone", async () => {
   expect(await checkPage(shop)).toMatchObject({ state: "no-router", ok: false });
 });
 
+it("does not try absent router names when the watch selected one running router", async () => {
+  router.down = true;
+  expect(await checkPage(shop, { router: "switchyard-traefik" })).toMatchObject({ state: "no-router" });
+  expect(router.asked).toHaveLength(1);
+});
+
 it("knows until when the certificate is good, and what is wrong with it", async () => {
   app = html("<h1>Hello</h1>");
   const secure = { ...shop, host: "shop.example.com", https: true };

@@ -127,9 +127,9 @@ const cause = (error: unknown): string => {
 };
 
 /** Tries the last known router first, then the others. */
-async function askRouter(address: Address, cookies: string, signal: AbortSignal): Promise<Answer> {
+async function askRouter(address: Address, cookies: string, signal: AbortSignal, selected?: string): Promise<Answer> {
   const known = g.__switchyardRouter;
-  const order = known ? [known.host, ...ROUTERS.filter((host) => host !== known.host)] : ROUTERS;
+  const order = selected ? [selected] : known ? [known.host, ...ROUTERS.filter((host) => host !== known.host)] : ROUTERS;
   let failure: unknown;
   for (const router of order) {
     try {
@@ -145,11 +145,11 @@ async function askRouter(address: Address, cookies: string, signal: AbortSignal)
 }
 
 /** Goes where a visitor's browser would go, as long as it stays with this app. */
-async function visit(address: Address, signal: AbortSignal): Promise<Visit> {
+async function visit(address: Address, signal: AbortSignal, router?: string): Promise<Visit> {
   // Some apps send everybody round until they have a cookie.
   const cookies = new Map<string, string>();
   for (let turn = 0; ; turn++) {
-    const answer = await askRouter(address, [...cookies.values()].join("; "), signal);
+    const answer = await askRouter(address, [...cookies.values()].join("; "), signal, router);
     if (answer.status < 300 || answer.status >= 400 || !answer.to || !URL.canParse(answer.to, appUrl(address))) return { answer };
     const next = new URL(answer.to, appUrl(address));
     const https = next.protocol === "https:";
@@ -212,7 +212,7 @@ function judge({ answer, circle, onTo }: Visit): Pick<PageCheck, "state" | "word
   return { state: "opens", words: "opens" };
 }
 
-export async function checkPage(address: Address, { signal, timeoutMs = TIMEOUT_MS }: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<PageCheck> {
+export async function checkPage(address: Address, { signal, timeoutMs = TIMEOUT_MS, router }: { signal?: AbortSignal; timeoutMs?: number; router?: string } = {}): Promise<PageCheck> {
   const startedAt = Date.now();
   const url = appUrl(address);
   const limit = AbortSignal.timeout(timeoutMs);
@@ -222,7 +222,7 @@ export async function checkPage(address: Address, { signal, timeoutMs = TIMEOUT_
     said: answer && answer.status >= 400 ? textOf(answer) : null, certificateEnds: answer?.ends ?? null,
   });
   try {
-    const seen = await visit(address, signal ? AbortSignal.any([signal, limit]) : limit);
+    const seen = await visit(address, signal ? AbortSignal.any([signal, limit]) : limit, router);
     const { state, words } = judge(seen);
     return result(state, words, seen.answer);
   } catch (error) {
