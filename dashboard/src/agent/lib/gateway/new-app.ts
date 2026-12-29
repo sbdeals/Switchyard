@@ -17,6 +17,10 @@ import { allowedProjects, findApp, findProject, forgetWorkspace, plainName, visi
 
 const USUAL_PROJECT = "My Project";
 
+export const PROJECT = {
+  type: "string", description: "Use the exact project name when the user specifies one or when multiple projects are possible.", maxLength: 80,
+} as const;
+
 export function checkNewName(name: string): string {
   const plain = name.trim();
   if (!/[\p{L}\p{N}]/u.test(plain) || /[\u0000-\u001f<>"`$\\/]/.test(plain)) {

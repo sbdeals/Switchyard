@@ -13,7 +13,7 @@ import { SHARED_NETWORK } from "../../walls/names";
 import { foreignIn } from "../../walls/stack";
 import { namesOf } from "../../walls/words";
 import { deployAndCheck } from "../deploy";
-import { addGitApp, addImageApp, freeName, placeForNewApp, planForNewApp } from "../new-app";
+import { addGitApp, addImageApp, freeName, placeForNewApp, planForNewApp, PROJECT } from "../new-app";
 import { addressFor, ownPorts, takenAddresses } from "../places";
 import { decidedBy, fieldsOf, ownPort, reachesOf, read } from "../reach";
 import { tool } from "../registry";
@@ -22,7 +22,6 @@ import type { PlanWithStamp } from "../types";
 import { changeVariables, checkName } from "../variables";
 import { findApp, forgetWorkspace, systemWorkspace } from "../workspace";
 
-const PROJECT = { type: "string", description: "Leave it out for the usual one", maxLength: 80 } as const;
 const VARIABLES = {
   type: "object", additionalProperties: { type: "string" },
   description: "{\"NAME\": \"value\"}. Never a password: ask_for_secret is for those",

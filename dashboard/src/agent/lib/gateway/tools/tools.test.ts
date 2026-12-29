@@ -1932,6 +1932,17 @@ describe("who may do what", () => {
     expect((await use("publish_page", { name: "Hello 2", html: PAGE })).text).toBe('Say in which project: "A", "B".');
   });
 
+  it("asks for the exact project in creation tools and uses the named project when several are available", async () => {
+    state.projects.push({ projectId: "p2", name: "Backup Lab", environments: [{ environmentId: "e2" }] });
+    const tools = await offeredTools({ actor: friday, access: "work" });
+    for (const tool of ["add_app", "add_database", "add_stack", "add_from_catalogue", "publish_page", "deploy_folder", "publish_folder"]) {
+      const input = tools.find(({ name }) => name === tool)?.input;
+      expect(input?.properties.project.description, tool).toMatch(/exact project name.*multiple projects/i);
+    }
+    expect((await use("add_app", { source: "nginx:alpine", name: "Archive Lab", project: "Backup Lab", private: true })).ok).toBe(true);
+    expect(state.calls).toContain("create Archive Lab in e2");
+  });
+
   it("makes none for an assistant whose projects are all gone, however often it tries", async () => {
     const { agent } = createAgentKey({ name: "Codex", kind: "codex", access: "work", projects: ["gone"] });
     const codex: Actor = { kind: "agent", name: "Codex", keyId: agent.id };

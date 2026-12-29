@@ -15,7 +15,7 @@ import { whatGetsLost } from "../../loss";
 import { deployAndCheck } from "../deploy";
 import { workPermission } from "../keys";
 import { withLoss } from "../losing";
-import { earlierApp, openUp, placeForNewApp, planForNewApp } from "../new-app";
+import { earlierApp, openUp, placeForNewApp, planForNewApp, PROJECT } from "../new-app";
 import { reachOf, reachWords } from "../places";
 import { tool } from "../registry";
 import { finishWork } from "../run";
@@ -30,7 +30,7 @@ interface FolderApp { name: string; project?: string; variables?: Record<string,
 const COMMON = {
   name: { type: "string", description: "Short name. The same name again puts a new version online", maxLength: 60 },
   variables: { type: "object", additionalProperties: { type: "string" }, description: "{\"TZ\": \"Europe/London\"}. Never a password: ask_for_secret is for those" },
-  project: { type: "string", description: "Leave it out for the usual one", maxLength: 80 },
+  project: PROJECT,
   private: { type: "boolean", description: "true: only other apps can reach it" },
 } as const;
 

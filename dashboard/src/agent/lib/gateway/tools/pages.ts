@@ -10,7 +10,7 @@ import { createMount, readMounts, removeMount, updateMount, type Application, ty
 import { waitForPage } from "../../watch/page-check";
 import { deployAndCheck } from "../deploy";
 import { withLoss } from "../losing";
-import { addImageApp, earlierApp, placeForNewApp, planForNewApp } from "../new-app";
+import { addImageApp, earlierApp, placeForNewApp, planForNewApp, PROJECT } from "../new-app";
 import { framed } from "../page-frame";
 import { reachOf, reachWords } from "../places";
 import { tool } from "../registry";
@@ -123,7 +123,7 @@ export const publishPage = tool<PageInput>({
       name: { type: "string", description: "Short name", maxLength: 60 },
       html: { type: "string", description: "From <!doctype html> to </html>, styles inside", maxLength: 400_000 },
       files: { type: "object", additionalProperties: { type: "string" }, description: "More text files: {\"style.css\": \"...\"}", maxLength: 400_000 },
-      project: { type: "string", description: "Leave it out for the usual one", maxLength: 80 },
+      project: PROJECT,
     },
   },
   doing: ({ name }) => `Putting “${name}” online`,
