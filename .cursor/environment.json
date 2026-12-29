@@ -1,0 +1,5 @@
+{
+  "virtualization": "nested",
+  "install": "bash .cursor/nested-vm/install.sh",
+  "start": "bash .cursor/nested-vm/start.sh"
+}
