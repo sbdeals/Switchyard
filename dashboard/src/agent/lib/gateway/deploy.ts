@@ -175,8 +175,17 @@ async function toTheEnd(service: Service, { deployments, before, stored, port, l
       text: `DONE. ${works.text}${but ? ` But ${but}. Look again in a minute with check_app.` : ""}${next ? ` ${next}` : ""}`,
     };
   }
-  // The deployment completed. A missing route alone doesn't justify undoing it.
+  // A missing route alone doesn't justify undoing a recorded deployment.
   if (works.pageUnverified) {
+    // Dokploy records no deployment for a rollback. followCopy can time out
+    // with the original copy still running, or without hearing from Docker.
+    const { run } = works;
+    if (unrecorded && !(run?.running && !run.wentBack && run.upSince !== null && run.upSince >= startedAt)) {
+      return {
+        ok: false, target, summary: `Couldn’t confirm the rollback of ${service.name}`,
+        text: `ROLLBACK UNVERIFIED. Switchyard couldn't confirm that the previous version started. ${works.text}`,
+      };
+    }
     return { ok: true, target, summary: `${title}: ${works.short}`, text: `PAGE UNVERIFIED: ${works.text}` };
   }
   if (before && !before.ok && !before.pageUnverified && works.short === `its page ${before.pages[0]?.words}`) {

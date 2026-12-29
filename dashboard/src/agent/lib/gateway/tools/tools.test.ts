@@ -31,8 +31,8 @@ const yard = vi.hoisted(() => {
      * "loops": it ends a while after each start, so Docker takes it for a good one and starts it again and again.
      */
     breaks: null as ((id: string) => boolean | "back" | "unbuilt" | "later" | "replaced" | "loops") | null,
-    /** So long until Docker is through with a start that Dokploy writes nothing down about. */
-    slow: 300,
+    /** Delay for an unrecorded start, or null if Docker never replaces the running copy. */
+    slow: 300 as number | null,
     /** The port that an app was told with its last start, if somebody knew it. */
     told: {} as Record<string, number | undefined>,
     /** Whether Docker lost the version from before, because the new one has its name. */
@@ -63,6 +63,7 @@ vi.mock("../../dokploy", async () => {
   const call = (text: string) => { yard.state.calls.push(text); };
   /** Dokploy writes nothing down about it. A moment later Docker is through with it: if it doesn't start, the one from before is back. */
   const startUnseen = (id: string) => {
+    if (yard.state.slow === null) return;
     const broken = yard.state.breaks?.(id);
     // There is never a second copy of a database.
     if (yard.state.services.some((one) => one.id === id && one.kind === "database")) Object.assign(yard.state.run, { running: 0, upSince: 0 });
@@ -1114,6 +1115,27 @@ describe("changing", () => {
     state.after = null;
     expect((await use("roll_back", { app: "shop" })).text).toMatch(/^NOT WORKING: shop doesn't stay on\. It stops with an error \(code 1\)\./);
     clock.mockRestore();
+  });
+
+  it.each(["unavailable", "unchanged", "replaced"])("checks the new copy after a rollback without routing (Docker %s)", async (docker) => {
+    const deployments = [2, 1].map(n => ({ deploymentId: `d${n}`, status: "done", createdAt: new Date(n * 60_000).toISOString(), rollbackId: `r${n}` }));
+    state.services[0].deployments = state.records = deployments;
+    Object.assign(state.page, { state: "no-router", ok: false, words: "couldn't be checked", routingDisabled: true });
+    if (docker !== "replaced") state.slow = null;
+    const offline = docker === "unavailable" ? vi.spyOn(await import("../../docker-tasks"), "readRunState").mockRejectedValue(new Error("Docker unavailable")) : null;
+    const clock = hurry(docker === "replaced" ? 8_000 : 80_000);
+    try {
+      const result = await callTool("roll_back", { app: "shop" }, { actor: friday });
+      expect(state.calls).toEqual(["back to r1"]);
+      if (docker === "replaced") {
+        expect(result).toMatchObject({ ok: true, text: expect.stringMatching(/^PAGE UNVERIFIED: shop is running/) });
+      } else {
+        expect(result).toMatchObject({ ok: false, text: expect.stringMatching(/^ROLLBACK UNVERIFIED/), summary: "Couldn’t confirm the rollback of shop" });
+      }
+    } finally {
+      clock.mockRestore();
+      offline?.mockRestore();
+    }
   });
 
   it("only deletes a project with nothing in it, not even what Switchyard doesn't show, and always asks", async () => {
