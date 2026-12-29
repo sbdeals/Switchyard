@@ -11,7 +11,13 @@ vi.mock("./session", () => ({
   openSession: () => ({ dokployCookie: "current-user-session" }),
 }));
 vi.mock("./docker", () => ({}));
+vi.mock("@/agent/lib/session", () => ({
+  SESSION_COOKIE: "test-session",
+  openSession: () => ({ dokployCookie: "current-user-session" }),
+}));
+vi.mock("@/agent/lib/docker", () => ({}));
 
+import { ensureAutoDomain as ensureAgentDomain } from "@/agent/lib/dokploy";
 import { ensureAutoDomain, generateHostFor, isAutoDomainHost } from "./dokploy";
 import { parseAutoDomainHost } from "./auto-domains";
 
@@ -36,6 +42,27 @@ afterEach(() => {
 });
 
 describe("automatic URL generation after host IP changes", () => {
+  it.each([["workspace", ensureAutoDomain], ["agent", ensureAgentDomain]] as const)(
+    "keeps Dokploy's public IP in %s when the app name has a hyphen at character 40", async (_, ensure) => {
+      vi.stubEnv("SWITCHYARD_HOST_IP", "10.9.0.2");
+      const detail = { ...app([]), appName: "app-compress-cross-platform-application-m3s2e4" };
+      fetchMock
+        .mockResolvedValueOnce(respond(owned))
+        .mockResolvedValueOnce(respond(detail))
+        .mockImplementationOnce(async (_, init) => {
+          // Dokploy v0.32.0 generateRandomDomain truncates before adding its hex token.
+          const { appName } = JSON.parse(String(init?.body));
+          return respond(`${appName.substring(0, 40)}-abc123-198-51-100-7.sslip.io`);
+        })
+        .mockResolvedValueOnce(respond(detail))
+        .mockResolvedValueOnce(respond({}))
+        .mockResolvedValueOnce(respond(detail));
+      const host = "app-compress-cross-platform-application-abc123-198-51-100-7.sslip.io";
+      await expect(ensure("web", 8080)).resolves.toEqual({ host, port: 8080 });
+      expect(JSON.parse(String(fetchMock.mock.calls[4][1]?.body))).toMatchObject({ host, https: true });
+    },
+  );
+
   it.each([
     ["web-abcdef-192-0-2-10.sslip.io", "web-abcdef-203-0-113-50.sslip.io", "letsencrypt"],
     ["web-abcdef.192.0.2.10.traefik.me", "web-abcdef.203.0.113.50.traefik.me", "none"],

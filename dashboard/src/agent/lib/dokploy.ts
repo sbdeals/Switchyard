@@ -40,6 +40,7 @@ import { randomServiceName } from "./names";
 import { buildDeployOptionsPayload, getDeployOptionsState, type DeployOptionsRequest } from "./deploy-options";
 import { environmentAppPort, parseAppPort, resolveAppPort } from "./app-port";
 import { managedAppPort, withManagedAppPort, withoutManagedAppPort } from "./app-port-env";
+import { autoDomainPrefix } from "@/lib/auto-domains";
 import { isHostIpv4, isPrivateIpv4, parseAutoDomainHost, replaceAutoDomainIp } from "./auto-domains";
 import { isAutomaticBuilder, type BuilderSelection } from "./builder-selection";
 import { readBuilderSelection } from "./builder-selection-store";
@@ -2607,7 +2608,7 @@ async function generateDokployHost(appName: string, hostIp: string): Promise<str
   try {
     const res = await request<unknown>("domain.generateDomain", {
       method: "POST",
-      body: { appName },
+      body: { appName: autoDomainPrefix(appName) },
     });
     const host =
       typeof res === "string"
@@ -2729,7 +2730,7 @@ function domainSlug(name: string): string {
 
 /** Keep new fallback URLs recognizable for later IP repair and DNS-label safe. */
 function fallbackAutoHost(name: string, hostIp: string): string {
-  const prefix = domainSlug(name).slice(0, 40).replace(/-+$/, "");
+  const prefix = autoDomainPrefix(domainSlug(name));
   return `${prefix}-${randomBytes(3).toString("hex")}-${hostIp.replaceAll(".", "-")}.sslip.io`;
 }
 

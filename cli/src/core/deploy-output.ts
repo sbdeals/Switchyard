@@ -1,7 +1,7 @@
 import { isIP } from "node:net";
 import { stripVTControlCharacters } from "node:util";
 
-import { replaceAutoDomainIp } from "../../../dashboard/src/lib/auto-domains.js";
+import { autoDomainPrefix, replaceAutoDomainIp } from "../../../dashboard/src/lib/auto-domains.js";
 import { createTextRedactor } from "../../../dashboard/src/lib/error-redaction.js";
 import { storedLogSecrets, type StoredVariables } from "../../../dashboard/src/lib/log-secret-policy.js";
 import { dotenvAssignments } from "./dotenv.js";
@@ -71,7 +71,9 @@ export async function ensureDeployDomain(
   const appName = application.appName || application.name;
   let host: string | undefined;
   try {
-    const value = await client.request<unknown>("domain.generateDomain", { method: "POST", body: { appName } });
+    const value = await client.request<unknown>("domain.generateDomain", {
+      method: "POST", body: { appName: autoDomainPrefix(appName) },
+    });
     const candidate = typeof value === "string" ? value : value && typeof value === "object"
       ? (value as { domain?: unknown; host?: unknown }).domain ?? (value as { host?: unknown }).host : undefined;
     // Dokploy can still remember an old address, or know only this machine's own.
