@@ -1,13 +1,17 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
+import { listApprovals, withdraw } from "../core/approvals";
 import { transaction } from "../core/db";
 import { publish } from "../core/live";
 import { Refusal } from "../core/route";
 import { dropSecret, putSecret, takeSecret } from "../core/vault";
 import { validateConnection, type NocaConnection, type NocaController } from "./noca";
+import { revokeGrant } from "./session";
 
 export type Controller = NocaController;
-export type ControllerInfo = { controller: Controller; name: string; revision: string };
+type DesktopMode = { taskMode?: boolean; permissionRevision?: string };
+export type ControllerInfo = { controller: Controller; name: string; revision: string } & DesktopMode;
+type Saved = Omit<NocaConnection, "token"> & Omit<ControllerInfo, "controller">;
 const controllers = ["computer", "browser", "terminal"] as const;
 const key = (id: Controller) => `assistant.noca.${id}`;
 const changed = () => new Refusal("Computer access changed. Check the connection in Settings and request the action again.", 409);
@@ -20,15 +24,34 @@ const active = shared.__switchyardControllers ??= new Map<string, Set<AbortContr
 function read(controller: Controller) {
   const saved = takeSecret(key(controller));
   if (!saved) return null;
-  return JSON.parse(saved) as Omit<NocaConnection, "token"> & { name: string; revision: string };
+  return JSON.parse(saved) as Saved;
 }
 
-/** Only the display name, capability and opaque approval binding can leave the server. */
+// Only the Windows desktop endpoint can request a task grant. The native
+// client must separately confirm the pairing and show its stop control.
+function desktopMode(id: Controller, saved: Saved): DesktopMode {
+  if (id !== "computer" || saved.origin.replace(/\/$/, "") !== "https://host.docker.internal:18963") return {};
+  // Existing pairings start in task mode. The pairing receipt stays stable.
+  return { taskMode: saved.taskMode ?? true, permissionRevision: saved.permissionRevision ?? saved.revision };
+}
+
+/** Neither the connection details nor any credential goes to the client. */
 export function listControllers(): ControllerInfo[] {
   return controllers.flatMap((controller) => {
     const saved = read(controller);
-    return saved ? [{ controller, name: saved.name, revision: saved.revision }] : [];
+    return saved ? [{ controller, name: saved.name, revision: saved.revision, ...desktopMode(controller, saved) }] : [];
   });
+}
+
+function invalidate(id: Controller, revision: string) {
+  for (const call of active.get(revision) ?? []) call.abort();
+  active.delete(revision);
+  if (id === "computer") revokeGrant();
+  for (const card of listApprovals("waiting")) {
+    if (card.tool === "computer_use" && card.plan.target?.id === `noca.${id}` && card.actor.conversationId) {
+      withdraw(card.actor.conversationId, [card.id]);
+    }
+  }
 }
 
 export function changeController(body: Record<string, unknown>): Controller {
@@ -42,8 +65,20 @@ export function changeController(body: Record<string, unknown>): Controller {
       dropSecret(`${key(id)}.token`);
       return prior.revision;
     });
-    for (const call of active.get(revision) ?? []) call.abort();
-    active.delete(revision);
+    invalidate(id, revision);
+  } else if (body.action === "mode") {
+    const { taskMode } = body;
+    if (typeof taskMode !== "boolean") throw new Refusal("Choose when to ask for desktop access.");
+    const revision = transaction(() => {
+      const saved = read(id);
+      if (!saved || body.revision !== saved.revision) throw changed();
+      const mode = desktopMode(id, saved);
+      if (!mode.permissionRevision || body.permissionRevision !== mode.permissionRevision) throw changed();
+      if (taskMode === mode.taskMode) return;
+      putSecret(key(id), JSON.stringify({ ...saved, taskMode, permissionRevision: randomUUID() }));
+      return saved.revision;
+    });
+    if (revision) invalidate(id, revision);
   } else {
     if (body.action !== "connect" || body.consent !== true) throw new Refusal("Confirm which computer the assistant may use.");
     const { name, origin, token, ca } = body;
@@ -69,12 +104,17 @@ export function changeController(body: Record<string, unknown>): Controller {
 export async function withController<T>(
   controller: Controller, revision: string,
   run: (connection: NocaConnection, signal: AbortSignal) => Promise<T>,
+  permissionRevision?: string,
 ): Promise<T> {
+  const checked = () => {
+    const saved = read(controller);
+    if (!saved || saved.revision !== revision || desktopMode(controller, saved).permissionRevision !== permissionRevision) throw changed();
+    return saved;
+  };
   // Read both rows together so another worker replacing a connection can
   // never send the new token to a previously approved endpoint.
   const connection = transaction(() => {
-    const saved = read(controller);
-    if (!saved || saved.revision !== revision) throw changed();
+    const saved = checked();
     const token = takeSecret(`${key(controller)}.token`);
     if (!token) throw changed();
     return { origin: saved.origin, ca: saved.ca, token };
@@ -85,7 +125,8 @@ export async function withController<T>(
   calls.add(call);
   try {
     const result = await run(connection, call.signal);
-    if (call.signal.aborted || read(controller)?.revision !== revision) throw changed();
+    if (call.signal.aborted) throw changed();
+    checked();
     return result;
   } finally {
     calls.delete(call);

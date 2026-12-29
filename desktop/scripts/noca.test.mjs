@@ -22,7 +22,7 @@ function fixture() {
   const f = {
     children, marker: { revision }, active: true, regular: true, requests: [],
     response: () => Response.json([{ controller: "computer", revision }]),
-    start(url = dashboard) { return api.watchComputerController(session, url, () => f.active); },
+    start(url = dashboard) { return api.watchComputerController(session, url, () => f.active, "fixture"); },
   };
   const session = {
     fetch: async (url, options) => {
@@ -52,6 +52,11 @@ function fixture() {
       },
     },
     "./logging.js": { log() {} },
+    "./computer-session.js": { watchComputerSession: (_, __, ___, receipt, _active, hold) => {
+      f.hold = hold;
+      f.receipt = receipt;
+      return { changed: (revision) => { f.paired = revision; }, stop() {} };
+    } },
   };
   const api = {};
   runInNewContext(outputText, {
@@ -141,4 +146,27 @@ test("a superseded response cannot start a controller after revocation or quit",
   watch.stop();
   await checking;
   assert.equal(f.children.length, 1);
+});
+
+test("the emergency stop closes the owned process and blocks restarts until confirmed", async () => {
+  const f = fixture();
+  const watch = f.start();
+  await setImmediate();
+  assert.equal(f.paired, revision);
+  assert.equal(await f.receipt(), revision);
+  const stale = watch.check();
+  f.hold(true);
+  assert.equal(f.children[0].stdin.closed, true);
+  await stale;
+  await f.tick();
+  assert.equal(f.children.length, 1);
+  f.hold(false);
+  await setImmediate();
+  assert.equal(f.children.length, 1);
+  f.children[0].emit("close", 0);
+  await setImmediate();
+  assert.equal(f.children.length, 2);
+  await watch.check();
+  assert.equal(f.children.length, 2);
+  watch.stop();
 });

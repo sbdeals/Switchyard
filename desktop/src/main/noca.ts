@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { lstat, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Session } from "electron";
+import { watchComputerSession } from "./computer-session.js";
 import { log } from "./logging.js";
 
 // NVIDIA NOCA v0.0.2 Windows x64. Never download a controller or accept a command
@@ -71,13 +72,19 @@ function startController(root: string, local: string, revision: string) {
   return child;
 }
 
-async function pairedRevision(ses: Session, dashboard: string, local: string): Promise<string | undefined> {
+async function receiptRevision(local: string): Promise<string | undefined> {
   const receipt = join(local, "Switchyard", "NOCA", "pairing.json");
   const stat = await lstat(receipt);
   if (!stat.isFile() || stat.nlink !== 1 || stat.size > 256) return;
   const marker = JSON.parse((await readFile(receipt, "utf8")).replace(/^\uFEFF/, ""));
   const revision = marker?.revision;
   if (typeof revision !== "string" || !/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/.test(revision)) return;
+  return revision;
+}
+
+async function pairedRevision(ses: Session, dashboard: string, local: string): Promise<string | undefined> {
+  const revision = await receiptRevision(local);
+  if (!revision) return;
   const response = await ses.fetch(dashboard + "/api/agent/computer-use", {
     credentials: "include", redirect: "error", signal: AbortSignal.timeout(8_000),
   });
@@ -86,28 +93,47 @@ async function pairedRevision(ses: Session, dashboard: string, local: string): P
   if (Array.isArray(controllers) && controllers.some((c) => c?.controller === "computer" && c.revision === revision)) return revision;
 }
 
-export function watchComputerController(ses: Session, dashboard: string, active: () => boolean) {
+export function watchComputerController(ses: Session, dashboard: string, active: () => boolean, secret: string) {
   const { LOCALAPPDATA: local, SystemRoot: root } = process.env;
-  if (!local || !root || !/^http:\/\/127\.0\.0\.1:\d+$/.test(dashboard)) return;
+  if (!local || !root || !secret || !/^http:\/\/127\.0\.0\.1:\d+$/.test(dashboard)) return;
   let owned: { revision: string; child: ReturnType<typeof startController> } | undefined;
+  let closing: ReturnType<typeof startController> | undefined;
   let generation = 0;
   let stopped = false;
+  let held = false;
   const close = () => {
-    owned?.child.stdin.end(); // EOF also releases the controller if Electron crashes.
+    if (!owned) return;
+    closing = owned.child;
     owned = undefined;
+    closing.stdin.end(); // EOF also releases the controller if Electron crashes.
   };
+  const control = watchComputerSession(ses, dashboard, secret, () => receiptRevision(local), active, (hold) => {
+    held = hold;
+    if (hold) { generation++; close(); }
+    else if (!stopped) void check();
+  });
   const check = async () => {
     const current = ++generation;
-    if (stopped || !active()) return close();
+    if (stopped || !active()) {
+      control.changed();
+      return close();
+    }
     const revision = await pairedRevision(ses, dashboard, local).catch(() => undefined);
     if (current !== generation) return;
-    if (!revision || !active()) return close();
-    if (owned?.revision === revision) return;
-    close();
+    control.changed(revision);
+    if (!revision || held || !active()) return close();
+    if (closing || owned?.revision === revision) return;
+    if (owned) return close();
     const child = startController(root, local, revision);
     owned = { revision, child };
     child.once("close", (code) => {
       if (owned?.child === child) owned = undefined;
+      // Don't race an in-progress Stop for the same port after the server
+      // confirms cancellation. Recheck the receipt once the old tree exits.
+      if (closing === child) {
+        closing = undefined;
+        if (!held && !stopped) void check();
+      }
       if (code) log("The paired Windows controller could not be verified or started.");
     });
   };
@@ -115,6 +141,6 @@ export function watchComputerController(ses: Session, dashboard: string, active:
   void check();
   return {
     check,
-    stop() { stopped = true; generation++; clearInterval(timer); close(); },
+    stop() { stopped = true; generation++; clearInterval(timer); control.stop(); close(); },
   };
 }

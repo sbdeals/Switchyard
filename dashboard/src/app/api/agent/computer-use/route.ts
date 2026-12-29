@@ -10,10 +10,12 @@ export const GET = (request: Request) => forOwner(request, () => answer(listCont
 export const POST = (request: Request) => forOwner(request, async (owner) => {
   const body = await bodyOf(request, 64_000);
   const controller = changeController(body);
-  const action = body.action === "connect" ? "Configured" : "Disconnected";
+  const title = body.action === "mode"
+    ? `Desktop access now asks ${body.taskMode ? "once per task" : "before every action"}`
+    : `${body.action === "connect" ? "Configured" : "Disconnected"} NVIDIA NOCA ${controller} access`;
   recordActivity({
     actor: { kind: "owner", name: nameOfOwner(owner) },
-    action: "computer.access", title: `${action} NVIDIA NOCA ${controller} access`, result: "done",
+    action: "computer.access", title, result: "done",
   });
   return answer(listControllers());
 });

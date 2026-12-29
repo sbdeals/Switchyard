@@ -34,11 +34,17 @@ account. A terminal command can read or change anything that account can.
 2. Enter a device name, its HTTPS address, the controller token and the CA
    certificate in the form. Keep the token out of chat. Each connection is optional.
 3. In **Talk**, ask the assistant to list the desktop windows, open a page or
-   run a command. Review the device, action and model before choosing **Allow once**.
+   run a command. Review the device, action and model before approving.
    Window titles, accessibility text, page contents or command output may go
    to your selected model. Desktop observation currently returns text and
    geometry only. A subscription model can process that text off this computer.
-4. Use **Disconnect** in the same section to revoke access. Disconnecting
+4. A paired Windows desktop defaults to **Ask once per task**. **Allow this task**
+   permits reading, clicking, scrolling, typing and pressing keys for that request.
+   While the banner is visible, press **Esc** in any app or choose **Stop** to
+   cancel. A new request needs a new approval. To review each step instead,
+   select **Ask before every action** under **Settings → Computer use**.
+   Browser and terminal connections still ask before each action.
+5. Use **Disconnect** in the same section to revoke access. Disconnecting
    invalidates pending approvals. It cannot undo an action already performed.
 
 The built-in terminal still runs inside Agent's own computer. Computer use

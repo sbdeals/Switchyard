@@ -72,7 +72,9 @@ export function ApprovalCard({ approval, onChange }: { approval: Approval; onCha
       {plan.why && <p className="mt-1 text-[13.5px] leading-snug text-[var(--color-ask-fg)]">{plan.why}</p>}
       {plan.lines.length > 0 && (
         <div className="mt-3 max-h-52 overflow-auto rounded-xl border border-[var(--color-ask-border)]/50 bg-[var(--color-ask-inset)] px-3 py-2.5">
-          <p className="sr-only">Exactly this will be done:</p>
+          {plan.verb === "Allow this task"
+            ? <p className="mb-1 text-xs font-medium">First action</p>
+            : <p className="sr-only">Exactly this will be done:</p>}
           <ul className="space-y-0.5 font-mono text-[12.5px] leading-relaxed text-[var(--color-ask-fg)]">
             {plan.lines.map((line, i) => <li key={i} className="whitespace-pre-wrap break-words">{line}</li>)}
           </ul>

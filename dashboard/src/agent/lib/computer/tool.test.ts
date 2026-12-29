@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
+vi.mock("../assistant/engine", () => ({ desktopTurn: vi.fn() }));
 vi.mock("./noca", async (original) => ({
   ...await original<typeof import("./noca")>(),
   validateConnection: vi.fn(),
@@ -14,6 +15,8 @@ vi.mock("../dokploy", async (original) => ({
 
 import "../gateway/tools";
 import { createConversation } from "../assistant/conversations";
+import { desktopTurn } from "../assistant/engine";
+import { listActivity } from "../core/activity";
 import { listApprovals } from "../core/approvals";
 import { closeDb } from "../core/db";
 import { Refusal } from "../core/route";
@@ -21,10 +24,11 @@ import { changeSettings } from "../core/settings";
 import { needsOk } from "../gateway/policy";
 import { safeForAssistant } from "../gateway/redact";
 import { findTool, offeredTools } from "../gateway/registry";
-import { callTool } from "../gateway/run";
+import { answerApproval, callTool } from "../gateway/run";
 import type { ToolContext } from "../gateway/types";
 import { forgetWorkspace } from "../gateway/workspace";
 import { runNoca, type NocaController } from "./noca";
+import { confirmDesktop, desktopSession, revokeGrant } from "./session";
 import { changeController, listControllers } from "./settings";
 import { computerTools } from "./tool";
 
@@ -46,12 +50,14 @@ beforeEach(() => {
   closeDb();
   forgetWorkspace();
   vi.mocked(runNoca).mockReset();
+  vi.mocked(desktopTurn).mockReset().mockReturnValue(null);
   changeSettings("assistant", { on: true, care: "final" });
   changeSettings("brain", { id: "chatgpt", model: "Astra" });
   const actor = { kind: "assistant" as const, name: "Phil", conversationId: createConversation().id };
   context = { actor, signal: new AbortController().signal, note: vi.fn(), later: vi.fn(), fields: {} };
 });
 afterEach(() => {
+  revokeGrant();
   closeDb();
   vi.unstubAllEnvs();
 });
@@ -61,8 +67,8 @@ describe("connected computer tool", () => {
     connect("computer");
     const [tool] = computerTools();
     const input = { action: "type", state: "state_1234", text: "new text" };
-    const replace = await tool.plan({ ...input, ref: "@e2" }, context);
-    const type = await tool.plan(input, context);
+    const replace = await tool.plan!({ ...input, ref: "@e2" }, context);
+    const type = await tool.plan!(input, context);
     expect(replace.title).toContain("Replace field text");
     expect(replace.lines[0]).toContain("replaces all text");
     expect(type.title).toContain("Type text");
@@ -144,5 +150,94 @@ describe("connected computer tool", () => {
     expect(message).not.toContain("<system>");
     expect(message).not.toContain(token);
     await expect(tool.run({ action: "observe" }, context)).rejects.toThrow("NOCA refused access.");
+  });
+});
+
+// Isolated gateway tests use in-memory cards, a fixture turn, and no network or desktop driver.
+describe("Windows desktop task permission", () => {
+  const observe = { action: "observe" };
+  const prepare = () => {
+    changeController({
+      action: "connect", controller: "computer", name: "Windows", consent: true,
+      origin: "https://host.docker.internal:18963", token, ca: "test-ca",
+    });
+    const abort = new AbortController();
+    const turn = { id: crypto.randomUUID(), signal: abort.signal, cancel: vi.fn(() => abort.abort()) };
+    vi.mocked(desktopTurn).mockReturnValue(turn);
+    vi.mocked(runNoca).mockResolvedValue("Window list");
+    return turn;
+  };
+  const request = async () => {
+    const result = callTool("computer_use", observe, { actor: context.actor, waitMs: 4000 });
+    await vi.waitFor(() => expect(listApprovals("waiting")).toHaveLength(1));
+    return { result, card: listApprovals("waiting")[0] };
+  };
+
+  it.each(["local", "chatgpt"])("requires the first owner answer and native readiness, then audits every action for %s", async (brain) => {
+    if (brain === "local") local();
+    const turn = prepare();
+    const { card, result } = await request();
+    expect(card.plan).toMatchObject({ risk: "danger", final: true, verb: "Allow this task" });
+    expect(card.plan.why).toMatch(/read.*click.*type.*keys.*Esc/);
+    expect(desktopSession()).toBeNull();
+    answerApproval(card.id, "approved", "Fixture owner");
+    await vi.waitFor(() => expect(desktopSession()?.state).toBe("pending"));
+    expect(runNoca).not.toHaveBeenCalled();
+    const id = desktopSession()!.id;
+    confirmDesktop(id, "ready", Date.now());
+    expect((await result).ok).toBe(true);
+    const { actor } = context;
+    const next = await callTool("computer_use", { action: "click", state: "state_1234", ref: "@e1" }, { actor, waitMs: 1 });
+    expect(next.ok).toBe(true);
+    expect(runNoca).toHaveBeenCalledTimes(2);
+    expect(listApprovals()).toHaveLength(1);
+    expect(listActivity().filter(({ action }) => action === "assistant.computer_use")).toHaveLength(2);
+    connect("terminal");
+    await callTool("computer_use", command, { actor, waitMs: 1 });
+    expect(listApprovals("waiting")[0].plan.verb).toBe("Allow once");
+    expect(runNoca).toHaveBeenCalledTimes(2);
+    confirmDesktop(id, "cancel", Date.now());
+    expect(turn.cancel).toHaveBeenCalledOnce();
+    expect(vi.mocked(runNoca).mock.calls[1][2]?.aborted).toBe(true);
+    expect(desktopSession()).toBeNull();
+  });
+
+  it("rejects a delayed approval in another turn of the same conversation", async () => {
+    const turn = prepare();
+    const { card, result } = await request();
+    vi.mocked(desktopTurn).mockReturnValue({ ...turn, id: crypto.randomUUID() });
+    answerApproval(card.id, "approved", "Fixture owner");
+    expect((await result).ok).toBe(false);
+    expect(runNoca).not.toHaveBeenCalled();
+    expect(desktopSession()).toBeNull();
+  });
+
+  it("shows just one card for concurrent desktop actions and applies a refusal to both", async () => {
+    prepare();
+    const { card, result } = await request();
+    const another = callTool("computer_use", { action: "observe", ref: "root_1234" }, { actor: context.actor, waitMs: 500 });
+    await vi.waitFor(() => expect(desktopTurn).toHaveBeenCalledTimes(2));
+    expect(listApprovals("waiting")).toHaveLength(1);
+    answerApproval(card.id, "refused", "Fixture owner");
+    expect((await result).ok).toBe(false);
+    expect((await another).ok).toBe(false);
+    expect(runNoca).not.toHaveBeenCalled();
+  });
+
+  it("does not ask without a direct task, and respects a per-action choice", async () => {
+    prepare();
+    vi.mocked(desktopTurn).mockReturnValue(null);
+    const denied = await callTool("computer_use", observe, { actor: context.actor, waitMs: 1 });
+    expect(denied.ok).toBe(false);
+    expect(listApprovals()).toHaveLength(0);
+    changeController({ action: "mode", ...listControllers()[0], taskMode: false });
+    const { result, card } = await request();
+    expect(card.plan.verb).toBe("Allow once");
+    answerApproval(card.id, "approved", "Fixture owner");
+    expect((await result).ok).toBe(true);
+    expect(desktopSession()).toBeNull();
+    await callTool("computer_use", observe, { actor: context.actor, waitMs: 1 });
+    expect(listApprovals("waiting")).toHaveLength(1);
+    expect(runNoca).toHaveBeenCalledOnce();
   });
 });

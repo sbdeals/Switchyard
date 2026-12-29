@@ -74,7 +74,7 @@ import * as registry from "../gateway/registry";
 import * as dokploy from "../dokploy";
 import { callTool } from "../gateway/run";
 import { addMessage, createConversation, deleteConversation, getConversation, listConversations, listMessages } from "./conversations";
-import { ask, cameBack, greet, happened, isAnswering, leaveTalk, onlyBusy, onEvent, placeOfCall, report, startEngine, stopAnswer, stopHelper, tell, terminalLines } from "./engine";
+import { ask, cameBack, desktopTurn, forgetTalk, greet, happened, isAnswering, leaveTalk, onlyBusy, onEvent, placeOfCall, report, startEngine, stopAnswer, stopHelper, tell, terminalLines } from "./engine";
 import type { EngineEvent, Note, PendingTurn } from "./link";
 import { getPresence } from "./presence";
 
@@ -423,6 +423,15 @@ describe("its helpers", () => {
     expect(place.conversationId).toBeUndefined();
   });
 
+  it("releases desktop access if a helper joins the active turn", async () => {
+    const chat = await talk("Read the desktop");
+    chat.begin();
+    const task = desktopTurn(chat.id)!;
+    helper(chat.session, "h1", "start");
+    expect(task.signal.aborted).toBe(true);
+    expect(desktopTurn(chat.id)).toBeNull();
+  });
+
   it("show their questions in the conversation that sent them, whoever else has helpers out", async () => {
     const one = await sentOut();
     const two = await sentOut();
@@ -558,13 +567,44 @@ describe("which conversation a tool call belongs to", () => {
     };
     begin();
     expect((await locate("direct")).conversationId).toBe(id);
+    const task = desktopTurn(id)!;
     completes(session);
+    expect(task.signal.aborted).toBe(true);
     await tell(id, "A scheduled check finished.");
     await settled();
     beginsWithLast();
+    expect(desktopTurn(id)).toBeNull();
     const place = await locate("event");
     expect(place.signal.aborted).toBe(true);
     expect(place.conversationId).toBeUndefined();
+  });
+
+  it("Escape cancels just the owning request and never the next one in the same chat", async () => {
+    const one = await talk("Read my windows");
+    expect(desktopTurn(one.id)).toBeNull();
+    one.begin();
+    const other = await talk("Do something else");
+    other.begin();
+    const task = desktopTurn(one.id)!;
+    expect(task.id).toBe(one.question);
+    await ask({ conversationId: one.id, text: "My next request", source: "chat" });
+    task.cancel();
+    expect(task.signal.aborted).toBe(true);
+    await settled();
+    expect(engine.calls.filter(({ method }) => method === "prompt.cancel")).toEqual([
+      { method: "prompt.cancel", params: { session_id: one.session, input_ids: [one.question] } },
+    ]);
+    expect(desktopTurn(other.id)?.id).toBe(other.question);
+    beginsWithLast();
+    const next = desktopTurn(one.id)!;
+    expect(next.id).not.toBe(task.id);
+    task.cancel();
+    expect(next.signal.aborted).toBe(false);
+    await stopAnswer(one.id);
+    expect(next.signal.aborted).toBe(true);
+    const remaining = desktopTurn(other.id)!;
+    forgetTalk();
+    expect(remaining.signal.aborted).toBe(true);
   });
 
   it("knows whether the owner only wants an answer there", async () => {

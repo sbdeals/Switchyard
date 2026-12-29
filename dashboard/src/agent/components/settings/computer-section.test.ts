@@ -32,5 +32,21 @@ it("names the saved device and provides a disconnect control without exposing cr
   const html = render([{ controller: "browser", name: "Test box", revision: "rev", token: "secret-token" }]);
   expect(html).toContain('aria-label="Disconnect browser on Test box"');
   expect(html).not.toContain("secret-token");
+  expect(html).not.toContain("Ask once per task");
   expect(html).not.toContain("<form");
+});
+
+it("shows the current approval choice only on the paired desktop and explains the Windows stop control", () => {
+  const desktop = { controller: "computer", name: "Work PC", revision: "revision" };
+  expect(render([desktop])).not.toContain("Ask once per task");
+  for (const taskMode of [true, false]) {
+    const html = render([{ ...desktop, taskMode, permissionRevision: "permissions" }]);
+    expect(html).toContain("Ask once per task");
+    expect(html).toContain("Ask before every action");
+    expect(html).toContain("Press Esc to stop");
+    const selected = html.match(/<input[^>]*type="radio"[^>]*checked[^>]*>/g);
+    expect(selected).toHaveLength(1);
+    expect(selected?.[0]).toContain(`value="${taskMode ? "task" : "action"}"`);
+    expect(html).not.toContain("must approve each action");
+  }
 });

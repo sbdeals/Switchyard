@@ -28,7 +28,10 @@ have explicitly paired. This requires a separate local setup.
   separate from the token.
 * Switchyard checks the local pairing and executable digest before launching
   as your signed-in user. The controller listens on `127.0.0.1:18963`.
-  The desktop must be unlocked. Each request still needs your approval.
+  The desktop must be unlocked. By default you approve each task once. A
+  floating banner appears before the first desktop action. Press **Esc** or
+  click **Stop** to cancel. If the banner or hotkey is unavailable, the task
+  cannot start. You can choose per-action approval in **Settings → Computer use**.
   Disconnect in Settings to revoke the grant. Quit from the tray to stop
   the controller that Switchyard started.
 

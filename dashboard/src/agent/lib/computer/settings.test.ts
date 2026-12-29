@@ -4,8 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 const authorize = vi.hoisted(() => vi.fn());
 vi.mock("../core/owner", () => ({ ownerOrRefusal: authorize }));
+const revoke = vi.hoisted(() => vi.fn());
+vi.mock("./session", () => ({ revokeGrant: revoke }));
 
 import { GET, POST } from "@/app/api/agent/computer-use/route";
+import { askOwner, getApproval } from "../core/approvals";
 import { all, closeDb } from "../core/db";
 import { secretValues } from "../core/vault";
 import { changeController, listControllers, withController } from "./settings";
@@ -18,13 +21,14 @@ const connection = {
   ca: rootCertificates[0]!.trim(),
 };
 const connect = { action: "connect", controller: "computer", name: "Lab desktop", consent: true, ...connection };
+const windows = { ...connect, origin: "https://host.docker.internal:18963" };
 
 beforeEach(() => {
   vi.stubEnv("SWITCHYARD_DB", ":memory:");
   vi.stubEnv("SWITCHYARD_SESSION_SECRET", "computer-settings-test");
   authorize.mockResolvedValue({ name: "Ada", email: "ada@example.test", role: "owner" });
 });
-afterEach(() => { closeDb(); vi.unstubAllEnvs(); authorize.mockReset(); });
+afterEach(() => { closeDb(); vi.unstubAllEnvs(); authorize.mockReset(); revoke.mockReset(); });
 
 describe("Computer access in Settings", () => {
   it.each([401, 403, 503])("requires a current owner session, including in recovery (%i)", async (status) => {
@@ -86,5 +90,57 @@ describe("Computer access in Settings", () => {
     const run = vi.fn();
     await expect(withController("computer", desktop.revision, run)).rejects.toMatchObject({ status: 409 });
     expect(run).not.toHaveBeenCalled();
+  });
+
+  it("limits task permissions to the local Windows desktop", async () => {
+    changeController({ ...connect, origin: "https://host.docker.internal:18964", taskMode: true });
+    for (const controller of ["browser", "terminal"]) changeController({ ...windows, controller, taskMode: true });
+    for (const device of listControllers()) {
+      expect(device.taskMode).toBeUndefined();
+      expect(device.permissionRevision).toBeUndefined();
+      expect((await send({ ...device, action: "mode", taskMode: true })).status).toBe(409);
+      await expect(withController(device.controller, device.revision, async (c) => c.token)).resolves.toBe(connection.token);
+    }
+    expect(revoke).not.toHaveBeenCalled();
+  });
+
+  it("changes desktop permissions without replacing the pairing, resending secrets or keeping stale grants", async () => {
+    changeController(windows);
+    const [paired] = listControllers();
+    expect(paired).toMatchObject({ taskMode: true, permissionRevision: paired.revision });
+    const mode = { ...paired, action: "mode", taskMode: false };
+    expect((await send({ ...mode, taskMode: "false" })).status).toBe(400);
+    expect((await send({ ...mode, revision: "stale" })).status).toBe(409);
+    const card = (controller: string) => askOwner({
+      actor: { name: "Phil", kind: "assistant", conversationId: "chat" },
+      tool: "computer_use", input: { controller },
+      plan: { title: "Use device", lines: [], risk: "danger", target: { kind: "computer", id: `noca.${controller}`, name: "Lab" } },
+    });
+    const desktop = card("computer");
+    const other = card("browser");
+    expect(revoke).not.toHaveBeenCalled();
+    const interrupted = withController("computer", paired.revision, async (_, signal) => {
+      expect((await send(mode)).status).toBe(200);
+      expect(signal.aborted).toBe(true);
+      return "late";
+    }, paired.permissionRevision);
+    await expect(interrupted).rejects.toMatchObject({ status: 409 });
+    expect(revoke).toHaveBeenCalledOnce();
+    expect(getApproval(desktop.id)?.status).toBe("expired");
+    expect(getApproval(other.id)?.status).toBe("waiting");
+    const [single] = listControllers();
+    expect(single).toMatchObject({ taskMode: false, revision: paired.revision });
+    expect(single.permissionRevision).not.toBe(paired.permissionRevision);
+    expect((await send({ ...mode, taskMode: true })).status).toBe(409);
+    const run = vi.fn();
+    await expect(withController("computer", paired.revision, run, paired.permissionRevision)).rejects.toMatchObject({ status: 409 });
+    await expect(withController("computer", paired.revision, run)).rejects.toMatchObject({ status: 409 });
+    expect(run).not.toHaveBeenCalled();
+    await withController("computer", paired.revision, async (c) => { expect(c.token).toBe(connection.token); }, single.permissionRevision);
+    expect((await send({ ...single, action: "mode", taskMode: true })).status).toBe(200);
+    expect(listControllers()[0].permissionRevision).not.toBe(paired.permissionRevision);
+    expect((await send({ action: "disconnect", controller: "computer", revision: paired.revision })).status).toBe(200);
+    expect(revoke).toHaveBeenCalledTimes(3);
+    expect(listControllers()).toEqual([]);
   });
 });

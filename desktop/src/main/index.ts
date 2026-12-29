@@ -451,7 +451,7 @@ function wireOrchestrator(): void {
       if (quitting || ready !== info || !liveWindow()) return;
       const recovery = process.env.SWITCHYARD_RECOVERY === "1" || process.argv.includes("--recovery");
       const controller = app.isPackaged && process.platform === "win32" && !info.needsOwner && !recovery
-        ? watchComputerController(session.defaultSession, info.dashboardUrl, () => currentView === "dashboard" && !quitting)
+        ? watchComputerController(session.defaultSession, info.dashboardUrl, () => currentView === "dashboard" && !quitting, info.cfg.sessionSecret)
         : undefined;
       const stop = watchApprovals(session.defaultSession, info.dashboardUrl, notify, undefined, controller?.check);
       stopWatching = () => {
