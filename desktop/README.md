@@ -34,6 +34,13 @@ have explicitly paired. This requires a separate local setup.
   cannot start. You can choose per-action approval in **Settings → Computer use**.
   Disconnect in Settings to revoke the grant. Quit from the tray to stop
   the controller that Switchyard started.
+* On Windows the supervisor joins a private job before starting NOCA.
+  Windows closes its controller, listener and worker when the supervisor
+  exits, including when an installer abruptly closes Switchyard. If job
+  setup fails, the supervisor leaves computer use off. Switchyard never
+  takes over a listener that is already running. For the first upgrade
+  from a preview that predates job supervision, quit that preview from
+  the tray before installing.
 
 ## What it does on launch
 
