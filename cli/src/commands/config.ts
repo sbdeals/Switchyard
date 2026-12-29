@@ -80,12 +80,19 @@ export async function configCommand(
         if (k === "adminPassword" && (base !== dokployBaseUrl(cfg) || current.adminEmail !== cfg.adminEmail)) {
           throw new UserError("The configured Dokploy endpoint or email changed while setting the password. Check the account and enter the password again.");
         }
+        if (k === "dokployKey" && (base !== dokployBaseUrl(cfg) || current.adminEmail !== cfg.adminEmail || current.dokployUrlInContainer !== cfg.dokployUrlInContainer)) {
+          throw new UserError("The configured Dokploy endpoint or email changed while setting the key. Check the account and enter the key again.");
+        }
         const next = { ...current, [k]: coerced };
         if (k === "hostIp") setHostIp(next, String(coerced));
         const endpointChanged = base !== dokployBaseUrl(next);
         if (endpointChanged && current.adminPassword && (k === "dokployUrl" || isUserConfig(path))) {
           throw new UserError("This config contains a password for the current Dokploy endpoint. Use a separate SWITCHYARD_CONFIG for the new endpoint, or clear adminPassword before switching.");
         }
+        if (current.dokployKey && ((endpointChanged && k === "dokployUrl") || current.dokployUrlInContainer !== next.dokployUrlInContainer)) {
+          throw new UserError("Clear dokployKey before changing the Dokploy endpoint.");
+        }
+        if (k === "adminEmail" && current.adminEmail !== next.adminEmail) next.dokployKey = "";
         if (endpointChanged || (["adminEmail", "adminPassword"].includes(k) && (current[k] !== coerced || coerced === ""))) {
           clearSession(path);
         }

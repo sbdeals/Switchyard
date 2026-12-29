@@ -57,6 +57,8 @@ export interface SwitchyardConfig {
   adminName: string;
   adminEmail: string;
   adminPassword: string;
+  /** Optional installer key for dashboard background work when Dokploy requires two-step sign-in. */
+  dokployKey: string;
   /** Secret that signs the dashboard's session cookie (CSPRNG, seeded at install). */
   sessionSecret: string;
   /** Switchyard image repo (no tag). */
@@ -74,6 +76,8 @@ export interface SwitchyardConfig {
   hostIp: string;
   /** Old configs had only an automatically cached hostIp; migrate them to auto. */
   hostIpSource: "auto" | "explicit";
+  /** Optional HTTP proxy for the Agent's own containers. May contain credentials. */
+  proxy: string;
   /** Provision the switchyard-metrics Postgres for observability persistence. */
   store: boolean;
   /** CSPRNG password for the metrics store (generated once; 0600 with the file). */
@@ -125,12 +129,14 @@ export function defaultConfig(platform: Platform = detectPlatform()): Switchyard
     adminName: "Admin",
     adminEmail: "",
     adminPassword: "",
+    dokployKey: "",
     sessionSecret: "",
     image: "ghcr.io/sbdeals/switchyard",
     imageTag: "",
     dokployUrlInContainer: "http://dokploy:3000",
     hostIp: "",
     hostIpSource: "auto",
+    proxy: "",
     store: true,
     storePassword: "",
   };
@@ -151,12 +157,14 @@ export const CONFIG_KEY_TYPES = {
   adminName: "string",
   adminEmail: "string",
   adminPassword: "string",
+  dokployKey: "string",
   sessionSecret: "string",
   image: "string",
   imageTag: "string",
   dokployUrlInContainer: "string",
   hostIp: "string",
   hostIpSource: "string",
+  proxy: "string",
   store: "boolean",
   storePassword: "string",
 } as const satisfies Partial<Record<keyof SwitchyardConfig, "number" | "boolean" | "string">>;
@@ -182,10 +190,20 @@ export function validateConfigHttpLogs(config: SwitchyardConfig): void {
 }
 
 /** Keys redacted in config list/set output unless --show-secrets is passed. */
-export const SECRET_KEYS = new Set<ConfigKey>(["adminPassword", "sessionSecret", "storePassword"]);
+export const SECRET_KEYS = new Set<ConfigKey>(["adminPassword", "dokployKey", "proxy", "sessionSecret", "storePassword"]);
 
 export function coerceConfigValue(key: ConfigKey, raw: string): number | boolean | string {
   if (key === "dokployUrl") return normalizeDokployUrl(raw);
+  if (key === "dokployKey" && /[\x00-\x20\x7f]/.test(raw)) {
+    throw new UserError("dokployKey must be a single key without whitespace.");
+  }
+  if (key === "proxy" && raw) {
+    const url = URL.canParse(raw) ? new URL(raw) : null;
+    if (url?.protocol !== "http:" || url.pathname !== "/" || url.search || url.hash ||
+        /^(?:localhost\.?$|\[::1\]$|127\.)/.test(url.hostname) || /[\r\n\0]/.test(raw)) {
+      throw new UserError("Enter an HTTP proxy reachable from Docker, such as http://proxy.example.com:3128.");
+    }
+  }
   if (key === "hostIp" && raw !== "" && !isIPv4(raw)) {
     throw new UserError("hostIp must be an IPv4 address (or empty to resume automatic detection).");
   }
@@ -367,6 +385,11 @@ export function loadConfig(path = configPath()): LoadedConfig {
   const config = { ...defaultConfig(), ...(parsed as Partial<SwitchyardConfig>), schemaVersion: 1 as const };
   try {
     validateConfigPorts(config);
+    if (typeof config.dokployKey !== "string" || typeof config.proxy !== "string") {
+      throw new UserError("dokployKey and proxy must be strings.");
+    }
+    coerceConfigValue("dokployKey", config.dokployKey);
+    coerceConfigValue("proxy", config.proxy);
     if (typeof config.dokployUrl !== "string") throw new UserError("dokployUrl must be a string.");
     config.dokployUrl = normalizeDokployUrl(config.dokployUrl);
     validateConfigHttpLogs(config);

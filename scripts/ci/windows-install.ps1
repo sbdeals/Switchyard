@@ -9,14 +9,15 @@ if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$IsWindows -or !$env:SWITCH
 $version = (Get-Content desktop/package.json -Raw | ConvertFrom-Json).version
 $name = "Switchyard-Setup-$version.exe"
 $setup = Get-Item -LiteralPath "desktop/release/$name"
-$feed = (Get-Content desktop/release/latest.yml).Trim()
+$channel = node scripts/release/channel.mjs "v$version"
+$feed = (Get-Content -LiteralPath "desktop/release/$channel.yml").Trim()
 $digest = (Get-FileHash -LiteralPath $setup.FullName -Algorithm SHA512).Hash
 $hash = [Convert]::ToBase64String([Convert]::FromHexString($digest))
 foreach ($line in @("version: $version", "path: $name", "- url: $name", "size: $($setup.Length)")) {
     if ($feed -cnotcontains $line) { throw "Missing updater metadata for $name ($line)" }
 }
 if (@($feed -ceq "sha512: $hash").Count -ne 2) { throw 'Updater checksums do not match the installer.' }
-Write-Host "Verified $name against latest.yml. SHA512 $hash"
+Write-Host "Verified $name against $channel.yml. SHA512 $hash"
 
 $install = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru
 if ($install.ExitCode -ne 0) { throw "Installer exited with $($install.ExitCode)" }

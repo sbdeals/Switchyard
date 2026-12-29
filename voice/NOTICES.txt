@@ -1,0 +1,7 @@
+switchyard-voice contains:
+- Phonon 31M (phonon-31m-en) and its voices (phonon-voices), Gradium, Apache-2.0. The voices are synthetic.
+- Moonshine Base, English (moonshine-v2-base-en), Moonshine AI, MIT, in the packaging of the sherpa-onnx project.
+- Silero VAD (silero-vad), Silero Team, MIT.
+- ptts, Gradium, MIT OR Apache-2.0.
+- sherpa-onnx, k2-fsa, Apache-2.0, with ONNX Runtime, Microsoft, MIT.
+- NumPy, BSD-3-Clause. Python, PSF-2.0. Debian packages under their own licenses in /usr/share/doc.

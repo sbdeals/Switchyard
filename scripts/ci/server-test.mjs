@@ -327,16 +327,53 @@ const leadsHere = async (url) => leadsTo(url, options.public ? address : (await 
 
 // ---- the dashboard, in a browser -------------------------------------------
 
-async function inDashboard(screenshot, action) {
+const dashboardRoot = "http://127.0.0.1:3001/";
+
+/** Each browser starts with no saved view. Exercise Settings before using the legacy deploy menu. */
+async function openWorkspace(page, { published = false, checkViews = false } = {}) {
+  const sidebar = page.getByRole("navigation", { name: "Switchyard" });
+  const settings = sidebar.getByRole("link", { name: "Settings", exact: true });
+  const talk = sidebar.getByRole("link", { name: "Talk", exact: true }).and(page.locator('[aria-current="page"]'));
+  const viewSettings = page.getByRole("link", { name: "View settings", exact: true });
+  const simple = page.getByRole("button", { name: "Add app (New service)", exact: true }).first();
+  const pro = page.getByRole("button", { name: "New service", exact: true }).first();
+
+  // Only the published version before an upgrade may still open directly on the canvas.
+  if (published) {
+    const canvas = page.getByRole("button", { name: "New service" }).first();
+    await canvas.or(settings).first().waitFor();
+    if (await canvas.isVisible()) return;
+  }
+
+  const choose = async (current, view, destination) => {
+    await (current === "Agent" ? settings : viewSettings).click();
+    await page.getByRole("button", { name: `Use ${current}`, exact: true, pressed: true }).waitFor();
+    await page.getByRole("button", { name: `Use ${view}`, exact: true }).click();
+    await destination.waitFor();
+    if (checkViews) {
+      await page.goto(dashboardRoot);
+      await destination.waitFor();
+    }
+  };
+  await talk.waitFor();
+  await choose("Agent", "Simple", simple);
+  if (checkViews) {
+    await choose("Simple", "Pro", pro);
+    await choose("Pro", "Agent", talk);
+    await choose("Agent", "Simple", simple);
+  }
+}
+
+async function inDashboard(screenshot, action, views) {
   const browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
   page.setDefaultTimeout(90_000);
   try {
-    await page.goto("http://127.0.0.1:3001/");
+    await page.goto(dashboardRoot);
     await page.getByLabel("Email").fill(email);
     await page.getByLabel("Password").fill(password);
     await page.getByRole("button", { name: "Sign in" }).click();
-    await page.getByRole("button", { name: "New service" }).first().waitFor();
+    await openWorkspace(page, views);
     await action(page);
   } catch (error) {
     console.log(`The page says: ${(await page.locator("body").innerText().catch(String)).replaceAll(/\s+/g, " ").slice(0, 1000)}`);
@@ -357,7 +394,7 @@ async function add(page, choose, { linked = true } = {}) {
   return url;
 }
 
-// Simple mode (the default) first asks what to add; Pro shows every source at once.
+// Simple mode first asks what to add; Pro shows every source at once.
 // Open the matching Simple step when it is shown, then work inside whichever dialog is open.
 async function openStep(page, step) {
   const menu = page.getByRole("dialog", { name: /^(New service|Add app)$/ });
@@ -459,12 +496,12 @@ async function installAndDeploy() {
 
   let database;
   let stack;
-  await step("In the dashboard: add a database", async () => {
+  await step("In the dashboard: switch views, check saved views and add a database", async () => {
     await inDashboard("1-database", async (page) => {
       await showsRunning(page, "node-app", "dockerfile-app");
       await add(page, postgres, { linked: false });
       await showsRunning(page, "postgres");
-    });
+    }, { checkViews: true });
     database = await theDatabase();
     await database.write();
   });
@@ -651,7 +688,7 @@ async function upgrade() {
       nginx.url = await add(page, imageWithPort);
       await add(page, postgres, { linked: false });
       await showsRunning(page, "httpd", "nginx", "postgres");
-    });
+    }, { published: true });
     await opens(app);
     await opens(wrongPort ? { ...nginx, text: "Bad Gateway" } : nginx);
     database = await theDatabase();

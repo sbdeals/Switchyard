@@ -64,13 +64,25 @@ function expectFailurePanel(html: string, unreachable: boolean) {
 }
 
 describe("workspace page", () => {
+  it("opens the device's start view without loading a second workspace", async () => {
+    const html = renderToStaticMarkup(await Page({ searchParams: Promise.resolve({}) }));
+    expect(html).toContain("Opening Switchyard");
+    expect(mocks.loadWorkspace).not.toHaveBeenCalled();
+  });
+
+  it.each([{ service: "web", tab: "logs" }, { tool: "ai", plan: "local" }, { project: "demo" }])("preserves a workspace deep link %j", async (params) => {
+    mocks.loadWorkspace.mockResolvedValueOnce({ services: [], projects: [] });
+    renderToStaticMarkup(await Page({ searchParams: Promise.resolve(params) }));
+    expect(mocks.workspace).toHaveBeenCalledOnce();
+  });
+
   it.each([
     Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:3000"), { code: "ECONNREFUSED" }),
     "Invalid workspace: name is required",
   ])("renders useful backend failure details (%s)", async (failure) => {
     mocks.loadWorkspace.mockRejectedValueOnce(failure);
 
-    const html = renderToStaticMarkup(await Page());
+    const html = renderToStaticMarkup(await Page({ searchParams: Promise.resolve({ workspace: "1" }) }));
 
     const details = expectFailurePanel(html, failure instanceof Error);
     expect(details).toContain(failure instanceof Error ? failure.message : failure);
@@ -83,7 +95,7 @@ describe("workspace page", () => {
   ])("scrubs credentials from backend failure details (%s)", async (failure) => {
     mocks.loadWorkspace.mockRejectedValueOnce(failure);
 
-    const html = renderToStaticMarkup(await Page());
+    const html = renderToStaticMarkup(await Page({ searchParams: Promise.resolve({ workspace: "1" }) }));
 
     const details = expectFailurePanel(html, failure instanceof Error);
     expect(details).toContain(failure instanceof Error ? "ECONNREFUSED" : "Invalid URL");
@@ -103,7 +115,7 @@ describe("workspace page", () => {
     });
     mocks.loadWorkspace.mockRejectedValueOnce(failure);
 
-    const html = renderToStaticMarkup(await Page());
+    const html = renderToStaticMarkup(await Page({ searchParams: Promise.resolve({ workspace: "1" }) }));
     const details = expectFailurePanel(html, kind === "unreachable");
     expect(`<pre>${details}</pre>`).toBe(renderToStaticMarkup(createElement(
       "pre", null, redactErrorMessage(failure, "Could not load workspace."),
@@ -159,7 +171,7 @@ describe("workspace page", () => {
     const original = structuredClone(services);
     mocks.loadWorkspace.mockResolvedValueOnce({ services, projects: [] });
 
-    const html = renderToStaticMarkup(await Page());
+    const html = renderToStaticMarkup(await Page({ searchParams: Promise.resolve({ workspace: "1" }) }));
     const props = mocks.workspace.mock.calls[0][0];
 
     expect(props.notificationScope).toBe(createHash("sha256").update("test@example.test").digest("hex"));
@@ -195,7 +207,7 @@ describe("workspace page", () => {
     vi.mocked(openSession).mockReturnValueOnce({ email, dokployCookie: "SESSION_SENTINEL", iat: 0 });
     mocks.loadWorkspace.mockResolvedValueOnce({ services: [], projects: [] });
 
-    const html = renderToStaticMarkup(await Page());
+    const html = renderToStaticMarkup(await Page({ searchParams: Promise.resolve({ workspace: "1" }) }));
     const props = mocks.workspace.mock.calls[0][0];
 
     expect(props.userId).toBe(createHash("sha256").update("onboarding.user@example.test").digest("hex"));
@@ -206,7 +218,7 @@ describe("workspace page", () => {
   it("preserves a login redirect instead of rendering the error panel", async () => {
     mocks.loadWorkspace.mockRejectedValueOnce(mocks.redirect);
 
-    await expect(Page()).rejects.toBe(mocks.redirect);
+    await expect(Page({ searchParams: Promise.resolve({ workspace: "1" }) })).rejects.toBe(mocks.redirect);
     expect(mocks.workspace).not.toHaveBeenCalled();
   });
 });

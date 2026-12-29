@@ -120,6 +120,18 @@ test("a private address of the server doesn't replace the public one that Dokplo
   assert.equal((await attached("web-abc123-127-0-0-1.sslip.io", { hostIp: "192.168.1.20" })).host, "web.192.168.1.20.sslip.io");
 });
 
+test("a hyphen at Dokploy's 40-character cutoff keeps the public IP behind a router", async () => {
+  const appName = "app-compress-cross-platform-application-m3s2e4";
+  const host = "app-compress-cross-platform-application-abc123-198-51-100-7.sslip.io";
+  const client = { async request(path, { body }) {
+    if (path === "domain.generateDomain") return `${body.appName.substring(0, 40)}-abc123-198-51-100-7.sslip.io`;
+    assert.equal(path, "domain.create");
+    assert.equal(body.host, host);
+  } };
+  const domain = await ensureDeployDomain(client, { applicationId: "app", name: "web", appName }, "", "10.9.0.2");
+  assert.deepEqual(domain, { host, https: true });
+});
+
 test("generated URLs ask for a real certificate where one can be issued, like the dashboard", async () => {
   assert.equal((await attached("web-abc123-203-0-113-10.sslip.io")).certificateType, "letsencrypt");
   assert.equal((await attached("web-abc123-203-0-113-10.traefik.me")).certificateType, "none");

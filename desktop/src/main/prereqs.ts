@@ -11,9 +11,9 @@
  */
 import { spawn } from "node:child_process";
 import { createWriteStream, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-
-import { app } from "electron";
+import { pipeline } from "node:stream/promises";
 
 import { dockerAvailability, run } from "../../../cli/src/core/docker.js";
 import { sleep } from "../../../cli/src/core/util.js";
@@ -96,28 +96,21 @@ export async function waitDockerReady(
 /** Stream the official installer to the temp dir, reporting progress 0..1. */
 export async function downloadInstaller(onProgress: (fraction: number) => void): Promise<string> {
   const url = installerUrl();
-  const dest = join(
-    app.getPath("temp"),
-    process.platform === "win32" ? "DockerDesktopInstaller.exe" : "Docker.dmg",
-  );
+  const dest = join(tmpdir(), process.platform === "win32" ? "DockerDesktopInstaller.exe" : "Docker.dmg");
   log(`Downloading ${url}`);
   const res = await fetch(url, { redirect: "follow" });
   if (!res.ok || !res.body) throw new Error(`Download failed (HTTP ${res.status})`);
   const total = Number(res.headers.get("content-length") ?? 0);
-  const reader = res.body.getReader();
-  const out = createWriteStream(dest);
   let done = 0;
-  try {
-    for (;;) {
-      const { done: finished, value } = await reader.read();
-      if (finished) break;
-      if (!out.write(value)) await new Promise<void>((r) => out.once("drain", () => r()));
-      done += value.length;
-      if (total > 0) onProgress(Math.min(1, done / total));
+  let shown = 0;
+  await pipeline(res.body, async function* (parts: AsyncIterable<Uint8Array>) {
+    for await (const part of parts) {
+      done += part.length;
+      const fraction = total && Math.min(1, Math.floor((100 * done) / total) / 100);
+      if (fraction > shown) onProgress((shown = fraction));
+      yield part;
     }
-  } finally {
-    await new Promise<void>((resolve) => out.end(resolve));
-  }
+  }, createWriteStream(dest));
   log(`Downloaded installer (${Math.round(done / 1024 / 1024)} MB) -> ${dest}`);
   return dest;
 }

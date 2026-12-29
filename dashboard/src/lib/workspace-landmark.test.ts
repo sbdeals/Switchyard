@@ -32,7 +32,7 @@ afterEach(() => vi.restoreAllMocks());
 describe("workspace landmark", () => {
   it("wraps the loaded workspace and controls in one main landmark", async () => {
     loadWorkspace.mockResolvedValueOnce({ services: [], projects: [] });
-    const html = renderToStaticMarkup(await Page());
+    const html = renderToStaticMarkup(await Page({ searchParams: Promise.resolve({ workspace: "1" }) }));
 
     expect(html.match(/<main(?:\s|>)/g)).toHaveLength(1);
     expect(html).toMatch(/^<main>.*Sign out.*Workspace contents.*<\/main>$/);
@@ -44,7 +44,7 @@ describe("workspace landmark", () => {
   ])("keeps the error panel inside one main landmark (%s)", async (error, heading) => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     loadWorkspace.mockRejectedValueOnce(error);
-    const html = renderToStaticMarkup(await Page());
+    const html = renderToStaticMarkup(await Page({ searchParams: Promise.resolve({ workspace: "1" }) }));
 
     expect(html.match(/<main(?:\s|>)/g)).toHaveLength(1);
     expect(html).toMatch(/^<button>Sign out<\/button><main\s[^>]*>.*<\/main>$/);

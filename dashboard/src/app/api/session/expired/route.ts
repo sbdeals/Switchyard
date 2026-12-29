@@ -1,13 +1,16 @@
 import { NextResponse } from "next/server";
 
 import { safeNextPath } from "@/lib/deeplink";
-import { SESSION_COOKIE } from "@/lib/session";
+import { SESSION_COOKIE, sessionFromRequest } from "@/lib/session";
+import { forgetOwner } from "@/agent/lib/core/owner";
 import { shouldSecureCookie } from "@/lib/session-cookie";
 
 export const dynamic = "force-dynamic";
 
 // Server Components cannot delete cookies during render, so recover here.
 export function GET(request: Request) {
+  const session = request.headers.has("cookie") && sessionFromRequest(request);
+  if (session) forgetOwner(session);
   const next = new URL(request.url).searchParams.get("next");
   const query = new URLSearchParams({ expired: "1" });
   if (next !== null) query.set("next", safeNextPath(next));

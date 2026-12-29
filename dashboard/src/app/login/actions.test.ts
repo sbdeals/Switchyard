@@ -147,8 +147,10 @@ it("doesn't take two-factor sign-in for a session", async () => {
   const form = new FormData();
   form.set("email", "user@example.test");
   form.set("password", "synthetic-user-password");
-  expect((await actions.loginAction({}, form)).error).toMatch(/^This account uses two-factor sign-in in Dokploy/);
-  expect(ctx.set).not.toHaveBeenCalled();
+  expect(await actions.loginAction({}, form)).toEqual({ codeFor: "user@example.test" });
+  expect(ctx.set).toHaveBeenCalledExactlyOnceWith("switchyard_code", expect.any(String),
+    { path: "/login", maxAge: 600, httpOnly: true, sameSite: "lax", secure: false });
+  expect(session.openSession(ctx.set.mock.calls[0][1])).toBeNull();
 });
 
 it("isn't put off by an old two-factor cookie that Dokploy clears", async () => {

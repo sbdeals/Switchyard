@@ -4,13 +4,22 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 
 import { safeNextPath } from "@/lib/deeplink";
-import { signInToDokploy, signOutOfDokploy, signUpToDokploy, TwoFactorError } from "@/lib/dokploy";
+import { signInToDokploy, signOutOfDokploy, signUpToDokploy } from "@/lib/dokploy";
+import { Refusal } from "@/agent/lib/core/route";
+import { forgetOwner } from "@/agent/lib/core/owner";
+import { wayIn } from "@/agent/lib/core/way-header";
+import { renewSystemKey } from "@/agent/lib/dokploy";
+import {
+  dropSession, dropWaiting, finishSignIn, isOver, keepTrusted, keepWaiting, trustedNow, waitingNow,
+} from "@/agent/lib/two-step";
 import { PASSWORD_HINT, PASSWORD_PATTERN } from "@/lib/password-rule";
 import { SESSION_COOKIE, SESSION_MAX_AGE, openSession, sealSession } from "@/lib/session";
 import { shouldSecureCookie } from "@/lib/session-cookie";
 
 export interface LoginState {
   error?: string;
+  codeFor?: string;
+  trust?: boolean;
 }
 
 const tooMany = (e: unknown) => e instanceof Error && e.message.includes("(429)");
@@ -34,19 +43,56 @@ async function cookieSecure(): Promise<boolean> {
  * actions.
  */
 async function establishSession(email: string, password: string, nextPath: unknown): Promise<LoginState> {
-  let dokployCookie: string;
+  let answer: Awaited<ReturnType<typeof signInToDokploy>>;
   try {
-    dokployCookie = await signInToDokploy(email, password);
+    answer = await signInToDokploy(email, password, await trustedNow());
   } catch (e) {
     if (tooMany(e)) return { error: TOO_MANY };
-    if (e instanceof TwoFactorError) return { error: e.message };
     // Deliberately vague — don't distinguish "no such user" from "bad password".
     return { error: "Sign-in failed. Check your Dokploy email and password." };
   }
 
+  if ("pending" in answer) {
+    // No dashboard session until Dokploy accepts the second factor.
+    try {
+      if ((await cookies()).get(SESSION_COOKIE)) await dropSession();
+      await keepWaiting({ pending: answer.pending, email });
+      return { codeFor: email };
+    } catch {
+      return { error: "Server session secret is not configured. Contact your administrator." };
+    }
+  }
+  return enter(answer, email, nextPath, !!answer.trusted);
+}
+
+async function secondStep(formData: FormData): Promise<LoginState> {
+  const waiting = await waitingNow();
+  if (!waiting || formData.has("again")) {
+    await dropWaiting();
+    return formData.has("again") ? {} : { error: "The code request expired. Sign in again with your password." };
+  }
+  const trust = formData.has("trust");
+  let answer: Awaited<ReturnType<typeof finishSignIn>>;
+  try {
+    answer = await finishSignIn(waiting, String(formData.get("code") ?? ""), trust);
+  } catch (error) {
+    if (!(error instanceof Refusal)) throw error;
+    if (isOver(error)) {
+      await dropWaiting();
+      return { error: error.message };
+    }
+    return { error: error.message, codeFor: waiting.email, trust };
+  }
+  return enter(answer, waiting.email, formData.get("next"), true);
+}
+
+async function enter(
+  { session: dokployCookie, trusted }: { session: string; trusted?: string },
+  email: string, nextPath: unknown, twoStep: boolean,
+): Promise<LoginState> {
   let token: string;
   try {
-    token = sealSession({ dokployCookie, email, iat: Date.now() });
+    token = sealSession({ dokployCookie, email, iat: Date.now(), via: wayIn(await headers()) });
   } catch {
     return { error: "Server session secret is not configured. Contact your administrator." };
   }
@@ -60,12 +106,20 @@ async function establishSession(email: string, password: string, nextPath: unkno
     secure: await cookieSecure(),
   });
 
+  if (trusted) await keepTrusted(trusted);
+  await dropWaiting();
+  // The installer may need a replacement key if its password alone no longer
+  // works. The role and account are verified by Dokploy before any key is made.
+  if (twoStep && email.trim().toLowerCase() === process.env.DOKPLOY_EMAIL?.trim().toLowerCase()) {
+    void renewSystemKey(dokployCookie).catch(() => undefined);
+  }
   // Outside the try/catch: redirect() throws NEXT_REDIRECT by design.
   redirect(safeNextPath(nextPath));
 }
 
 /** Sign in with the user's OWN Dokploy account. */
 export async function loginAction(_prev: LoginState, formData: FormData): Promise<LoginState> {
+  if (formData.has("code") || formData.has("again")) return secondStep(formData);
   const email = String(formData.get("email") ?? "").trim();
   const password = String(formData.get("password") ?? "");
   if (!email || !password) {
@@ -80,6 +134,7 @@ export async function loginAction(_prev: LoginState, formData: FormData): Promis
  * registration uses); once registration is closed Dokploy rejects it.
  */
 export async function signupAction(_prev: LoginState, formData: FormData): Promise<LoginState> {
+  if (formData.has("code") || formData.has("again")) return secondStep(formData);
   const name = String(formData.get("name") ?? "").trim();
   const email = String(formData.get("email") ?? "").trim();
   const password = String(formData.get("password") ?? "");
@@ -107,6 +162,7 @@ export async function logoutAction(): Promise<void> {
   const store = await cookies();
   const session = openSession(store.get(SESSION_COOKIE)?.value);
   if (session) {
+    forgetOwner(session);
     try {
       await signOutOfDokploy(session.dokployCookie);
     } catch {

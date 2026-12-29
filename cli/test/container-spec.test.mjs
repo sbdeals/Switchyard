@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { syncBuiltinESMExports } from "node:module";
+import { totalmem } from "node:os";
 import test, { mock } from "node:test";
 
 import {
@@ -35,6 +36,50 @@ test("ensureSwitchyard rejects invalid replacement ports before any Docker calls
   } finally {
     spawn.mock.restore();
     syncBuiltinESMExports();
+  }
+});
+
+test("Desktop adds the Agent bridge at dashboard creation and migrates overlay-only installs", () => {
+  const cfg = defaultConfig("docker-desktop");
+  const desktop = renderContainer(cfg, "1.0.0");
+  const linux = renderContainer({ ...cfg, platform: "linux" }, "1.0.0");
+  const networks = ({ runArgs }) => runArgs.flatMap((arg, i) => arg === "--network" ? [runArgs[i + 1]] : []);
+  assert.deepEqual(networks(linux), ["dokploy-network"]);
+  assert.deepEqual(networks(desktop), ["dokploy-network", "name=switchyard-core,alias=switchyard"]);
+  assert.ok(desktop.runArgs.includes("127.0.0.1:3001:3001"));
+  assert.ok(desktop.runArgs.includes(`SWITCHYARD_COMPUTER_MEMORY=${totalmem()}`));
+  assert.ok(!linux.runArgs.some((arg) => arg.startsWith("SWITCHYARD_COMPUTER_MEMORY=")));
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (zone) assert.ok(linux.runArgs.includes(`TZ=${zone}`));
+  assert.notEqual(desktop.hash, linux.hash);
+  assert.equal(desktop.hash, renderContainer(cfg, "1.0.0").hash);
+});
+
+test("only an enabled alternate Desktop ingress port changes Agent app links", () => {
+  const cfg = { ...defaultConfig("docker-desktop"), localIngressHttpPort: 8282 };
+  const off = renderContainer(cfg, "1.0.0");
+  const on = renderContainer({ ...cfg, localIngress: true }, "1.0.0");
+  assert.ok(on.runArgs.includes("SWITCHYARD_APPS_PORT=8282"));
+  assert.notEqual(on.hash, off.hash);
+  for (const override of [{}, { localIngress: true, localIngressHttpPort: 80 }, { localIngress: true, platform: "linux" }]) {
+    const plan = renderContainer({ ...cfg, ...override }, "1.0.0");
+    assert.ok(!plan.runArgs.some((arg) => arg.startsWith("SWITCHYARD_APPS_PORT=")));
+  }
+});
+
+test("optional dashboard credentials are included by name and rotate the fingerprint", () => {
+  const cfg = defaultConfig("linux");
+  const base = renderContainer(cfg, "1.0.0");
+  for (const [key, env, value] of [
+    ["dokployKey", "DOKPLOY_KEY", "key-fixture-only"],
+    ["proxy", "SWITCHYARD_UPSTREAM_PROXY", "http://me:test@proxy.example.test:3128"],
+  ]) {
+    const plan = renderContainer({ ...cfg, [key]: value }, "1.0.0");
+    assert.ok(!base.runArgs.includes(env));
+    assert.notEqual(plan.hash, base.hash);
+    assert.equal(plan.runArgs[plan.runArgs.indexOf(env) - 1], "-e");
+    assert.ok(!plan.runArgs.join(" ").includes(value));
+    assert.equal(plan.runEnv[env], value);
   }
 });
 
@@ -114,7 +159,8 @@ test("legacy HTTP logs mount only access.log, never the dynamic directory contai
   assert.ok(!plan.runArgs.some((arg) => arg.includes("source=/etc/dokploy/traefik/dynamic,")));
   const dedicated = renderContainer({ ...cfg, httpLogsSource: "/etc/dokploy/traefik/dynamic/switchyard-access/access.log" }, "1.0.0");
   assert.notEqual(plan.hash, dedicated.hash);
-  assert.equal(plan.hash, renderContainer({ ...cfg, platform: "docker-desktop" }, "1.0.0").hash);
+  const desktop = renderContainer({ ...cfg, platform: "docker-desktop" }, "1.0.0");
+  assert.equal(plan.runArgs[plan.runArgs.indexOf("--mount") + 1], desktop.runArgs[desktop.runArgs.indexOf("--mount") + 1]);
 });
 
 test("replacing a legacy log file recreates its bind while dedicated directory hashes stay stable", () => {
@@ -184,7 +230,7 @@ test("dashboard data mount and agent key location are rendered and fingerprinted
   ]);
   assert.ok(values("-e").includes("SWITCHYARD_AGENT_KEY_FILE=/app/data/agent-key.json"));
 
-  const env = Object.fromEntries(values("-e").map((entry) => {
+  const env = Object.fromEntries(values("-e").filter((value) => !value.startsWith("TZ=")).map((entry) => {
     const separator = entry.indexOf("=");
     // Secrets are passed by name only; their values travel in runEnv.
     if (separator === -1) return [entry, plan.runEnv[entry]];

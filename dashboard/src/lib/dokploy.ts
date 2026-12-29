@@ -26,13 +26,16 @@ import { redirect, unstable_rethrow } from "next/navigation";
 
 import { normalizeDeploymentMetadata, type DeploymentMetadata } from "./deployment-metadata";
 import { SESSION_COOKIE, openSession, sessionFromRequest } from "./session";
+import { authCookies, sortCookies, type SignIn } from "./dokploy-cookies";
+import { dokployProcedureUrl } from "./dokploy-procedure";
+import { NEEDS_OWNER, storedSystemKey } from "./dokploy-system-key";
 import { REPLAY_SERVICE_LIMIT } from "./replay/types";
 import type { ReplayIdentity } from "./store";
 import { randomServiceName } from "./names";
 import { buildDeployOptionsPayload, getDeployOptionsState, type DeployOptionsRequest } from "./deploy-options";
 import { environmentAppPort, parseAppPort, resolveAppPort } from "./app-port";
 import { managedAppPort, withManagedAppPort, withoutManagedAppPort } from "./app-port-env";
-import { isHostIpv4, parseAutoDomainHost, replaceAutoDomainIp } from "./auto-domains";
+import { autoDomainPrefix, isHostIpv4, parseAutoDomainHost, replaceAutoDomainIp } from "./auto-domains";
 import { isAutomaticBuilder, type BuilderSelection } from "./builder-selection";
 import { readBuilderSelection } from "./builder-selection-store";
 import { rewriteDataBindsToVolumes } from "./template-volumes";
@@ -46,7 +49,7 @@ import { readReferenceEnvironment, ReferenceVariableError } from "./reference-en
 import { mergeEditorSource } from "./ai-service-key";
 import { exclusive } from "./metadata-file";
 import { rememberFilledInVariables } from "./deployment-log-secrets";
-import { canEditWorkspace } from "./workspace-access";
+import { canAdministerWorkspace, canEditWorkspace } from "./workspace-access";
 import { publicRequest } from "./platform/network";
 import { storedLogSecrets } from "./log-secret-policy";
 import { secretFragments, variableSecrets, composeSecrets } from "./context-graph/secret-fragments";
@@ -103,6 +106,7 @@ const isInvalidOrigin = async (res: Response) =>
   res.status === 403 && /INVALID_ORIGIN/i.test(await res.clone().text());
 const EMAIL = process.env.DOKPLOY_EMAIL ?? "";
 const PASSWORD = process.env.DOKPLOY_PASSWORD ?? "";
+const INSTALLER_KEY = process.env.DOKPLOY_KEY ?? "";
 
 // Ceiling for a single Dokploy API request. These calls enqueue async work and
 // return quickly, so a generous bound never trips normal use but stops an
@@ -424,8 +428,9 @@ async function authFetch(
   return res!;
 }
 
-export async function signInToDokploy(email: string, password: string): Promise<string> {
-  let res = await authFetch("/api/auth/sign-in/email", { email, password });
+export async function signInToDokploy(email: string, password: string, trusted?: string): Promise<SignIn> {
+  const signIn = () => authFetch("/api/auth/sign-in/email", { email, password }, trusted ? { Cookie: trusted } : {});
+  let res = await signIn();
   if (res.status === 429) {
     // Allow one extra second for Dokploy's rate-limit window to expire.
     // Bound the entire wait, even for an invalid or overflowing header.
@@ -433,24 +438,15 @@ export async function signInToDokploy(email: string, password: string): Promise<
     const seconds = header ? Number(header) : NaN;
     const delay = Number.isFinite(seconds) ? Math.min(30, Math.max(1, Math.ceil(seconds) + 1)) : 11;
     await new Promise((resolve) => setTimeout(resolve, delay * 1000));
-    res = await authFetch("/api/auth/sign-in/email", { email, password });
+    res = await signIn();
   }
   if (!res.ok) {
     throw new Error(`Dokploy sign-in failed (${res.status}).`);
   }
-  const setCookie = res.headers.get("set-cookie");
-  if (!setCookie) throw new Error("Dokploy sign-in returned no session cookie");
-  // Keep just the cookie name=value pairs (drop attributes like Path/HttpOnly).
-  const cookies = setCookie.split(/,(?=[^;]+=[^;]+)/).map((c) => c.split(";")[0].trim());
-  if (cookies.some((c) => /^[^=]*two_factor=./.test(c))) throw new TwoFactorError();
-  return cookies.join("; ");
-}
-
-/** The password was right, but Dokploy also wants a code. */
-export class TwoFactorError extends Error {
-  constructor() {
-    super("This account uses two-factor sign-in in Dokploy, which Switchyard doesn't support yet. Turn it off in Dokploy under Profile, or use another account.");
-  }
+  const { session, pending, trusted: renewed } = sortCookies(authCookies(res.headers));
+  if (pending) return { pending };
+  if (!session) throw new Error("Dokploy sign-in returned no session cookie");
+  return { session, ...(renewed && { trusted: renewed }) };
 }
 
 /** Best-effort caller: one short deadline covers all better-auth origin retries. */
@@ -488,7 +484,10 @@ export async function signUpToDokploy(
  * `redirect()` throws NEXT_REDIRECT (never returns), so the return type holds.
  */
 // Opt-in only from the background collector; never inferred from missing cookies.
-const systemSession = new AsyncLocalStorage<string>();
+type DokployAuth = string | { apiKey: string };
+const authHeaders = (auth: DokployAuth): Record<string, string> =>
+  typeof auth === "string" ? { Cookie: auth } : { "x-api-key": auth.apiKey };
+const systemSession = new AsyncLocalStorage<DokployAuth>();
 type VerifiedSession = Awaited<ReturnType<typeof verifySessionForRequest>>;
 const requestSession = new AsyncLocalStorage<VerifiedSession>();
 
@@ -505,7 +504,7 @@ function preserveRequestDenial(error: unknown) {
   }
 }
 
-async function userCookie(): Promise<string> {
+async function userCookie(): Promise<DokployAuth> {
   const verified = requestSession.getStore();
   if (verified) return verified.session.dokployCookie;
   const system = systemSession.getStore();
@@ -643,36 +642,16 @@ async function requestDokploy<T>(path: string, init: ReqInit = {}): Promise<T> {
     return await fetchDokploy<T>(cookie, path, init);
   } catch (error) {
     if (error && typeof error === "object" && "status" in error && error.status === 401) {
-      if (systemSession.getStore()) adminCookieCache = null;
+      if (systemSession.getStore()) forgetSystemAuth(cookie);
       else redirect("/api/session/expired");
     }
     throw error;
   }
 }
 
-/** Only the server configuration can select a host. Dokploy procedures are
- * dotted names, sometimes under trpc/, and IDs belong in the query string. */
-function dokployProcedureUrl(path: string): string {
-  const split = path.indexOf("?");
-  const route = split === -1 ? path : path.slice(0, split);
-  const trpc = route.startsWith("trpc/");
-  const procedure = trpc ? route.slice("trpc/".length) : route;
-  if (!/^[A-Za-z]\w*\.[A-Za-z]\w*$/.test(procedure)) {
-    throw new Error("Invalid Dokploy procedure.");
-  }
-  const url = new URL(BASE);
-  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-    throw new Error("Invalid Dokploy endpoint.");
-  }
-  const prefix = url.pathname.replace(/\/$/, "");
-  url.pathname = `${prefix}/api/${trpc ? "trpc/" : ""}${encodeURIComponent(procedure)}`;
-  if (split !== -1) url.search = new URLSearchParams(path.slice(split + 1)).toString();
-  return url.href;
-}
-
 /** Explicit credentials: API authorization never consults the collector context. */
-async function fetchDokploy<T>(cookie: string, path: string, init: ReqInit = {}): Promise<T> {
-  const url = dokployProcedureUrl(path);
+async function fetchDokploy<T>(cookie: DokployAuth, path: string, init: ReqInit = {}): Promise<T> {
+  const url = dokployProcedureUrl(BASE, path);
   const timeoutMs = STARTS_DATABASE.test(path) ? DATABASE_TIMEOUT_MS : DOKPLOY_TIMEOUT_MS;
   let res: Response;
   try {
@@ -686,7 +665,7 @@ async function fetchDokploy<T>(cookie: string, path: string, init: ReqInit = {})
         headers: {
           "Content-Type": "application/json",
           Origin: origin,
-          Cookie: cookie,
+          ...authHeaders(cookie),
         },
         body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
         // Both authorization reads and secret-bearing writes must stay on
@@ -739,19 +718,58 @@ async function fetchDokploy<T>(cookie: string, path: string, init: ReqInit = {})
 // User-request validation always passes the caller's cookie to fetchDokploy.
 
 let adminCookieCache: string | null = null;
+// Never erase a stored key based on a probe. Dokploy may temporarily reject
+// every key while its own database restarts.
+let refusedKey: { key: string; until: number } | undefined;
+let installerRetryAt = 0;
+
+function forgetSystemAuth(auth: DokployAuth): void {
+  if (typeof auth === "string") adminCookieCache = null;
+  else if (auth.apiKey === INSTALLER_KEY) installerRetryAt = Date.now() + 60_000;
+  else refusedKey = { key: auth.apiKey, until: Date.now() + 60_000 };
+}
+
+/** The externally supplied installer key must belong to the configured account.
+ * A known-good password remains usable if the operator supplies an old key. */
+export function canUseSystemKey(
+  member: {
+    role?: unknown; activeOrganizationId?: unknown; organizationId?: unknown;
+    user?: { email?: unknown };
+  } | null,
+  expectedEmail?: string,
+): boolean {
+  const email = member?.user?.email;
+  return canAdministerWorkspace(member?.role) && matchesActiveOrganization(member, []) &&
+    typeof email === "string" && !!email.trim() &&
+    (!expectedEmail || email.trim().toLowerCase() === expectedEmail.trim().toLowerCase());
+}
+
+async function systemAuth(): Promise<DokployAuth> {
+  const key = storedSystemKey();
+  if (key && key !== INSTALLER_KEY && (refusedKey?.key !== key || refusedKey.until <= Date.now())) return { apiKey: key };
+  if (INSTALLER_KEY && installerRetryAt <= Date.now()) {
+    const auth = { apiKey: INSTALLER_KEY };
+    const member = await fetchDokploy<Parameters<typeof canUseSystemKey>[0]>(auth, "user.get").catch(() => null);
+    if (canUseSystemKey(member, EMAIL)) return auth;
+    forgetSystemAuth(auth);
+  }
+  return adminCookieCache ?? (await adminSignIn());
+}
 
 export function hasSystemCredentials(): boolean {
-  return Boolean(EMAIL && PASSWORD);
+  return Boolean((EMAIL && PASSWORD) || INSTALLER_KEY || storedSystemKey());
 }
 
 /** Background collector only. No request handler may enter this context. */
 export async function withSystemSession<T>(fn: () => Promise<T>): Promise<T> {
   if (!hasSystemCredentials()) throw new Error("Collector credentials are not configured.");
-  return systemSession.run(adminCookieCache ?? (await adminSignIn()), fn);
+  return systemSession.run(await systemAuth(), fn);
 }
 
 async function adminSignIn(): Promise<string> {
-  adminCookieCache = await signInToDokploy(EMAIL, PASSWORD);
+  const answer = await signInToDokploy(EMAIL, PASSWORD);
+  if ("pending" in answer) throw new Error(NEEDS_OWNER);
+  adminCookieCache = answer.session;
   return adminCookieCache;
 }
 
@@ -761,19 +779,26 @@ async function adminSignIn(): Promise<string> {
  * Dokploy path without parsing the workspace or needing a logged-in user.
  */
 export async function ping(): Promise<void> {
-  const doFetch = (cookie: string) =>
+  const doFetch = (auth: DokployAuth) =>
     fetch(`${BASE}/api/project.all`, {
       method: "GET",
-      headers: { "Content-Type": "application/json", Origin: workingOrigin, Cookie: cookie },
+      headers: { "Content-Type": "application/json", Origin: workingOrigin, ...authHeaders(auth) },
       redirect: "error",
       signal: AbortSignal.timeout(DOKPLOY_TIMEOUT_MS),
       cache: "no-store",
     });
-  let res = await doFetch(adminCookieCache ?? (await adminSignIn()));
-  if (res.status === 401) {
-    adminCookieCache = null;
-    res = await doFetch(await adminSignIn());
+  let auth = await systemAuth();
+  let res = await doFetch(auth);
+  // The stored key, installer key and cached password may all be stale.
+  // Retry this read only, once per credential and once after reauthentication.
+  for (let retry = 0; res.status === 401 && retry < 3; retry++) {
+    forgetSystemAuth(auth);
+    const alreadySignedIn = typeof auth === "string";
+    auth = await systemAuth();
+    res = await doFetch(auth);
+    if (alreadySignedIn) break;
   }
+  if (res.status === 401) forgetSystemAuth(auth);
   if (!res.ok) {
     throw new Error(`Dokploy project.all failed (${res.status}).`);
   }
@@ -2517,7 +2542,7 @@ async function generateDokployHost(appName: string, hostIp: string): Promise<str
   try {
     const res = await request<unknown>("domain.generateDomain", {
       method: "POST",
-      body: { appName },
+      body: { appName: autoDomainPrefix(appName) },
     });
     const host =
       typeof res === "string"
@@ -2645,7 +2670,7 @@ function domainSlug(name: string): string {
 
 /** Keep new fallback URLs recognizable for later IP repair and DNS-label safe. */
 function fallbackAutoHost(name: string, hostIp: string): string {
-  const prefix = domainSlug(name).slice(0, 40).replace(/-+$/, "");
+  const prefix = autoDomainPrefix(domainSlug(name));
   return `${prefix}-${randomBytes(3).toString("hex")}-${hostIp.replaceAll(".", "-")}.sslip.io`;
 }
 
@@ -3340,7 +3365,7 @@ async function restoreBackupWithLogs(input: RestoreBackupInput): Promise<void> {
   const url = `${BASE}/api/trpc/backup.restoreBackupWithLogs?input=${inputParam}`;
   const res = await fetch(url, {
     method: "GET",
-    headers: { Accept: "text/event-stream", Origin: workingOrigin, Cookie: await userCookie() },
+    headers: { Accept: "text/event-stream", Origin: workingOrigin, ...authHeaders(await userCookie()) },
     redirect: "error",
     cache: "no-store",
   });
@@ -3581,7 +3606,7 @@ export async function verifySessionForRequest(request: Request, signal?: AbortSi
  * binding before applying a membership role to the project tree. */
 export function matchesActiveOrganization(
   member: { activeOrganizationId?: unknown; organizationId?: unknown } | null,
-  tree: RawProject[],
+  tree: readonly { organizationId?: unknown }[],
 ): boolean {
   const org = member?.activeOrganizationId ?? member?.organizationId;
   if (org !== undefined && (typeof org !== "string" || !CONTEXT_ID.test(org))) return false;

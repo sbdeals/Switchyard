@@ -6,16 +6,18 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { buildBlockMap } from "app-builder-lib/out/targets/blockmap/blockmap.js";
 import { dump, JSON_SCHEMA, load } from "js-yaml";
+import { channelForTag } from "../../scripts/release/channel.mjs";
 
 export async function refreshWindowsUpdate(dir, version) {
-  const manifest = join(dir, "latest.yml");
+  const filename = channelForTag("v" + version) + ".yml";
+  const manifest = join(dir, filename);
   const feed = load(await readFile(manifest, "utf8"), { schema: JSON_SCHEMA });
   const exe = `Switchyard-Setup-${version}.exe`;
   if (
     !version || feed?.version !== version || feed.path !== exe ||
     !Array.isArray(feed.files) || feed.files.length !== 1 || feed.files[0]?.url !== exe
   ) {
-    throw new Error("Expected latest.yml to describe only " + exe);
+    throw new Error("Expected " + filename + " to describe only " + exe);
   }
 
   const installer = join(dir, exe);

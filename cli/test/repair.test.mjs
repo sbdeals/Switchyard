@@ -101,6 +101,45 @@ test("needsRepair fires when nothing is running", () => {
   assert.equal(needsRepair([{ id: "a", state: "restarting" }]), true);
 });
 
+test("Agent Activity recognizes repairs, and a backup never triggers one", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "switchyard-agent-repair-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const config = { ...defaultConfig("docker-desktop"), adminEmail: "fixture@example.test", adminPassword: "fixture-only" };
+  const bodies = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url.endsWith("/sign-in/email")) return new Response("{}", { headers: { "set-cookie": "session=fixture; Max-Age=3600" } });
+    if (url.endsWith("/project.all")) return Response.json([{ composeId: "local" }, { composeId: "swarm" }]);
+    if (url.includes("/compose.one?")) return Response.json({
+      name: "sample", appName: "sample-app", composeStatus: "done", composeType: url.endsWith("swarm") ? "stack" : "docker-compose",
+    });
+    assert.ok(url.endsWith("/compose.redeploy"));
+    assert.equal(init.method, "POST");
+    bodies.push(JSON.parse(init.body));
+    return Response.json({});
+  });
+  for (const [backup, rows, shouldRepair] of [
+    ["switchyard-backup\tc1\trunning\t\t\t", [""], false],
+    ["switchyard-backup-copy\tc1\trunning\t\t\tstopped:c2", ["c2\texited"], false],
+    ["switchyard-storage-copy\tc1\trunning\t\t\tfrozen:c2", ["c2\tcreated"], false],
+    ["", ["c2\tpaused\nc3\tcreated"], false],
+    ["", ["c2\texited", "c2\trunning"], false],
+    ["switchyard-backup\tc1\trunning\tother-project\t\t", ["", ""], true],
+    ["", ["", ""], true],
+  ]) {
+    bodies.length = 0;
+    const result = await repairComposeStacks(config, () => {}, join(dir, "config.json"), async (args) => {
+      assert.equal(args[0], "ps");
+      const stdout = args.includes("label=switchyard.managed=true") ? backup : rows.shift();
+      assert.notEqual(stdout, undefined);
+      return { code: 0, stdout, stderr: "" };
+    });
+    assert.deepEqual(result, { checked: 1, repaired: shouldRepair ? ["sample"] : [], failures: [] });
+    assert.deepEqual(bodies, shouldRepair ? [{
+      composeId: "local", title: "Made again by Switchyard, because its containers were gone", description: "",
+    }] : []);
+  }
+});
+
 test("parseContainerRows parses the ID/State format and drops blank lines", () => {
   const rows = parseContainerRows("abc\trunning\n\n  def\tcreated\n\tcreated\n");
   assert.deepEqual(rows, [

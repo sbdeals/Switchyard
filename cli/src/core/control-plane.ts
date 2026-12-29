@@ -1,3 +1,4 @@
+import { checkAgentBackup, isAgentContainer, stopAgentContainers } from "./agent-containers.js";
 import { DATABASE_VOLUMES, DOKPLOY_SECRETS, STORE_SERVICE, STORE_VOLUME } from "./config.js";
 import { docker, type RunResult } from "./docker.js";
 import { UserError } from "./errors.js";
@@ -71,6 +72,12 @@ export async function downControlPlane(
     }
   }
   const plan = planControlPlaneDown(inventory, purge);
+  const sidecars = inventory.some(({ kind, name }) => kind === "container" && isAgentContainer(name))
+    ? await checkAgentBackup("stop", runDocker) : [];
+  // Stop the Agent after the dashboard, before stopping the services it depends on.
+  if (!plan.some(({ kind, name }) => kind === "container" && name === CONTAINER_NAME)) {
+    await stopAgentContainers(sidecars, runDocker);
+  }
   log(purge ? CONTROL_PLANE_RESET_NOTICE : CONTROL_PLANE_STOP_NOTICE);
   const services = RESOURCES.filter((item) => item.kind === "service").map((item) => item.name);
   // Swarm service removal returns before its task containers disappear. Until
@@ -119,6 +126,7 @@ export async function downControlPlane(
       if (kind === "container" || kind === "service") throw new UserError(message);
       failures.push(message);
     }
+    if (kind === "container" && name === CONTAINER_NAME) await stopAgentContainers(sidecars, runDocker);
   }
   if (!stopped) await waitUntilStopped();
   if (failures.length) throw new UserError(failures.join("\n"));

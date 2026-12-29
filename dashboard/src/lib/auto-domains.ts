@@ -25,6 +25,12 @@ export interface ParsedAutoDomain {
   separator: "-" | ".";
 }
 
+/** Dokploy appends "-<hex>-<IP>" after 40 characters. Trim at the same
+ * boundary so a split name cannot leave a second dash before the token. */
+export function autoDomainPrefix(appName: string): string {
+  return appName.slice(0, 40).replace(/-+$/, "") || "app";
+}
+
 /** Canonical IPv4 only: reject DNS names, shorthand, padded octets and injection. */
 export function isHostIpv4(value: string): boolean {
   const parts = value.split(".");

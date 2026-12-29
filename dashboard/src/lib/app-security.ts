@@ -1,3 +1,5 @@
+import { RegExpValidator } from "@eslint-community/regexpp";
+
 /** The editor accepts a shared subset of JavaScript and Traefik's Go regexp. */
 function validateRegex(regex: string): string | null {
   if (!regex.trim()) return "Enter a redirect regex.";
@@ -35,8 +37,8 @@ function validateRegex(regex: string): string | null {
   }
 
   try {
-    // Unicode mode rejects JS legacy escapes and syntax that Go would reject.
-    new RegExp(regex, "u");
+    // Check syntax without compiling the owner's pattern. Only the bounded preview evaluates it.
+    new RegExpValidator().validatePattern(regex, 0, regex.length, { unicode: true });
     return null;
   } catch {
     return "Invalid regex. Check brackets, groups, escapes, and repetition counts.";

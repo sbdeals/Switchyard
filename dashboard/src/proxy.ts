@@ -15,6 +15,8 @@
  */
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
+import { isUnseen } from "@/agent/lib/core/way-header";
+import { gatewayRefusal, isGatewayPath, isUploadPath, NEEDS_KEY } from "@/agent/lib/gateway/entrance";
 import { OTHER_PAGE_MESSAGE, SESSION_EXPIRED_MESSAGE } from "@/lib/action-call";
 import { isDashboardMutation } from "@/lib/request-origin";
 import { isMachineWebhook } from "@/lib/platform/webhook";
@@ -49,11 +51,29 @@ export function authDecision(
 
 export function proxy(request: NextRequest): NextResponse {
   const { pathname } = request.nextUrl;
+  // A request queued during startup may predate the session network check.
+  const noStore = { "Cache-Control": "no-store" };
+  if (isUnseen(request.headers)) return new NextResponse("Switchyard has just started. Try again.", { status: 503, headers: noStore });
+  // The only Agent clients without a browser session are programs. The route
+  // rechecks this boundary and validates a scoped key or a one-time ticket.
+  const upload = request.method === "PUT" && isUploadPath(pathname);
+  if (upload || isGatewayPath(pathname)) {
+    const refusal = gatewayRefusal(request.headers, !upload);
+    return refusal ? NextResponse.json({ error: refusal.error }, {
+      status: refusal.status,
+      headers: { ...noStore, ...(refusal.status === 401 && { "WWW-Authenticate": "Bearer" }) },
+    }) : NextResponse.next({ headers: noStore });
+  }
+  if (pathname === "/.well-known/oauth-protected-resource/api/agent/mcp" ||
+      pathname === "/.well-known/oauth-authorization-server" || pathname === "/register") {
+    return NextResponse.json({ error: NEEDS_KEY }, { status: 404, headers: noStore });
+  }
   // Detached deliveries have no browser credentials. Only the dedicated POST
   // handler can consume them, after checking the HMAC and reserving replay IDs.
   if (isMachineWebhook(request)) return NextResponse.next({ headers: { "Cache-Control": "no-store" } });
   const wireApi = pathname.startsWith("/api/wires/") || pathname.startsWith("/api/compute-router/");
-  const agentApi = pathname === "/api/agent-sessions" || pathname.startsWith("/api/agent-sessions/");
+  const agentApi = pathname === "/api/agent-sessions" || pathname.startsWith("/api/agent-sessions/") ||
+    pathname.startsWith("/api/agent/");
   const token = requestSessionToken(request.headers);
   const hasSession = !!token && token === request.cookies.get(SESSION_COOKIE)?.value;
   const decision = authDecision(

@@ -30,7 +30,7 @@ export function directoryStamp(directory: string) {
 }
 
 export function readRegular(file: string, limit: number) {
-  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  const fd = openSync(/*turbopackIgnore: true*/ file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = fstatSync(fd);
     if (!stat.isFile() || stat.nlink !== 1 || stat.size > limit) throw storageFailure();
@@ -49,7 +49,7 @@ export function withProjectLock<T>(directory: string, run: (previous: string | u
   let fd: number;
   try {
     prepare(directory);
-    fd = openSync(lock, "wx", 0o600);
+    fd = openSync(/*turbopackIgnore: true*/ lock, "wx", 0o600);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new WireBusError(503, "WIRE_STORAGE_BUSY");
     throw storageFailure();
@@ -86,7 +86,7 @@ export function publish(directory: string, stamp: string, file: string, bytes: s
   let created = false;
   try {
     if (stamp !== directoryStamp(directory)) throw storageFailure();
-    const fd = openSync(temp, "wx", 0o600);
+    const fd = openSync(/*turbopackIgnore: true*/ temp, "wx", 0o600);
     created = true;
     try {
       writeFileSync(fd, bytes);

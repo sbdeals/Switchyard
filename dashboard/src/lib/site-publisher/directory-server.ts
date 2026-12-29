@@ -24,11 +24,11 @@ function parseUpdate(value: unknown): SiteUpdate {
   return { id, visibility, teams: teams.filter(team => selected.includes(team)) };
 }
 
-const fileFor = (id: string) => join(metadataDirectory("site-access"), id + ".json");
+const fileFor = (id: string) => join(/*turbopackIgnore: true*/ metadataDirectory("site-access"), id + ".json");
 
 async function readAccess(id: string, fallback: SiteAccess): Promise<SiteAccess> {
   try {
-    const stored = parseUpdate(JSON.parse(await readFile(fileFor(id), "utf8")));
+    const stored = parseUpdate(JSON.parse(await readFile(/*turbopackIgnore: true*/ fileFor(id), "utf8")));
     if (stored.id !== id) throw new Error();
     return { visibility: stored.visibility, teams: stored.teams };
   } catch (error) {

@@ -91,7 +91,7 @@ export function ProjectSites({ directory, project, pending, select, refresh, sav
           <RefreshCw className="size-4" aria-hidden /> Refresh
         </button>
         <Link className="py-2 text-fg-muted underline-offset-4 hover:text-fg hover:underline sm:ml-auto"
-          href="/" prefetch={false}>Manage deployments in Workspace →</Link>
+          href="/?workspace=1" prefetch={false}>Manage deployments in Workspace →</Link>
       </div>
       {directory && (sites.length ? <>
         <p className="sy-muted">
@@ -120,7 +120,7 @@ export function ProjectSites({ directory, project, pending, select, refresh, sav
       </> : <section className="sy-card sy-enter space-y-2">
         <h2 className="text-base font-semibold">No sites here yet</h2>
         <p className="sy-muted">Deploy a website or connect a domain in Workspace, then refresh this directory.</p>
-        <Link href="/" prefetch={false} className="inline-block py-1 font-medium underline underline-offset-4">Open Workspace</Link>
+        <Link href="/?workspace=1" prefetch={false} className="inline-block py-1 font-medium underline underline-offset-4">Open Workspace</Link>
       </section>)}
     </div>
   );

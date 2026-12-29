@@ -99,6 +99,25 @@ test("config list redacts all secrets and leaves ordinary values visible", (t) =
   assert.ok(output.includes("dashboardPort = 3101"));
 });
 
+test("the Agent proxy and installer key remain secret and bound to their configured endpoint", (t) => {
+  const file = tempConfig(t, { adminEmail: "owner@example.test" });
+  for (const [key, value] of [["proxy", "http://me:private@proxy.example.test:3128"], ["dokployKey", "private-key-fixture"]]) {
+    const output = runConfig(file, "set", key, value, "--no-restart");
+    assert.ok(!output.includes(value));
+    assert.ok(!runConfig(file, "list").includes(value));
+    assert.equal(JSON.parse(readFileSync(file, "utf8"))[key], value);
+  }
+  const invalid = invokeConfig(file, ["set", "proxy", "http://me:private@localhost:3128", "--no-restart"], "ignore", 1);
+  assert.doesNotMatch(invalid, /private/);
+  for (const key of ["dokployUrl", "dokployUrlInContainer"]) {
+    const output = invokeConfig(file, ["set", key, "https://other.example.test", "--no-restart"], "ignore", 1);
+    assert.match(output, /Clear dokployKey/);
+    assert.doesNotMatch(output, /private/);
+  }
+  runConfig(file, "set", "adminEmail", "another@example.test", "--no-restart");
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).dokployKey, "");
+});
+
 test("config list --show-secrets returns raw secret values", (t) => {
   const output = runConfig(tempConfig(t), "list", "--show-secrets");
   for (const [key, value] of Object.entries(secrets)) {

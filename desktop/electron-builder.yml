@@ -48,10 +48,16 @@ mac:
   gatekeeperAssess: false
   entitlements: build/entitlements.mac.plist
   entitlementsInherit: build/entitlements.mac.plist
+  extendInfo:
+    # macOS shows this sentence when it asks the first time.
+    NSMicrophoneUsageDescription: So that you can talk to your assistant.
   notarize: true
 
 publish:
   provider: github
+  # GitHub publishing needs an explicit channel. The macro expands to
+  # latest for a stable version and beta for an X.Y.Z-beta.N version.
+  channel: ${channel}
   owner: sbdeals
   # The repo's CANONICAL name (renamed again from the long
   # "Switchyard-The-Open-Source-Railway-Alternative" slug; GitHub redirects old

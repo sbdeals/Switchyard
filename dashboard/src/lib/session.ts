@@ -17,6 +17,9 @@
  */
 import "server-only";
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { getSettings } from "@/agent/lib/core/settings";
+import type { Way } from "@/agent/lib/core/ways";
+import { hasAuthStore } from "./dokploy-system-key";
 import { requestSessionToken } from "./session-cookie";
 
 export { SESSION_COOKIE } from "./session-cookie";
@@ -33,7 +36,13 @@ export interface SwitchyardSession {
   email: string;
   /** Issued-at, epoch milliseconds. */
   iat: number;
+  /** Recorded for web logins so a local app cannot reuse a remote browser's cookie. */
+  via?: Way;
 }
+
+/** Older Agent desktop windows can carry an installer key instead of a cookie.
+ * They are never issued here or accepted as public dashboard credentials. */
+export type AgentSession = SwitchyardSession & { dokployKey?: string };
 
 const IV_LEN = 12;
 const TAG_LEN = 16;
@@ -51,7 +60,7 @@ function key(): Buffer {
 }
 
 /** Seal a session into a base64url token: base64url(iv | tag | ciphertext). */
-export function sealSession(session: Omit<SwitchyardSession, "iat"> & { iat?: number }): string {
+export function sealSession(session: Omit<AgentSession, "iat"> & { iat?: number }): string {
   const iv = randomBytes(IV_LEN);
   const cipher = createCipheriv("aes-256-gcm", key(), iv);
   const ct = Buffer.concat([
@@ -67,7 +76,7 @@ export function sealSession(session: Omit<SwitchyardSession, "iat"> & { iat?: nu
  * Undated legacy envelopes must sign in again: their age cannot be established
  * safely, and assigning a fresh iat on read would let an old token live forever.
  */
-export function openSession(token: string | undefined, now = Date.now()): SwitchyardSession | null {
+export function openSessionEnvelope(token: string | undefined, now = Date.now()): AgentSession | null {
   if (!token) return null;
   try {
     const buf = Buffer.from(token, "base64url");
@@ -79,11 +88,13 @@ export function openSession(token: string | undefined, now = Date.now()): Switch
     const decipher = createDecipheriv("aes-256-gcm", key(), iv);
     decipher.setAuthTag(tag);
     const pt = Buffer.concat([decipher.update(ct), decipher.final()]);
-    const parsed = JSON.parse(pt.toString("utf8")) as SwitchyardSession;
+    const parsed = JSON.parse(pt.toString("utf8")) as AgentSession;
     if (
       !parsed ||
       typeof parsed.dokployCookie !== "string" ||
-      !parsed.dokployCookie.trim() ||
+      (parsed.dokployKey === undefined
+        ? !parsed.dokployCookie.trim()
+        : parsed.dokployCookie !== "" || typeof parsed.dokployKey !== "string" || !parsed.dokployKey.trim()) ||
       typeof parsed.email !== "string" ||
       typeof parsed.iat !== "number" ||
       !Number.isFinite(parsed.iat) ||
@@ -93,10 +104,26 @@ export function openSession(token: string | undefined, now = Date.now()): Switch
     }
     if (now - parsed.iat >= SESSION_MAX_AGE * 1000) return null;
     if (parsed.iat - now > MAX_FUTURE_SKEW_MS) return null;
+    if (!parsed.dokployKey && hasAuthStore()) {
+      // Both views must honor "Sign out other devices". Dokploy may only
+      // revoke the first hundred upstream sessions for a long-lived account.
+      try {
+        const ended = getSettings("signIn").signedOut[parsed.email.trim().toLowerCase()] ?? 0;
+        if (parsed.iat < ended && ended <= now) return null;
+      } catch {
+        // Keep the public dashboard usable for repairs. Dokploy still checks
+        // the caller's own credential on the actual data path.
+      }
+    }
     return parsed;
   } catch {
     return null;
   }
+}
+
+export function openSession(token: string | undefined, now = Date.now()): SwitchyardSession | null {
+  const session = openSessionEnvelope(token, now);
+  return session?.dokployKey ? null : session;
 }
 
 /** Open only the cookie carried by this request, never a background session. */

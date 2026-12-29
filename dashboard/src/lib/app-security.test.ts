@@ -17,7 +17,7 @@ describe("validateRedirect", () => {
     expect(validateRedirect(regex, replacement, permanent)).toBeTypeOf("string");
   });
 
-  it.each(["[", "(abc", "*", "a{3,2}", "a{1001}", "a{1,1001}", "[]", "[^]"])("rejects invalid regex %s", (regex) => {
+  it.each(["[", "(abc", "*", "a{3,2}", "a{1001}", "a{1,1001}", "[]", "[^]", "[z-a]", "a++", "\\xZ0", "old)"])("rejects invalid regex %s", (regex) => {
     expect(validateRedirect(regex, "/new", false)).toBeTypeOf("string");
   });
 

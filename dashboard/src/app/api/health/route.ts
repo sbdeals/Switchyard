@@ -1,4 +1,5 @@
 import { ping } from "@/lib/dokploy";
+import { NEEDS_OWNER } from "@/lib/dokploy-system-key";
 
 // Never cache — the whole point is a live readiness signal.
 export const dynamic = "force-dynamic";
@@ -7,6 +8,7 @@ export const dynamic = "force-dynamic";
 // installer without ever sending upstream exception text or response bodies.
 function probeError(error: unknown): string {
   if (error instanceof Error) {
+    if (error.message === NEEDS_OWNER) return NEEDS_OWNER;
     if (error.name === "TimeoutError") return "Dokploy request timeout.";
     if (error.message === "fetch failed") return "Dokploy fetch failed.";
     if (error.message === "Dokploy rejected the request origin.") return "Dokploy rejected the request origin.";

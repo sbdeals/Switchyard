@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { safeNextPath } from "@/lib/deeplink";
 import { SESSION_COOKIE, openSession } from "@/lib/session";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { waitingNow } from "@/agent/lib/two-step";
 import { LoginForm } from "./LoginForm";
 
 // Reads the session cookie, so it must render per request.
@@ -22,6 +23,7 @@ export default async function LoginPage({
     redirect(nextPath);
   }
   const expired = params.expired === "1";
+  const waiting = await waitingNow();
 
   return (
     <main className="flex min-h-full items-center justify-center px-6 py-16 pl-[max(1.5rem,env(safe-area-inset-left))] pr-[max(1.5rem,env(safe-area-inset-right))] pt-[max(4rem,env(safe-area-inset-top))] pb-[max(4rem,env(safe-area-inset-bottom))]">
@@ -42,10 +44,10 @@ export default async function LoginPage({
           </div>
           <h1 className="text-xl font-semibold tracking-tight">Sign in to Switchyard</h1>
           <p className="mt-1.5 text-sm text-[var(--color-fg-muted)]">
-            {expired ? "Your session expired. Sign in again." : "Use your Dokploy account."}
+            {waiting ? "Complete two-step sign-in." : expired ? "Your session expired. Sign in again." : "Use your Dokploy account."}
           </p>
         </div>
-        <LoginForm nextPath={nextPath} />
+        <LoginForm nextPath={nextPath} waitingEmail={waiting?.email} />
       </div>
     </main>
   );

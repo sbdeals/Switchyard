@@ -4,6 +4,11 @@ Use OpenAI Codex, Claude Code or Cursor to inspect and manage Switchyard.
 Ask the agent to run `get_access` first. It reports the role, accessible
 scope, expiry and allowed service actions without contacting Dokploy.
 
+For the dashboard Agent, choose a separate [Agent MCP connection](agent/README.md).
+Run `switchyard mcp agent` with the CLI or `switchyard-agent-mcp` with this
+package. Both use an Agent key and the dashboard's approval rules, leaving
+the existing service MCP connection in place.
+
 | Connection | Scope | Tools |
 |---|---|---|
 | Viewer grant | One project, optionally one environment | 8 inspection tools |

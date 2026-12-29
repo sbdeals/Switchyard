@@ -22,7 +22,7 @@ function headers(base: string): Record<string, string> {
 
 /** Messages in this class never include response bodies, credentials, or cookies. */
 export class DokployAuthError extends UserError {
-  constructor(message: string, public readonly reason: "invalid" | "rate-limit" | "unreachable" | "session", public readonly retryAfterSeconds?: number) {
+  constructor(message: string, public readonly reason: "invalid" | "rate-limit" | "unreachable" | "session" | "two-factor", public readonly retryAfterSeconds?: number) {
     super(message);
   }
 }
@@ -115,7 +115,7 @@ async function signInSession(base: string, email: string, password: string, pati
     if (expires !== undefined) expiries.push(expires);
   }
   if (cookies.some((cookie) => /^[^=]*two_factor=/.test(cookie))) {
-    throw new DokployAuthError(`${email} uses two-factor sign-in in Dokploy, which Switchyard doesn't support yet. Turn it off in Dokploy under Profile, or use another admin account.`, "session");
+    throw new DokployAuthError("Dokploy requires two-step sign-in. Complete sign-in in the Switchyard dashboard.", "two-factor");
   }
   if (cookies.length === 0) {
     throw new DokployAuthError("Dokploy sign-in did not return a usable session cookie. Check the Dokploy authentication configuration.", "session");
@@ -243,7 +243,7 @@ export async function waitHttpReady(
   }
 }
 
-export type SignInResult = "ok" | "invalid" | "unreachable";
+export type SignInResult = "ok" | "invalid" | "unreachable" | "two-factor";
 
 export async function signInProbe(base: string, email: string, password: string, configFilePath?: string): Promise<SignInResult> {
   try {
@@ -251,11 +251,18 @@ export async function signInProbe(base: string, email: string, password: string,
     // session cannot prove that the configured password still works.
     base = endpoint(base);
     const path = configFilePath ?? configPath();
-    await withSessionLock(path, async (writable) => {
-      const session = await signInSession(base, email, password);
-      if (writable) writeSession(path, session);
+    return await withSessionLock(path, async (writable): Promise<SignInResult> => {
+      try {
+        const session = await signInSession(base, email, password);
+        if (writable) writeSession(path, session);
+        return "ok";
+      } catch (error) {
+        // The password was accepted. A challenge isn't a session or permission to run commands.
+        if (!(error instanceof DokployAuthError) || error.reason !== "two-factor") throw error;
+        if (writable) clearSession(path);
+        return "two-factor";
+      }
     });
-    return "ok";
   } catch (error) {
     if (error instanceof DokployAuthError && error.reason === "invalid") return "invalid";
     if (error instanceof DokployAuthError && error.reason === "unreachable") return "unreachable";

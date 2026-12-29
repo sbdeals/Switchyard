@@ -3,22 +3,79 @@ import { join } from "node:path";
 import { clipboard, dialog, Menu, nativeImage, Tray } from "electron";
 
 import type { Phase } from "./orchestrator.js";
+import type { UpdateChannel } from "./settings.js";
 
 export interface TrayDeps {
   getPhase(): Phase;
   showWindow(): void;
   openDokploy(): void;
+  getSignIn(): { adminEmail: string; adminPassword: string } | undefined;
   startStack(): void;
   stopStack(): void;
   resetStack(): void;
   openLogs(): void;
   checkForUpdates(): void;
+  getUpdateChannel(): UpdateChannel | undefined;
+  setUpdateChannel(channel: UpdateChannel): void;
   getOpenAtLogin(): boolean;
   setOpenAtLogin(value: boolean): void;
   quit(): void;
 }
 
 let tray: Tray | null = null;
+
+let choosingChannel = false;
+async function chooseUpdateChannel(deps: TrayDeps, channel: UpdateChannel): Promise<void> {
+  if (choosingChannel || channel === deps.getUpdateChannel()) return;
+  choosingChannel = true;
+  try {
+    if (channel === "beta") {
+      const { response } = await dialog.showMessageBox({
+        type: "warning",
+        title: "Switchyard",
+        message: "Switch to Beta updates?",
+        detail: "Beta builds get new features early and may be less reliable. Switching back to Stable waits for a newer stable release.",
+        buttons: ["Use Beta", "Cancel"],
+        defaultId: 1,
+        cancelId: 1,
+        noLink: true,
+      });
+      if (response !== 0) return;
+    }
+    deps.setUpdateChannel(channel);
+  } catch {
+    dialog.showErrorBox("Switchyard", "Could not change the update channel. Try again from the tray menu.");
+  } finally {
+    choosingChannel = false;
+    refreshTray(deps); // Undo the native radio selection on cancel or a failed save.
+  }
+}
+
+// The desktop creates an account on first run. Its owner needs the password
+// to turn on two-step sign-in. No renderer can request or receive this value.
+let signInOpen = false;
+async function showSignIn(deps: TrayDeps): Promise<void> {
+  const account = deps.getSignIn();
+  if (signInOpen || !account?.adminPassword) return;
+  signInOpen = true;
+  try {
+    const { response } = await dialog.showMessageBox({
+      type: "info",
+      title: "Sign-in details",
+      message: `Your account is ${account.adminEmail}.`,
+      detail: "Use this password to sign in or set up two-step verification. Other apps may be able to read your clipboard.",
+      buttons: ["Copy password", "Close"],
+      defaultId: 1,
+      cancelId: 1,
+      noLink: true,
+    });
+    if (response === 0 && deps.getSignIn() === account) clipboard.writeText(account.adminPassword);
+  } catch {
+    dialog.showErrorBox("Switchyard", "Could not copy the password. Try again from the tray menu.");
+  } finally {
+    signInOpen = false;
+  }
+}
 
 // Keep clipboard writes in the tray. The renderer never supplies command text.
 const mcpClients = [
@@ -55,6 +112,16 @@ async function showMcpSetup({ name, command }: typeof mcpClients[number]): Promi
   }
 }
 
+export function createClientTray(title: string, show: () => void, quit: () => void): void {
+  tray = new Tray(nativeImage.createFromPath(join(__dirname, "tray.png")));
+  tray.setToolTip(title);
+  tray.on("click", show);
+  tray.setContextMenu(Menu.buildFromTemplate([
+    { label: "Show", click: show },
+    { label: "Quit", click: quit },
+  ]));
+}
+
 export function createTray(deps: TrayDeps): void {
   const image = nativeImage.createFromPath(join(__dirname, "tray.png"));
   tray = new Tray(image);
@@ -67,6 +134,7 @@ export function createTray(deps: TrayDeps): void {
 export function refreshTray(deps: TrayDeps): void {
   if (!tray || tray.isDestroyed()) return;
   const phase = deps.getPhase();
+  const channel = deps.getUpdateChannel();
   const idle = phase === "ready" || phase === "error" || phase === "stopped";
   tray.setToolTip(
     phase === "ready" ? "Switchyard — running" : phase === "stopped" ? "Switchyard — control plane stopped" : "Switchyard",
@@ -80,6 +148,11 @@ export function refreshTray(deps: TrayDeps): void {
       label: "Open Dokploy in browser",
       enabled: phase === "ready",
       click: () => deps.openDokploy(),
+    },
+    {
+      label: "Show sign-in details…",
+      enabled: phase === "ready",
+      click: () => void showSignIn(deps),
     },
     {
       label: "Connect AI agent (MCP, full owner access)",
@@ -112,6 +185,15 @@ export function refreshTray(deps: TrayDeps): void {
       click: (item) => deps.setOpenAtLogin(item.checked),
     },
     { label: "View logs", click: () => deps.openLogs() },
+    ...(channel ? [{
+      label: `Update channel (${channel === "beta" ? "Beta" : "Stable"})`,
+      submenu: (["stable", "beta"] as const).map((value) => ({
+        label: value === "beta" ? "Beta" : "Stable",
+        type: "radio" as const,
+        checked: channel === value,
+        click: () => void chooseUpdateChannel(deps, value),
+      })),
+    }] : []),
     { label: "Check for updates…", click: () => deps.checkForUpdates() },
     { type: "separator" },
     { label: "Quit (stack keeps running)", click: () => deps.quit() },

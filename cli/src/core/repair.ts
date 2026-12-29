@@ -1,3 +1,4 @@
+import { agentContainers } from "./agent-containers.js";
 import type { SwitchyardConfig } from "./config.js";
 import { docker } from "./docker.js";
 import { connectDokployClient, DokployAuthError } from "./dokploy-api.js";
@@ -34,10 +35,14 @@ export interface RepairResult {
   failures: string[];
 }
 
+// Agent Activity recognizes the automatic redeploy even if the dashboard was offline.
+const MADE_AGAIN = "Made again by Switchyard, because its containers were gone";
+
 export async function repairComposeStacks(
   cfg: SwitchyardConfig,
   log: (msg: string) => void,
   configPath?: string,
+  runDocker: typeof docker = docker,
 ): Promise<RepairResult> {
   const result: RepairResult = { checked: 0, repaired: [], failures: [] };
   if (!cfg.adminEmail || !cfg.adminPassword) return result;
@@ -62,28 +67,34 @@ export async function repairComposeStacks(
       const appName = typeof one.appName === "string" ? one.appName : "";
       // serverId set = stack lives on a remote Dokploy server; the local
       // docker CLI can't see it, so "no containers" would be a false alarm.
-      if (!appName || one.composeStatus !== "done" || one.serverId) continue;
+      if (!appName || one.composeStatus !== "done" || one.serverId || one.composeType === "stack") continue;
       result.checked++;
 
-      const ps = await docker([
-        "ps",
-        "-a",
-        "--filter",
-        `label=com.docker.compose.project=${appName}`,
-        "--format",
-        "{{.ID}}\t{{.State}}",
-      ]);
-      if (ps.code !== 0) throw new Error(ps.stderr.trim() || "docker ps failed");
-      const rows = parseContainerRows(ps.stdout);
+      const inspect = async () => {
+        const ps = await runDocker([
+          "ps", "-a", "--filter", `label=com.docker.compose.project=${appName}`,
+          "--format", "{{.ID}}\t{{.State}}",
+        ]);
+        if (ps.code !== 0) throw new Error(ps.stderr.trim() || "docker ps failed");
+        return parseContainerRows(ps.stdout);
+      };
+      if (!needsRepair(await inspect())) continue;
+      const { copying, held } = await agentContainers(runDocker);
+      if (copying || held) {
+        log("Skipping automatic Compose repairs while Switchyard has a backup or restore in progress.");
+        return result;
+      }
+      // A copy may have just finished and woken up its containers.
+      const rows = await inspect();
       if (!needsRepair(rows)) continue;
 
       log(`${name}: last deploy succeeded but its containers are gone or wedged — repairing (Docker VM reset?).`);
       const stale = rows.map((r) => r.id);
       if (stale.length > 0) {
-        const rm = await docker(["rm", "-f", ...stale]);
+        const rm = await runDocker(["rm", "-f", ...stale]);
         if (rm.code !== 0) throw new Error(`removing stale containers failed: ${rm.stderr.trim()}`);
       }
-      await client.request("compose.redeploy", { method: "POST", body: { composeId } });
+      await client.request("compose.redeploy", { method: "POST", body: { composeId, title: MADE_AGAIN, description: "" } });
       result.repaired.push(name);
     } catch (e) {
       result.failures.push(`${name}: ${e instanceof Error ? e.message : String(e)}`);
@@ -116,6 +127,7 @@ export function parseContainerRows(stdout: string): ContainerRow[] {
  * one-shot helpers exiting beside running siblings is normal.
  */
 export function needsRepair(rows: ContainerRow[]): boolean {
+  if (rows.some((row) => row.state === "paused")) return false;
   const anyRunning = rows.some((row) => row.state === "running");
   const anyCreated = rows.some((row) => row.state === "created");
   return !anyRunning || anyCreated;

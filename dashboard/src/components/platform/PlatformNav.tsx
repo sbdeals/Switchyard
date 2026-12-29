@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import Link from "next/link";
-import { Activity, ChevronDown } from "lucide-react";
+import { Activity, ChevronDown, Settings } from "lucide-react";
 import { useTheme } from "@/components/ThemeProvider";
 import { sections, workspaceTools } from "@/lib/platform/commands";
 import { destinations, healthPaths, primaryPaths, type PlatformPath } from "./destinations";
@@ -16,11 +16,17 @@ type Props = {
 };
 
 const linkClass = "inline-flex min-h-10 items-center gap-2 rounded-lg px-2.5 text-sm font-medium text-fg-muted hover:bg-surface-hover hover:text-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-violet aria-[current=page]:bg-surface-hover aria-[current=page]:text-fg";
+const viewSettings = "/agent/settings#view";
+
+// A bare "/" opens the preferred view. Explicit Workspace links stay in the legacy UI.
+function platformHref(path: string) {
+  return path === "/" ? "/?workspace=1" : path;
+}
 
 // Keep a full document navigation for drafts protected by beforeunload on tool
 // pages, and let the workspace resolve dirty forms first.
-export function visitPlatform(href: PlatformPath | "/login" | `/?tool=${string}` | `${PlatformPath}#${string}`, navigate?: Props["navigate"]) {
-  const open = () => window.location.assign(href);
+export function visitPlatform(href: PlatformPath | "/login" | typeof viewSettings | `/?tool=${string}` | `${PlatformPath}#${string}`, navigate?: Props["navigate"]) {
+  const open = () => window.location.assign(platformHref(href));
   if (navigate) navigate(open);
   else open();
 }
@@ -79,6 +85,8 @@ function NavTools({ path, navigate, workspaceCommands }: Props) {
         else location.hash = id;
       },
     })),
+    { id: "view", group: "Display", label: "View settings", keywords: "Agent Simple Pro default",
+      run: () => visitPlatform(viewSettings, navigate) },
     { id: "density", group: "Display", label: mode === "pro" ? "Switch to Simple" : "Switch to Pro",
       keywords: "density advanced", run: () => setMode(mode === "pro" ? "simple" : "pro") },
     ...(["light", "dark", "system"] as const).map(theme => ({
@@ -93,6 +101,13 @@ function NavTools({ path, navigate, workspaceCommands }: Props) {
       <div className="max-sm:absolute max-sm:left-[max(1rem,env(safe-area-inset-left))] max-sm:top-[max(1rem,env(safe-area-inset-top))]">
         <DensitySwitch />
       </div>
+      <Link href={viewSettings} prefetch={false} className={linkClass + " min-w-10 justify-center"} title="View settings"
+        onNavigate={event => {
+          event.preventDefault();
+          visitPlatform(viewSettings, navigate);
+        }}>
+        <Settings aria-hidden className="size-4" /><span className="max-[430px]:sr-only">View settings</span>
+      </Link>
       <CommandPalette commands={commands} />
     </div>
   );
@@ -102,7 +117,7 @@ export function PlatformNav({ path, navigate, workspaceCommands }: Props) {
   function link(href: PlatformPath) {
     const { label, icon: Icon } = destinations[href];
     return (
-      <Link key={href} href={href} prefetch={false} aria-current={path === href ? "page" : undefined}
+      <Link key={href} href={platformHref(href)} prefetch={false} aria-current={path === href ? "page" : undefined}
         onNavigate={event => {
           event.preventDefault();
           if (path !== href) visitPlatform(href, navigate);

@@ -1,3 +1,5 @@
+import { totalmem } from "node:os";
+import { checkAgentBackup } from "./agent-containers.js";
 import type { SwitchyardConfig } from "./config.js";
 import {
   HTTP_LOGS_CONTAINER_DIR,
@@ -15,6 +17,9 @@ import { sha256, sleep } from "./util.js";
 
 export const CONTAINER_NAME = "switchyard";
 export const NETWORK_NAME = "dokploy-network";
+// Same bridge and ownership label as dashboard/src/agent/lib/containers.ts.
+export const CORE_NETWORK = "switchyard-core";
+const MANAGED_LABEL = "switchyard.managed";
 const HASH_LABEL = "switchyard.config-hash";
 
 export interface ContainerPlan {
@@ -37,6 +42,10 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
   const tag = cfg.imageTag || cliVersion;
   const image = `${cfg.image}:${tag}`;
   const bindHost = cfg.expose ? "0.0.0.0" : "127.0.0.1";
+  const optionalSecrets = {
+    ...(cfg.dokployKey ? { DOKPLOY_KEY: cfg.dokployKey } : {}),
+    ...(cfg.proxy ? { SWITCHYARD_UPSTREAM_PROXY: cfg.proxy } : {}),
+  };
   const env: Record<string, string> = {
     DOKPLOY_URL: cfg.dokployUrlInContainer,
     // Host-facing origin for URLs that leave the server (deploy webhooks,
@@ -47,6 +56,7 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
     DOKPLOY_ORIGIN: `http://localhost:${cfg.dokployPort}`,
     DOKPLOY_EMAIL: cfg.adminEmail,
     DOKPLOY_PASSWORD: cfg.adminPassword,
+    ...optionalSecrets,
     // Signs the dashboard's session cookie. Part of the spec, so it folds into
     // the config-hash: rotating it recreates the container (and logs users out).
     SWITCHYARD_SESSION_SECRET: cfg.sessionSecret,
@@ -54,8 +64,7 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
     // Empty when disabled → the dashboard runs persistence-off. Part of `env`,
     // so it is folded into the config-hash and keeps `up` idempotent.
     SWITCHYARD_STORE_URL: metricsStoreUrl(cfg),
-    // The dashboard keeps its files in this file's folder, on the data volume.
-    // (The name is from the chat that was built in until 0.2.0.)
+    // The dashboard and Agent store their files beside this path on the same durable volume.
     SWITCHYARD_AGENT_KEY_FILE: "/app/data/agent-key.json",
   };
   // Host IP for auto-URL on app deploys. Only set on Linux (Traefik managed);
@@ -63,6 +72,11 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
   // when non-empty so an unset value leaves the hash (and Docker Desktop
   // containers) unchanged; a changed IP recreates the container.
   if (cfg.hostIp) env.SWITCHYARD_HOST_IP = cfg.hostIp;
+  if (process.env.SWITCHYARD_RECOVERY === "1") env.SWITCHYARD_RECOVERY = "1";
+  // Agent links on Desktop use the opt-in local router. Linux has its own Traefik on port 80.
+  if (cfg.platform === "docker-desktop" && cfg.localIngress && cfg.localIngressHttpPort !== 80) {
+    env.SWITCHYARD_APPS_PORT = String(cfg.localIngressHttpPort);
+  }
   // Only add the TLS opt-in when enabled, preserving existing default hashes.
   if (cfg.assumeHttps) env.SWITCHYARD_ASSUME_HTTPS = "1";
   // --mount fails if the provisioned source is missing, avoiding Docker's -v
@@ -78,12 +92,17 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
   }
   const runEnv: Record<string, string> = {
     DOKPLOY_PASSWORD: cfg.adminPassword,
+    ...optionalSecrets,
     SWITCHYARD_SESSION_SECRET: cfg.sessionSecret,
     SWITCHYARD_STORE_URL: metricsStoreUrl(cfg),
   };
   const spec = {
     image,
     network: NETWORK_NAME,
+    // On Docker Desktop, attaching the first bridge to a running overlay-only
+    // container can break its published port. Include this in the fingerprint
+    // even when Agent already attached it late, so those installs migrate too.
+    ...(cfg.platform === "docker-desktop" ? { coreNetwork: `name=${CORE_NETWORK},alias=${CONTAINER_NAME}` } : {}),
     publish: `${bindHost}:${cfg.dashboardPort}:3001`,
     socket: "/var/run/docker.sock:/var/run/docker.sock",
     data: `${DATA_VOLUME_NAME}:/app/data`,
@@ -103,6 +122,7 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
     spec.restart,
     "--network",
     spec.network,
+    ...(spec.coreNetwork ? ["--network", spec.coreNetwork] : []),
     "-p",
     spec.publish,
     "-v",
@@ -111,8 +131,12 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
     spec.data,
     ...(httpLogsMount ? ["--mount", httpLogsMount] : []),
     ...Object.entries(env).flatMap(([k, v]) => ["-e", k in runEnv ? k : `${k}=${v}`]),
+    // Host facts for local backup schedules and model sizing. A machine moving time zones
+    // or changing its available memory shouldn't force an otherwise unnecessary recreation.
+    ...hostClock(),
+    ...(cfg.platform === "docker-desktop" ? ["-e", `SWITCHYARD_COMPUTER_MEMORY=${totalmem()}`] : []),
     "-l",
-    "switchyard.managed=true",
+    `${MANAGED_LABEL}=true`,
     "-l",
     `${HASH_LABEL}=${hash}`,
     image,
@@ -120,7 +144,42 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
   return { image, bindHost, runArgs, runEnv, hash };
 }
 
+function hostClock(): string[] {
+  try {
+    const { timeZone } = Intl.DateTimeFormat().resolvedOptions();
+    return timeZone && Intl.DateTimeFormat("en", { timeZone }) ? ["-e", `TZ=${timeZone}`] : [];
+  } catch {
+    return [];
+  }
+}
+
 export type EnsureResult = "unchanged" | "created" | "recreated";
+
+/** Also used by Desktop's read-only startup check. Only a confirmed absence returns null. */
+export async function inspectDesktopCoreNetwork(): Promise<string | null> {
+  const result = await docker(["network", "inspect", CORE_NETWORK, "--format",
+    `{{.Id}}|{{.Driver}}|{{.Scope}}|{{.Internal}}|{{.ConfigOnly}}|{{with .Labels}}{{index . "${MANAGED_LABEL}"}}{{if index . "com.docker.compose.project"}}-compose{{end}}{{end}}`,
+  ], { timeout: 5_000 });
+  if (result.code !== 0) {
+    if (/\b(?:network switchyard-core not found|no such network: switchyard-core)$/i.test(result.stderr.trim())) return null;
+    throw new UserError(`Docker could not inspect ${CORE_NETWORK}. Check your Docker context and permissions, then retry.`);
+  }
+  const id = /^([a-f0-9]{64})\|bridge\|local\|false\|false\|true$/.exec(result.stdout.trim())?.[1];
+  if (!id) throw new UserError(`An incompatible ${CORE_NETWORK} already exists. Switchyard needs its own managed, non-internal local bridge. Check the Docker context and network ownership before retrying.`);
+  return id;
+}
+
+async function ensureDesktopCoreNetwork(): Promise<string> {
+  const existing = await inspectDesktopCoreNetwork();
+  if (existing) return existing;
+  const created = await docker(["network", "create", "--driver", "bridge", "--label", `${MANAGED_LABEL}=true`, CORE_NETWORK]);
+  // Also validate the winner of a concurrent create before using its network.
+  if (created.code === 0 || /already exists/i.test(created.stderr)) {
+    const id = await inspectDesktopCoreNetwork();
+    if (id) return id;
+  }
+  throw new UserError(`Docker could not create ${CORE_NETWORK}. Check Docker's network settings and permissions, then retry.`);
+}
 
 export async function ensureSwitchyard(
   cfg: SwitchyardConfig,
@@ -137,15 +196,23 @@ export async function ensureSwitchyard(
     );
   }
 
+  const coreId = cfg.platform === "docker-desktop" ? await ensureDesktopCoreNetwork() : undefined;
+  const desktopFields = coreId
+    ? `{{with .Config.Labels}}{{index . "${MANAGED_LABEL}"}}{{end}}|{{ with index .NetworkSettings.Networks "${CORE_NETWORK}" }}{{ .NetworkID }}{{ end }}|`
+    : "";
   const existing = await docker([
     "inspect",
     CONTAINER_NAME,
     "--format",
-    `{{ index .Config.Labels "${HASH_LABEL}" }}|{{ .State.Running }}|{{ with index .NetworkSettings.Networks "${NETWORK_NAME}" }}{{ .NetworkID }}{{ end }}`,
+    `${desktopFields}{{ index .Config.Labels "${HASH_LABEL}" }}|{{ .State.Running }}|{{ with index .NetworkSettings.Networks "${NETWORK_NAME}" }}{{ .NetworkID }}{{ end }}`,
   ]);
   const exists = existing.code === 0;
+  if (coreId && exists && !existing.stdout.startsWith("true|")) {
+    throw new UserError(`A container named ${CONTAINER_NAME} is not managed by Switchyard. Check the Docker context and container ownership before retrying.`);
+  }
   // Leaving the Swarm deletes the network. A new one has the same name, but nobody reaches this container through it.
-  if (existing.stdout.trim() === `${plan.hash}|true|${network.stdout.trim()}`) return "unchanged";
+  const expected = `${coreId ? `true|${coreId}|` : ""}${plan.hash}|true|${network.stdout.trim()}`;
+  if (exists && existing.stdout.trim() === expected) return "unchanged";
 
   // Pull first so the old container keeps serving until the swap.
   log(`Pulling ${plan.image} ...`);
@@ -164,6 +231,7 @@ export async function ensureSwitchyard(
   }
 
   if (exists) {
+    await checkAgentBackup("start");
     const removed = await docker(["rm", "-f", CONTAINER_NAME]);
     if (removed.code !== 0) {
       throw new UserError("Could not remove the existing Switchyard container; replacement aborted. Check `docker ps -a` before retrying.");
@@ -188,7 +256,11 @@ export interface HealthReport {
   version?: string;
   deep: boolean;
   deepError?: string;
+  /** The server is up, but the owner still needs to finish two-step sign-in. */
+  needsOwner?: boolean;
 }
+
+const OWNER_SIGN_IN = "Two-step sign-in is on. Sign in to Switchyard as the owner to restore background access.";
 
 /** Poll the shallow health endpoint, then verify Dokploy reachability. */
 export async function waitSwitchyardHealthy(
@@ -218,7 +290,7 @@ export async function waitSwitchyardHealthy(
   for (const from = Date.now(); ; await sleep(2000)) {
     const deepError = await dokployError(base);
     if (!deepError || !/fetch failed|timeout/i.test(deepError) || Date.now() - from > 60_000) {
-      return { shallow: true, version, deep: !deepError, deepError };
+      return { shallow: true, version, deep: !deepError, deepError, needsOwner: deepError === OWNER_SIGN_IN };
     }
   }
 }

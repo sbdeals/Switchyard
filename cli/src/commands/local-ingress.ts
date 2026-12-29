@@ -36,6 +36,7 @@ export async function localIngressCommand(action: string): Promise<void> {
   }
 
   // Persist intent first so `switchyard up` converges to the same state.
+  const removeAgentPort = cfg.platform === "docker-desktop" && cfg.localIngress && cfg.localIngressHttpPort !== 80;
   cfg.localIngress = action === "up";
   saveConfig(cfg, path);
 
@@ -45,9 +46,11 @@ export async function localIngressCommand(action: string): Promise<void> {
   if (action === "up") {
     await ensureHttpLogs(cfg, (m) => p.log.step(m)).catch((e) => p.log.warn(e instanceof Error ? e.message : String(e)));
     saveConfig(cfg, path);
-    if (await dockerOk(["container", "inspect", CONTAINER_NAME])) {
-      await ensureSwitchyard(cfg, CLI_VERSION, (m) => p.log.step(m));
-    }
+  }
+  if ((action === "up" || removeAgentPort) && await dockerOk(["container", "inspect", CONTAINER_NAME])) {
+    await ensureSwitchyard(cfg, CLI_VERSION, (m) => p.log.step(m));
+  }
+  if (action === "up") {
     p.log.warn(
       "HTTP only — this is NOT real TLS. Real HTTPS custom domains need a Linux host on 80/443 or a tunnel (cloudflared).",
     );

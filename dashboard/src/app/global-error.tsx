@@ -18,7 +18,7 @@ export default function GlobalError({
           {" "}
           {/* A full navigation can recover even when the root layout failed. */}
           {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
-          <a href="/" style={{ color: "#a06bff" }}>Back to projects</a>
+          <a href="/?workspace=1" style={{ color: "#a06bff" }}>Back to projects</a>
         </main>
       </body>
     </html>

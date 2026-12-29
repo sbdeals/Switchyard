@@ -3,7 +3,42 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DensitySwitch } from "@/components/platform/Density";
 import { ToolSection } from "@/components/platform/ToolSection";
-import { densityStore, DENSITY_KEY, parseDensity } from "./density";
+import { ViewSection } from "@/agent/components/settings/ViewSection";
+import { densityStore, DENSITY_KEY, parseDensity, viewPath } from "./density";
+
+describe("default view", () => {
+  it("shows the two legacy choices alongside Agent in Settings", () => {
+    const html = renderToStaticMarkup(createElement(ViewSection));
+    expect(html).toContain("Default view");
+    expect(html).toContain('aria-label="Use Agent" aria-pressed="true"');
+    for (const view of ["Simple", "Pro"]) expect(html).toContain(`aria-label="Use ${view}" aria-pressed="false"`);
+  });
+
+  it("defaults existing browsers to Agent, then follows a deliberate choice and later density changes", () => {
+    const values = new Map([[DENSITY_KEY, "pro"]]);
+    vi.stubGlobal("window", { localStorage: { getItem: values.get.bind(values), setItem: values.set.bind(values) } });
+    const store = densityStore();
+    expect(viewPath(store.readView())).toBe("/agent");
+    expect(store.saveView("simple")).toBe(true);
+    expect(densityStore().readView()).toBe("simple");
+    expect(viewPath(store.readView())).toBe("/?workspace=1");
+    store.write("pro");
+    expect(densityStore().readView()).toBe("pro");
+    expect(store.saveView("agent")).toBe(true);
+    expect(densityStore().readView()).toBe("agent");
+    expect(store.read()).toBe("pro");
+    expect(store.saveView("pro")).toBe(true);
+    expect(densityStore().readView()).toBe("pro");
+    values.clear();
+    expect(store.readView()).toBe("agent");
+  });
+
+  it("uses a fixed destination and reports a failed save when storage is unavailable", () => {
+    vi.stubGlobal("window", { get localStorage() { throw Error("denied"); } });
+    expect(densityStore().saveView("pro")).toBe(false);
+    expect(viewPath(densityStore().readView())).toBe("/agent");
+  });
+});
 
 afterEach(() => vi.unstubAllGlobals());
 

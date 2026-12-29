@@ -19,8 +19,8 @@ function conflict(): never {
 // a restricted command at runtime, so leave those for manual review.
 function protectLimitedAccess(value: unknown): void {
   if (typeof value !== "string") conflict();
-  if (/(?:^|[\s'"])(?:connect|--read-only)(?=$|[\s'";|&])/i.test(value) ||
-      /(?:^|[\s'"\\/])(?:mcp-connect\.cjs|connect\.js)(?=$|[\s'";|&])/i.test(value)) {
+  if (/(?:^|[\s'"])(?:connect|agent|--read-only)(?=$|[\s'";|&])/i.test(value) ||
+      /(?:^|[\s'"\\/])(?:mcp-connect\.cjs|connect\.js|mcp-agent\.js|bridge\.mjs|switchyard-agent-mcp(?:\.cmd|\.ps1)?)(?=$|[\s'";|&])/i.test(value)) {
     throw new UserError("The existing Switchyard entry limits access. Review it manually before enabling owner access. No file changed.");
   }
   if (/(?:^|[\\/])(?:sh|bash|dash|ash|zsh|fish|ksh|cmd|powershell|pwsh)(?:\.exe)?$/i.test(value.trim())) {

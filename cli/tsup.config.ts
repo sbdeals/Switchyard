@@ -9,7 +9,8 @@ const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), 
 export default defineConfig({
   // cli: the bin entry (shebang comes from the source file).
   // lib: pure helpers re-exported for the node:test suite in test/.
-  entry: { cli: "src/cli.ts", lib: "src/lib.ts" },
+  // The Agent bridge is a standalone ES module with no SDK or owner config.
+  entry: { cli: "src/cli.ts", lib: "src/lib.ts", "mcp-agent": "../mcp/agent/bridge.mjs" },
   // Keep the SDK and Docker out of ordinary CLI startup. Use esbuild directly
   // so tsup doesn't try to package ssh2's optional platform-specific addon.
   async onSuccess() {

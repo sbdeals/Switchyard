@@ -1,9 +1,10 @@
-# Tag-driven release: `git tag v0.1.0 && git push --tags` publishes
+# A stable vX.Y.Z release or an opt-in Windows vX.Y.Z-beta.N release publishes
 #   1. ghcr.io/<owner>/switchyard:<version>             (dashboard image)
+#      ghcr.io/<owner>/switchyard:engine-N and :voice-N (new Agent helpers only)
 #   2. switchyard-cli@<version> to npm                  (needs NPM_TOKEN secret)
-#   3. desktop installers (NSIS + DMG/zip) + latest.yml onto the GitHub
-#      release — electron-updater's auto-update feed
-#   4. beginner-facing polish on that release: stable-named installer aliases
+#   3. versioned desktop installers and their updater metadata. Betas ship
+#      only the Windows installer and beta.yml on a GitHub prerelease.
+#   4. on stable releases, stable-named installer aliases
 #      (the README's evergreen download buttons) and a "which file do I
 #      download" intro prepended to the generated notes
 # Nothing is published before all tests of the tagged commit have passed.
@@ -25,11 +26,19 @@ permissions:
 
 jobs:
   check:
+    if: github.repository == 'sbdeals/Switchyard' && github.ref_type == 'tag' && !github.event.repository.fork && !github.event.deleted
     runs-on: ubuntu-latest
+    outputs:
+      channel: ${{ steps.version.outputs.channel }}
+      engine: ${{ steps.helpers.outputs.engine }}
+      voice: ${{ steps.helpers.outputs.voice }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Tag must match cli/package.json and desktop/package.json versions
+        id: version
         run: |
+          channel=$(node scripts/release/channel.mjs "$GITHUB_REF_NAME")
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
           tag="${GITHUB_REF_NAME#v}"
           for pkg in cli desktop; do
             ver=$(node -p "require('./$pkg/package.json').version")
@@ -38,6 +47,9 @@ jobs:
               exit 1
             fi
           done
+      - name: Resolve the two helper images for this release
+        id: helpers
+        run: node scripts/release/guards.mjs helpers >> "$GITHUB_OUTPUT"
       - name: CHANGELOG.md must say what is new
         run: |
           grep -qxF "## ${GITHUB_REF_NAME#v}" CHANGELOG.md || {
@@ -57,6 +69,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Wait for the tests
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -64,14 +77,14 @@ jobs:
             started=$SECONDS
             repeated=0
             while true; do
-              run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?event=push&head_sha=$GITHUB_SHA&per_page=1" \
-                --jq '.workflow_runs[] | "\(.conclusion // "running") \(.html_url)"') || run="running (GitHub didn't answer)"
+              run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?event=push&head_sha=$GITHUB_SHA&per_page=100" \
+                | node scripts/release/guards.mjs test-run) || run="running (GitHub didn't answer)"
               case $run in
                 "success "*) echo "$workflow passed: ${run#* }"; break ;;
                 "running "*) echo "$workflow is still running: ${run#* }" ;;
                 "") # A push starts them a moment later.
                   if ((SECONDS - started > 300)); then
-                    echo "::error::$workflow never ran for this commit. Is it on main?"
+                    echo "::error::$workflow has no trusted push run for this tag and commit."
                     exit 1
                   fi ;;
                 *)
@@ -98,32 +111,86 @@ jobs:
   # The existence check replaces a blanket `|| true`, which would also have
   # swallowed real failures and quietly resurrected the duplicate race.
   release:
-    needs: tests
+    needs: [check, tests]
     runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.draft.outputs.release_id }}
     permissions:
       contents: write # create the draft release
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: Create draft release for the tag (skip if one already exists)
+      - name: Create or reuse one matching unpublished draft
+        id: draft
         env:
           GH_TOKEN: ${{ github.token }}
+          PRERELEASE: ${{ needs.check.outputs.channel == 'beta' }}
         run: |
-          # NB: gh api's --jq does not support jq's --arg — interpolate the tag
-          # (a plain vX.Y.Z string) directly into the program.
-          existing=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq "[.[] | select(.tag_name == \"$GITHUB_REF_NAME\")] | length")
-          if [ "$existing" -gt 0 ]; then
-            echo "release for $GITHUB_REF_NAME already exists — reusing it"
-          else
+          release_id=$(node scripts/release/guards.mjs draft find)
+          if [[ -z "$release_id" ]]; then
             # Our own words first, then GitHub's list of pull requests.
-            awk -v version="${GITHUB_REF_NAME#v}" '/^## /{ found = $2 == version; next } found' \
-              CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+            {
+              if [[ "$PRERELEASE" == true ]]; then
+                exe="Switchyard-Setup-${GITHUB_REF_NAME#v}.exe"
+                printf '## Windows beta\n\n[Download %s](https://github.com/%s/releases/download/%s/%s)\n\n' \
+                  "$exe" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$exe"
+                printf 'Choose Beta in the Windows tray update menu to receive preview updates.\n\n'
+              fi
+              awk -v version="${GITHUB_REF_NAME#v}" '/^## /{ found = $2 == version; next } found' CHANGELOG.md
+            } > "$RUNNER_TEMP/notes.md"
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-              --draft --title "${GITHUB_REF_NAME#v}" --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
+              --draft --prerelease="$PRERELEASE" --verify-tag --title "${GITHUB_REF_NAME#v}" \
+              --notes-file "$RUNNER_TEMP/notes.md" --generate-notes
+            release_id=$(node scripts/release/guards.mjs draft created)
           fi
+          echo "release_id=$release_id" >> "$GITHUB_OUTPUT"
+
+  # Agent downloads these only when someone chooses local inference or voice.
+  # Read the version from the runtime so a release cannot drift from its tags.
+  helpers:
+    needs: [check, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        image: [voice, engine]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: helper
+        name: Check the helper tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HELPER_IMAGE: ${{ needs.check.outputs[matrix.image] }}
+        run: |
+          node scripts/release/guards.mjs tag
+          name="${HELPER_IMAGE:?missing helper image}"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          if ! result=$(docker buildx imagetools inspect "$name" 2>&1); then
+            case "$result" in
+              *"not found"*|*"manifest unknown"*) echo "missing=true" >> "$GITHUB_OUTPUT" ;;
+              *) echo "$result" >&2; exit 1 ;;
+            esac
+          fi
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+        if: steps.helper.outputs.missing == 'true'
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+        if: steps.helper.outputs.missing == 'true'
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        if: steps.helper.outputs.missing == 'true'
+        with:
+          context: ${{ matrix.image }}
+          push: true
+          platforms: linux/amd64,linux/arm64
+          tags: ${{ steps.helper.outputs.name }}
 
   image:
-    needs: tests
+    needs: [check, helpers]
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.meta.outputs.tags }}
@@ -147,6 +214,10 @@ jobs:
           flavor: latest=false
           tags: |
             type=semver,pattern={{version}}
+      - name: Verify the tag before publishing the dashboard
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/guards.mjs tag
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: dashboard
@@ -156,9 +227,11 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             SWITCHYARD_VERSION=${{ steps.meta.outputs.version }}
+            SWITCHYARD_ENGINE_IMAGE=${{ needs.check.outputs.engine }}
+            SWITCHYARD_VOICE_IMAGE=${{ needs.check.outputs.voice }}
 
   npm:
-    needs: image
+    needs: [check, image]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -179,15 +252,18 @@ jobs:
           if npm view "switchyard-cli@$ver" version >/dev/null 2>&1; then
             echo "switchyard-cli@$ver is already on npm — skipping publish (re-run)."
           else
-            npm publish --provenance --access public
+            node ../scripts/release/guards.mjs tag
+            npm publish --provenance --access public --tag "$CHANNEL"
           fi
         working-directory: cli
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ needs.check.outputs.channel }}
 
   # Desktop installers. Runs after `image` so the app's first converge can pull
   # a published dashboard image tagged with this same version. electron-builder
-  # uploads the installers AND latest.yml/latest-mac.yml (the auto-update feed)
+  # uploads each installer and its channel's auto-update feed
   # to the tag's GitHub release.
   #
   # macOS signing/notarization: the gating step below exports the signing env
@@ -196,14 +272,14 @@ jobs:
   # skips signing/notarization with a warning and the build succeeds unsigned
   # (macOS auto-update won't work on it; plain download/install does).
   desktop:
-    needs: [image, release]
+    needs: [check, image, release]
     permissions:
       actions: read # SignPath reads job details and the unsigned artifact
       contents: write # upload desktop installers and update metadata
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: ${{ fromJSON(needs.check.outputs.channel == 'beta' && '["windows-latest"]' || '["windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -310,15 +386,19 @@ jobs:
       # expansions are uniform (absent and harmless on macOS / unsigned runs).
       # SignPath runs set EB_PUBLISH=never: the exe must be signed BEFORE it
       # (and its updater metadata) reach the release.
-      - run: npx electron-builder --publish "${EB_PUBLISH:-always}" $EB_WIN_SIGN_ARGS
+      - name: Package for this draft only
         shell: bash
         working-directory: desktop
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.release.outputs.release_id }}
+        run: |
+          node ../scripts/release/guards.mjs draft "$RELEASE_ID"
+          npx electron-builder --publish "${EB_PUBLISH:-always}" $EB_WIN_SIGN_ARGS
 
       # --- SignPath Foundation free OSS signing (active only with secrets) ---
       # Ship the unpublished exe to SignPath's HSM, then rebuild what signing
-      # invalidated — the differential-update blockmap and latest.yml's
+      # invalidated — the differential-update blockmap and the feed's
       # sha512/size — and upload all three to the tag's draft release (created
       # by the `release` job, published by `publish` after verification).
       - name: Upload unsigned installer for SignPath
@@ -346,20 +426,23 @@ jobs:
         working-directory: desktop
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CHANNEL: ${{ needs.check.outputs.channel }}
+          RELEASE_ID: ${{ needs.release.outputs.release_id }}
         run: |
           version="${GITHUB_REF_NAME#v}"
           exe="Switchyard-Setup-$version.exe"
           mv -f "release-signed/$exe" "release/$exe"
           node scripts/refresh-windows-update.mjs "$version"
+          node ../scripts/release/guards.mjs draft "$RELEASE_ID"
           gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber \
-            "release/$exe" "release/$exe.blockmap" "release/latest.yml"
+            "release/$exe" "release/$exe.blockmap" "release/$CHANNEL.yml"
           echo "signed installer + rebuilt updater feed uploaded"
 
   # Exercise the exact installer (including any signing changes), published
   # image and npm package together before moving the desktop update channel.
   windows-install:
-    needs: [release, desktop, npm]
-    if: ${{ !cancelled() && needs.release.result == 'success' && needs.npm.result == 'success' }}
+    needs: [check, release, desktop, npm]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.npm.result == 'success' && (needs.check.outputs.channel == 'latest' || needs.desktop.result == 'success') }}
     runs-on: windows-latest
     timeout-minutes: 30
     permissions:
@@ -378,10 +461,11 @@ jobs:
       - name: Download the draft installer and update feed
         env:
           GH_TOKEN: ${{ github.token }}
+          FEED: ${{ needs.check.outputs.channel }}.yml
         shell: pwsh
         run: |
           $version = $env:GITHUB_REF_NAME.TrimStart("v")
-          gh release download $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --dir desktop/release --pattern "Switchyard-Setup-$version.exe" --pattern latest.yml
+          gh release download $env:GITHUB_REF_NAME --repo $env:GITHUB_REPOSITORY --dir desktop/release --pattern "Switchyard-Setup-$version.exe" --pattern $env:FEED
       - name: Start Docker in WSL
         timeout-minutes: 10
         shell: bash
@@ -409,7 +493,7 @@ jobs:
   #   - prepend a "which file do I download" table to the generated notes so
   #     the first thing a visitor sees answers exactly that
   publish:
-    needs: [release, desktop, image, npm, windows-install]
+    needs: [check, release, desktop, image, npm, windows-install]
     outputs:
       is_newest: ${{ steps.latest.outputs.is_newest }}
     if: ${{ !cancelled() && needs.release.result == 'success' && needs.image.result == 'success' && needs.npm.result == 'success' && needs.windows-install.result == 'success' }}
@@ -417,7 +501,7 @@ jobs:
     # Serialize the decision and both promotions across tags. An early check
     # could become stale while a newer release finishes building.
     concurrency:
-      group: ${{ github.workflow }}-latest
+      group: ${{ github.workflow }}-${{ needs.check.outputs.channel }}
       cancel-in-progress: false
     permissions:
       contents: write # update release assets/notes and publish the draft
@@ -428,25 +512,13 @@ jobs:
         id: locate
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.release.outputs.release_id }}
         run: |
-          # gh api's --jq has no --arg support; the tag is a plain vX.Y.Z string.
-          matches=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq "[.[] | select(.tag_name == \"$GITHUB_REF_NAME\")] | map(.id)")
-          count=$(jq 'length' <<<"$matches")
-          if [ "$count" -ne 1 ]; then
-            echo "::error::expected exactly 1 release for $GITHUB_REF_NAME, found $count — refusing to publish"
-            exit 1
-          fi
-          release_id=$(jq -r '.[0]' <<<"$matches")
+          release_id=$(node scripts/release/guards.mjs draft "$RELEASE_ID")
           assets=$(gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" --jq '.assets[].name')
           printf 'assets on release %s:\n%s\n' "$release_id" "$assets"
           version="${GITHUB_REF_NAME#v}"
-          for required in "Switchyard-Setup-$version.exe" "Switchyard-Setup-$version.exe.blockmap" "latest.yml"; do
-            if ! grep -qxF "$required" <<<"$assets"; then
-              echo "::error::required asset $required is missing — leaving the release as a draft"
-              exit 1
-            fi
-          done
+          node scripts/release/channel.mjs "$GITHUB_REF_NAME" --verify-assets <<<"$assets"
           {
             echo "release_id=$release_id"
             echo "version=$version"
@@ -458,6 +530,7 @@ jobs:
       # curl doesn't forward the Authorization header across the redirect to
       # the asset CDN, which is exactly what that host requires.
       - name: Re-upload installers under stable names for the README buttons
+        if: needs.check.outputs.channel == 'latest'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ steps.locate.outputs.release_id }}
@@ -491,6 +564,7 @@ jobs:
           done
 
       - name: Prepend a "which file do I download" intro to the notes
+        if: needs.check.outputs.channel == 'latest'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ steps.locate.outputs.release_id }}
@@ -549,7 +623,12 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ needs.check.outputs.channel }}
         run: |
+          if [[ "$CHANNEL" != latest ]]; then
+            echo "is_newest=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           # Read all pages; the helper ignores drafts and prereleases.
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             | jq 'add' > "$RUNNER_TEMP/releases.json"
@@ -568,20 +647,23 @@ jobs:
         if: steps.latest.outputs.is_newest == 'true'
         env:
           IMAGE_TAG: ${{ needs.image.outputs.tag }}
-        run: docker buildx imagetools create --tag "${IMAGE_TAG%:*}:latest" "$IMAGE_TAG"
+          RELEASE_ID: ${{ steps.locate.outputs.release_id }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/release/guards.mjs draft "$RELEASE_ID"
+          docker buildx imagetools create --tag "${IMAGE_TAG%:*}:latest" "$IMAGE_TAG"
 
       - name: Publish the release (Latest only for the newest stable)
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_ID: ${{ steps.locate.outputs.release_id }}
           MAKE_LATEST: ${{ steps.latest.outputs.is_newest }}
+          PRERELEASE: ${{ needs.check.outputs.channel == 'beta' }}
         run: |
-          # tag_name is asserted on publish: a draft can come loose from its
-          # tag (observed as an "untagged-…" release when the tag was deleted
-          # and re-pushed around a re-run) — harmless when already correct,
-          # self-healing when not.
+          node scripts/release/guards.mjs draft "$RELEASE_ID"
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" \
-            -f tag_name="$GITHUB_REF_NAME" -F draft=false -f make_latest="$MAKE_LATEST" >/dev/null
+            -F draft=false -F prerelease="$PRERELEASE" \
+            -f make_latest="$MAKE_LATEST" >/dev/null
           echo "published release $GITHUB_REF_NAME (id $RELEASE_ID), latest=$MAKE_LATEST"
 
   # Bump the winget manifest so `winget install sbdeals.Switchyard` serves this

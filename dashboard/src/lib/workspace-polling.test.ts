@@ -243,9 +243,11 @@ describe("deployment and runtime reconciliation", () => {
 
   it("shows the real state of an app that crashes after its deployment finished, and sees it recover", async () => {
     const { action, load, onData, poller } = setup();
-    const answer = (status: string, running = 0) => load.mockImplementation(async () => ({ serviceIds: ["app"], services: [
-      service({ deployments: [deployment(status, "new")], runtime: { running, desired: 1, total: 1, health: running ? "running" : "not-running" } }),
-    ] }));
+    const answer = (status: string, running = 0) => load.mockImplementation(async (ids) => {
+      const services = [service({ deployments: [deployment(status, "new")], runtime: { running, desired: 1, total: 1, health: running ? "running" : "not-running" } })];
+      // A full refresh resets the background polling deadline.
+      return ids === null ? workspace(services) : { serviceIds: ids, services };
+    });
     const pending = () => onData.mock.lastCall?.[0].services[0].pendingAction;
     answer("running");
     action("deploy");

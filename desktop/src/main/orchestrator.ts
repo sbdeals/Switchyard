@@ -12,7 +12,7 @@ import { EventEmitter } from "node:events";
 
 import type { LoadedConfig, SwitchyardConfig } from "../../../cli/src/core/config.js";
 import { assertLocalDokployEndpoint, loadHostConfig, saveConfig } from "../../../cli/src/core/config.js";
-import { dockerAvailability, dockerOk, withDesktopDockerContext } from "../../../cli/src/core/docker.js";
+import { docker, dockerAvailability, dockerOk, withDesktopDockerContext } from "../../../cli/src/core/docker.js";
 import { hasNoAdmin, replaceWeakPassword, signInProbe, signUp, waitHttpReady } from "../../../cli/src/core/dokploy-api.js";
 import { clearSession } from "../../../cli/src/core/dokploy-session.js";
 import { repairComposeStacks } from "../../../cli/src/core/repair.js";
@@ -22,8 +22,12 @@ import { nextFreePort, portFree } from "../../../cli/src/core/ports.js";
 import { serviceExists, servicePublishedPort } from "../../../cli/src/core/swarm.js";
 import {
   CONTAINER_NAME,
+  CORE_NETWORK,
   ensureSwitchyard,
+  inspectDesktopCoreNetwork,
+  NETWORK_NAME,
   oldDashboardNote,
+  renderContainer,
   waitSwitchyardHealthy,
 } from "../../../cli/src/core/switchyard-container.js";
 import { generatePassword, PASSWORD_RULE, randomSecret } from "../../../cli/src/core/util.js";
@@ -32,6 +36,7 @@ import { ensureDesktopSwarm } from "../../../cli/src/platform/desktop-swarm.js";
 import { CLI_VERSION } from "../../../cli/src/version.js";
 import { log, onLog, recentLogs } from "./logging.js";
 import * as prereqs from "./prereqs.js";
+import { explain } from "./problems.js";
 import { DESKTOP_VERSION } from "./version.js";
 
 export type Phase =
@@ -100,6 +105,38 @@ export interface ReadyInfo {
   cfg: SwitchyardConfig;
   dashboardUrl: string;
   dokployUrl: string;
+  needsOwner?: boolean;
+}
+
+// Explicit Agent launches can use a healthy installation without provisioning
+// or repairing anything. Inspect only identity and routing fields, never env.
+async function runningDashboard(cfg: SwitchyardConfig) {
+  // withDesktopDockerContext pins a verified local engine unless overridden.
+  if (process.env.DOCKER_HOST || process.env.DOCKER_CONTEXT || cfg.platform !== "docker-desktop" ||
+      cfg.expose || !cfg.adminEmail || !cfg.adminPassword || !cfg.sessionSecret ||
+      cfg.dashboardPort === cfg.dokployPort) return;
+
+  const plan = renderContainer(cfg, CLI_VERSION);
+  const format = [
+    "{{.State.Running}}", "{{.Config.Image}}", '{{index .Config.Labels "switchyard.managed"}}',
+    '{{index .Config.Labels "switchyard.config-hash"}}',
+    `{{with index .NetworkSettings.Networks "${NETWORK_NAME}"}}{{.NetworkID}}{{end}}`,
+    `{{with index .NetworkSettings.Networks "${CORE_NETWORK}"}}{{.NetworkID}}{{end}}`,
+    "{{json .NetworkSettings.Ports}}",
+  ].join("|");
+  const container = await docker(["container", "inspect", CONTAINER_NAME, "--format", format], { timeout: 5_000 });
+  if (container.code !== 0) return;
+  const [running, image, managed, hash, networkId, coreId, ports] = container.stdout.trim().split("|");
+  if (running !== "true" || image !== plan.image || managed !== "true" || hash !== plan.hash || !networkId || !coreId || !ports) return;
+  const bindings = JSON.parse(ports)?.["3001/tcp"];
+  if (!Array.isArray(bindings) || bindings.length !== 1 || bindings[0]?.HostIp !== "127.0.0.1" ||
+      bindings[0].HostPort !== String(cfg.dashboardPort)) return;
+  const network = await docker(["network", "inspect", NETWORK_NAME, "--format", "{{.Id}}"], { timeout: 5_000 });
+  if (network.code !== 0 || network.stdout.trim() !== networkId) return;
+  if (await inspectDesktopCoreNetwork() !== coreId) return;
+  if ((await servicePublishedPort("dokploy"))?.PublishedPort !== cfg.dokployPort) return;
+  const health = await waitSwitchyardHealthy(cfg.dashboardPort, 5_000);
+  if (health.shallow && health.version === CLI_VERSION && (health.deep || health.needsOwner)) return health;
 }
 
 export class Orchestrator extends EventEmitter {
@@ -184,7 +221,7 @@ export class Orchestrator extends EventEmitter {
 
   // ---- the main flow --------------------------------------------------------
 
-  async run(opts: { force?: boolean } = {}): Promise<void> {
+  async run(opts: { force?: boolean; agent?: boolean } = {}): Promise<void> {
     if (this.busy) return;
     this.busy = true;
     const recovery = process.env.SWITCHYARD_RECOVERY === "1";
@@ -195,6 +232,14 @@ export class Orchestrator extends EventEmitter {
         throw new UserError(
           "This desktop app drives Docker Desktop (Windows/macOS). On Linux, use `npx switchyard-cli up`.",
         );
+      }
+      if (opts.agent && !opts.force && loaded.existed) {
+        const live = await runningDashboard(cfg).catch(() => undefined);
+        if (live) {
+          log("Opening Agent on the running Switchyard dashboard.");
+          this.state.steps = freshSteps().map((step) => ({ ...step, status: "done" }));
+          return this.ready(cfg, live.needsOwner);
+        }
       }
       if (!cfg.sessionSecret) cfg.sessionSecret = randomSecret();
 
@@ -257,16 +302,18 @@ export class Orchestrator extends EventEmitter {
       this.setStep("dokploy", "done");
 
       this.setStep("admin", "active");
-      await this.ensureAdmin(cfg, base, loaded.path);
+      const signIn = await this.ensureAdmin(cfg, base, loaded.path);
       saveConfig(cfg, loaded.path);
       this.setStep("admin", "done", cfg.adminEmail);
 
       if (recovery) {
         log("Recovery mode skips automatic Compose repairs, HTTP log setup and local ingress setup. Dokploy and the dashboard still start.");
+      } else if (signIn === "two-factor") {
+        log("Skipping automatic Compose repairs until the owner completes two-step sign-in.");
       } else {
         // Self-heal stacks wedged by a Docker Desktop VM reset, as in up.ts.
         try {
-          const repair = await repairComposeStacks(cfg, (m) => log(m));
+          const repair = await repairComposeStacks(cfg, (m) => log(m), loaded.path);
           if (repair.repaired.length > 0) {
             log(`Re-deployed ${repair.repaired.length} stack(s) broken by an engine reset: ${repair.repaired.join(", ")}.`);
           }
@@ -295,7 +342,9 @@ export class Orchestrator extends EventEmitter {
       }
       const oldDashboard = oldDashboardNote(cfg, health.version, CLI_VERSION);
       if (oldDashboard) log(oldDashboard);
-      if (!health.deep) {
+      if (health.needsOwner) {
+        log(health.deepError ?? "Complete two-step sign-in in the dashboard.");
+      } else if (!health.deep) {
         const err = health.deepError ?? "unknown error";
         const remedy = /origin/i.test(err)
           ? `Dokploy rejected the request origin. The container presents http://localhost:${cfg.dokployPort} — if Dokploy's port or domain changed, use "Restart / converge" so it catches up.`
@@ -317,10 +366,7 @@ export class Orchestrator extends EventEmitter {
         }
       }
 
-      const dashboardUrl = `http://127.0.0.1:${cfg.dashboardPort}`;
-      log(`Ready — dashboard on ${dashboardUrl}, Dokploy on ${base}.`);
-      this.set({ phase: "ready", dashboardUrl, dokployUrl: base });
-      this.emit("ready", { cfg, dashboardUrl, dokployUrl: base } satisfies ReadyInfo);
+      this.ready(cfg, signIn === "two-factor" || health.needsOwner);
     };
 
     try {
@@ -342,118 +388,61 @@ export class Orchestrator extends EventEmitter {
     }
   }
 
+  private ready(cfg: SwitchyardConfig, needsOwner?: boolean): void {
+    const dashboardUrl = `http://127.0.0.1:${cfg.dashboardPort}`;
+    const dokployUrl = `http://localhost:${cfg.dokployPort}`;
+    log(`Ready — dashboard on ${dashboardUrl}, Dokploy on ${dokployUrl}.`);
+    this.set({ phase: "ready", dashboardUrl, dokployUrl });
+    this.emit("ready", { cfg, dashboardUrl, dokployUrl, needsOwner } satisfies ReadyInfo);
+  }
+
   // ---- prereq wizard ---------------------------------------------------------
 
   private async ensureEngine(): Promise<void> {
-    this.setStep("engine", "active");
+    const { platform } = process;
+    const licenseUrl = prereqs.DOCKER_LICENSE_URL;
+    const ask = (kind: WizardState["kind"], message?: string) => this.showWizard({ kind, platform, licenseUrl, message });
+    let problem: string | undefined;
     prereqs.augmentPath();
     for (;;) {
-      const avail = await dockerAvailability();
-      if (avail === "ok") {
-        this.setStep("engine", "done");
-        return;
-      }
+      this.set({ phase: "starting", wizard: undefined });
+      this.setStep("engine", "active");
+      const available = await dockerAvailability();
+      if (available === "ok") return this.setStep("engine", "done");
 
-      if (avail === "no-daemon" || prereqs.dockerDesktopInstalled()) {
-        // Installed but not running (a fresh install lands here too, once
-        // augmentPath makes the new CLI visible).
+      if (available === "no-daemon" || prereqs.dockerDesktopInstalled()) {
         this.setStep("engine", "active", "starting Docker Desktop ...");
         prereqs.launchDockerDesktop();
-        const ok = await prereqs.waitDockerReady(240_000, (elapsed) =>
+        const ready = await prereqs.waitDockerReady(240_000, (elapsed) =>
           this.setStep("engine", "active", `starting Docker Desktop ... ${Math.round(elapsed / 1000)}s`),
         );
-        if (ok) {
-          this.setStep("engine", "done");
-          return;
-        }
-        await this.showWizard({
-          kind: "start-failed",
-          platform: process.platform,
-          licenseUrl: prereqs.DOCKER_LICENSE_URL,
-          message:
-            "Docker Desktop did not come up within 4 minutes. Open it manually and finish any first-run prompts (service agreement, WSL setup), then try again.",
-        });
-        this.set({ phase: "starting", wizard: undefined });
+        if (ready) return this.setStep("engine", "done");
+        await ask("start-failed", "It didn't answer for 4 minutes. Open Docker Desktop yourself, and answer what it asks the first time. Then try again.");
         continue;
       }
 
-      // Not installed: the actual setup wizard.
-      const action = await this.showWizard({
-        kind: "docker-missing",
-        platform: process.platform,
-        licenseUrl: prereqs.DOCKER_LICENSE_URL,
-      });
-      this.set({ phase: "starting" });
-      if (action !== "installDocker") continue; // recheck → loop
-
+      const action = await ask("docker-missing", problem);
+      problem = undefined;
+      if (action !== "installDocker") continue; // They say it's here.
       try {
-        this.set({
-          phase: "wizard",
-          wizard: {
-            kind: "downloading",
-            platform: process.platform,
-            licenseUrl: prereqs.DOCKER_LICENSE_URL,
-            progress: 0,
-          },
-        });
-        const installer = await prereqs.downloadInstaller((fraction) =>
-          this.set({ wizard: { ...this.state.wizard!, progress: fraction } }),
+        this.set({ phase: "wizard", wizard: { kind: "downloading", platform, licenseUrl, progress: 0 } });
+        const installer = await prereqs.downloadInstaller((progress) =>
+          this.set({ wizard: { kind: "downloading", platform, licenseUrl, progress } }),
         );
-
-        if (process.platform === "win32") {
-          this.set({
-            wizard: { ...this.state.wizard!, kind: "installing", progress: undefined },
-          });
+        if (platform === "win32") {
+          this.set({ wizard: { kind: "installing", platform, licenseUrl } });
           const code = await prereqs.runInstallerWindows(installer);
           if (code === prereqs.EXIT_REBOOT_REQUIRED) {
-            await this.showWizard({
-              kind: "reboot-required",
-              platform: process.platform,
-              licenseUrl: prereqs.DOCKER_LICENSE_URL,
-              message:
-                "Docker Desktop is installed, but Windows needs a restart to finish enabling its features. Restart your computer, then open Switchyard again.",
-            });
-            this.set({ phase: "starting", wizard: undefined });
-            prereqs.augmentPath();
-            continue;
+            await ask("reboot-required", "Docker Desktop is installed. Now Windows needs a restart. After that, open Switchyard again: it goes on from here.");
+          } else if (code !== 0) {
+            problem = `The installation ended with error ${code}. Try again, or install Docker Desktop yourself and then check again.`;
           }
-          if (code !== 0) {
-            await this.showWizard({
-              kind: "docker-missing",
-              platform: process.platform,
-              licenseUrl: prereqs.DOCKER_LICENSE_URL,
-              message: `The installer exited with code ${code}. You can retry, or install Docker Desktop manually and re-check.`,
-            });
-            this.set({ phase: "starting", wizard: undefined });
-            continue;
-          }
-          prereqs.augmentPath();
-          continue; // loop re-detects, then launches the engine
+        } else if ((await prereqs.installMacDmg(installer)) === "manual") {
+          await ask("install-manual", "A window with Docker is open. Drag it into Applications, then click Continue.");
         }
-
-        // macOS
-        const macResult = await prereqs.installMacDmg(installer);
-        if (macResult === "manual") {
-          await this.showWizard({
-            kind: "install-manual",
-            platform: process.platform,
-            licenseUrl: prereqs.DOCKER_LICENSE_URL,
-            message:
-              "Finder opened the Docker disk image — drag Docker into Applications, then continue.",
-          });
-          this.set({ phase: "starting", wizard: undefined });
-        }
-        prereqs.augmentPath();
-        continue;
+        prereqs.augmentPath(); // It has a command now.
       } catch (e) {
-        await this.showWizard({
-          kind: "docker-missing",
-          platform: process.platform,
-          licenseUrl: prereqs.DOCKER_LICENSE_URL,
-          message: `Download failed (${e instanceof Error ? e.message : e}). Check your connection and retry, or install Docker Desktop manually and re-check.`,
-        });
-        this.set({ phase: "starting", wizard: undefined });
-        continue;
+        problem = `The download didn't work (${e instanceof Error ? e.message : e}). Check your internet connection and try again, or install Docker Desktop yourself and then check again.`;
       }
     }
   }
@@ -471,29 +460,31 @@ export class Orchestrator extends EventEmitter {
   // ---- admin account ---------------------------------------------------------
 
   /** up.ts#ensureAdmin with the terminal prompts swapped for the credentials view. */
-  private async ensureAdmin(cfg: SwitchyardConfig, base: string, configFilePath: string): Promise<void> {
+  private async ensureAdmin(cfg: SwitchyardConfig, base: string, configFilePath: string): Promise<"ok" | "two-factor"> {
     let lastRejection = "";
-    const attempt = async (email: string, password: string): Promise<boolean> => {
-      const probe = await signInProbe(base, email, password);
+    const attempt = async (email: string, password: string): Promise<"ok" | "two-factor" | false> => {
+      const probe = await signInProbe(base, email, password, configFilePath);
       if (probe === "unreachable") {
         throw new UserError(
           `Dokploy at ${base} stopped answering during sign-in — check \`docker service logs dokploy\`.`,
         );
       }
-      if (probe === "ok") {
+      if (probe === "ok" || probe === "two-factor") {
+        if (cfg.adminEmail !== email) cfg.dokployKey = "";
         cfg.adminEmail = email;
         cfg.adminPassword = password;
-        log(`Signed into Dokploy as ${email}.`);
-        return true;
+        log(probe === "ok" ? `Signed into Dokploy as ${email}.` : "Dokploy requires a verification code in the dashboard.");
+        return probe;
       }
       // The account can exist even if Dokploy's answer gets lost. The next start must know it.
-      if (await hasNoAdmin(base)) saveConfig({ ...cfg, adminEmail: email, adminPassword: password }, configFilePath);
+      if (await hasNoAdmin(base)) saveConfig({ ...cfg, adminEmail: email, adminPassword: password, dokployKey: "" }, configFilePath);
       const su = await signUp(base, cfg.adminName || "Admin", email, password);
       if (su.status === "created") {
+        cfg.dokployKey = "";
         cfg.adminEmail = email;
         cfg.adminPassword = password;
         log(`Admin account created: ${email}`);
-        return true;
+        return "ok";
       }
       if (su.status === "unreachable") {
         throw new UserError(`Dokploy at ${base} stopped answering during registration: ${su.message}`);
@@ -502,10 +493,12 @@ export class Orchestrator extends EventEmitter {
       return false;
     };
 
-    if (await attempt(cfg.adminEmail, cfg.adminPassword)) return;
+    const stored = await attempt(cfg.adminEmail, cfg.adminPassword);
+    if (stored) return stored;
     if (await replaceWeakPassword(cfg, base, configFilePath)) {
       log("Dokploy won't take the stored admin password for a new account. The new one is stored in the config file.");
-      if (await attempt(cfg.adminEmail, cfg.adminPassword)) return;
+      const replacement = await attempt(cfg.adminEmail, cfg.adminPassword);
+      if (replacement) return replacement;
     }
 
     const rule = `Check the email address, and use a password with ${PASSWORD_RULE}.`;
@@ -517,7 +510,8 @@ export class Orchestrator extends EventEmitter {
     for (;;) {
       const creds = await this.waitForCredentials(message, cfg.adminEmail);
       this.set({ phase: "starting", credentials: undefined });
-      if (await attempt(creds.email.trim(), creds.password)) return;
+      const entered = await attempt(creds.email.trim(), creds.password);
+      if (entered) return entered;
       message = isNew ? `That didn't work (${lastRejection}). ${rule}` : "Sign-in failed (and registration is closed). Try again.";
     }
   }
@@ -569,6 +563,7 @@ export class Orchestrator extends EventEmitter {
       const loaded = loadHostConfig();
       loaded.config.adminEmail = "";
       loaded.config.adminPassword = "";
+      loaded.config.dokployKey = "";
       loaded.config.storePassword = "";
       saveConfig(loaded.config, loaded.path);
       clearSession(loaded.path);
@@ -589,40 +584,9 @@ export class Orchestrator extends EventEmitter {
     log(`ERROR: ${message}`);
     this.failActiveStep();
 
-    let title = "Something needs attention";
-    let actions: ErrorAction[] = [
-      { id: "retry", label: "Try again", kind: "primary" },
-      { id: "logs", label: "View logs" },
-    ];
-    if (purge) {
-      title = "Reset incomplete";
-      actions = [
-        { id: "freshStart", label: "Retry purge", kind: "danger" },
-        { id: "logs", label: "View logs" },
-      ];
-    } else if (/Docker Swarm's certificate/i.test(message)) {
-      title = "Docker Swarm needs a valid certificate";
-    } else if (/data from an earlier install/i.test(message)) {
-      title = "Data from a previous install";
-      actions = [
-        { id: "forceKeepData", label: "Keep the old data", kind: "primary" },
-        { id: "freshStart", label: "Reset control plane…", kind: "danger" },
-        { id: "logs", label: "View logs" },
-      ];
-    } else if (/did not converge|did not serve HTTP|did not answer/i.test(message)) {
-      title = "The stack is taking too long";
-    } else if (/can't talk to Dokploy/i.test(message)) {
-      title = "Dashboard can't reach Dokploy";
-    }
-
     this.set({
       phase: "error",
-      error: {
-        title,
-        message,
-        detail: recentLogs().slice(-40).join("\n"),
-        actions,
-      },
+      error: { ...explain(message, purge), detail: recentLogs().slice(-40).join("\n") },
     });
   }
 }
