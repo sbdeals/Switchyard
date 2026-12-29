@@ -247,7 +247,10 @@ const askForSecret = tool<{ app: string; name: string; why: string }>({
     if (!value) throw new Refusal("The owner didn't give it.");
     rememberTyped(service.id, [name], "secret");
     const { undo } = await changeVariables(service, { set: { [name]: value } });
-    return deployAndCheck(service, context, { title: `Gave ${service.name} its ${name}`, undo });
+    return deployAndCheck(service, context, {
+      title: `Gave ${service.name} its ${name}`, undo,
+      next: `The owner entered ${name} privately on the card. Switchyard saved it in ${service.name} without sharing the value with the assistant.`,
+    });
   },
 });
 

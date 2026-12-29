@@ -851,13 +851,30 @@ describe("changing", () => {
   });
 
   it("asks the owner for a key, and keeps it out of everything it says or writes down", async () => {
-    await use("ask_for_secret", { app: "shop", name: "MAIL_KEY", why: "To send mails" });
+    const pending = await use("ask_for_secret", { app: "shop", name: "MAIL_KEY", why: "To send mails" });
+    expect(pending.text).not.toContain("Switchyard saved");
     const question = lastQuestion();
     expect(question.plan.fields).toEqual([{ key: "MAIL_KEY", label: "MAIL_KEY", secret: true }]);
     answerApproval(question.id, "approved", "Sam", { MAIL_KEY: "very-secret-mail-key" });
     await vi.waitFor(() => expect(listApprovals()[0].status).toBe("done"));
     expect(state.env.shop).toContain("MAIL_KEY=very-secret-mail-key");
-    expect(JSON.stringify([listApprovals(), approvalInput(question.id)])).not.toContain("very-secret");
+    const result = await outcomeOf(question.id, { actor: friday, signal: AbortSignal.timeout(5_000) });
+    expect(result?.text).toContain("The owner entered MAIL_KEY privately on the card. Switchyard saved it in shop without sharing the value with the assistant.");
+    expect(JSON.stringify([result, listApprovals(), approvalInput(question.id)])).not.toContain("very-secret");
+  });
+
+  it("does not confirm a private value that was rolled back after a failed restart", async () => {
+    state.env.shop = "TZ=UTC";
+    state.breaks = () => /MAIL_KEY/.test(state.env.shop);
+    await use("ask_for_secret", { app: "shop", name: "MAIL_KEY", why: "To send mails" });
+    const { id } = lastQuestion();
+    answerApproval(id, "approved", "Sam", { MAIL_KEY: "mail-key-test-marker" });
+    await vi.waitFor(() => expect(listApprovals()[0].status).toBe("failed"));
+    const result = await outcomeOf(id, { actor: friday, signal: AbortSignal.timeout(5_000) });
+    expect(result?.text).toContain("It was taken back");
+    expect(result?.text).not.toContain("Switchyard saved");
+    expect(JSON.stringify(result)).not.toContain("mail-key-test-marker");
+    expect(state.env.shop).toBe("TZ=UTC");
   });
 
   it("gives a key its line breaks back, which it loses in a field of one line", async () => {
