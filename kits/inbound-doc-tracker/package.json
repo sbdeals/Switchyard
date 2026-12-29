@@ -1,6 +1,6 @@
 {
   "name": "@switchyard/inbound-doc-tracker",
-  "version": "1.2.0",
+  "version": "1.2.1-beta.19",
   "private": true,
   "type": "module",
   "engines": {

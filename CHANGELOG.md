@@ -4,6 +4,24 @@ What is new in each version, for the people who use it. The text of a version
 also opens its page under [Releases](https://github.com/sbdeals/switchyard/releases),
 where older versions are described too.
 
+## 1.2.1-beta.19
+
+This Windows preview adds the Agent workspace. Choose **Agent**, **Simple**
+or **Pro** under **Settings → About**. You can switch views without changing
+your update channel.
+
+- Ask your assistant to check apps, review logs, run backups or work with
+  folders you choose. Connect a local model or a supported subscription,
+  and review your permissions in Settings.
+- On Windows, opt in to computer control with NOCA. While the assistant
+  is using your computer, press **Esc** or click **Stop** to end the session.
+  The controller now closes with Switchyard during an upgrade.
+- Check the installed desktop version under **Settings → About**. If the
+  dashboard or bundled CLI differs, you can see each version there.
+- Stay on the **Beta** channel for preview updates. To return to **Stable**,
+  select it in About. The current installation stays in place until a newer
+  stable version is available.
+
 ## 1.2.0
 
 - Give a teammate or AI agent access to one project or environment. Open
