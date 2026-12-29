@@ -17,6 +17,7 @@ if (process.platform === "win32") {
   const getChannel = (): Promise<UpdateChannel | null> => ipcRenderer.invoke("updates:get");
   contextBridge.exposeInMainWorld("switchyardUpdates", {
     getChannel,
+    getVersions: () => ipcRenderer.invoke("updates:versions"),
     setChannel: (channel: UpdateChannel) => ipcRenderer.invoke("updates:set", channel),
     check: () => ipcRenderer.invoke("updates:check"),
     onChange: (callback: (channel: UpdateChannel) => void) => {

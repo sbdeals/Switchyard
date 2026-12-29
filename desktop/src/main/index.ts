@@ -14,6 +14,7 @@ import { join } from "node:path";
 import { app, autoUpdater, BrowserWindow, dialog, ipcMain, Menu, Notification, session, shell, systemPreferences } from "electron";
 
 import { CONTROL_PLANE_RESET_NOTICE } from "../../../cli/src/core/control-plane.js";
+import { CLI_VERSION } from "../../../cli/src/version.js";
 import { watchApprovals } from "./approvals.js";
 import { establishDashboardSession, SESSION_COOKIE } from "./autologin.js";
 import { clientSession, connectLocalClient, prepareLocalClient } from "./local-client.js";
@@ -496,6 +497,10 @@ function wireIpc(): void {
     await dispatchAction(id, payload);
   });
   ipcMain.handle("updates:get", async (e) => await canManageUpdates(e) ? settings.updateChannel : null);
+  ipcMain.handle("updates:versions", async (e) => {
+    if (!(await canManageUpdates(e))) return null;
+    return { desktop: app.getVersion(), cli: CLI_VERSION };
+  });
   ipcMain.handle("updates:set", async (e, channel: unknown) => {
     if ((channel !== "stable" && channel !== "beta") || !(await canManageUpdates(e))) return null;
     await chooseUpdateChannel(trayDeps(), channel, () => canManageUpdates(e));
