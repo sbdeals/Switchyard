@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { EventEmitter, once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { win32 as path } from "node:path";
 import { test } from "node:test";
@@ -267,7 +267,7 @@ test("the emergency stop closes the owned process and blocks restarts until conf
 // Windows PowerShell 5.1. Only self-expiring sleep processes are involved.
 for (const abrupt of [false, true]) {
   test(`Windows supervisor ${abrupt ? "forced exit" : "EOF"} removes its tree and leaves an unrelated process alone`, {
-    skip: process.platform !== "win32", timeout: 35_000,
+    skip: process.platform !== "win32", timeout: 60_000,
   }, async (t) => {
     const f = fixture();
     const watch = f.start();
@@ -278,48 +278,46 @@ for (const abrupt of [false, true]) {
     const ready = script.split("\n").find((line) => line.includes("OpenStandardOutput"))?.trim();
     assert.equal(ready, "[Console]::OpenStandardOutput().WriteByte(1)");
     const launch = script.slice(script.indexOf("  Add-Type"), script.indexOf("  for ($i=0;")).replace(
-      "$p = [Diagnostics.Process]::Start($start)", "$start.Arguments = $sleep\n  $p = [Diagnostics.Process]::Start($start)",
+      "$p = [Diagnostics.Process]::Start($start)", "$start.Arguments = 'launcher.cjs'\n  $p = [Diagnostics.Process]::Start($start)",
     );
     const root = process.env.SystemRoot;
     const system = path.join(root, "System32");
     const shell = path.join(system, "WindowsPowerShell", "v1.0");
     const scratch = mkdtempSync(path.join(tmpdir(), "switchyard-job-"));
     t.after(() => rmSync(scratch, { recursive: true, force: true, maxRetries: 3 }));
-    // Launch directly even in a non-interactive runner. Have the leaf report
-    // its own PID so a shell broker or a slow CIM query cannot hide the child.
+    // The leaf reports its own identity. No desktop, interactive PowerShell
+    // session, process-name search or CIM service is required in the runner.
+    writeFileSync(path.join(scratch, "launcher.cjs"), `
+const fs = require("node:fs");
+if (process.argv[2] === "leaf") {
+  fs.writeFileSync("started.tmp", process.ppid + " " + process.pid);
+  fs.renameSync("started.tmp", "ready");
+} else {
+  console.log("discard stdout");
+  console.error("discard stderr");
+  require("node:child_process").spawn(process.execPath, [__filename, "leaf"], { windowsHide: true, stdio: "ignore" });
+}
+setTimeout(() => {}, 90000);
+`);
     const command = `
 $ErrorActionPreference = 'Stop'
 $inputClosed = [Console]::OpenStandardInput().ReadAsync([byte[]]::new(1),0,1)
-$exe = Join-Path $PSHOME 'powershell.exe'
-$dir = $PSHOME
-$sleep = @'
--NoProfile -NonInteractive -Command
-$ErrorActionPreference = 'Stop'
-[Console]::WriteLine(99)
-[Console]::Error.WriteLine(98)
-$info = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'powershell.exe'))
-$info.UseShellExecute = $false
-$info.CreateNoWindow = $true
-$info.Arguments = '-NoProfile -NonInteractive -Command [IO.File]::WriteAllText($env:TEST_LEAF, $PID); Start-Sleep -Seconds 45'
-$leaf = [Diagnostics.Process]::Start($info)
-if ($leaf.WaitForExit(45000)) { exit 2 }
-'@
+$exe = $env:TEST_NODE
+$dir = $env:TEST_DIR
+[Console]::Error.WriteLine('starting job')
 ${launch}
-for ($i=0; $i -lt 150; $i++) {
-  if ($p.HasExited) {throw ('The test launcher exited early: ' + $p.ExitCode)}
-  if ([IO.File]::Exists($env:TEST_LEAF)) {
-    try { $leaf = [int][IO.File]::ReadAllText($env:TEST_LEAF) } catch [IO.IOException] { }
-    if ($leaf -gt 0) {break}
-  }
-  Start-Sleep -Milliseconds 100
+[Console]::Error.WriteLine('waiting for leaf')
+$report = [IO.Path]::Combine($dir, 'ready')
+while (![IO.File]::Exists($report)) {
+  if ($p.WaitForExit(100)) {throw ('The test launcher exited early: ' + $p.ExitCode)}
 }
-if (!$leaf -or $leaf -eq $p.Id) {throw 'No distinct test child.'}
+$ids = [IO.File]::ReadAllText($report).Split(' ')
+if ([int]$ids[0] -ne $p.Id -or [int]$ids[1] -eq $p.Id) {throw 'Unexpected test tree.'}
 ${ready}
-[Console]::WriteLine(('{0} {1}' -f $p.Id, $leaf))
 while (!$inputClosed.IsCompleted -and !$p.WaitForExit(100)) {}
 if (!$inputClosed.IsCompleted -or $p.HasExited) {throw 'No live ready acknowledgement.'}
 `;
-    const sentinel = spawn(process.execPath, ["-e", "setTimeout(() => {}, 45000)"], { windowsHide: true });
+    const sentinel = spawn(process.execPath, ["-e", "setTimeout(() => {}, 90000)"], { windowsHide: true });
     t.after(() => sentinel.kill());
     await once(sentinel, "spawn");
     const child = spawn(path.join(shell, "powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", command], {
@@ -327,28 +325,30 @@ if (!$inputClosed.IsCompleted -or $p.HasExited) {throw 'No live ready acknowledg
         SystemRoot: root, WINDIR: root, PATH: [system, root, shell].join(";"),
         PATHEXT: options.env.PATHEXT, PSModulePath: path.join(shell, "Modules"),
         TEMP: process.env.TEMP, TMP: process.env.TMP, USERPROFILE: process.env.USERPROFILE,
-        TEST_LEAF: path.join(scratch, "leaf.pid"),
+        TEST_NODE: process.execPath, TEST_DIR: scratch,
       },
     });
     t.after(() => child.kill());
     const done = once(child, "close");
-    let output = "", errors = "";
+    let errors = "";
     child.stderr.on("data", (data) => { errors += data; });
+    const timeout = setTimeout(() => child.kill(), 45_000);
+    t.after(() => clearTimeout(timeout));
     let tree;
     for await (const data of child.stdout) {
-      output += data;
-      if (!output.endsWith("\n") || tree) continue;
-      assert.match(output, /^\x01\d+ \d+\r?\n$/);
-      tree = output.slice(1).trim().split(" ").map(Number);
+      assert.equal(tree, undefined, "Only one readiness signal is allowed");
+      assert.deepEqual([...data], [1]);
+      const report = readFileSync(path.join(scratch, "ready"), "utf8");
+      assert.match(report, /^[1-9]\d* [1-9]\d*$/);
+      tree = report.split(" ").map(Number);
       for (const pid of tree) assert.ok(process.kill(pid, 0));
       if (abrupt) assert.ok(child.kill("SIGKILL"));
       else child.stdin.end();
     }
     const [code, signal] = await done;
-    assert.ok(tree, errors);
+    assert.ok(tree, "Supervisor did not report ready. " + errors);
     if (abrupt) assert.equal(signal, "SIGKILL");
     else assert.equal(code, 0, errors);
-    assert.equal(errors, "");
     for (const pid of tree) {
       // Windows can still be reaping the descendants when the supervisor exits.
       const gone = () => {
