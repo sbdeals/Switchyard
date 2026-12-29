@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import childProcess from "node:child_process";
+import { EventEmitter } from "node:events";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import test from "node:test";
 
-import { darwinEngineCandidates, defaultConfig, dockerDesktopPlatform, dockerHostUrl, engineFallbackHint } from "../dist/lib.js";
+import { darwinEngineCandidates, defaultConfig, dockerDesktopPlatform, dockerHostUrl, engineFallbackHint, probeDocker } from "../dist/lib.js";
 
 const HOME = "/Users/someone";
 
@@ -54,6 +57,117 @@ test("engineFallbackHint: dead socket with a CLI suggests starting the engine an
   // Precise DOCKER_HOST escape hatch, pointing at the first found socket.
   assert.ok(hint.includes(`DOCKER_HOST=${dockerHostUrl(cands[0].socketPath)}`));
   assert.doesNotMatch(hint, /brew install/);
+});
+
+function macProbe(t) {
+  const home = mkdtempSync(join(tmpdir(), "switchyard-probe-"));
+  const platform = Object.getOwnPropertyDescriptor(process, "platform");
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE,
+    DOCKER_HOST: process.env.DOCKER_HOST, DOCKER_CONTEXT: process.env.DOCKER_CONTEXT };
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    Object.defineProperty(process, "platform", platform);
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(home, { recursive: true, force: true });
+  });
+  Object.defineProperty(process, "platform", { value: "darwin" });
+  process.env.HOME = process.env.USERPROFILE = home;
+  delete process.env.DOCKER_HOST;
+  delete process.env.DOCKER_CONTEXT;
+  mkdirSync(join(home, ".colima", "default"), { recursive: true });
+  const socket = join(home, ".colima", "default", "docker.sock");
+  writeFileSync(socket, "");
+  const state = {
+    home, socket, calls: [], context: "default unix:///var/run/docker.sock",
+    bundledOnly: false, active: dockerHostUrl(socket),
+  };
+  t.mock.method(childProcess, "spawn", (cmd, args, { env, timeout }) => {
+    state.calls.push([cmd, args[0], env.DOCKER_HOST, env.DOCKER_CONTEXT, timeout]);
+    const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter() });
+    queueMicrotask(() => {
+      if (state.bundledOnly && cmd === "docker") return child.emit("close", 127);
+      if (args[0] === "context") {
+        if (state.context === null) return child.emit("close", 1);
+        child.stdout.emit("data", state.context);
+        return child.emit("close", 0);
+      }
+      child.emit("close", env.DOCKER_HOST === state.active ? 0 : 1);
+    });
+    return child;
+  });
+  syncBuiltinESMExports();
+  return state;
+}
+
+test("macOS bounds automatic socket probes and never substitutes Colima for a failed explicit target", async t => {
+  const { socket, calls } = macProbe(t);
+  assert.equal((await probeDocker()).availability, "ok");
+  assert.deepEqual(calls.splice(0), [
+    ["docker", "version", undefined, undefined, 10_000],
+    ["docker", "context", undefined, undefined, 5_000],
+    ["docker", "version", dockerHostUrl(socket), undefined, 10_000],
+  ]);
+  process.env.DOCKER_HOST = "unix:///missing.sock";
+  assert.deepEqual(await probeDocker(), { availability: "no-daemon" });
+  delete process.env.DOCKER_HOST;
+  process.env.DOCKER_CONTEXT = "missing";
+  assert.deepEqual(await probeDocker(), { availability: "no-daemon" });
+  assert.deepEqual(calls, [
+    ["docker", "version", "unix:///missing.sock", undefined, 10_000],
+    ["docker", "version", undefined, "missing", 10_000],
+  ]);
+});
+
+test("macOS retries honor docker context use even if the last fallback is still running", async t => {
+  const fixture = macProbe(t);
+  assert.equal((await probeDocker()).availability, "ok");
+  fixture.calls.length = 0;
+  for (const context of [
+    "colima-work unix:///Users/test/.colima/work/docker.sock",
+    "desktop-linux unix:///Users/test/.docker/run/docker.sock",
+    "default ssh://remote.invalid", "malformed", null,
+  ]) {
+    fixture.context = context;
+    assert.deepEqual(await probeDocker(), { availability: "no-daemon" });
+    assert.deepEqual(fixture.calls.splice(0), [
+      ["docker", "version", undefined, undefined, 10_000],
+      ["docker", "context", undefined, undefined, 5_000],
+    ]);
+  }
+});
+
+test("a bundled OrbStack CLI honors the selected profile before discovering an alternative socket", async t => {
+  const fixture = macProbe(t);
+  const [{ cliPath, socketPath }] = darwinEngineCandidates(fixture.home);
+  const pathBefore = process.env.PATH;
+  mkdirSync(join(fixture.home, ".orbstack", "bin"), { recursive: true });
+  mkdirSync(join(fixture.home, ".orbstack", "run"), { recursive: true });
+  writeFileSync(cliPath, "");
+  writeFileSync(socketPath, "");
+  fixture.bundledOnly = true;
+  fixture.active = dockerHostUrl(socketPath);
+  fixture.context = "colima-work unix:///Users/test/.colima/work/docker.sock";
+  assert.deepEqual(await probeDocker(), { availability: "no-daemon" });
+  assert.deepEqual(fixture.calls.splice(0).filter(([cmd]) => cmd === cliPath), [
+    [cliPath, "context", undefined, undefined, 5_000],
+    [cliPath, "version", undefined, undefined, 10_000],
+  ]);
+  fixture.context = "default unix:///var/run/docker.sock";
+  const found = await probeDocker();
+  assert.equal(found.availability, "ok");
+  assert.match(found.engine, /^OrbStack /);
+  assert.deepEqual(fixture.calls.at(-1), [cliPath, "version", fixture.active, undefined, 10_000]);
+  assert.equal(process.env.PATH, pathBefore);
+  // A later startup can use a newly available CLI and selected daemon.
+  fixture.bundledOnly = false;
+  fixture.active = undefined;
+  fixture.calls.length = 0;
+  assert.deepEqual(await probeDocker(), { availability: "ok" });
+  assert.deepEqual(fixture.calls, [["docker", "version", undefined, undefined, 10_000]]);
 });
 
 for (const [situation, problem, retried] of [

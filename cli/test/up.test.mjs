@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import fs, { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -16,7 +16,8 @@ const host = (port) => ({ Protocol: "tcp", TargetPort: 3000, PublishedPort: port
 /** Changes the settings the way `docker service update` does. */
 function update(ports, args) {
   const given = (flag) => args.flatMap((arg, i) => arg === flag ? [Object.fromEntries(args[i + 1].split(",").map((part) => part.split("=")))] : []);
-  const kept = ports.filter((port) => !given("--publish-rm").some((rm) => rm.mode === port.PublishMode && Number(rm.target) === port.TargetPort));
+  const kept = ports.filter((port) => !given("--publish-rm").some((rm) => rm.mode === port.PublishMode &&
+    Number(rm.target) === port.TargetPort && (rm.protocol ?? "tcp") === (port.Protocol ?? "tcp")));
   const added = given("--publish-add").map((add) => ({ ...host(Number(add.published)), PublishMode: add.mode }));
   // Docker doesn't add a port that was in the settings already, even if it's being removed.
   return [...kept, ...added.filter((add) => !ports.some((port) => port.PublishedPort === add.PublishedPort && port.PublishMode === add.PublishMode))];
@@ -177,6 +178,128 @@ test("--dokploy-port leaves Dokploy alone when another program uses the new port
 });
 
 const services = (args) => args[1] === "ls" ? { stdout: ["dokploy-postgres", "dokploy-redis", "dokploy"].map((Name) => JSON.stringify({ Name, Replicas: "1/1" })).join("\n") } : undefined;
+
+function desktopEngine(t, platform, host, context) {
+  const original = Object.getOwnPropertyDescriptor(process, "platform");
+  // Windows lacks POSIX fchmod. Only simulate this syscall while testing
+  // macOS startup on a Windows runner, and verify the private config mode.
+  if (original.value === "win32" && platform === "darwin") {
+    t.mock.method(fs, "fchmodSync", (_fd, mode) => assert.equal(mode, 0o600));
+    syncBuiltinESMExports();
+  }
+  Object.defineProperty(process, "platform", { value: platform });
+  t.after(() => Object.defineProperty(process, "platform", original));
+  for (const [key, value] of Object.entries({ DOCKER_HOST: host, DOCKER_CONTEXT: context })) {
+    const previous = process.env[key];
+    const set = v => { if (v === undefined) delete process.env[key]; else process.env[key] = v; };
+    set(value);
+    t.after(() => set(previous));
+  }
+}
+
+const colima = "unix:///Users/test/.colima/default/docker.sock";
+const orb = "unix:///Users/test/.orbstack/run/docker.sock";
+for (const [engine, os, hostUrl, context, endpoint, expected] of [
+  ["Colima socket", "darwin", colima, undefined, orb, "host"],
+  ["Colima profile", "darwin", orb, "colima-work", "unix:///Users/test/.colima/work/docker.sock", "host"],
+  ["OrbStack context", "darwin", colima, "orbstack", orb, "ingress"],
+  ["Mac Docker Desktop", "darwin", undefined, undefined, "unix:///Users/test/.docker/run/docker.sock", "ingress"],
+  ["Windows Docker Desktop", "win32", undefined, undefined, "npipe:////./pipe/dockerDesktopLinuxEngine", "ingress"],
+]) {
+  test(`Desktop publishes a fresh Dokploy in ${expected} mode on ${engine}`, async t => {
+    desktopEngine(t, os, hostUrl, context);
+    let publish;
+    const { state, up } = setup(t, { platform: "docker-desktop", docker: args => {
+      if (args[0] === "node" && args[1] === "inspect") return { stdout: "10.0.0.2" };
+      if (args[0] === "service" && args[1] === "create" && args.includes("dokploy")) {
+        publish = args[args.indexOf("--publish") + 1];
+        state.ports = [expected === "host" ? host(3010) : ingress(3010)];
+      }
+      return services(args);
+    } });
+    state.context = (context ?? "desktop-linux") + " " + endpoint;
+    await assert.rejects(up({ dokployPort: 3010 }), /already has an admin/);
+    assert.equal(publish, `mode=${expected},published=3010,target=3000`);
+    assert.equal(state.updates, 0);
+  });
+}
+
+test("Colima migrates the existing ingress port once on the pinned engine and keeps other targets", async t => {
+  desktopEngine(t, "darwin");
+  const other = { ...ingress(8080), TargetPort: 8080 };
+  const udp = { ...ingress(8000), Protocol: "udp" };
+  const { state, up, port } = setup(t, { platform: "docker-desktop", ports: [other, udp, ingress(3010)], docker: args => {
+    if (args[0] === "info") state.context = "orbstack " + orb;
+    return services(args);
+  } });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    state.context = "custom " + colima;
+    await assert.rejects(up(), /already has an admin/);
+    assert.deepEqual(state.ports, [other, udp, host(3010)]);
+    assert.equal(port(), 3010);
+    assert.equal(state.updates, 1);
+    assert.deepEqual([...new Set(state.targets)], ["custom"]);
+  }
+});
+
+test("Colima follows a symlinked socket and refuses to overwrite a changed desired port", async t => {
+  desktopEngine(t, "darwin", "unix:///var/run/docker.sock");
+  const native = fs.realpathSync.native;
+  t.mock.method(fs.realpathSync, "native", path =>
+    path === "/var/run/docker.sock" ? "/Users/test/.colima/work/docker.sock" : native(path));
+  const { state, up } = setup(t, { platform: "docker-desktop", ports: [ingress(3010)], docker: args => {
+    if (args[0] === "service" && args[1] === "inspect" && args.at(-1).startsWith("{{if .Spec.EndpointSpec")) {
+      return { stdout: JSON.stringify([ingress(3020)]) };
+    }
+    return services(args);
+  } });
+  await assert.rejects(up(), /published ports changed/);
+  assert.equal(state.updates, 0);
+  assert.deepEqual(state.requests, []);
+});
+
+for (const [label, ports, message] of [
+  ["closed", [], /port is closed/],
+  ["ambiguous", [ingress(3000), ingress(3010)], /multiple ports/],
+]) {
+  test(`Colima leaves the ${label} port configuration unchanged`, async t => {
+    desktopEngine(t, "darwin", colima);
+    const { up, state } = setup(t, { platform: "docker-desktop", ports, docker: services });
+    await assert.rejects(up(), message);
+    assert.equal(state.updates, 0);
+  });
+}
+
+test("Colima stops before HTTP checks if the mode change fails", async t => {
+  desktopEngine(t, "darwin", colima);
+  const { state, up } = setup(t, { platform: "docker-desktop", ports: [ingress(3010)], docker: args =>
+    args[1] === "update" ? { code: 1, stderr: "private details" } : services(args) });
+  await assert.rejects(up(), /Could not switch Dokploy on :3010 to host mode/);
+  assert.deepEqual(state.requests, []);
+});
+
+test("Colima never retries publication on a failed inspection after the update", async t => {
+  desktopEngine(t, "darwin", colima);
+  const { state, up } = setup(t, { platform: "docker-desktop", ports: [ingress(3010)], docker: args =>
+    state.updates > 0 && args[1] === "inspect" ? { code: 1 } : services(args) });
+  await assert.rejects(up(), /Could not verify Dokploy's published ports/);
+  assert.equal(state.updates, 1);
+});
+
+test("Colima restores an existing port if Docker only applied the removal", async t => {
+  desktopEngine(t, "darwin", colima);
+  const { state, up } = setup(t, { platform: "docker-desktop", ports: [ingress(3010)], docker: args => {
+    if (args[1] === "update" && args.includes("--publish-rm")) {
+      state.ports = [];
+      state.updates++;
+      return { code: 0 };
+    }
+    return services(args);
+  } });
+  await assert.rejects(up(), /already has an admin/);
+  assert.equal(state.updates, 2);
+  assert.deepEqual(state.ports, [host(3010)]);
+});
 
 // Dokploy's own guide closes the port once Dokploy has a domain.
 test("`up` doesn't open a closed port of its own accord, and says at once how to do it", { timeout: 60_000 }, async (t) => {
@@ -453,6 +576,29 @@ test("recovery reaches the Agent container without configuring ingress, HTTP log
   assert.ok(!state.requests.some((url) => url.endsWith("project.all")));
 });
 
+for (const status of ["enabled", "disabled", "failed"]) {
+  test(`Colima startup reports the selected engine and ${status} local ingress`, async t => {
+    desktopEngine(t, "darwin", colima);
+    const { up } = setup(t, {
+      ...working, platform: "docker-desktop",
+      account: { adminEmail: "admin@example.test", adminPassword: "Fixture-1",
+        localIngress: status !== "disabled", localIngressHttpPort: 8866 },
+      docker: args => {
+        if (args[2] === "dokploy-traefik") return { stdout: "exited 0" };
+        if (args[0] === "run" && args.includes("switchyard-traefik") && status === "failed") return { code: 1 };
+        return services(args) ?? network(args);
+      },
+    });
+    const shown = terminal(t, []);
+    await up({ httpLogs: false });
+    assert.match(shown(), /inside the Colima VM/);
+    assert.doesNotMatch(shown(), /Docker Desktop|Auto-URL is off|domains will not route/);
+    assert.equal(shown().includes("Local app links are off"), status === "disabled");
+    assert.equal(shown().includes("Local ingress not started"), status === "failed");
+    assert.equal(shown().includes("Open .localhost app links on this computer over HTTP on port 8866"), status === "enabled");
+  });
+}
+
 test("`up` goes on without HTTP logs when Docker Hub refuses their helper", async (t) => {
   const { up, stored, state } = setup(t, { ...working, docker: (args) => {
     if (args.includes("configure")) return { code: 125, stderr: "docker: Error response from daemon: toomanyrequests: You have reached your pull rate limit.\n" };
@@ -663,3 +809,32 @@ test("a port that only root may open isn't in use", { skip: process.platform !==
   }));
   assert.equal(await portFree(80), true);
 });
+
+for (const situation of ["absent", "unmanaged", "stopped", "changed during pull", "backup running", "running"]) {
+  test("local proxy refresh respects dashboard ownership and state when " + situation, async t => {
+    const id = "c".repeat(64);
+    const changes = [];
+    setup(t, { docker(args) {
+      if (args[0] === "container" && args[1] === "inspect") {
+        assert.match(args.at(-1), /switchyard\.managed/);
+        if (situation === "absent") return { code: 1 };
+        if (situation === "changed during pull" && changes.length) return { stdout: "b".repeat(64) + "|true|true" };
+        return { stdout: id + "|" + (situation !== "stopped") + "|" + (situation !== "unmanaged") };
+      }
+      if (args[0] === "network") return args[2] === "switchyard-core" ? coreNetwork() : { stdout: "net" };
+      if (args[0] === "inspect") return { stdout: `true|${coreId}|old|true|net` };
+      changes.push(args[0]);
+      if (args[0] === "ps") {
+        assert.equal(args[1], "--all");
+        return { stdout: situation === "backup running" ? "switchyard-backup\tcopy\trunning\t\t\t" : "" };
+      }
+      if (args[0] === "rm") assert.deepEqual(args, ["rm", "-f", id]);
+      return { stdout: "" };
+    } });
+    const result = ensureSwitchyard(defaultConfig("docker-desktop"), "1", () => {}, { refreshRunningOnly: true });
+    if (situation === "backup running") await assert.rejects(result, /backup or restore is unfinished/);
+    else assert.equal(await result, situation === "running" ? "recreated" : "unchanged");
+    assert.deepEqual(changes, situation === "running" ? ["pull", "ps", "rm", "run"] :
+      ["changed during pull", "backup running"].includes(situation) ? ["pull", "ps"] : []);
+  });
+}

@@ -1,8 +1,8 @@
 import { assertHostConfigWritable, hostConfigPath, loadHostConfig, saveConfig } from "../core/config.js";
-import { dockerOk, probeDocker } from "../core/docker.js";
+import { probeDocker, withDesktopDockerContext } from "../core/docker.js";
 import { UserError } from "../core/errors.js";
 import { ensureHttpLogs } from "../core/http-logs.js";
-import { CONTAINER_NAME, ensureSwitchyard } from "../core/switchyard-container.js";
+import { ensureSwitchyard } from "../core/switchyard-container.js";
 import { p, pc } from "../core/prompts.js";
 import { platformFor } from "../platform/index.js";
 import { CLI_VERSION } from "../version.js";
@@ -22,8 +22,11 @@ export async function localIngressCommand(action: string): Promise<void> {
   p.intro(pc.bold(`switchyard v${CLI_VERSION} — local-ingress ${action}`));
 
   assertHostConfigWritable(hostConfigPath());
-  const { config: cfg, path } = loadHostConfig();
+  const loaded = loadHostConfig();
+  return withDesktopDockerContext(() => changeProxy(action, loaded), true);
+}
 
+async function changeProxy(action: "up" | "down", { config: cfg, path }: ReturnType<typeof loadHostConfig>) {
   const probe = await probeDocker();
   if (probe.availability !== "ok") {
     throw new UserError(
@@ -35,20 +38,21 @@ export async function localIngressCommand(action: string): Promise<void> {
     );
   }
 
-  // Persist intent first so `switchyard up` converges to the same state.
-  const removeAgentPort = cfg.platform === "docker-desktop" && cfg.localIngress && cfg.localIngressHttpPort !== 80;
+  // Only desktop dashboards embed the local routing state, including port 80.
+  // Stopping the proxy elsewhere must not trigger a dashboard upgrade.
+  const removeDesktopRoute = cfg.platform === "docker-desktop" && cfg.localIngress;
   cfg.localIngress = action === "up";
-  saveConfig(cfg, path);
-
   const platform = platformFor(cfg.platform);
   await platform.localIngress(action, cfg, (m) => p.log.step(m));
 
+  // A failed first start must not advertise a missing proxy.
+  saveConfig(cfg, path);
   if (action === "up") {
     await ensureHttpLogs(cfg, (m) => p.log.step(m)).catch((e) => p.log.warn(e instanceof Error ? e.message : String(e)));
     saveConfig(cfg, path);
   }
-  if ((action === "up" || removeAgentPort) && await dockerOk(["container", "inspect", CONTAINER_NAME])) {
-    await ensureSwitchyard(cfg, CLI_VERSION, (m) => p.log.step(m));
+  if (action === "up" || removeDesktopRoute) {
+    await ensureSwitchyard(cfg, CLI_VERSION, (m) => p.log.step(m), { refreshRunningOnly: true });
   }
   if (action === "up") {
     p.log.warn(

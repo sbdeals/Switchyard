@@ -5,7 +5,7 @@ run-name: ${{ github.event_name == 'push' && format('Test {0}', github.ref) || '
 # it there: see scripts/ci/server-test.mjs. They run inside GitHub's machines, and
 # nobody can reach them from the internet, so this doesn't cover a public address
 # and its certificates. The desktop app gets a Windows machine, with Docker in WSL
-# instead of Docker Desktop. On a Mac, only the CLI's own tests run, once a day.
+# instead of Docker Desktop. Mac checks run daily or by manual dispatch.
 
 on:
   push:
@@ -23,6 +23,14 @@ on:
     - cron: "23 5 * * *" # New installs get the newest Dokploy, which can break them without a change here.
   workflow_dispatch:
     inputs:
+      mac_only:
+        description: Run the standard Apple silicon checks without repeating the server matrix
+        type: boolean
+        default: false
+      intel_mac_only:
+        description: Run Mac checks on a standard Intel Mac when the Apple silicon pool is busy
+        type: boolean
+        default: false
       second_try:
         description: Open an issue if this run fails
         type: boolean
@@ -32,11 +40,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: server-test-${{ github.ref }}
+  group: server-test-${{ inputs.intel_mac_only && 'intel-' || inputs.mac_only && 'mac-' || '' }}${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   server-test:
+    if: github.event_name != 'workflow_dispatch' || (!inputs.intel_mac_only && !inputs.mac_only)
     name: ${{ matrix.scenario }} on Ubuntu ${{ matrix.ubuntu }}${{ matrix.machine && ' (Arm)' }}
     strategy:
       fail-fast: false
@@ -99,6 +108,7 @@ jobs:
           retention-days: 7
 
   desktop-app:
+    if: github.event_name != 'workflow_dispatch' || (!inputs.intel_mac_only && !inputs.mac_only)
     name: desktop app on windows-latest
     runs-on: windows-latest
     # Some of GitHub's Windows machines freeze when WSL starts, and then only this limit ends
@@ -179,6 +189,32 @@ jobs:
           npm run smoke
           jq --exit-status '[.dokployPort, .dashboardPort] == [3002, 3001] and .adminPassword != "Old1password"' "$SWITCHYARD_CONFIG"
 
+      # The Windows smoke test is finished. Reuse only its disposable WSL
+      # daemon to exercise the actual Docker API used for a Colima upgrade.
+      # Host mode is checked inside Linux, never through Windows forwarding.
+      - name: Verify Windows ingress and exercise Colima migration on the disposable Swarm
+        timeout-minutes: 4
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from "node:assert/strict";
+          import { execFileSync } from "node:child_process";
+          import { migrateColimaPort } from "./cli/dist/lib.js";
+          assert.equal(process.env.DOCKER_HOST, "tcp://127.0.0.1:2375");
+          function verify(mode) {
+            const ports = JSON.parse(execFileSync("docker", ["service", "inspect", "dokploy",
+              "--format", "{{json .Spec.EndpointSpec.Ports}}"], { encoding: "utf8" }));
+            assert.equal(ports.length, 1);
+            const [{ Protocol, TargetPort, PublishedPort, PublishMode }] = ports;
+            assert.deepEqual([Protocol, TargetPort, PublishedPort, PublishMode], ["tcp", 3000, 3002, mode]);
+            console.log("Verified Dokploy on port 3002 in " + mode + " mode");
+          }
+          verify("ingress");
+          await migrateColimaPort(3002, console.log);
+          verify("host");
+          await migrateColimaPort(3002, () => assert.fail("Repeated migration"));
+          NODE
+          wsl --distribution Ubuntu-24.04 --user root -- curl --silent --show-error --fail --retry 30 --retry-all-errors --retry-delay 2 --max-time 4 http://127.0.0.1:3002/ > /dev/null
+
       - name: State of the machine
         if: failure()
         timeout-minutes: 5
@@ -194,11 +230,11 @@ jobs:
           wsl --distribution Ubuntu-24.04 --user root -- bash -c 'ss -ltn; ip -brief address; free -m; uname -r'
 
   cli-on-mac:
-    name: the CLI's own tests on macos-latest
+    name: CLI, desktop and Wire Bus on ${{ inputs.intel_mac_only && 'macos-15-intel' || 'macos-latest' }}
     # Only once a day: too often, GitHub has no Mac and gives up after 15 minutes.
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: macos-latest
-    timeout-minutes: 15
+    runs-on: ${{ inputs.intel_mac_only && 'macos-15-intel' || 'macos-latest' }}
+    timeout-minutes: 25
     defaults:
       run:
         working-directory: cli
@@ -208,13 +244,26 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
+      - name: Exercise Wire Bus on the native macOS temporary directory and the /tmp alias
+        working-directory: dashboard
+        run: |
+          npm ci
+          npm test -- src/lib/wire-bus next.config.test.ts src/agent/lib/desktop-setup.test.ts
+          TMPDIR=/tmp npm test -- src/lib/wire-bus/store.test.ts
+      - name: Build and test the Mac desktop application
+        working-directory: desktop
+        run: |
+          npm ci
+          npm run typecheck
+          npm run build
+          npm test
       - run: npm test
 
   tell:
     name: when the daily run fails, try again, then open an issue
     needs: [server-test, desktop-app, cli-on-mac]
     # A job that runs out of time counts as cancelled.
-    if: ${{ !cancelled() && (failure() || contains(needs.*.result, 'cancelled')) && (github.event_name == 'schedule' || inputs.second_try) }}
+    if: ${{ !cancelled() && (failure() || contains(needs.*.result, 'cancelled')) && (github.event_name == 'schedule' || (inputs.second_try && !inputs.intel_mac_only && !inputs.mac_only)) }}
     runs-on: ubuntu-24.04
     permissions:
       actions: write

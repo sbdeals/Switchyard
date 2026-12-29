@@ -43,6 +43,15 @@ ok()   { printf '\033[0;32m[ingress]\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[ingress]\033[0m %s\n' "$*"; }
 die()  { printf '\033[0;31m[ingress]\033[0m %s\n' "$*" >&2; exit 1; }
 
+# CLI calls pin a local endpoint. A root shell can have a different context
+# from the caller, so verify the daemon again before changing any resources.
+if [ -n "${SWITCHYARD_EXPECTED_DOCKER_ID:-}" ]; then
+  unset DOCKER_CONTEXT
+  [ -n "${DOCKER_HOST:-}" ] || die "Missing Docker endpoint for local ingress."
+  engine="$(docker info --format '{{.ID}}')" || die "Could not verify the local Docker engine."
+  [ "$engine" = "$SWITCHYARD_EXPECTED_DOCKER_ID" ] || die "Docker engine changed. Check the context and try again."
+fi
+
 # Fingerprint of everything that affects the container, portable across
 # Linux/macOS (sha256sum, shasum, or cksum — whichever exists).
 fingerprint() {
