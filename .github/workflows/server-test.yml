@@ -141,6 +141,11 @@ jobs:
           npm ci
           npm run dist
 
+      # The Linux desktop suite skips the Windows process-tree tests.
+      - name: Verify NOCA cleanup on normal and forced shutdown
+        working-directory: desktop
+        run: node --test scripts/noca.test.mjs
+
       - name: Install, sign in twice and test the packed MCP client
         timeout-minutes: 15
         shell: pwsh
