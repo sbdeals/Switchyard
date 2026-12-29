@@ -1,6 +1,7 @@
 // Shared by the unprivileged release check and the jobs that can upload files.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { channelForTag } from "./channel.mjs";
 
@@ -25,11 +26,11 @@ export function testRun(tag, sha, runs) {
   return null;
 }
 
-// The commits endpoint resolves annotated and lightweight tags to the commit.
+// The commits endpoint needs the full refs/tags/ prefix to resolve the tag unambiguously.
 // A deleted or force-moved tag must not publish bytes from the earlier run.
 export function requireCurrentTag(tag, sha, resolve) {
   channelForTag(tag);
-  if (!/^[a-f0-9]{40}$/.test(sha) || resolve("tags/" + tag) !== sha) {
+  if (!/^[a-f0-9]{40}$/.test(sha) || resolve("refs/tags/" + tag) !== sha) {
     throw new Error("The release tag no longer points to this commit");
   }
 }
@@ -50,6 +51,19 @@ export function draftId(tag, releases, expected) {
     throw new Error("The release draft changed since it was created");
   }
   return id;
+}
+
+// GitHub can acknowledge creation before the draft appears in the releases list.
+// Retry only that absence. A mismatched, duplicate or published release must fail immediately.
+export async function readDraftId(tag, expected, list, wait = delay) {
+  if (expected === "created") {
+    for (const ms of [1000, 2000, 4000, 8000, 16000]) {
+      const id = draftId(tag, list(), "find");
+      if (id) return id;
+      await wait(ms);
+    }
+  }
+  return draftId(tag, list(), expected);
 }
 
 export function helperImage(tag, kind, source) {
@@ -82,9 +96,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         console.log(kind + "=" + helperImage(tag, kind, source));
       }
     } else if (operation === "draft") {
-      const pages = execFileSync("gh", ["api", "--paginate", "--slurp", "repos/" + repo + "/releases?per_page=100"],
-        { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-      console.log(draftId(tag, JSON.parse(pages).flat(), expected));
+      console.log(await readDraftId(tag, expected, () => {
+        const pages = execFileSync("gh", ["api", "--paginate", "--slurp", "repos/" + repo + "/releases?per_page=100"],
+          { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+        return JSON.parse(pages).flat();
+      }));
     } else if (operation !== "tag") {
       throw new Error("Unknown release guard");
     }
