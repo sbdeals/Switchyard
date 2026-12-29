@@ -47,7 +47,9 @@ function fixture() {
     "node:child_process": {
       spawn: (exe, args, options) => {
         const stdin = Object.assign(new EventEmitter(), { end() { this.closed = true; } });
-        const child = Object.assign(new EventEmitter(), { exe, args, options, stdin });
+        const child = Object.assign(new EventEmitter(), {
+          exe, args, options, stdin, stdout: new EventEmitter(), exitCode: null, signalCode: null,
+        });
         children.push(child);
         return child;
       },
@@ -56,7 +58,10 @@ function fixture() {
     "./computer-session.js": { watchComputerSession: (_, __, ___, receipt, _active, hold) => {
       f.hold = hold;
       f.receipt = receipt;
-      return { changed: (revision) => { f.paired = revision; }, stop() {} };
+      return { changed: (revision) => {
+        f.paired = revision;
+        if (!revision) f.onLost?.();
+      }, stop() {} };
     } },
   };
   const api = {};
@@ -103,6 +108,7 @@ test("one fixed supervisor uses only file paths and loopback, stops on disconnec
   assert.equal(f.children.length, 1);
   assert.deepEqual(f.requests[0], { url: dashboard + "/api/agent/computer-use", credentials: "include", redirect: "error" });
   const { exe, args, options, stdin } = f.children[0];
+  assert.deepEqual(Array.from(options.stdio), ["pipe", "pipe", "ignore"]);
   assert.equal(exe, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
   assert.equal(options.windowsHide, true);
   assert.equal(options.env.PATHEXT, ".EXE");
@@ -118,12 +124,81 @@ test("one fixed supervisor uses only file paths and loopback, stops on disconnec
   assert.match(script, /if \(listening\) \{exit 0\}[\s\S]*Start-Process -FilePath \$exe/);
   assert.match(script, /LocalAddress -ne '127.0.0.1'/);
   assert.match(script, /ParentProcessId -ne \$p.Id/);
+  assert.match(script, /ParentProcessId -ne \$p.Id[\s\S]*OpenStandardOutput\(\).WriteByte\(1\)/);
   assert.match(script, /!\$p.HasExited.*taskkill.exe.*\/PID \$p.Id/);
   f.response = () => Response.json([]);
   await watch.check();
   assert.equal(stdin.closed, true);
   watch.stop();
   assert.equal(f.tick, undefined);
+});
+
+test("only a verified, owned listener can enable task approval", async () => {
+  const f = fixture();
+  const watch = f.start();
+  await setImmediate();
+  await watch.check();
+  assert.equal(f.paired, undefined);
+  // Existing port owner. The supervisor returns success without a ready byte.
+  const orphan = f.children[0];
+  orphan.emit("exit", 0);
+  orphan.emit("close", 0);
+  await setImmediate();
+  assert.equal(f.children.length, 1);
+  assert.equal(f.paired, undefined);
+  await f.tick();
+  const child = f.children[1];
+  orphan.stdout.emit("data", Buffer.from([1]));
+  await setImmediate();
+  assert.equal(f.paired, undefined);
+  child.stdout.emit("data", Buffer.from([1]));
+  await setImmediate();
+  assert.equal(f.paired, revision);
+  child.emit("exit", 1);
+  assert.equal(f.paired, undefined);
+  watch.stop();
+});
+
+test("failed startup, unexpected output or revocation during launch cannot sign a heartbeat", async () => {
+  for (const reason of ["spawn", "wrong", "large", "terminated", "revoked", "disconnected"]) {
+    const f = fixture();
+    const watch = f.start();
+    await setImmediate();
+    const child = f.children[0];
+    if (reason === "spawn") child.emit("error", new Error("start failed"));
+    if (reason === "wrong") child.stdout.emit("data", Buffer.from([0]));
+    if (reason === "large") child.stdout.emit("data", Buffer.alloc(65536, 1));
+    if (reason === "terminated") child.exitCode = 0;
+    if (reason === "revoked") f.marker = null;
+    if (reason === "disconnected") f.response = () => Response.json([]);
+    child.stdout.emit("data", Buffer.from([1]));
+    await setImmediate();
+    assert.equal(f.paired, undefined, reason);
+    assert.equal(child.stdin.closed, true, reason);
+    watch.stop();
+  }
+});
+
+test("lost supervision immediately revokes task readiness and stale polls cannot restore it", async () => {
+  for (const reason of ["end", "close", "error", "stdin", "duplicate", "exit"]) {
+    const f = fixture();
+    const watch = f.start();
+    await setImmediate();
+    const child = f.children[0];
+    child.stdout.emit("data", Buffer.from([1]));
+    await setImmediate();
+    assert.equal(f.paired, revision, reason);
+    const stale = watch.check();
+    if (reason === "exit") child.emit("exit", 1);
+    else if (reason === "stdin") child.stdin.emit("close");
+    else if (reason === "duplicate") child.stdout.emit("data", Buffer.from([1]));
+    else child.stdout.emit(reason);
+    assert.equal(f.paired, undefined, reason);
+    await stale;
+    assert.equal(f.paired, undefined, reason);
+    assert.equal(child.stdin.closed, true, reason);
+    watch.stop();
+  }
 });
 
 test("a superseded response cannot start a controller after revocation or quit", async () => {
@@ -154,10 +229,17 @@ test("the emergency stop closes the owned process and blocks restarts until conf
   const f = fixture();
   const watch = f.start();
   await setImmediate();
+  f.children[0].stdout.emit("data", Buffer.from([1]));
+  await setImmediate();
   assert.equal(f.paired, revision);
   assert.equal(await f.receipt(), revision);
+  // Revocation can synchronously ask the supervisor to hold again.
+  let notifications = 0;
+  f.onLost = () => { notifications++; f.hold(true); };
   const stale = watch.check();
   f.hold(true);
+  assert.equal(f.paired, undefined);
+  assert.equal(notifications, 1);
   assert.equal(f.children[0].stdin.closed, true);
   await stale;
   await f.tick();
@@ -170,6 +252,10 @@ test("the emergency stop closes the owned process and blocks restarts until conf
   assert.equal(f.children.length, 2);
   await watch.check();
   assert.equal(f.children.length, 2);
+  assert.equal(f.paired, undefined);
+  f.children[1].stdout.emit("data", Buffer.from([1]));
+  await setImmediate();
+  assert.equal(f.paired, revision);
   watch.stop();
 });
 
@@ -182,6 +268,8 @@ test("Windows supervisor EOF terminates its own sleeping test process and child"
   watch.stop();
   const { args, options } = f.children[0];
   const cleanup = args.at(-1).split("\n").find((line) => line.includes("taskkill.exe"))?.trim();
+  const ready = args.at(-1).split("\n").find((line) => line.includes("OpenStandardOutput"))?.trim();
+  assert.equal(ready, "[Console]::OpenStandardOutput().WriteByte(1)");
   // Run just the production cleanup against two short, self-expiring sleeps.
   // No controller, credentials, ports or external process IDs are involved.
   assert.equal(cleanup, 'if ($p -and !$p.HasExited) { & "$env:SystemRoot\\System32\\taskkill.exe" /F /T /PID $p.Id | Out-Null }');
@@ -203,8 +291,9 @@ try {
   if (!$leaf) {throw 'No test child.'}
   $child = Get-Process -Id $leaf.ProcessId
   [void]$child.Handle
-  [Console]::WriteLine('ready')
+  ${ready}
   while (!$inputClosed.IsCompleted -and !$p.WaitForExit(100)) {}
+  if (!$inputClosed.IsCompleted -or $p.HasExited -or $child.HasExited) {throw 'No live ready acknowledgement.'}
 } finally {
   ${cleanup}
 }
@@ -221,10 +310,10 @@ if (!$p.WaitForExit(3000) -or !$child.WaitForExit(3000)) {throw 'An owned proces
   let output = "", errors = "";
   child.stdout.on("data", (data) => {
     output += data;
-    if (output.includes("ready") && !child.stdin.writableEnded) child.stdin.end();
+    if (output.startsWith("\x01") && !child.stdin.writableEnded) child.stdin.end();
   });
   child.stderr.on("data", (data) => { errors += data; });
   const code = await new Promise((resolve, reject) => { child.once("close", resolve); child.once("error", reject); });
   assert.equal(code, 0, errors);
-  assert.match(output, /ready\s+stopped/);
+  assert.match(output, /^\x01stopped/);
 });

@@ -40,6 +40,9 @@ try {
   if ($bound.Count -ne 1 -or $bound[0].LocalAddress -ne '127.0.0.1') {exit 1}
   $listener = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $bound[0].OwningProcess)
   if ($listener.ExecutablePath -ne $exe -or ($listener.ProcessId -ne $p.Id -and $listener.ParentProcessId -ne $p.Id)) {exit 1}
+  if ($inputClosed.IsCompleted -or $p.HasExited) {exit 0}
+  # A single ready byte confirms our child owns the loopback listener.
+  [Console]::OpenStandardOutput().WriteByte(1)
   while (!$inputClosed.IsCompleted -and !$p.WaitForExit(500)) {}
 } finally {
   $binary.Dispose()
@@ -54,7 +57,7 @@ function startController(root: string, local: string, revision: string) {
   const shell = join(windows, "WindowsPowerShell", "v1.0");
   const dir = join(local, "Switchyard", "NOCA");
   const child = spawn(join(shell, "powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", supervisor], {
-    windowsHide: true, cwd: windows, stdio: ["pipe", "ignore", "ignore"],
+    windowsHide: true, cwd: windows, stdio: ["pipe", "pipe", "ignore"],
     // Only file paths, never bearer tokens or the dashboard's environment.
     env: {
       // Windows PowerShell 5.1 otherwise treats even the absolute taskkill.exe
@@ -69,8 +72,6 @@ function startController(root: string, local: string, revision: string) {
       SEMANTIC_STATE_TTL_MS: "120000", VISUAL_STATE_TTL_MS: "120000", NATIVE_LOOK_TTL_MS: "120000",
     },
   });
-  child.stdin.on("error", () => {}); // Already closed if the controller exited.
-  child.on("error", () => log("Could not start the paired Windows controller."));
   return child;
 }
 
@@ -98,7 +99,7 @@ async function pairedRevision(ses: Session, dashboard: string, local: string): P
 export function watchComputerController(ses: Session, dashboard: string, active: () => boolean, secret: string) {
   const { LOCALAPPDATA: local, SystemRoot: root } = process.env;
   if (!local || !root || !secret || !/^http:\/\/127\.0\.0\.1:\d+$/.test(dashboard)) return;
-  let owned: { revision: string; child: ReturnType<typeof startController> } | undefined;
+  let owned: { revision: string; child: ReturnType<typeof startController>; verified: boolean } | undefined;
   let closing: ReturnType<typeof startController> | undefined;
   let generation = 0;
   let stopped = false;
@@ -108,6 +109,7 @@ export function watchComputerController(ses: Session, dashboard: string, active:
     closing = owned.child;
     owned = undefined;
     closing.stdin.end(); // EOF also releases the controller if Electron crashes.
+    control.changed(); // Never sign a task heartbeat after losing the stop channel.
   };
   const control = watchComputerSession(ses, dashboard, secret, () => receiptRevision(local), active, (hold) => {
     held = hold;
@@ -122,19 +124,46 @@ export function watchComputerController(ses: Session, dashboard: string, active:
     }
     const revision = await pairedRevision(ses, dashboard, local).catch(() => undefined);
     if (current !== generation) return;
-    control.changed(revision);
     if (!revision || held || !active()) return close();
-    if (closing || owned?.revision === revision) return;
-    if (owned) return close();
+    if (closing) return;
+    if (owned) {
+      if (owned.revision !== revision) return close();
+      if (owned.verified) control.changed(revision);
+      return;
+    }
     const child = startController(root, local, revision);
-    owned = { revision, child };
+    owned = { revision, child, verified: false };
+    // A matching receipt alone cannot guarantee that Esc can stop input.
+    // An occupied port, a failed launch or a lost pipe must never enable a task.
+    let failed = false;
+    const lost = () => {
+      if (owned?.child !== child) return;
+      failed = true;
+      generation++;
+      close();
+    };
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (owned?.child !== child) return;
+      if (owned.verified || chunk.length !== 1 || chunk[0] !== 1 ||
+          child.exitCode !== null || child.signalCode !== null || !active()) return lost();
+      owned.verified = true;
+      void check(); // Recheck the current owner and receipt after startup.
+    });
+    child.stdout.once("end", lost);
+    child.stdout.once("close", lost);
+    child.stdout.on("error", lost);
+    child.stdin.once("close", lost);
+    child.stdin.on("error", lost);
+    child.once("exit", lost);
+    child.on("error", () => { lost(); log("Could not start the paired Windows controller."); });
     child.once("close", (code) => {
-      if (owned?.child === child) owned = undefined;
+      lost();
       // Don't race an in-progress Stop for the same port after the server
       // confirms cancellation. Recheck the receipt once the old tree exits.
       if (closing === child) {
         closing = undefined;
-        if (!held && !stopped) void check();
+        // On a launch failure or port conflict, wait for the next periodic check.
+        if (!failed && !held && !stopped) void check();
       }
       if (code) log("The paired Windows controller could not be verified or started.");
     });
