@@ -25,11 +25,11 @@ export function testRun(tag, sha, runs) {
   return null;
 }
 
-// The commits endpoint resolves annotated and lightweight tags to the commit.
+// The commits endpoint needs the full refs/tags/ prefix to resolve the tag unambiguously.
 // A deleted or force-moved tag must not publish bytes from the earlier run.
 export function requireCurrentTag(tag, sha, resolve) {
   channelForTag(tag);
-  if (!/^[a-f0-9]{40}$/.test(sha) || resolve("tags/" + tag) !== sha) {
+  if (!/^[a-f0-9]{40}$/.test(sha) || resolve("refs/tags/" + tag) !== sha) {
     throw new Error("The release tag no longer points to this commit");
   }
 }

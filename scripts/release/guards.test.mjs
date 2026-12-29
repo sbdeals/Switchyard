@@ -40,10 +40,12 @@ test("a fork, PR, manual run, different branch or different SHA cannot authorize
 });
 
 test("the guard verifies the tag's commit and fails closed if it moved or disappeared", () => {
-  requireCurrentTag(beta, sha, ref => {
-    assert.equal(ref, "tags/" + beta);
-    return sha;
-  });
+  for (const tag of [stable, beta]) {
+    requireCurrentTag(tag, sha, ref => {
+      assert.equal(ref, "refs/tags/" + tag);
+      return sha;
+    });
+  }
   assert.throws(() => requireCurrentTag(beta, sha, () => "2".repeat(40)), /no longer/);
   assert.throws(() => requireCurrentTag(beta, sha, () => { throw new Error("404"); }), /404/);
 });
