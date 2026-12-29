@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { readdirSync } from "node:fs";
+import { readdirSync, readlinkSync } from "node:fs";
 import path from "node:path";
 import type { RouteRequest } from "../compute-router/types";
 import { directoryStamp, publish, readRegular, storageFailure } from "./storage";
@@ -41,7 +41,18 @@ export function defaultDirectory() {
 
 export function projectPath(baseDir: string, projectId: string) {
   requireValid(isWireId(projectId));
-  return path.resolve(/*turbopackIgnore: true*/ baseDir, digest(process.env.DOKPLOY_URL ?? "", projectId));
+  const directory = path.resolve(/*turbopackIgnore: true*/ baseDir, digest(process.env.DOKPLOY_URL ?? "", projectId));
+  // macOS reports temporary directories under /var or /tmp. Pin only these
+  // system links to their known targets before deriving lock and receipt paths.
+  // Resolving the full path here would hide untrusted links from prepare().
+  const alias = process.platform === "darwin" && directory.match(/^\/(?:var|tmp)(?=\/)/)?.[0];
+  if (alias) {
+    try {
+      const target = readlinkSync(alias);
+      if (target === "private" + alias || target === "/private" + alias) return "/private" + directory;
+    } catch { /* A real directory still goes through the ordinary ancestor checks. */ }
+  }
+  return directory;
 }
 
 function binding(envelope: SwitchyardEnvelope) {

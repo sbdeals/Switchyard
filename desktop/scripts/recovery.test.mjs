@@ -20,6 +20,8 @@ const version = "1.2.1-beta.1";
 const healthy = { shallow: true, deep: true, version };
 async function start(env, failAt, signIn = "ok", health = healthy, runtime, opts = {}) {
   const calls = [], logs = [];
+  const platform = runtime?.platform ?? "win32";
+  let stopped = runtime?.stopped;
   const record = (name) => {
     calls.push(name);
     if (failAt === name) throw new Error(`Failed ${name}`);
@@ -34,13 +36,20 @@ async function start(env, failAt, signIn = "ok", health = healthy, runtime, opts
     "version.js": { CLI_VERSION: version, DESKTOP_VERSION: version },
     "problems.js": problems,
     "logging.js": { log: (m) => logs.push(m), onLog() {}, recentLogs: () => logs },
-    "prereqs.js": { augmentPath() {} },
+    "prereqs.js": {
+      augmentPath() {},
+      dockerDesktopInstalled: () => runtime?.desktopInstalled ?? true,
+      launchDockerDesktop: () => record("launch-desktop"),
+      waitDockerReady: () => true,
+    },
     "config.js": {
       loadHostConfig: () => ({ config, path: "test.json", existed: runtime?.existed ?? true }),
       assertLocalDokployEndpoint: () => record("validate"), saveConfig: () => record("save"),
     },
     "docker.js": {
-      dockerAvailability: () => "ok", dockerOk: () => true, withDesktopDockerContext: (fn) => fn(),
+      dockerAvailability: () => stopped ? "no-daemon" : "ok",
+      desktopEngineName: () => runtime?.engine ?? "Docker Desktop",
+      dockerOk: () => true, withDesktopDockerContext: (fn) => fn(),
       docker: ([kind, command, name, flag, fields]) => {
         record(kind);
         assert.equal(command, "inspect");
@@ -104,13 +113,48 @@ async function start(env, failAt, signIn = "ok", health = healthy, runtime, opts
     },
   };
   const exports = {};
-  runInNewContext(outputText, { exports, process: { env, platform: "win32" }, require: (id) => modules[id.split("/").at(-1)] ?? {} });
+  runInNewContext(outputText, { exports, process: { env, platform }, require: (id) => modules[id.split("/").at(-1)] ?? {} });
   const orchestrator = new exports.Orchestrator();
-  let ready;
+  let ready, wizard;
+  orchestrator.on("state", state => {
+    if (state.phase !== "wizard" || !stopped) return;
+    wizard = state.wizard;
+    stopped = false;
+    queueMicrotask(() => orchestrator.handleAction("recheckDocker"));
+  });
   orchestrator.once("ready", (info) => { ready = info; });
   await orchestrator.run(opts);
-  return { calls, logs, orchestrator, phase: orchestrator.currentPhase(), ready };
+  return { calls, logs, orchestrator, phase: orchestrator.currentPhase(), ready, wizard };
 }
+
+for (const engine of ["Colima", "OrbStack"]) {
+  test(`macOS waits for the selected ${engine} even when Docker Desktop is installed`, async () => {
+    for (const agent of [false, true]) {
+      const runtime = { platform: "darwin", engine, stopped: true };
+      const { calls, wizard, orchestrator, phase } = await start({}, null, "ok", healthy, runtime, { agent });
+      assert.equal(phase, "ready");
+      assert.equal(wizard.kind, "start-failed");
+      assert.ok(wizard.message.includes(engine));
+      assert.doesNotMatch(wizard.message, /Docker Desktop/);
+      assert.ok(!calls.includes("launch-desktop"));
+      assert.equal(calls.includes("manager"), !agent);
+      const step = orchestrator.snapshot().steps.find(item => item.id === "engine");
+      assert.equal(step.label, "Container engine");
+      assert.equal(step.note, engine);
+      assert.equal(step.status, "done");
+    }
+  });
+}
+
+test("Docker Desktop still starts on Windows and macOS when selected", async () => {
+  for (const platform of ["win32", "darwin"]) {
+    const runtime = { platform, stopped: true, desktopInstalled: platform === "darwin" };
+    const { calls, wizard, phase } = await start({}, null, "ok", healthy, runtime);
+    assert.equal(phase, "ready");
+    assert.equal(wizard, undefined);
+    assert.equal(calls[0], "launch-desktop");
+  }
+});
 
 test("normal Windows launch and --agent reuse a verified dashboard without writes or repairs", async () => {
   for (const health of [healthy, { ...healthy, deep: false, needsOwner: true }]) {

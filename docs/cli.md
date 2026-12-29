@@ -16,16 +16,27 @@ Fresh Linux server (installs Docker and Node.js if missing, then runs `up`):
 curl -fsSL https://raw.githubusercontent.com/sbdeals/switchyard/main/install.sh | bash
 ```
 
-Anywhere with Node 20+ and Docker (including Windows 11 with Docker Desktop
-and macOS). The real requirement is a Docker engine with **Swarm support**,
-not Docker Desktop specifically — on macOS, [OrbStack](https://orbstack.dev)
-and [Colima](https://github.com/abiosoft/colima) both qualify and are detected
-automatically: if `docker` isn't on PATH or its daemon doesn't answer, the CLI
-probes the well-known OrbStack (`~/.orbstack/run/docker.sock`) and Colima
-(`~/.colima/default/docker.sock`) sockets and adopts whichever answers (via
-`DOCKER_HOST`, using OrbStack's bundled docker CLI if needed):
+On Windows 11 or macOS, start a Docker engine with **Swarm support**.
+Run this command with Node 20 or newer.
 
 ```bash
+npx switchyard-cli up
+```
+
+On macOS, `up` can use Docker Desktop, [OrbStack](https://orbstack.dev)
+or [Colima](https://github.com/abiosoft/colima). Colima needs a Docker CLI
+on your PATH. When the default engine is unavailable, Switchyard can try
+OrbStack's socket and bundled CLI, then Colima's default socket.
+
+To choose a specific engine, set `DOCKER_CONTEXT` or `DOCKER_HOST` in
+your shell. An explicit selection prevents fallback to another daemon.
+Docker gives `DOCKER_CONTEXT` precedence if both are set. For example,
+use the following for Colima's default profile, keeping the same shell
+for later commands.
+
+```bash
+export DOCKER_CONTEXT=colima
+docker context inspect --format '{{.Name}} {{.Endpoints.docker.Host}}'
 npx switchyard-cli up
 ```
 
@@ -53,12 +64,12 @@ curl -fsSL .../install.sh | bash -s -- --headless --email you@example.com
    - *Linux*: runs the repo's `scripts/dokploy-up.sh` under sudo — same code
      path as `make up`, including the no-systemd, registry-mirror, and dnsrr
      workarounds.
-   - *Windows/macOS (Docker Desktop)*: replays the manual procedure
-     from [getting-started.md](getting-started.md#path-b-windows-11-with-docker-desktop)
-     programmatically — Swarm init, overlay network, secrets, `/etc/dokploy`
-     pre-creation inside the VM, and service creation (ingress publish).
-     Tested end-to-end on Windows 11; macOS shares this code path but is not
-     yet verified end-to-end.
+   - *Windows and macOS* use Swarm, an overlay network, secrets and a
+     pre-created `/etc/dokploy` in the VM. Dokploy publishes in ingress
+     mode on Windows, Docker Desktop for Mac and OrbStack. With a Colima
+     socket, `up` uses host mode and can migrate a single matching ingress
+     binding in place, preserving the port. It leaves a closed port closed
+     and stops on ambiguous bindings. See [macOS verification](macos-verification.md).
 4. **Creates the Dokploy admin from the terminal** — prompts for email and
    password (or generates one). Dokploy wants at least 8 characters, including
    a capital letter, a small letter, a number and a special character. Registers via
@@ -87,10 +98,8 @@ curl -fsSL .../install.sh | bash -s -- --headless --email you@example.com
    before declaring success.
 7. **Offers Claude Code** — installs `@anthropic-ai/claude-code` globally if
    missing; `switchyard claude` launches it (its own first run signs you in).
-8. **Checks that Traefik runs** — it serves all your sites. If it's down, `up`
-   ends with an error that says how to find the reason, not with "Ready". On
-   Linux, `up` starts it if it's stopped or missing, for example after an install
-   that was cut off.
+8. **Checks managed Traefik on Linux** when enabled. On desktop systems
+   use [local ingress](#local-ingress-demo-domain-routing) for HTTP app links.
 
 Re-running `up` converges: same config → no-op; changed config or a newer CLI
 version → the container is recreated (that's also the upgrade path:
