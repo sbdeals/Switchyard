@@ -28,9 +28,11 @@ export const POST = (request: Request) => forOwner(request, async (owner) => {
       recordActivity({ ...line, result: "done" });
     } else if (!runningJob("voice")) {
       // It has to be fetched first, and that can fail.
-      void jobEnd(switchVoiceOn().id).then((end) => recordActivity(end?.state === "done"
-        ? { ...line, result: "done" }
-        : { ...line, title: "Couldn't switch voice on", result: "failed", error: end?.error ?? "It was stopped before it was ready." }));
+      void jobEnd(switchVoiceOn().id).then((end) => {
+        if (end?.state === "done") recordActivity({ ...line, result: "done" });
+        else if (end?.state === "stopped") recordActivity({ ...line, title: "Stopped voice setup", result: "done" });
+        else recordActivity({ ...line, title: "Couldn't switch voice on", result: "failed", error: end?.error ?? "It was stopped before it was ready." });
+      });
     }
   }
   return answer(voiceInfo());

@@ -6,6 +6,32 @@ GUI shell around the CLI's converge logic — it imports `cli/src/core/*` and
 `cli/src/platform/docker-desktop.ts` directly, so the CLI stays the single
 source of truth for HOW the stack is provisioned.
 
+## Windows pairing
+
+Computer use is optional. Connecting an existing [NVIDIA NOCA controller](https://docs.nvidia.com/noca/docs/how-it-works/controllers)
+in **Settings → Computer use** does not install any software or start a service.
+The packaged Windows app can also manage a local Desktop controller that you
+have explicitly paired. This requires a separate local setup.
+
+* Use the [NVIDIA v0.0.2 Windows x64 package](https://github.com/NVIDIA/NOCA/releases/tag/v0.0.2).
+  Verify the signed release and place the original `computer_controller.exe`
+  in `%LOCALAPPDATA%\Switchyard\NOCA`. Restrict this folder to your account and SYSTEM.
+* Use `ca.pem`, `leaf.pem` and `leaf-key.pem` for the private TLS connection.
+  The server certificate must cover `host.docker.internal`. Use NVIDIA's
+  `sha256-v1` credential file format in `controller.auth`. Keep the bearer
+  token and private key out of chat and source control.
+* In Settings, connect Desktop at `https://host.docker.internal:18963` using
+  the CA and token. To enable automatic startup, put the matching computer
+  revision from the authenticated `/api/agent/computer-use` response into
+  `pairing.json` as `{"revision":"<revision UUID>"}` in the same folder.
+  A new connection needs a new pairing. The revision is an identifier,
+  separate from the token.
+* Switchyard checks the local pairing and executable digest before launching
+  as your signed-in user. The controller listens on `127.0.0.1:18963`.
+  The desktop must be unlocked. Each request still needs your approval.
+  Disconnect in Settings to revoke the grant. Quit from the tray to stop
+  the controller that Switchyard started.
+
 ## What it does on launch
 
 1. **Prereq wizard** (first run only): if Docker Desktop is missing, it

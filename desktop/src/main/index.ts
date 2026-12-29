@@ -18,6 +18,7 @@ import { watchApprovals } from "./approvals.js";
 import { establishDashboardSession, SESSION_COOKIE } from "./autologin.js";
 import { clientSession, connectLocalClient, prepareLocalClient } from "./local-client.js";
 import { initLogging, log, logFilePath } from "./logging.js";
+import { watchComputerController } from "./noca.js";
 import type { ReadyInfo, UiState } from "./orchestrator.js";
 import { Orchestrator } from "./orchestrator.js";
 import { augmentPath, DOCKER_INSTALL_DOCS_URL, DOCKER_LICENSE_URL } from "./prereqs.js";
@@ -410,6 +411,7 @@ function wireOrchestrator(): void {
     stopWatching = undefined;
   };
   win?.once("closed", disconnect);
+  app.once("will-quit", disconnect);
   orchestrator.on("state", (state: UiState) => {
     if (state.phase !== "ready") disconnect();
     if (quitting) return;
@@ -443,10 +445,19 @@ function wireOrchestrator(): void {
     void (async () => {
       if (!info.needsOwner) await establishDashboardSession(session.defaultSession, info.cfg);
       if (quitting || ready !== info || !liveWindow()) return;
-      stopWatching = watchApprovals(session.defaultSession, info.dashboardUrl, notify);
       const destination = openAgent ? info.dashboardUrl + "/agent" : info.dashboardUrl;
       openAgent = false;
       await loadDashboard(destination);
+      if (quitting || ready !== info || !liveWindow()) return;
+      const recovery = process.env.SWITCHYARD_RECOVERY === "1" || process.argv.includes("--recovery");
+      const controller = app.isPackaged && process.platform === "win32" && !info.needsOwner && !recovery
+        ? watchComputerController(session.defaultSession, info.dashboardUrl, () => currentView === "dashboard" && !quitting)
+        : undefined;
+      const stop = watchApprovals(session.defaultSession, info.dashboardUrl, notify, undefined, controller?.check);
+      stopWatching = () => {
+        controller?.stop();
+        stop();
+      };
     })();
   });
 }

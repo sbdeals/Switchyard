@@ -53,7 +53,7 @@ export function computerTools(): Tool[] {
       type: "object", required: ["action"],
       properties: {
         action: { type: "string", enum: actions, description: "Start with observe (desktop), browser_navigate (browser) or command (terminal)." },
-        ref: { type: "string", description: "Window ID for observe, or element @e… for click, scroll or type." },
+        ref: { type: "string", description: "Window ID for observe or element @e… for click or scroll. Type with a ref replaces the entire field and requires set_text. Omit ref to type into the focused control with a visual state." },
         state: { type: "string", description: "Latest desktop state for input or browser state for the same session." },
         text: { type: "string", description: "Text, keys (ctrl+c), command or URL. For observe with a window ID, use visual for keys and coordinates." },
         x: { type: "integer", description: "Click or scroll position instead of ref." },
@@ -66,9 +66,11 @@ export function computerTools(): Tool[] {
     async plan(raw, context) {
       const { input, device, target, brain } = check(raw, context);
       const lines = Object.entries(input).map(([name, value]) => `${name} = ${display(value)}`);
+      const replacing = input.action === "type" && input.ref;
+      if (replacing) lines.unshift("This replaces all text in the selected field.");
       const data = { computer: "Window names and on-screen text", browser: "Page contents", terminal: "Command output" }[device.controller];
       return {
-        title: `${titles[input.action]} on “${target.name}” (${device.controller})`,
+        title: `${replacing ? "Replace field text" : titles[input.action]} on “${target.name}” (${device.controller})`,
         why: `${data} may contain private information. The result goes to ${brain.label}.`,
         lines, target, risk: "danger", final: true, verb: "Allow once",
         // The gateway replans before executing. A replacement with the same display name is a different device.

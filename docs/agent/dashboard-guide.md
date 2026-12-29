@@ -45,6 +45,12 @@ The built-in terminal still runs inside Agent's own computer. Computer use
 is available in direct conversations for both local and subscription models.
 Scheduled tasks and external MCP clients cannot operate a connected computer.
 
+If you paired a controller on this Windows PC, the installed app can start
+it when you sign in. It runs while Switchyard is open, including in the tray.
+**Disconnect** revokes the pairing. Quitting Switchyard stops the controller
+it started. Controllers you started separately remain under your control.
+See [Windows pairing](../../desktop/README.md#windows-pairing) for setup details.
+
 ## Running from source
 
 Release builds provide two optional images. Before their first release,

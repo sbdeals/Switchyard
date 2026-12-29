@@ -32,7 +32,7 @@ async function desktop({ preferences, platform = "win32", writable = true, argv 
   const autoUpdater = new EventEmitter();
   const ipc = {}, sent = [], file = [], dashboards = [];
   const updates = { preferences, channels: [], errors: [] };
-  const state = { app, autoUpdater, ipc, sent, file, dashboards, watchers: [], notifications: [], signIns: [], updates, events };
+  const state = { app, autoUpdater, ipc, sent, file, dashboards, watchers: [], controllers: [], notifications: [], signIns: [], updates, events };
   const contents = Object.assign(new EventEmitter(), {
     isDestroyed: () => !!contents.destroyed,
     getURL: () => contents.mainFrame.url,
@@ -121,8 +121,13 @@ async function desktop({ preferences, platform = "win32", writable = true, argv 
       state.signIns.push(true);
       return !local.denied;
     } },
-    "./approvals.js": { watchApprovals: (_, dashboardUrl, notify) => {
-      const watcher = { dashboardUrl, notify, stopped: false };
+    "./noca.js": { watchComputerController: (_, dashboardUrl, active) => {
+      const item = { dashboardUrl, active, stopped: false, checks: 0 };
+      state.controllers.push(item);
+      return { check: () => item.checks++, stop: () => { item.stopped = true; } };
+    } },
+    "./approvals.js": { watchApprovals: (_, dashboardUrl, notify, __, change) => {
+      const watcher = { dashboardUrl, notify, change, stopped: false };
       state.watchers.push(watcher);
       return () => { watcher.stopped = true; };
     } },
@@ -135,7 +140,9 @@ async function desktop({ preferences, platform = "win32", writable = true, argv 
   for (const [name, script] of scripts) {
     const exports = {};
     runInNewContext(script, {
-      exports, __dirname: ".", URL, AbortSignal, process: { platform, env: { SWITCHYARD_CONFIG: local.file }, argv },
+      exports, __dirname: ".", URL, AbortSignal, process: {
+        platform, env: { SWITCHYARD_CONFIG: local.file, SWITCHYARD_RECOVERY: local.recovery }, argv,
+      },
       require: (id) => modules[id] ?? {},
     });
     modules[`./${name}.js`] = exports;
@@ -159,6 +166,7 @@ test("--connect-local isolates storage before locking, verifies the profile and 
   assert.match(options.title, /Local connection.*127\.0\.0\.1:4222/);
   assert.deepEqual(Array.from(tray.menu, (item) => item.label), ["Show", "Quit"]);
   assert.deepEqual(updates.channels, []);
+  assert.deepEqual(client.controllers, []);
   assert.equal(run, undefined);
   assert.deepEqual(ipc, {});
   let blocked = 0;
@@ -524,6 +532,32 @@ test("clicking an approval opens Agent activity and a stopped dashboard cannot r
   assert.equal(signIns.length, 1);
   win.emit("closed");
   assert.equal(watchers[1].stopped, true);
+});
+
+test("only a ready Windows primary dashboard watches its paired local controller", async () => {
+  const { app, controllers, orch, watchers } = await desktop();
+  const info = { cfg: {}, dashboardUrl: "http://127.0.0.1:3001" };
+  orch.emit("ready", { ...info, needsOwner: true });
+  await setImmediate();
+  assert.equal(controllers.length, 0);
+  orch.emit("ready", info);
+  await setImmediate();
+  assert.equal(controllers[0].dashboardUrl, info.dashboardUrl);
+  assert.equal(controllers[0].active(), true);
+  watchers.at(-1).change();
+  assert.equal(controllers[0].checks, 1);
+  orch.emit("state", { phase: "error" });
+  assert.equal(controllers[0].stopped, true);
+  orch.emit("ready", info);
+  await setImmediate();
+  app.emit("will-quit");
+  assert.equal(controllers[1].stopped, true);
+  for (const opts of [{ platform: "darwin" }, { local: { recovery: "1" } }, { argv: ["--recovery"] }]) {
+    const disabled = await desktop(opts);
+    disabled.orch.emit("ready", info);
+    await setImmediate();
+    assert.equal(disabled.controllers.length, 0);
+  }
 });
 
 test("both permission handlers allow audio only in the Agent main frame", async () => {

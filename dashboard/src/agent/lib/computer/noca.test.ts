@@ -12,7 +12,7 @@ const connection = { origin: "https://fixture.example:8000", ca: rootCertificate
 const run = (input: NocaInput, signal?: AbortSignal) => runNoca(connection, input, signal);
 const calls: { path: string; method: string; body?: unknown }[] = [];
 const state = "state_1234";
-const header = { state_id: state, root_id: "root_1234" };
+const header = { state_id: state, root_id: "root_1234", expires_at: "2026-01-01T00:00:30Z" };
 const dispatched = {
   dispatched: true, execution: { status: "dispatched", provider_accepted: true },
   cleanup: { status: "not_needed" },
@@ -91,6 +91,8 @@ describe("NOCA controller boundary", () => {
     expect(calls[1]).toEqual({ path: "/command/execute", method: "POST", body: { command: "pwd", timeout: 20 } });
     expect(output).not.toContain(connection.token);
     expect(output).toMatch(/\[truncated\]$/);
+    reply({ success: false, return_code: 1, output: null, error: "Command timed out after 20 seconds" });
+    await expect(run({ action: "command", text: "pwd" })).rejects.toThrow(/exit 1/);
     reply({ output: "x".repeat(4 * 1024 * 1024) });
     await expect(run({ action: "command", text: "pwd" })).rejects.toThrow(/too large/);
   });
@@ -109,27 +111,36 @@ describe("NOCA desktop", () => {
     const outline = await run({ action: "observe", ref: header.root_id });
     expect(calls[1]).toMatchObject({ path: "/accessibility/snapshot", body: { scope: { type: "root", root_id: header.root_id }, retain: true } });
     expect(outline).toContain("Save");
+    expect(outline).toContain(header.expires_at);
     expect(outline).toContain("@e1");
     expect(outline).not.toMatch(/private|password/);
     reply({ ok: true, data: { state: { header, geometry: { image_width_px: 640, image_height_px: 480 }, image: "private" } } });
     const visual = await run({ action: "observe", ref: header.root_id, text: "visual" });
     expect(visual).toContain(state);
+    expect(visual).toContain(header.expires_at);
     expect(visual).not.toContain("private");
     expect(calls[2].path).toMatch(/^\/screenshot\/\?root_id=root_1234/);
+  });
+
+  it.each([404, 409, 410])("asks for a new observation after stale desktop HTTP %i without retrying", async status => {
+    reply({ ok: false, error: { code: "state_expired", message: connection.token } }, status);
+    await expect(run({ action: "type", state, ref: "@e1", text: "abc" })).rejects.toThrow(/Observe again/);
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
   it("grounds input in the requested state, without assuming the UI changed", async () => {
     const actions: [NocaInput, string, object][] = [
       [{ action: "click", state, ref: "@e1" }, "/mouse/click", { target: { ref: "@e1" } }],
       [{ action: "scroll", state, x: 0, y: 1, amount: -3 }, "/mouse/scroll", { target: { point: { space: "capture_px", x: 0, y: 1 } }, direction: "up", amount: 3 }],
-      [{ action: "type", state, ref: "@e3", text: "abc" }, "/keyboard/type", { target: { ref: "@e3" }, text: "abc" }],
+      [{ action: "type", state, ref: "@e3", text: "abc" }, "/accessibility/action", { action: { action: "set_text", target: { ref: "@e3" }, text: "abc" } }],
+      [{ action: "type", state, text: "abc" }, "/keyboard/type", { target: { focused: true }, text: "abc" }],
       [{ action: "key", state, text: "enter" }, "/keyboard/keyPress", { target: { focused: true }, key: "enter" }],
       [{ action: "key", state, text: "ctrl+c" }, "/keyboard/hotkey", { target: { focused: true }, keys: ["ctrl", "c"] }],
     ];
     for (const [input, path, body] of actions) {
       reply({ ok: true, data: { results: [dispatched] } });
       expect(await run(input)).toContain("dispatched");
-      expect(calls.at(-1)).toMatchObject({ method: "POST", path, body: { ...body, state_id: state, idempotency_key: expect.any(String) } });
+      expect(calls.at(-1)).toEqual({ method: "POST", path, body: { ...body, state_id: state, deadline_ms: 20_000, idempotency_key: expect.any(String) } });
     }
     reply({ ok: true, data: { results: [{ ...dispatched, cleanup: { status: "partial" } }] } });
     await expect(run(actions[0][0])).rejects.toThrow(/dispatch and cleanup/);

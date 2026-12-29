@@ -57,6 +57,18 @@ afterEach(() => {
 });
 
 describe("connected computer tool", () => {
+  it("distinguishes replacing field contents from focused typing on the approval card", async () => {
+    connect("computer");
+    const [tool] = computerTools();
+    const input = { action: "type", state: "state_1234", text: "new text" };
+    const replace = await tool.plan({ ...input, ref: "@e2" }, context);
+    const type = await tool.plan(input, context);
+    expect(replace.title).toContain("Replace field text");
+    expect(replace.lines[0]).toContain("replaces all text");
+    expect(type.title).toContain("Type text");
+    expect(runNoca).not.toHaveBeenCalled();
+  });
+
   it("registers just the connected actions and keeps them out of other assistants and read-only access", async () => {
     expect(await findTool("computer_use")).toBeUndefined();
     connect("terminal");

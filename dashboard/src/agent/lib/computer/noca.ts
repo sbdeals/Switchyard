@@ -85,9 +85,12 @@ function send({ origin, ca, token }: NocaConnection, signal: AbortSignal, path: 
       res.on("error", reject);
       const status = res.statusCode ?? 0;
       if (status !== 200) {
-        reject(new Refusal(status === 401 || status === 403
-          ? "NOCA refused access. Check the controller token and permissions."
-          : `NOCA returned HTTP ${status}. Check the current state before repeating the action.`));
+        let message = `NOCA returned HTTP ${status}. Check the current state before repeating the action.`;
+        if (status === 401 || status === 403) message = "NOCA refused access. Check the controller token and permissions.";
+        if ([404, 409, 410].includes(status) && /^\/(accessibility|screenshot|keyboard|mouse)\//.test(path)) {
+          message = "The desktop observation may have expired or the window changed. Observe again and check the target before requesting a new approval.";
+        }
+        reject(new Refusal(message));
         res.destroy();
         return;
       }
@@ -120,13 +123,14 @@ const node = z.object({
 }).transform(n => n.protected ? { ref: n.ref, role: n.role, protected: true } : n);
 const windows = z.object({ roots: z.array(z.object({
   root_id: root, title: z.string().optional(), app_name: z.string().optional(), focused: z.boolean(),
-  capabilities: z.array(z.string()).optional(),
+  active: z.boolean().optional(), capabilities: z.array(z.string()).optional(),
 })) });
+const header = z.object({ state_id: state, root_id: root, expires_at: z.string().optional() });
 const snapshot = z.object({ state: z.object({
-  header: z.object({ state_id: state, root_id: root }), outline: z.array(node),
+  header, outline: z.array(node),
 }) });
 const visual = z.object({ state: z.object({
-  header: z.object({ state_id: state, root_id: root }),
+  header,
   geometry: z.object({ image_width_px: px.positive(), image_height_px: px.positive() }),
 }) });
 function data(response: unknown) {
@@ -148,14 +152,21 @@ async function desktop(call: Call, { action, ref, state, x, y, text, amount }: N
     return JSON.stringify(result.state);
   }
   const target = ref ? { ref } : x !== undefined ? { point: { space: "capture_px", x, y } } : { focused: true };
-  const base = { state_id: state, target, deadline_ms: 20_000, idempotency_key: randomUUID() };
+  const transaction = { state_id: state, deadline_ms: 20_000, idempotency_key: randomUUID() };
+  const base = { ...transaction, target };
   let response: unknown;
   switch (action) {
     case "click": response = await call("/mouse/click", base); break;
     case "scroll": response = await call("/mouse/scroll", {
       ...base, direction: amount! > 0 ? "down" : "up", amount: Math.abs(amount!),
     }); break;
-    case "type": response = await call("/keyboard/type", { ...base, text }); break;
+    case "type":
+      // v0.0.2 accepts a ref on /keyboard/type but rejects semantic
+      // type_text during admission. A writable UIA field uses set_text.
+      response = ref
+        ? await call("/accessibility/action", { ...transaction, action: { action: "set_text", target, text } })
+        : await call("/keyboard/type", { ...base, text });
+      break;
     case "key": {
       const chord = keys(text!);
       response = chord.length > 1 ? await call("/keyboard/hotkey", { ...base, keys: chord })
@@ -229,7 +240,7 @@ export async function runNoca(connection: NocaConnection, input: NocaInput, sign
     let result: string;
     switch (controllerFor(checked.action)) {
       case "terminal": {
-        const command = z.object({ success: z.boolean(), return_code: z.int().nullable(), output: z.string() })
+        const command = z.object({ success: z.boolean(), return_code: z.int().nullable(), output: z.string().nullable() })
           .parse(await call("/command/execute", { command: checked.text, timeout: 20 }));
         if (!command.success || command.return_code !== 0) {
           throw new Refusal(`The terminal command failed (exit ${command.return_code ?? "unknown"}).`);

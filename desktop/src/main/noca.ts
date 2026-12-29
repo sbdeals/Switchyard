@@ -1,0 +1,120 @@
+import { spawn } from "node:child_process";
+import { lstat, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import type { Session } from "electron";
+import { log } from "./logging.js";
+
+// NVIDIA NOCA v0.0.2 Windows x64. Never download a controller or accept a command
+// or path from the dashboard. The owner enrolls a single local installation.
+const supervisor = String.raw`
+$ErrorActionPreference = 'Stop'
+$id = [Security.Principal.WindowsIdentity]::GetCurrent()
+if ([Security.Principal.WindowsPrincipal]::new($id).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {exit 1}
+$base = [Environment]::GetFolderPath('LocalApplicationData')
+if (!$base -or $base -ne $env:LOCALAPPDATA) {exit 1}
+$dir = Join-Path $base 'Switchyard\NOCA'
+$exe = Join-Path $dir 'computer_controller.exe'
+$receipt = Join-Path $dir 'pairing.json'
+foreach ($path in @((Split-Path $dir),$dir,$receipt,$exe,'controller.auth','leaf.pem','leaf-key.pem','ca.pem')) {
+  if (![IO.Path]::IsPathRooted($path)) { $path = Join-Path $dir $path }
+  if ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {exit 1}
+}
+if ((Get-Acl -LiteralPath $receipt).GetOwner([Security.Principal.SecurityIdentifier]).Value -ne $id.User.Value) {exit 1}
+if ((Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json).revision -cne $env:SWITCHYARD_REVISION) {exit 1}
+Remove-Item Env:SWITCHYARD_REVISION
+function listening { @([Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners() | Where-Object Port -eq 18963).Count }
+if (listening) {exit 0}
+$inputClosed = [Console]::OpenStandardInput().ReadAsync([byte[]]::new(1),0,1)
+$binary = [IO.File]::OpenRead($exe)
+try {
+  if ((Get-FileHash -InputStream $binary -Algorithm SHA256).Hash -ne '363e6d1cc23cec7918e796fa38cc09407f7a282eb54327c1a6c5f8a3e6275597') {exit 1}
+  if ($inputClosed.IsCompleted) {exit 0}
+  $p = Start-Process -FilePath $exe -WorkingDirectory $dir -WindowStyle Hidden -PassThru
+  for ($i=0; $i -lt 40; $i++) {
+    if ($inputClosed.IsCompleted -or $p.HasExited) {exit 0}
+    if (listening) {break}
+    Start-Sleep -Milliseconds 500
+  }
+  $bound = @(Get-NetTCPConnection -State Listen -LocalPort 18963)
+  if ($bound.Count -ne 1 -or $bound[0].LocalAddress -ne '127.0.0.1') {exit 1}
+  $listener = Get-CimInstance Win32_Process -Filter ('ProcessId=' + $bound[0].OwningProcess)
+  if ($listener.ExecutablePath -ne $exe -or ($listener.ProcessId -ne $p.Id -and $listener.ParentProcessId -ne $p.Id)) {exit 1}
+  while (!$inputClosed.IsCompleted -and !$p.WaitForExit(500)) {}
+} finally {
+  $binary.Dispose()
+  # The NVIDIA executable starts a listener child and a UI Automation worker.
+  # Only tear down the tree rooted at our still-live process, never a port owner.
+  if ($p -and !$p.HasExited) { & "$env:SystemRoot\System32\taskkill.exe" /F /T /PID $p.Id | Out-Null }
+}
+`;
+
+function startController(root: string, local: string, revision: string) {
+  const windows = join(root, "System32");
+  const shell = join(windows, "WindowsPowerShell", "v1.0");
+  const dir = join(local, "Switchyard", "NOCA");
+  const child = spawn(join(shell, "powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", supervisor], {
+    windowsHide: true, cwd: windows, stdio: ["pipe", "ignore", "ignore"],
+    // Only file paths, never bearer tokens or the dashboard's environment.
+    env: {
+      SystemRoot: root, WINDIR: root, PATH: [windows, root, shell].join(";"), PSModulePath: join(shell, "Modules"),
+      LOCALAPPDATA: local, USERPROFILE: process.env.USERPROFILE, APPDATA: process.env.APPDATA,
+      TEMP: process.env.TEMP, TMP: process.env.TMP, ProgramData: process.env.ProgramData,
+      SWITCHYARD_REVISION: revision, COMPUTER_INTERACTION_HOST: "127.0.0.1", COMPUTER_INTERACTION_PORT: "18963",
+      NOCA_SERVICE_CREDENTIAL_FORMAT: "sha256-v1", NOCA_SERVICE_AUTH_PUBLIC_DOCS: "false",
+      NOCA_SERVICE_AUTH_TOKEN_FILE: join(dir, "controller.auth"), NOCA_SERVICE_TLS_CERT_FILE: join(dir, "leaf.pem"),
+      NOCA_SERVICE_TLS_KEY_FILE: join(dir, "leaf-key.pem"), NOCA_SERVICE_TLS_CA_FILE: join(dir, "ca.pem"),
+      SEMANTIC_STATE_TTL_MS: "120000", VISUAL_STATE_TTL_MS: "120000", NATIVE_LOOK_TTL_MS: "120000",
+    },
+  });
+  child.stdin.on("error", () => {}); // Already closed if the controller exited.
+  child.on("error", () => log("Could not start the paired Windows controller."));
+  return child;
+}
+
+async function pairedRevision(ses: Session, dashboard: string, local: string): Promise<string | undefined> {
+  const receipt = join(local, "Switchyard", "NOCA", "pairing.json");
+  const stat = await lstat(receipt);
+  if (!stat.isFile() || stat.nlink !== 1 || stat.size > 256) return;
+  const marker = JSON.parse((await readFile(receipt, "utf8")).replace(/^\uFEFF/, ""));
+  const revision = marker?.revision;
+  if (typeof revision !== "string" || !/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/.test(revision)) return;
+  const response = await ses.fetch(dashboard + "/api/agent/computer-use", {
+    credentials: "include", redirect: "error", signal: AbortSignal.timeout(8_000),
+  });
+  if (response.status !== 200 || !response.headers.get("content-type")?.startsWith("application/json")) return;
+  const controllers = await response.json();
+  if (Array.isArray(controllers) && controllers.some((c) => c?.controller === "computer" && c.revision === revision)) return revision;
+}
+
+export function watchComputerController(ses: Session, dashboard: string, active: () => boolean) {
+  const { LOCALAPPDATA: local, SystemRoot: root } = process.env;
+  if (!local || !root || !/^http:\/\/127\.0\.0\.1:\d+$/.test(dashboard)) return;
+  let owned: { revision: string; child: ReturnType<typeof startController> } | undefined;
+  let generation = 0;
+  let stopped = false;
+  const close = () => {
+    owned?.child.stdin.end(); // EOF also releases the controller if Electron crashes.
+    owned = undefined;
+  };
+  const check = async () => {
+    const current = ++generation;
+    if (stopped || !active()) return close();
+    const revision = await pairedRevision(ses, dashboard, local).catch(() => undefined);
+    if (current !== generation) return;
+    if (!revision || !active()) return close();
+    if (owned?.revision === revision) return;
+    close();
+    const child = startController(root, local, revision);
+    owned = { revision, child };
+    child.once("close", (code) => {
+      if (owned?.child === child) owned = undefined;
+      if (code) log("The paired Windows controller could not be verified or started.");
+    });
+  };
+  const timer = setInterval(check, 15_000);
+  void check();
+  return {
+    check,
+    stop() { stopped = true; generation++; clearInterval(timer); close(); },
+  };
+}
