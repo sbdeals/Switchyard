@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { EventEmitter } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { readFileSync } from "node:fs";
 import { win32 as path } from "node:path";
 import { test } from "node:test";
-import { setImmediate } from "node:timers/promises";
+import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { runInNewContext } from "node:vm";
 import ts from "typescript";
 
@@ -121,11 +121,14 @@ test("one fixed supervisor uses only file paths and loopback, stops on disconnec
   assert.match(script, /IsInRole.*Administrator/);
   assert.match(script, /GetOwner.*User\.Value/);
   assert.match(script, /363e6d1cc23cec7918e796fa38cc09407f7a282eb54327c1a6c5f8a3e6275597/);
-  assert.match(script, /if \(listening\) \{exit 0\}[\s\S]*Start-Process -FilePath \$exe/);
+  assert.match(script, /if \(listening\) \{exit 0\}[\s\S]*\[SwitchyardJob\]::OwnSupervisor\(\)[\s\S]*\[Diagnostics.Process\]::Start\(\$start\)/);
+  assert.match(script, /CreateJobObjectW\(IntPtr.Zero, IntPtr.Zero\)/);
+  assert.match(script, /AssignProcessToJobObject\(job, GetCurrentProcess\(\)\)/);
+  assert.match(script, /\$start.UseShellExecute = \$false/);
+  assert.doesNotMatch(script, /taskkill|Stop-Process/);
   assert.match(script, /LocalAddress -ne '127.0.0.1'/);
   assert.match(script, /ParentProcessId -ne \$p.Id/);
   assert.match(script, /ParentProcessId -ne \$p.Id[\s\S]*OpenStandardOutput\(\).WriteByte\(1\)/);
-  assert.match(script, /!\$p.HasExited.*taskkill.exe.*\/PID \$p.Id/);
   f.response = () => Response.json([]);
   await watch.check();
   assert.equal(stdin.closed, true);
@@ -259,61 +262,83 @@ test("the emergency stop closes the owned process and blocks restarts until conf
   watch.stop();
 });
 
-test("Windows supervisor EOF terminates its own sleeping test process and child", {
-  skip: process.platform !== "win32", timeout: 35_000,
-}, async () => {
-  const f = fixture();
-  const watch = f.start();
-  await setImmediate();
-  watch.stop();
-  const { args, options } = f.children[0];
-  const cleanup = args.at(-1).split("\n").find((line) => line.includes("taskkill.exe"))?.trim();
-  const ready = args.at(-1).split("\n").find((line) => line.includes("OpenStandardOutput"))?.trim();
-  assert.equal(ready, "[Console]::OpenStandardOutput().WriteByte(1)");
-  // Run just the production cleanup against two short, self-expiring sleeps.
-  // No controller, credentials, ports or external process IDs are involved.
-  assert.equal(cleanup, 'if ($p -and !$p.HasExited) { & "$env:SystemRoot\\System32\\taskkill.exe" /F /T /PID $p.Id | Out-Null }');
-  const root = process.env.SystemRoot;
-  const system = path.join(root, "System32");
-  const shell = path.join(system, "WindowsPowerShell", "v1.0");
-  const command = `
+// Exercise the packaged supervisor's exact job setup and direct launch on
+// Windows PowerShell 5.1. Only self-expiring sleep processes are involved.
+for (const abrupt of [false, true]) {
+  test(`Windows supervisor ${abrupt ? "forced exit" : "EOF"} removes its tree and leaves an unrelated process alone`, {
+    skip: process.platform !== "win32", timeout: 35_000,
+  }, async (t) => {
+    const f = fixture();
+    const watch = f.start();
+    await setImmediate();
+    watch.stop();
+    const { args, options } = f.children[0];
+    const script = args.at(-1);
+    const ready = script.split("\n").find((line) => line.includes("OpenStandardOutput"))?.trim();
+    assert.equal(ready, "[Console]::OpenStandardOutput().WriteByte(1)");
+    const launch = script.slice(script.indexOf("  Add-Type"), script.indexOf("  for ($i=0;")).replace(
+      "$p = [Diagnostics.Process]::Start($start)", "$start.Arguments = $sleep\n  $p = [Diagnostics.Process]::Start($start)",
+    );
+    const root = process.env.SystemRoot;
+    const system = path.join(root, "System32");
+    const shell = path.join(system, "WindowsPowerShell", "v1.0");
+    const command = `
 $ErrorActionPreference = 'Stop'
 $inputClosed = [Console]::OpenStandardInput().ReadAsync([byte[]]::new(1),0,1)
-$sleep = 'Start-Process -FilePath (Join-Path $PSHOME ''powershell.exe'') -WindowStyle Hidden -ArgumentList ''-NoProfile -NonInteractive -Command Start-Sleep -Seconds 20''; Start-Sleep -Seconds 20'
-$p = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -WindowStyle Hidden -PassThru -ArgumentList @('-NoProfile','-NonInteractive','-Command',$sleep)
-try {
-  for ($i=0; $i -lt 40; $i++) {
-    if ($p.HasExited) {throw 'The sleeping test process exited early.'}
-    $leaf = Get-CimInstance Win32_Process -Filter ('ParentProcessId=' + $p.Id) | Where-Object Name -eq 'powershell.exe'
-    if ($leaf) {break}
-    Start-Sleep -Milliseconds 100
-  }
-  if (!$leaf) {throw 'No test child.'}
-  $child = Get-Process -Id $leaf.ProcessId
-  [void]$child.Handle
-  ${ready}
-  while (!$inputClosed.IsCompleted -and !$p.WaitForExit(100)) {}
-  if (!$inputClosed.IsCompleted -or $p.HasExited -or $child.HasExited) {throw 'No live ready acknowledgement.'}
-} finally {
-  ${cleanup}
+$exe = Join-Path $PSHOME 'powershell.exe'
+$dir = $PSHOME
+$sleep = '-NoProfile -NonInteractive -Command [Console]::WriteLine(99); [Console]::Error.WriteLine(98); Start-Process -FilePath (Join-Path $PSHOME ''powershell.exe'') -WindowStyle Hidden -ArgumentList ''-NoProfile -NonInteractive -Command Start-Sleep -Seconds 45''; Start-Sleep -Seconds 45'
+${launch}
+for ($i=0; $i -lt 40; $i++) {
+  if ($p.HasExited) {throw 'The sleeping test process exited early.'}
+  $leaf = Get-CimInstance Win32_Process -Filter ('ParentProcessId=' + $p.Id) | Where-Object Name -eq 'powershell.exe'
+  if ($leaf) {break}
+  Start-Sleep -Milliseconds 100
 }
-if (!$p.WaitForExit(3000) -or !$child.WaitForExit(3000)) {throw 'An owned process survived.'}
-[Console]::WriteLine('stopped')
+if (!$leaf) {throw 'No test child.'}
+${ready}
+[Console]::WriteLine(('{0} {1}' -f $p.Id, $leaf.ProcessId))
+while (!$inputClosed.IsCompleted -and !$p.WaitForExit(100)) {}
+if (!$inputClosed.IsCompleted -or $p.HasExited) {throw 'No live ready acknowledgement.'}
 `;
-  const child = spawn(path.join(shell, "powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", command], {
-    cwd: system, windowsHide: true, env: {
-      SystemRoot: root, WINDIR: root, PATH: [system, root, shell].join(";"),
-      PATHEXT: options.env.PATHEXT, PSModulePath: path.join(shell, "Modules"),
-      TEMP: process.env.TEMP, TMP: process.env.TMP, USERPROFILE: process.env.USERPROFILE,
-    },
+    const sentinel = spawn(process.execPath, ["-e", "setTimeout(() => {}, 45000)"], { windowsHide: true });
+    t.after(() => sentinel.kill());
+    await once(sentinel, "spawn");
+    const child = spawn(path.join(shell, "powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", command], {
+      cwd: system, windowsHide: true, env: {
+        SystemRoot: root, WINDIR: root, PATH: [system, root, shell].join(";"),
+        PATHEXT: options.env.PATHEXT, PSModulePath: path.join(shell, "Modules"),
+        TEMP: process.env.TEMP, TMP: process.env.TMP, USERPROFILE: process.env.USERPROFILE,
+      },
+    });
+    t.after(() => child.kill());
+    const done = once(child, "close");
+    let output = "", errors = "";
+    child.stderr.on("data", (data) => { errors += data; });
+    let tree;
+    for await (const data of child.stdout) {
+      output += data;
+      if (!output.endsWith("\n") || tree) continue;
+      assert.match(output, /^\x01\d+ \d+\r?\n$/);
+      tree = output.slice(1).trim().split(" ").map(Number);
+      for (const pid of tree) assert.ok(process.kill(pid, 0));
+      if (abrupt) assert.ok(child.kill("SIGKILL"));
+      else child.stdin.end();
+    }
+    const [code, signal] = await done;
+    assert.ok(tree, errors);
+    if (abrupt) assert.equal(signal, "SIGKILL");
+    else assert.equal(code, 0, errors);
+    assert.equal(errors, "");
+    for (const pid of tree) {
+      // Windows can still be reaping the descendants when the supervisor exits.
+      const gone = () => {
+        try { process.kill(pid, 0); return false; }
+        catch (error) { if (error.code === "ESRCH") return true; throw error; }
+      };
+      for (let i = 0; i < 60 && !gone(); i++) await delay(50);
+      assert.ok(gone(), "An owned sleep survived");
+    }
+    assert.ok(process.kill(sentinel.pid, 0));
   });
-  let output = "", errors = "";
-  child.stdout.on("data", (data) => {
-    output += data;
-    if (output.startsWith("\x01") && !child.stdin.writableEnded) child.stdin.end();
-  });
-  child.stderr.on("data", (data) => { errors += data; });
-  const code = await new Promise((resolve, reject) => { child.once("close", resolve); child.once("error", reject); });
-  assert.equal(code, 0, errors);
-  assert.match(output, /^\x01stopped/);
-});
+}

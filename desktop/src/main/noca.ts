@@ -29,8 +29,69 @@ $inputClosed = [Console]::OpenStandardInput().ReadAsync([byte[]]::new(1),0,1)
 $binary = [IO.File]::OpenRead($exe)
 try {
   if ((Get-FileHash -InputStream $binary -Algorithm SHA256).Hash -ne '363e6d1cc23cec7918e796fa38cc09407f7a282eb54327c1a6c5f8a3e6275597') {exit 1}
+  # Electron can terminate this supervisor before PowerShell runs finally.
+  # Join a private job before creating any controller process. Only this
+  # supervisor holds its handle, so Windows tears down the whole tree on exit.
+  Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+
+public static class SwitchyardJob {
+  [StructLayout(LayoutKind.Sequential)]
+  struct BasicLimits {
+    public long ProcessTime, JobTime;
+    public uint LimitFlags;
+    public UIntPtr MinWorkingSet, MaxWorkingSet;
+    public uint ActiveProcesses;
+    public UIntPtr Affinity;
+    public uint Priority, Scheduling;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  struct ExtendedLimits {
+    public BasicLimits Basic;
+    public ulong ReadOps, WriteOps, OtherOps, ReadBytes, WriteBytes, OtherBytes;
+    public UIntPtr ProcessMemory, JobMemory, PeakProcessMemory, PeakJobMemory;
+  }
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern IntPtr CreateJobObjectW(IntPtr attributes, IntPtr name);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool SetInformationJobObject(IntPtr job, int kind, ref ExtendedLimits limits, int size);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+  [DllImport("kernel32.dll")]
+  static extern IntPtr GetCurrentProcess();
+
+  public static void OwnSupervisor() {
+    const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
+    const int JobObjectExtendedLimitInformation = 9;
+    var limits = new ExtendedLimits();
+    limits.Basic.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    // Unnamed, non-inheritable, intentionally held until process exit.
+    var job = CreateJobObjectW(IntPtr.Zero, IntPtr.Zero);
+    if (job == IntPtr.Zero ||
+        !SetInformationJobObject(job, JobObjectExtendedLimitInformation, ref limits, Marshal.SizeOf(limits)) ||
+        !AssignProcessToJobObject(job, GetCurrentProcess())) {
+      throw new Win32Exception(Marshal.GetLastWin32Error());
+    }
+  }
+}
+'@
+  [SwitchyardJob]::OwnSupervisor()
   if ($inputClosed.IsCompleted) {exit 0}
-  $p = Start-Process -FilePath $exe -WorkingDirectory $dir -WindowStyle Hidden -PassThru
+  # Direct creation inherits the job. Keep NOCA off the supervisor's private
+  # EOF and readiness pipes and discard its output without blocking on it.
+  $start = [Diagnostics.ProcessStartInfo]::new($exe)
+  $start.WorkingDirectory = $dir
+  $start.UseShellExecute = $false
+  $start.CreateNoWindow = $true
+  $start.RedirectStandardInput = $true
+  $start.RedirectStandardOutput = $true
+  $start.RedirectStandardError = $true
+  $p = [Diagnostics.Process]::Start($start)
+  $p.StandardInput.Close()
+  $outputDrain = $p.StandardOutput.BaseStream.CopyToAsync([IO.Stream]::Null)
+  $errorDrain = $p.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
   for ($i=0; $i -lt 40; $i++) {
     if ($inputClosed.IsCompleted -or $p.HasExited) {exit 0}
     if (listening) {break}
@@ -46,9 +107,6 @@ try {
   while (!$inputClosed.IsCompleted -and !$p.WaitForExit(500)) {}
 } finally {
   $binary.Dispose()
-  # The NVIDIA executable starts a listener child and a UI Automation worker.
-  # Only tear down the tree rooted at our still-live process, never a port owner.
-  if ($p -and !$p.HasExited) { & "$env:SystemRoot\System32\taskkill.exe" /F /T /PID $p.Id | Out-Null }
 }
 `;
 
@@ -60,8 +118,7 @@ function startController(root: string, local: string, revision: string) {
     windowsHide: true, cwd: windows, stdio: ["pipe", "pipe", "ignore"],
     // Only file paths, never bearer tokens or the dashboard's environment.
     env: {
-      // Windows PowerShell 5.1 otherwise treats even the absolute taskkill.exe
-      // cleanup path as a document and leaves the controller tree running.
+      // Keep native executable discovery available to Windows PowerShell 5.1.
       SystemRoot: root, WINDIR: root, PATH: [windows, root, shell].join(";"), PATHEXT: ".EXE", PSModulePath: join(shell, "Modules"),
       LOCALAPPDATA: local, USERPROFILE: process.env.USERPROFILE, APPDATA: process.env.APPDATA,
       TEMP: process.env.TEMP, TMP: process.env.TMP, ProgramData: process.env.ProgramData,
