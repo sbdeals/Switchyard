@@ -59,6 +59,10 @@ test("only an enabled alternate Desktop ingress port changes Agent app links", (
   const cfg = { ...defaultConfig("docker-desktop"), localIngressHttpPort: 8282 };
   const off = renderContainer(cfg, "1.0.0");
   const on = renderContainer({ ...cfg, localIngress: true }, "1.0.0");
+  assert.ok(off.runArgs.includes("SWITCHYARD_LOCAL_INGRESS=off"));
+  assert.ok(!on.runArgs.includes("SWITCHYARD_LOCAL_INGRESS=off"));
+  assert.ok(!renderContainer({ ...cfg, platform: "linux" }, "1.0.0").runArgs.includes("SWITCHYARD_LOCAL_INGRESS=off"));
+  assert.notEqual(renderContainer({ ...cfg, localIngress: true, localIngressHttpPort: 80 }, "1.0.0").hash, off.hash);
   assert.ok(on.runArgs.includes("SWITCHYARD_APPS_PORT=8282"));
   assert.notEqual(on.hash, off.hash);
   for (const override of [{}, { localIngress: true, localIngressHttpPort: 80 }, { localIngress: true, platform: "linux" }]) {

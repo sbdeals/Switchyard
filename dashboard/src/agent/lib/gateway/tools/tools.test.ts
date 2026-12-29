@@ -252,7 +252,7 @@ vi.mock("../../docker-tasks", () => ({
 vi.mock("../../domain-status-network", () => ({ checkDomainStatus: async () => ({ dns: yard.state.dns }) }));
 vi.mock("../../watch/page-check", () => {
   const check = async ({ host }: { host: string }) => ({ ...yard.state.page, url: `http://${host}`, status: 200, ms: 5 });
-  return { checkPage: check, waitForPage: check };
+  return { checkPage: check, waitForPage: vi.fn(check) };
 });
 
 import { listActivity, recordActivity } from "../../core/activity";
@@ -266,6 +266,7 @@ import type { Loss } from "../../loss";
 import { variableValues } from "../../shared-variables";
 import type { Kept, Owner } from "../../storage";
 import { parseEnvironment } from "../../validation";
+import { waitForPage } from "../../watch/page-check";
 import { seeWhetherItWorks } from "../deploy";
 import { changeAgentKey, createAgentKey, revokeAgentKey } from "../keys";
 import { framed } from "../page-frame";
@@ -368,6 +369,54 @@ describe("looking", () => {
 
   it("says who can open a page, before somebody sends its address to a friend", async () => {
     expect((await use("check_app", { app: "shop" })).text).toBe("WORKS: http://shop.localhost opens. Its title is “Hello”. Only this computer can open it. Nobody elsewhere can, until it gets a domain under its Networking tab.");
+  });
+
+  it("skips retries when local routing is disabled and still identifies a stopped app", async () => {
+    const words = "wasn't checked because local routing is disabled on this computer";
+    Object.assign(state.page, { state: "no-router", ok: false, words, routingDisabled: true });
+    vi.mocked(waitForPage).mockClear();
+    expect(await use("check_app", { app: "shop" })).toMatchObject({
+      text: `PAGE UNVERIFIED: shop is running. http://shop.localhost ${words}.`,
+      summary: "Checked shop: it runs, page unverified",
+    });
+    state.run.running = 0;
+    state.services[0].runtime = { health: "stopped", running: 0, desired: 0, total: 0 };
+    expect(await use("check_app", { app: "shop" })).toMatchObject({
+      ok: false, text: expect.stringMatching(/^NOT WORKING: .*shop is not running/), summary: "Checked shop: it isn't running",
+    });
+    expect(waitForPage).not.toHaveBeenCalled();
+  });
+
+  it("retries a router connection error without guessing the app's port", async () => {
+    const words = "couldn't be checked because Switchyard couldn't reach the router";
+    Object.assign(state.page, { state: "no-router", ok: false, words });
+    vi.mocked(waitForPage).mockClear();
+    const clock = hurry();
+    const result = await use("check_app", { app: "shop" });
+    clock.mockRestore();
+    expect(result.text).toBe(`PAGE UNVERIFIED: shop is running. http://shop.localhost ${words}.`);
+    expect(waitForPage).toHaveBeenCalled();
+  });
+
+  it("doesn't suggest removing storage or undo a deployment because local routing is disabled", async () => {
+    const disabled = { state: "no-router", ok: false, words: "wasn't checked because local routing is disabled on this computer", title: "", routingDisabled: true };
+    Object.assign(state, { after: disabled });
+    const result = await use("set_variables", { app: "shop", set: { COLOUR: "red" } });
+    expect(result.text).toMatch(/^PAGE UNVERIFIED: shop is running/);
+    expect(result.text).not.toContain("taken back");
+    state.kept = "copied";
+    const storage = await use("add_storage", { app: "shop", path: "/app/data" });
+    expect(storage.ok).toBe(true);
+    expect(storage.text).toMatch(/^PAGE UNVERIFIED\. shop is running/);
+    expect(storage.text).not.toContain("remove it");
+  });
+
+  it("reports a running app after a restart when local routing is disabled", async () => {
+    Object.assign(state.page, { state: "no-router", ok: false, words: "wasn't checked because local routing is disabled on this computer", routingDisabled: true });
+    const result = await use("app_power", { app: "shop", action: "restart" });
+    expect(result.ok).toBe(true);
+    expect(result.text).toContain("PAGE UNVERIFIED");
+    expect(result.summary).toContain("it runs, page unverified");
   });
 
   it("says in one line of the list where an app belongs, and below it what doesn't run", async () => {
@@ -617,7 +666,7 @@ describe("saying that it works", () => {
     const clock = vi.spyOn(Date, "now");
     clock.mockImplementation(() => clock.mock.calls.length * 1000);
     state.page = { state: "broken", ok: false, words: "answers with an error (500)", title: "" };
-    expect((await use("check_app", { app: "shop" })).text).toContain("error (500)");
+    expect(await use("check_app", { app: "shop" })).toMatchObject({ ok: false, text: expect.stringMatching(/^NOT WORKING: .*error \(500\)/) });
     expect([...known.keys()]).toEqual([]);
     clock.mockRestore();
     state.page = { state: "opens", ok: true, words: "opens", title: "Hello" };
@@ -629,6 +678,15 @@ describe("saying that it works", () => {
     Object.assign(state, { page: { ...state.page, title: "The old page" }, run: { ...state.run, leaving: 1 } });
     setTimeout(() => { state.run.leaving = 0; state.page = { ...state.page, title: "The new page" }; }, 700);
     expect((await use("app_power", { app: "shop", action: "restart" })).text).toMatch(/The new page/);
+  });
+
+  it("doesn't report a successful restart when the app fails the subsequent check", async () => {
+    const clock = hurry();
+    state.page = { state: "broken", ok: false, words: "answers with an error (500)", title: "" };
+    expect(await use("app_power", { app: "shop", action: "restart" })).toMatchObject({
+      ok: false, text: expect.stringMatching(/^NOT WORKING\./), summary: "shop failed its check after restart: its page answers with an error (500)",
+    });
+    clock.mockRestore();
   });
 
   it("switches an app off that keeps crashing, and says so when it is off already", async () => {
@@ -677,7 +735,7 @@ describe("saying that it works", () => {
       .toBe("NOT WORKING: http://shop.localhost answers with an error (500). shop runs, but something in it goes wrong. Read its log to find out. Before this it worked.");
     expect(await use("set_variables", { app: "shop", set: { COLOUR: "red" } })).toMatchObject({
       ok: false, summary: "Changed COLOUR of shop: its page answers with an error (500), as before",
-      text: expect.stringMatching(/^DONE, but shop still isn't working, as before: its page answers with an error \(500\)\. Tell the owner both\./),
+      text: expect.stringMatching(/^NOT WORKING: http:\/\/shop\.localhost answers with an error \(500\)\. shop runs, but something in it goes wrong\. Read its log to find out\. The same check failed before this change\./),
     });
     Object.assign(state, { run: { ...state.run, running: 0, stopped: 2, reason: "It crashed" } });
     expect((await use("set_variables", { app: "shop", set: { COLOUR: "blue" } })).text).toMatch(/^NOT WORKING: .*It crashed\..* It didn't work before this either\.\nCOLOUR was “red” before\.$/);

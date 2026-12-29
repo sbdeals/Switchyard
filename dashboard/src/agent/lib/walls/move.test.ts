@@ -42,6 +42,7 @@ vi.mock("./docker", () => {
 
 import { jobEnd, stopJob } from "../core/jobs";
 import { moveProject, planMove } from "./move";
+import { availableNetworks, idleNetworks } from "./networks";
 import { World as Pretend, net, place } from "./pretend";
 import { settle } from "./settle";
 import { readWalls } from "./state";
@@ -97,6 +98,27 @@ function nobodyLosesAnybody(): string[] {
 }
 
 describe("a project goes behind a wall", () => {
+  it("shows real project status but makes no network edits on older Dokploy", async () => {
+    shop();
+    const send = world.dokploy;
+    world.dokploy = async (path, init) => {
+      if (path === "network.all") throw Object.assign(new Error("No such procedure"), { status: 404 });
+      return send(path, init);
+    };
+    expect(await availableNetworks()).toBeNull();
+    expect(await readWalls()).toMatchObject([{ id: "shop", state: "open" }]);
+    expect(await idleNetworks()).toEqual([]);
+    await expect(planMove("shop", true)).rejects.toThrow("Update Dokploy");
+    await expect(moveProject("shop", true, OWNER)).rejects.toThrow("Update Dokploy");
+    expect(world.calls).toEqual([]);
+    expect(own.settings.open).toEqual([]);
+  });
+
+  it("does not mistake a network registry error for an unsupported version", async () => {
+    world.broken["network.all"] = "server error";
+    await expect(availableNetworks()).rejects.toThrow("server error");
+  });
+
   it("in an order in which everybody always reaches everybody", async () => {
     shop();
     const lost = nobodyLosesAnybody();

@@ -747,6 +747,9 @@ export async function placeOfCall(name: string, input: unknown): Promise<{ conve
       if (direct.length) {
         const [{ talk, turn, at }] = direct;
         const [{ step: id }] = turn.announced.splice(at, 1);
+        // Only a direct request from the owner can operate a connected controller.
+        // Events and background helpers can share the very same conversation.
+        if (name === "computer_use" && turn.asked?.event !== false) return stop();
         return {
           conversationId: talk.conversationId, signal: talk.calls.signal,
           onStep: (step: Step) => { turn.answer.step({ ...step, id, ours: true }); showPresence(); },
@@ -756,6 +759,7 @@ export async function placeOfCall(name: string, input: unknown): Promise<{ conve
       if (assistants.length) {
         const [one] = assistants;
         one.helper.announced.splice(one.helper.announced.indexOf(name), 1);
+        if (name === "computer_use") return stop();
         return by(one, one.id);
       }
       if ((!active.length && !present.length) || shared.stoppedAt > calledAt - ANNOUNCED_WITHIN_MS) return stop();

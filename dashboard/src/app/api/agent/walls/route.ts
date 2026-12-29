@@ -1,13 +1,18 @@
 import { answer, bodyOf, forOwner, nameOfOwner, Refusal } from "@/agent/lib/core/route";
 import { changeSettings, getSettings } from "@/agent/lib/core/settings";
+import { withSystemSession } from "@/agent/lib/dokploy";
 import { moveProject } from "@/agent/lib/walls/move";
+import { availableNetworks } from "@/agent/lib/walls/networks";
 import { readWalls } from "@/agent/lib/walls/state";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export const GET = (request: Request) => forOwner(request, async () =>
-  answer({ at: Date.now(), newProjects: getSettings("walls").newProjects, projects: await readWalls() }));
+export const GET = (request: Request) => forOwner(request, async () => {
+  const at = Date.now();
+  const [projects, networks] = await Promise.all([readWalls(), withSystemSession(availableNetworks)]);
+  return answer({ at, newProjects: getSettings("walls").newProjects, canMove: networks !== null, projects });
+});
 
 /** For new projects only: the others stay as they are. */
 export const PATCH = (request: Request) => forOwner(request, async () => {

@@ -42,7 +42,7 @@ vi.mock("../containers", async () => {
       if (world.oldDocker) throw new Refusal(`${who} needs Docker 28 or newer.`);
     },
     hasImage: async () => world.image,
-    ensureImage: does("download", () => { world.image = true; }),
+    ensureImage: vi.fn(does("download", () => { world.image = true; })),
     ensureBox: does("start", () => { world.running = true; }),
     stopBox: does("stop", () => { world.running = false; }),
     removeBox: does("remove", () => { world.running = false; }),
@@ -51,6 +51,7 @@ vi.mock("../containers", async () => {
 });
 
 const { readFileSync: actualRead } = await vi.importActual<typeof import("node:fs")>("node:fs");
+import { ensureImage } from "../containers";
 import { askVoice, refreshVoice, restVoice, switchVoiceOff, switchVoiceOn, voiceInfo } from "./box";
 import { VOICES } from "./voices";
 
@@ -149,6 +150,27 @@ describe("asleep and awake", () => {
 });
 
 describe("on and off", () => {
+  it.each([
+    [Object.assign(new Error("unexpected"), { statusCode: 404 }), "missing from the registry"],
+    [new Error("failed to resolve reference registry.example/voice:1: not found"), "missing from the registry"],
+    [new Error("manifest unknown"), "missing from the registry"],
+    [Object.assign(new Error("forbidden"), { statusCode: 403 }), "refused access"],
+    [new Error("pull access denied for registry.example/voice"), "refused access"],
+    [new Error("ETIMEDOUT"), "connection to the registry"],
+  ] as const)("explains a failed pull (%s) and lets the owner retry after installing the image", async (failure, reason) => {
+    world.settings.on = false;
+    world.image = false;
+    vi.mocked(ensureImage).mockRejectedValueOnce(failure);
+    switchVoiceOn();
+    await expect(world.jobs[0]).rejects.toThrow(reason);
+    expect(voiceInfo().state).toBe("off");
+    expect(world.did).not.toContain("start");
+    world.image = true;
+    switchVoiceOn();
+    await world.jobs[1];
+    expect(voiceInfo().state).toBe("on");
+  });
+
   it("is switched on only when it works", async () => {
     Object.assign(world, { settings: { on: false, voice: "Hadley", speak: "spoken" }, image: false });
     await expect(say()).rejects.toThrow("Voice is switched off.");

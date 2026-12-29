@@ -24,6 +24,27 @@ its linked notes unless you choose to keep them. Existing backups and data
 already sent to a provider are unaffected. In **Brain**, disconnecting a
 host model leaves the original in Ollama. Deleting it is a separate action.
 
+## Computer use
+
+To work on a separate computer, start the [NVIDIA NOCA controller](https://docs.nvidia.com/noca/docs/how-it-works/controllers)
+for the capability you need on that machine. Start with an isolated test
+account. A terminal command can read or change anything that account can.
+
+1. In **Settings → Computer use**, choose **Desktop**, **Browser** or **Terminal**.
+2. Enter a device name, its HTTPS address, the controller token and the CA
+   certificate in the form. Keep the token out of chat. Each connection is optional.
+3. In **Talk**, ask the assistant to list the desktop windows, open a page or
+   run a command. Review the device, action and model before choosing **Allow once**.
+   Window titles, accessibility text, page contents or command output may go
+   to your selected model. Desktop observation currently returns text and
+   geometry only. A subscription model can process that text off this computer.
+4. Use **Disconnect** in the same section to revoke access. Disconnecting
+   invalidates pending approvals. It cannot undo an action already performed.
+
+The built-in terminal still runs inside Agent's own computer. Computer use
+is available in direct conversations for both local and subscription models.
+Scheduled tasks and external MCP clients cannot operate a connected computer.
+
 ## Running from source
 
 Release builds provide two optional images. Before their first release,

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { About } from "@/agent/lib/about";
 import { api, problemText } from "@/agent/components/shell/api";
 import { useAssistant } from "@/agent/components/shell/assistant";
@@ -9,6 +9,7 @@ import { button, Problem, Waiting } from "@/agent/components/shell/panel-ui";
 import { useLoad } from "@/agent/components/shell/use-load";
 import { CopyButton, useSavedFlash } from "@/agent/components/service/primitives";
 import { Row, Section } from "./Section";
+import { ViewPicker } from "./ViewSection";
 
 const HOME = "https://github.com/sbdeals/switchyard";
 const LINK = "font-medium text-[var(--color-brand)] underline decoration-[var(--color-brand)]/40 underline-offset-[3px] hover:decoration-current";
@@ -31,7 +32,12 @@ export function AboutSection() {
   const { data, problem } = useLoad<About>("/api/agent/about", {});
   const { info } = useAssistant();
   return (
-    <Section title="About" line="What runs here, and where to get help.">
+    <Section title="About" line="Default view, updates and help.">
+      <div id="view" className="scroll-mt-8">
+        <Row title="Default view" line="Choose a view to open it now and remember it on this device.">
+          <ViewPicker />
+        </Row>
+      </div>
       <Problem text={problem} />
       {!data ? !problem && <Waiting lines={2} /> : (
         <>
@@ -54,7 +60,80 @@ export function AboutSection() {
   );
 }
 
-function Version({ about: { version, desktop } }: { about: About }) {
+type Channel = "stable" | "beta";
+type WindowsUpdates = {
+  getChannel(): Promise<Channel | null>;
+  setChannel(channel: Channel): Promise<Channel | null>;
+  check(): Promise<boolean>;
+  onChange(listener: (channel: Channel) => void): () => void;
+};
+
+/** Only the installed Windows client can change its own update channel. */
+export function Version({ about }: { about: About }) {
+  const [native, setNative] = useState<{ updates: WindowsUpdates; channel: Channel } | null>();
+  const [failed, setFailed] = useState("");
+  const [busy, setBusy] = useState<"check" | "switch">();
+
+  useEffect(() => {
+    const updates = (window as Window & { switchyardUpdates?: WindowsUpdates }).switchyardUpdates;
+    let pending = true;
+    const off = updates?.onChange((channel) => {
+      // A tray change supersedes an earlier read still in flight.
+      pending = false;
+      setNative({ updates, channel });
+      setFailed("");
+    });
+    void (updates?.getChannel() ?? Promise.resolve(null)).then((channel) => {
+      if (pending) setNative(updates && channel ? { updates, channel } : null);
+    }, () => {
+      if (pending) setFailed("Couldn’t read the update channel. Reopen Settings to try again.");
+    });
+    return () => { pending = false; off?.(); };
+  }, []);
+
+  if (native === undefined) return failed ? <Problem text={failed} /> : <Waiting lines={2} />;
+  if (!native) return <WebVersion about={about} />;
+  const { updates, channel } = native;
+  const run = async (wanted?: Channel) => {
+    setBusy(wanted ? "switch" : "check");
+    setFailed("");
+    try {
+      if (wanted) {
+        // The native confirmation may have been cancelled. Use the saved value.
+        const saved = await updates.setChannel(wanted);
+        if (saved) setNative((current) => current === native ? { updates, channel: saved } : current);
+        else setFailed("Couldn’t change the update channel. Try again.");
+      } else if (!await updates.check()) {
+        setFailed("Couldn’t start the update check. Try again.");
+      }
+    } catch {
+      setFailed(wanted ? "Couldn’t change the update channel. Try again." : "Couldn’t start the update check. Try again.");
+    } finally {
+      setBusy(undefined);
+    }
+  };
+  return (
+    <Row title={`Switchyard ${about.version}`}
+      action={<button type="button" disabled={!!busy} onClick={() => void run()} className={button.plain}>{busy === "check" ? "Checking…" : "Check for updates"}</button>}>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--color-rule)] pt-3">
+        <span className="text-sm font-medium">Update channel</span>
+        <div role="group" aria-label="Update channel" className="inline-flex rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-bg)] p-1">
+          {(["stable", "beta"] as const).map((value) => (
+            <button key={value} type="button" aria-pressed={channel === value} disabled={!!busy}
+              onClick={() => { if (value !== channel) void run(value); }}
+              className="min-h-9 rounded-lg px-4 text-sm font-medium text-[var(--color-fg-muted)] hover:text-[var(--color-fg)] focus-visible:outline-2 focus-visible:outline-[var(--color-brand)] disabled:opacity-60 aria-pressed:bg-[var(--color-brand-strong)] aria-pressed:text-white">
+              {value === "stable" ? "Stable" : "Beta"}
+            </button>
+          ))}
+        </div>
+      </div>
+      <p className="mt-2 text-[13px] leading-relaxed text-[var(--color-fg-muted)]">Beta gets features earlier and may be less reliable. Switching to Stable waits for the next stable release.</p>
+      <Problem text={failed} />
+    </Row>
+  );
+}
+
+function WebVersion({ about: { version, desktop } }: { about: About }) {
   const [found, setFound] = useState<{ newest: string; isNewer: boolean }>();
   const [failed, setFailed] = useState("");
   const [busy, setBusy] = useState(false);
@@ -76,7 +155,7 @@ function Version({ about: { version, desktop } }: { about: About }) {
   return (
     <Row
       title={version === "dev" ? "Switchyard, built from its source" : `Switchyard ${version}`}
-      line={<>{status}{desktop && " For beta updates on Windows, choose Beta under Update channel in the Switchyard tray menu."}</>}
+      line={<>{status}{desktop && " Choose Stable or Beta in the Windows app under Settings → About."}</>}
       action={!found?.isNewer && <button type="button" disabled={busy} onClick={() => void look()} className={button.plain}>{busy ? "Checking" : "Check for stable updates"}</button>}
     >
       {(failed || found?.isNewer) && (
@@ -84,7 +163,7 @@ function Version({ about: { version, desktop } }: { about: About }) {
           <Problem text={failed} />
           {found?.isNewer && (
             <>
-              <p>{desktop && "In the desktop app, choose Check for updates in the tray menu. "}To update from the command line, run this on the computer where Switchyard lives. <Out to={`${HOME}/releases/latest`}>What is new</Out></p>
+              <p>{desktop && "In the desktop app, choose Check for updates under Settings → About. "}To update from the command line, run this on the computer where Switchyard lives. <Out to={`${HOME}/releases/latest`}>What is new</Out></p>
               <p className="flex items-center justify-between gap-3 rounded-lg border border-[var(--color-border-strong)] bg-[var(--color-bg)] py-1.5 pl-3 pr-2 font-mono text-[13px] text-[var(--color-fg)]">
                 <span className="overflow-x-auto whitespace-nowrap">{update}</span><CopyButton text={update} />
               </p>

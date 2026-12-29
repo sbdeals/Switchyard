@@ -153,7 +153,7 @@ const checkApp = tool<{ app: string }>({
   run: async ({ app }, context) => {
     const service = await findApp(app, context.actor, { maxAgeMs: 0 });
     if (stateOf(service).busy) return { ok: true, target: targetOf(service), text: `${service.name} is ${stateOf(service).words}. Look again in a minute.`, summary: `Looked at ${service.name}: it is still being deployed` };
-    const { ok, text, short } = await seeWhetherItWorks(service, context, { since: Date.now() - RECENT_MS, waitMs: 4_000, asItIs: true });
+    const { ok, text, short, pageUnverified } = await seeWhetherItWorks(service, context, { since: Date.now() - RECENT_MS, waitMs: 4_000, asItIs: true });
     const [address] = domainsOf(service);
     const reach = ok && address ? reachOf(address.host) : null;
     const ports = reach && await openPorts(service.appName);
@@ -161,8 +161,8 @@ const checkApp = tool<{ app: string }>({
       : ` ${reachWords[reach]}${reach === "internet" ? "" : " Nobody elsewhere can, until it gets a domain under its Networking tab."}`;
     const but = ok && await besideThePage(service);
     return {
-      ok: true, target: targetOf(service), summary: `Checked ${service.name}: ${short}${but ? `, but ${but}` : ""}`,
-      text: `${ok ? "WORKS" : "NOT WORKING"}: ${text}${but ? ` But ${but}.` : ""}${who}`,
+      ok, target: targetOf(service), summary: `Checked ${service.name}: ${short}${but ? `, but ${but}` : ""}`,
+      text: `${ok ? "WORKS" : pageUnverified ? "PAGE UNVERIFIED" : "NOT WORKING"}: ${text}${but ? ` But ${but}.` : ""}${who}`,
     };
   },
 });

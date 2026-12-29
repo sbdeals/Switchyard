@@ -299,9 +299,10 @@ const appPower = tool<{ app: string; action: Power }>({
     await lifecycle(service, "start");
     forgetWorkspace();
     const works = await seeWhetherItWorks(await findApp(service.id, context.actor, { maxAgeMs: 0 }), context, { since, waitMs: 60_000 });
+    const started = works.ok || Boolean(works.pageUnverified && works.run?.running);
     return withWhatIsGone({
-      ok: works.ok, target: targetOf(service), text: `${works.ok ? "DONE" : "NOT WORKING"}. ${works.text}`,
-      summary: `${POWER[action].done} ${service.name}: ${works.short}`,
+      ok: started, target: targetOf(service), text: `${works.ok ? "DONE" : works.pageUnverified ? "PAGE UNVERIFIED" : "NOT WORKING"}. ${works.text}`,
+      summary: started ? `${POWER[action].done} ${service.name}: ${works.short}` : `${service.name} failed its check after ${action}: ${works.short}`,
     }, service, loss);
   },
 });
@@ -502,8 +503,8 @@ const addStorage = tool<{ app: string; path: string }>({
       const works = await seeWhetherItWorks(await findApp(service.id, context.actor, { maxAgeMs: 0 }), context, { since, waitMs: 60_000 });
       const copied = kept === "copied";
       return withWhatIsGone({
-        ok: works.ok, target: targetOf(service), summary: `${title}${copied ? `, with what was in ${names}` : ""}: ${works.short}`,
-        text: `${works.ok ? "DONE" : "NOT WORKING"}. ${works.text}${copied ? `\nWhat was in ${names} until now was copied and is in its storage.` : ""}${works.ok ? ""
+        ok: works.ok || Boolean(works.pageUnverified && works.run?.running), target: targetOf(service), summary: `${title}${copied ? `, with what was in ${names}` : ""}: ${works.short}`,
+        text: `${works.ok ? "DONE" : works.pageUnverified ? "PAGE UNVERIFIED" : "NOT WORKING"}. ${works.text}${copied ? `\nWhat was in ${names} until now was copied and is in its storage.` : ""}${works.ok || works.pageUnverified ? ""
           : "\nIf the storage is the reason, the owner can remove it under Volumes & mounts on the app's page. Then deploy it again. What is in the storage stays."}`,
       }, service, loss);
     }

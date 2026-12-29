@@ -78,7 +78,7 @@ installs — is in [cli.md](cli.md).
 ### First sign-in
 
 Owners and admins start in **[Agent](agent/dashboard-guide.md)**. To use the
-legacy workspace, choose **Simple** or **Pro** in [**Settings → Default view**](dashboard-guide.md#choose-your-default-view).
+legacy workspace, choose **Simple** or **Pro** in [**Settings → About → Default view**](dashboard-guide.md#choose-your-default-view).
 
 In an empty **Workspace**, the [three-step guide](dashboard-guide.md#first-run)
 helps you pick a goal, review AI setup and open the app catalog, AI setup

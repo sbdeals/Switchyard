@@ -129,6 +129,7 @@ async function desktop({ preferences, platform = "win32", writable = true, argv 
     "./updater.js": {
       initUpdater: (leave, channel) => { state.leave = leave; updates.channels.push(channel); },
       setUpdateChannel: (channel) => updates.channels.push(channel),
+      checkForUpdatesInteractive: async () => updates.checked = updates.channels.at(-1),
     },
   };
   for (const [name, script] of scripts) {
@@ -319,6 +320,105 @@ test("Windows tray confirms Beta, preserves login settings across restarts and r
   assert.deepEqual(again.updates.channels, ["beta", "stable"]);
   assert.equal(JSON.parse(again.updates.preferences).updateChannel, "stable");
   assert.equal(channel((await desktop({ platform: "darwin" })).tray), undefined);
+});
+
+// Exercise the same preload, owner check, native prompt and tray settings as
+// the installed app. Only Electron and disk I/O are replaced in this harness.
+function settingsBridge({ dashboardUrl, contents, ipc }, platform = "win32") {
+  contents.mainFrame = { url: dashboardUrl + "/agent/settings#about" };
+  const exposed = {};
+  const ipcRenderer = Object.assign(new EventEmitter(), {
+    invoke: (id, ...args) => ipc[id]({ sender: contents, senderFrame: contents.mainFrame }, ...args),
+  });
+  contents.send = (id, ...args) => ipcRenderer.emit(id, {}, ...args);
+  const contextBridge = { exposeInMainWorld: (key, object) => exposed[key] = object };
+  const { outputText } = ts.transpileModule(readFileSync(new URL("../src/preload.ts", import.meta.url), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  });
+  runInNewContext(outputText, { exports: {}, process: { platform }, require: () => ({ contextBridge, ipcRenderer }) });
+  return exposed;
+}
+
+test("About uses the actual Windows updater, honors cancel, and follows tray changes", async () => {
+  const state = await runningWindow();
+  const { updates, tray, dashboardUrl, events } = state;
+  const exposed = settingsBridge(state);
+  const bridge = exposed.switchyardUpdates;
+  assert.equal(await exposed.switchyardDesktop.getState(), null);
+  assert.equal(await bridge.getChannel(), "stable");
+  assert.deepEqual(events.at(-1), [dashboardUrl + "/api/agent/assistant", "include", "error"]);
+  const seen = [];
+  const unsubscribe = bridge.onChange((...args) => seen.push(args));
+  assert.equal(await bridge.setChannel("beta"), "stable");
+  assert.equal(updates.prompt.buttons[updates.prompt.defaultId], "Cancel");
+  assert.equal(updates.preferences, undefined);
+  updates.response = 0;
+  assert.equal(await bridge.setChannel("beta"), "beta");
+  assert.equal(await bridge.check(), true);
+  assert.equal(updates.checked, "beta");
+  await setImmediate();
+  const item = tray.menu.find((entry) => entry.label === "Update channel (Beta)");
+  assert.equal(item.submenu[1].checked, true);
+  assert.equal(JSON.parse(updates.preferences).updateChannel, "beta");
+  item.submenu[0].click();
+  await setImmediate();
+  assert.deepEqual(seen, [["beta"], ["stable"]]);
+  unsubscribe();
+  assert.equal(await bridge.setChannel("beta"), "beta");
+  assert.equal(await bridge.setChannel("stable"), "stable");
+  await setImmediate();
+  assert.deepEqual(seen, [["beta"], ["stable"]]);
+  assert.deepEqual(updates.channels, ["stable", "beta", "stable", "beta", "stable"]);
+  assert.equal(settingsBridge(state, "darwin").switchyardUpdates, undefined);
+});
+
+test("the update bridge rejects other windows, subframes, pages and sessions without owner access", async () => {
+  const state = await runningWindow();
+  const { contents, ipc, dashboardUrl, updates, events } = state;
+  const bridge = settingsBridge(state).switchyardUpdates;
+  const senderFrame = contents.mainFrame;
+  const before = events.length;
+  assert.equal(await ipc["updates:get"]({ sender: {}, senderFrame }), null);
+  assert.equal(await ipc["updates:get"]({ sender: contents, senderFrame: { ...senderFrame } }), null);
+  assert.equal(await ipc["updates:get"]({ sender: contents, senderFrame: null }), null);
+  for (const invalid of [null, "alpha", "https://invalid.test", { channel: "beta" }]) {
+    assert.equal(await bridge.setChannel(invalid), null);
+  }
+  for (const url of [dashboardUrl + "/login", dashboardUrl + "/agent", dashboardUrl + "/agent/settings-other",
+    "http://127.0.0.1:3102/agent/settings", "https://external.invalid/agent/settings", "http://user@127.0.0.1:3101/agent/settings"]) {
+    contents.mainFrame = { url };
+    assert.equal(await bridge.setChannel("beta"), null);
+    assert.equal(await bridge.check(), false);
+  }
+  assert.equal(events.length, before);
+  contents.mainFrame = senderFrame;
+  for (const response of [() => Response.json({}, { status: 403 }), () => new Response("<html/>"), () => { throw Error("offline"); }]) {
+    contents.session.fetch = response;
+    assert.equal(await bridge.getChannel(), null);
+    assert.equal(await bridge.setChannel("beta"), null);
+    assert.equal(await bridge.check(), false);
+  }
+  assert.equal(updates.prompt, undefined);
+  assert.equal(updates.checked, undefined);
+  assert.equal(updates.preferences, undefined);
+});
+
+test("About rechecks authorization across navigation and after the Beta prompt", async () => {
+  const state = await runningWindow();
+  const { contents, updates } = state;
+  const bridge = settingsBridge(state).switchyardUpdates;
+  updates.response = 0;
+  let calls = 0;
+  contents.session.fetch = async () => Response.json({}, { status: ++calls === 1 ? 200 : 403 });
+  await bridge.setChannel("beta");
+  assert.equal(calls, 2);
+  assert.equal(updates.preferences, undefined);
+  contents.session.fetch = async () => {
+    contents.mainFrame = { url: state.dashboardUrl + "/login" };
+    return Response.json({});
+  };
+  assert.equal(await bridge.check(), false);
+  assert.equal(updates.checked, undefined);
 });
 
 test("missing, invalid and unwritable preferences cannot opt into Beta", async () => {

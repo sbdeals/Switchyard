@@ -22,9 +22,9 @@ import type { ReadyInfo, UiState } from "./orchestrator.js";
 import { Orchestrator } from "./orchestrator.js";
 import { augmentPath, DOCKER_INSTALL_DOCS_URL, DOCKER_LICENSE_URL } from "./prereqs.js";
 import { loadSettings, saveSettings } from "./settings.js";
-import { createClientTray, createTray, refreshTray, TrayDeps } from "./tray.js";
+import { chooseUpdateChannel, createClientTray, createTray, refreshTray, TrayDeps } from "./tray.js";
 import { checkForUpdatesInteractive, initUpdater, setUpdateChannel } from "./updater.js";
-import { isAgentPage, isTrustedIpcSender, navigationDecision, pageAfterSignIn, permissionDecision, shouldShowStatusOnLoadFailure } from "./url-policy.js";
+import { isAgentPage, isTrustedIpcSender, isUpdateSettingsFrame, isUpdateSettingsPage, navigationDecision, pageAfterSignIn, permissionDecision, shouldShowStatusOnLoadFailure } from "./url-policy.js";
 import { DESKTOP_VERSION } from "./version.js";
 
 const SMOKE = process.env.SWITCHYARD_DESKTOP_SMOKE === "1";
@@ -451,7 +451,27 @@ function wireOrchestrator(): void {
   });
 }
 
-// ---- IPC (status view → main) -----------------------------------------------------
+// ---- IPC -----------------------------------------------------------------------
+
+// The shared Settings URL is also available to members. Ask the local dashboard
+// to check the active session. Never take an origin or a role from the renderer.
+async function canManageUpdates(event: Electron.IpcMainInvokeEvent): Promise<boolean> {
+  const info = ready;
+  if (!info || process.platform !== "win32" || !app.isPackaged || client) return false;
+  const here = () => !quitting && currentView === "dashboard" && ready === info &&
+    liveWindow()?.webContents === event.sender &&
+    isUpdateSettingsFrame(event.senderFrame, event.sender.mainFrame, info.dashboardUrl);
+  try {
+    if (!here()) return false;
+    const response = await event.sender.session.fetch(info.dashboardUrl + "/api/agent/assistant", {
+      credentials: "include", redirect: "error", signal: AbortSignal.timeout(8_000),
+    });
+    await response.body?.cancel();
+    return response.status === 200 && !!response.headers.get("content-type")?.startsWith("application/json") && here();
+  } catch {
+    return false;
+  }
+}
 
 function wireIpc(): void {
   ipcMain.handle("getState", (e) => {
@@ -459,10 +479,21 @@ function wireIpc(): void {
     return statusForWindow(orchestrator.snapshot());
   });
   ipcMain.handle("action", async (e, id: unknown, payload: unknown) => {
-    // The dashboard is web content — only the bundled status view may drive the app.
+    // Only the bundled status view may drive the setup wizard or the stack.
     if (quitting || !isTrustedIpcSender(e.senderFrame, liveWindow()?.webContents.mainFrame, STATUS_FILE_PATH)) return;
     if (typeof id !== "string") return;
     await dispatchAction(id, payload);
+  });
+  ipcMain.handle("updates:get", async (e) => await canManageUpdates(e) ? settings.updateChannel : null);
+  ipcMain.handle("updates:set", async (e, channel: unknown) => {
+    if ((channel !== "stable" && channel !== "beta") || !(await canManageUpdates(e))) return null;
+    await chooseUpdateChannel(trayDeps(), channel, () => canManageUpdates(e));
+    return settings.updateChannel;
+  });
+  ipcMain.handle("updates:check", async (e) => {
+    if (!(await canManageUpdates(e))) return false;
+    await checkForUpdatesInteractive();
+    return true;
   });
 }
 
@@ -520,6 +551,12 @@ function trayDeps(): TrayDeps {
       }
       settings.updateChannel = channel;
       void setUpdateChannel(channel);
+      // No setting is sent to the page. An open About section reads it again
+      // through the same owner check, including changes made from the tray.
+      const target = liveWindow();
+      if (target && ready && isUpdateSettingsPage(target.webContents.getURL(), ready.dashboardUrl)) {
+        target.webContents.send("updates:changed");
+      }
     },
     getOpenAtLogin: () => settings.openAtLogin,
     setOpenAtLogin: (value: boolean) => {

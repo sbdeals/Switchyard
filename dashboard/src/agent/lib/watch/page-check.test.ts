@@ -5,6 +5,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vite
 /** The router of these tests is a small server on a free port. The code under test asks for port 80 and 443. */
 const router = vi.hoisted(() => ({ port: 0, down: false, certificate: { authorized: true, error: "", ends: "Jan  1 00:00:00 2099 GMT" }, asked: [] as { port: number; host: string; path: string; cookie?: string }[] }));
 vi.mock("server-only", () => ({}));
+const listContainers = vi.hoisted(() => vi.fn());
+vi.mock("dockerode", () => ({ default: class { listContainers = listContainers; } }));
 vi.mock("node:http", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:http")>();
   const request = (options: import("node:http").RequestOptions, read: (response: import("node:http").IncomingMessage) => void) => {
@@ -39,7 +41,7 @@ vi.mock("node:https", async () => {
 });
 
 import { ownVisits } from "./own-visits";
-import { checkPage } from "./page-check";
+import { checkPage, waitForPage } from "./page-check";
 
 const shop = { host: "shop.localhost", https: false, path: "/" };
 let server: Server;
@@ -51,6 +53,7 @@ beforeAll(async () => {
 });
 afterAll(() => { server.closeAllConnections(); server.close(); });
 beforeEach(() => {
+  listContainers.mockReset();
   router.asked = [];
   router.down = false;
   router.certificate = { authorized: true, error: "", ends: "Jan  1 00:00:00 2099 GMT" };
@@ -195,13 +198,42 @@ it("remembers its own visits, so that nobody takes them for visitors", async () 
 
 it("says when the router itself is gone", async () => {
   router.down = true;
-  expect(await checkPage(shop)).toMatchObject({ state: "no-router", ok: false });
+  expect(await checkPage(shop)).toMatchObject({ state: "no-router", ok: false, words: expect.stringContaining("couldn't reach the router") });
+});
+
+it("skips DNS and retries when Desktop routing is disabled and no other router is running", async () => {
+  vi.stubEnv("SWITCHYARD_LOCAL_INGRESS", "off");
+  listContainers.mockResolvedValue([]);
+  expect(await waitForPage(shop, { forMs: 60_000 })).toMatchObject({
+    state: "no-router", ok: false, routingDisabled: true, words: expect.stringContaining("local routing is disabled"),
+  });
+  expect(listContainers).toHaveBeenCalledTimes(1);
+  expect(router.asked).toHaveLength(0);
+});
+
+it("can still use an existing Dokploy router with Desktop routing disabled", async () => {
+  vi.stubEnv("SWITCHYARD_LOCAL_INGRESS", "off");
+  listContainers.mockResolvedValue([{ Names: ["/dokploy-traefik"], State: "running", Labels: {} }]);
+  app = html("<h1>Hello</h1>");
+  expect(await checkPage(shop)).toMatchObject({ state: "opens", ok: true });
+  expect(router.asked).toHaveLength(1);
+});
+
+it("doesn't assume routing is disabled when the Docker inventory fails", async () => {
+  vi.stubEnv("SWITCHYARD_LOCAL_INGRESS", "off");
+  listContainers.mockRejectedValue(new Error("Docker unavailable"));
+  const page = await checkPage(shop);
+  expect(page.state).toBe("no-router");
+  expect(page.routingDisabled).toBeUndefined();
+  expect(router.asked).toHaveLength(0);
 });
 
 it("does not try absent router names when the watch selected one running router", async () => {
+  vi.stubEnv("SWITCHYARD_LOCAL_INGRESS", "off");
   router.down = true;
   expect(await checkPage(shop, { router: "switchyard-traefik" })).toMatchObject({ state: "no-router" });
   expect(router.asked).toHaveLength(1);
+  expect(listContainers).not.toHaveBeenCalled();
 });
 
 it("knows until when the certificate is good, and what is wrong with it", async () => {

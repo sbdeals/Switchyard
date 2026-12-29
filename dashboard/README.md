@@ -7,7 +7,7 @@ Built with Next.js 16 (App Router) + TypeScript + Tailwind v4 + Framer Motion.
 
 ## Navigation and motion
 
-Owners and admins start in **Agent**. In **Settings → Default view**, choose
+Owners and admins start in **Agent**. In **Settings → About → Default view**, choose
 **Agent**, **Simple** or **Pro** to [save and open a view](../docs/dashboard-guide.md#choose-your-default-view)
 in this browser on this device. The legacy **Simple** and **Pro** workspace
 includes a **View settings** link. **Pro** exposes more of the toolbar, canvas

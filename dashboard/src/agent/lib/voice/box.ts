@@ -13,6 +13,7 @@ import { runningJob, startJob, stopJob } from "../core/jobs";
 import { Refusal, SEE_LOG } from "../core/route";
 import { changeSettings, getSettings } from "../core/settings";
 import type { Job } from "../core/types";
+import { redactErrorMessage } from "../error-redaction";
 import type { VoiceInfo } from "./types";
 
 /** Its container and its network. */
@@ -26,6 +27,20 @@ const SLEEPS_AFTER_MS = 10 * 60_000;
 
 const TOO_OLD = "The processor of this computer is too old to speak. It still understands you.";
 const DID_NOT_START = `Voice didn't start. Try again. ${SEE_LOG}`;
+
+// Docker can fail before the pull starts (HTTP status) or while reading its
+// progress stream (message only). Keep registry details out of the UI.
+function downloadProblem(error: unknown): string {
+  const status = (error as { statusCode?: number } | null)?.statusCode;
+  const reason = error instanceof Error ? error.message : "";
+  if (status === 404 || /manifest unknown|failed to resolve reference .*not found/i.test(reason)) {
+    return "The voice image for this build is missing from the registry. Update Switchyard or install the matching voice image in Docker, then try again.";
+  }
+  if (status === 403 || status === 401 || /pull access denied|unauthorized/i.test(reason)) {
+    return "The registry refused access to the voice image. Check the image permissions and try again.";
+  }
+  return "Docker couldn't download the voice image. Check its connection to the registry and try again.";
+}
 
 type Skill = "hear" | "say";
 interface Life {
@@ -120,8 +135,8 @@ export function switchVoiceOn(): Job {
       if (bavail * bsize < 2 * GB) throw new Refusal(`Only ${(bavail * bsize / GB).toFixed(1)} GB of disk space are free. The voice needs 1 GB, and some has to stay free. Make room first.`);
       await ensureImage(IMAGE, (note, value) => progress(value, note), signal).catch((error) => {
         signal.throwIfAborted();
-        console.error("[voice] download:", error instanceof Error ? error.message : error);
-        throw new Refusal("The download didn't work. Is this computer connected to the internet?");
+        console.error("[voice] download:", redactErrorMessage(error, "Voice image pull failed."));
+        throw new Refusal(downloadProblem(error));
       });
     }
     progress(null, "Starting it");

@@ -188,6 +188,18 @@ jobs:
           push: true
           platforms: linux/amd64,linux/arm64
           tags: ${{ steps.helper.outputs.name }}
+      - name: Verify public voice download and offline speech
+        if: matrix.image == 'voice'
+        timeout-minutes: 10
+        env:
+          VOICE_IMAGE: ${{ steps.helper.outputs.name }}
+        run: |
+          # A signed-in builder can see an image that the installed app cannot.
+          docker --config "$(mktemp -d)" pull "$VOICE_IMAGE"
+          id=$(docker run -d --pull=never --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --memory 1g --pids-limit 128 "$VOICE_IMAGE")
+          trap 'docker rm -f "$id" >/dev/null' EXIT
+          docker exec -i "$id" python - < voice/check.py
 
   image:
     needs: [check, helpers]

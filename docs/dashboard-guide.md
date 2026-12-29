@@ -12,7 +12,9 @@ The screenshots show a small shop: the apps `storefront`, `api`, `worker` and `a
 
 ## Choose your default view
 
-Open http://localhost:3001. Owners and admins start in **[Agent](agent/dashboard-guide.md)** by default. Under **Settings → Default view**, select **Agent**, **Simple** or **Pro**. Each button opens that view immediately and saves it for this browser on this device. In the legacy workspace, use **View settings** to return to the same choices. Switching views leaves permissions unchanged.
+Open http://localhost:3001. Owners and admins start in **[Agent](agent/dashboard-guide.md)** by default. In **Settings**, use **Views & updates** to jump to **About**. Under **Default view**, select **Agent**, **Simple** or **Pro**. Each button opens that view immediately and saves it for this browser on this device. In the legacy workspace, use **View settings** to return to the same choices. Switching views leaves permissions unchanged.
+
+In the Windows app, **Settings → About → Update channel** lets you choose **Stable** or **Beta** for future updates. This is separate from the view. **Check for updates** uses the selected channel. A web browser can check for stable versions but can't change your Windows settings.
 
 To visit the legacy workspace once, open `/?workspace=1` on your Switchyard server. Existing links to specific pages and services still open directly and leave your default unchanged.
 

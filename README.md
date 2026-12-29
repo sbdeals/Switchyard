@@ -27,7 +27,7 @@ to a single project or environment. Viewers can inspect services and deployments
 Operators can also start and stop existing services.
 
 The dashboard opens in **[Agent](docs/agent/dashboard-guide.md)** by default
-for owners and admins. Prefer the legacy workspace? In **Settings → Default view**,
+for owners and admins. Prefer the legacy workspace? In **Settings → About → Default view**,
 choose **Simple** for guided tasks or **Pro** for more controls. Your choice
 opens immediately and is saved in this browser on this device. Use **View settings**
 in the workspace to switch back.
@@ -143,8 +143,8 @@ control-plane-only scope.
 > [Docker's backup/restore guide](https://docs.docker.com/desktop/settings-and-maintenance/backup-and-restore/)
 > and [Dokploy database backups](https://docs.dokploy.com/docs/core/databases/backups).
 
-Windows updates default to **Stable**. To try preview builds, open the
-Switchyard tray menu and choose **Update channel (Stable) → Beta → Use Beta**.
+Windows updates default to **Stable**. To try preview builds, open **Settings → About**
+in the Windows app, select **Beta** under **Update channel** and confirm **Use Beta**.
 Switching back waits for a newer stable release. See
 [desktop updates](desktop/README.md#desktop-updates) for details.
 

@@ -415,6 +415,14 @@ describe("its helpers", () => {
     expect(listMessages(id).filter(({ role }) => role === "assistant").map(({ content }) => content)).toEqual(["Two helpers are on it.", "Immich fits best."]);
   });
 
+  it("does not let a background helper operate a connected computer", async () => {
+    const { session } = await sentOut();
+    helper(session, "h1", "tool", { tool_name: "mcp__switchyard__computer_use" });
+    const place = await placeOfCall("computer_use", { action: "observe" });
+    expect(place.signal.aborted).toBe(true);
+    expect(place.conversationId).toBeUndefined();
+  });
+
   it("show their questions in the conversation that sent them, whoever else has helpers out", async () => {
     const one = await sentOut();
     const two = await sentOut();
@@ -539,6 +547,24 @@ describe("which conversation a tool call belongs to", () => {
     place.onStep!({ id: "x", title: "Read the log of news", state: "done", startedAt: 1, ms: 1 });
     expect(steps(two.id).slice(-1)).toEqual([expect.objectContaining({ id: "b", title: "Read the log of news", state: "done" })]);
     expect((await placeOfCall("read_logs", { lines: 5, app: "shop" })).conversationId).toBe(one.id);
+  });
+
+  it("allows a connected computer only on a direct request, even when an event reuses the same chat", async () => {
+    const { id, begin, session } = await talk("Read my windows");
+    const locate = (tool_id: string) => {
+      const args = { action: "observe" };
+      say(session, "tool.start", { tool_id, name: "mcp__switchyard__computer_use", args });
+      return placeOfCall("computer_use", args);
+    };
+    begin();
+    expect((await locate("direct")).conversationId).toBe(id);
+    completes(session);
+    await tell(id, "A scheduled check finished.");
+    await settled();
+    beginsWithLast();
+    const place = await locate("event");
+    expect(place.signal.aborted).toBe(true);
+    expect(place.conversationId).toBeUndefined();
   });
 
   it("knows whether the owner only wants an answer there", async () => {

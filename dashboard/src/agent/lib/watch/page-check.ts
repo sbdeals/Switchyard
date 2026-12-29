@@ -12,6 +12,7 @@ import { beginningOf } from "../cut";
 import type { AppDomain } from "../dokploy";
 import { htmlText } from "../html-text";
 import { certificateError, observeCertificate } from "../tls-diagnostics";
+import { runningRouter, within } from "./docker";
 import { rememberVisit } from "./own-visits";
 
 export type PageState =
@@ -33,6 +34,8 @@ export type PageState =
 export interface PageCheck {
   state: PageState;
   ok: boolean;
+  /** No router was requested on Desktop and none is running. Retrying won't change that. */
+  routingDisabled?: true;
   url: string;
   status: number | null;
   title: string | null;
@@ -228,8 +231,22 @@ export async function checkPage(address: Address, { signal, timeoutMs = TIMEOUT_
     title: answer && state === "opens" ? titleOf(answer) : null, ms: Date.now() - startedAt,
     said: answer && answer.status >= 400 ? textOf(answer) : null, certificateEnds: answer?.ends ?? null,
   });
+  const checking = signal ? AbortSignal.any([signal, limit]) : limit;
+  signal?.throwIfAborted();
+  if (!router && process.env.SWITCHYARD_LOCAL_INGRESS === "off") {
+    try {
+      router = await within(runningRouter(checking), timeoutMs);
+    } catch {
+      signal?.throwIfAborted();
+      return result("no-router", "couldn't be checked because Switchyard couldn't look up the local router");
+    }
+    signal?.throwIfAborted();
+    if (!router) {
+      return { ...result("no-router", "wasn't checked because local routing is disabled on this computer"), routingDisabled: true };
+    }
+  }
   try {
-    const seen = await visit(address, signal ? AbortSignal.any([signal, limit]) : limit, router);
+    const seen = await visit(address, checking, router);
     const { state, words } = judge(seen);
     return result(state, words, seen.answer);
   } catch (error) {
@@ -239,7 +256,7 @@ export async function checkPage(address: Address, { signal, timeoutMs = TIMEOUT_
     }
     const seconds = Math.round(timeoutMs / 1000);
     if (limit.aborted) return result("silent", `doesn't answer within ${seconds} second${seconds === 1 ? "" : "s"}`);
-    if (NO_CONNECTION.has(cause(error))) return result("no-router", "can't be reached, because the router that all addresses go through isn't running");
+    if (NO_CONNECTION.has(cause(error))) return result("no-router", "couldn't be checked because Switchyard couldn't reach the router");
     return result("silent", "breaks off without an answer");
   }
 }
@@ -254,7 +271,7 @@ export async function waitForPage(address: Address, { signal, forMs }: { signal?
   const until = Date.now() + forMs;
   for (;;) {
     const check = await checkPage(address, { signal, timeoutMs: Math.max(1_000, Math.min(TIMEOUT_MS, until - Date.now())) });
-    if (check.ok || Date.now() >= until) return check;
+    if (check.ok || check.routingDisabled || Date.now() >= until) return check;
     await pause(1_000, signal);
     signal?.throwIfAborted();
   }

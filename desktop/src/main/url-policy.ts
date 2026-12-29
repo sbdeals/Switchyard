@@ -102,6 +102,21 @@ function sameFrame(a: FrameLike, b: FrameLike): boolean {
   );
 }
 
+/** Only the active Settings page on this installation can use the Windows updater. */
+export function isUpdateSettingsFrame(
+  sender: FrameLike | null | undefined,
+  main: FrameLike | undefined,
+  dashboardUrl: string,
+): boolean {
+  return !!sender && !!main && sameFrame(sender, main) && sender.url === main.url && isUpdateSettingsPage(sender.url, dashboardUrl);
+}
+
+export function isUpdateSettingsPage(url: string, dashboardUrl: string): boolean {
+  const page = parseUrl(url);
+  return isHttpUrl(page) && page.protocol === "http:" && page.hostname === "127.0.0.1"
+    && page.origin === dashboardUrl && page.pathname === "/agent/settings";
+}
+
 export function isTrustedIpcSender(
   senderFrame: FrameLike | null | undefined,
   mainFrame: FrameLike | undefined,

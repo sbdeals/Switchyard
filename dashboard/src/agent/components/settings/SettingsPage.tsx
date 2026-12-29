@@ -3,11 +3,13 @@
 import { useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { Page } from "@/agent/components/shell/Page";
+import { button } from "@/agent/components/shell/panel-ui";
 import { useAgain } from "@/agent/components/shell/use-load";
 import { AboutSection } from "./AboutSection";
 import { AssistantSection } from "./AssistantSection";
 import { AssistantsSection } from "./AssistantsSection";
 import { BackupSection } from "./BackupSection";
+import { ComputerSection } from "./ComputerSection";
 import { MessagesSection } from "./MessagesSection";
 import { SignInSection } from "./SignInSection";
 import { ViewSection } from "./ViewSection";
@@ -16,9 +18,9 @@ import { WallsSection } from "./WallsSection";
 
 /** Each part brings its own section, with its own loading and its own problems. The ids are used in links (/agent/settings#backups). */
 const SECTIONS = [
-  { id: "view", Section: ViewSection },
   { id: "assistant", Section: AssistantSection },
   { id: "voice", Section: VoiceSection },
+  { id: "computer", Section: ComputerSection },
   { id: "messages", Section: MessagesSection },
   { id: "others", Section: AssistantsSection },
   { id: "walls", Section: WallsSection },
@@ -45,7 +47,8 @@ function useNamedPart() {
 export function SettingsPage() {
   useNamedPart();
   return (
-    <Page title="Settings" line="What your assistant may do, who else may come in, and how your things are kept safe.">
+    <Page title="Settings" line="Manage your assistant, voice, access and backups."
+      action={<a href="#about" className={button.plain}>Views &amp; updates</a>}>
       {SECTIONS.map(({ id, Section }) => <div key={id} id={id} className="scroll-mt-8 empty:hidden"><Section /></div>)}
     </Page>
   );
