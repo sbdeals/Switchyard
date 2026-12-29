@@ -29,13 +29,18 @@ export function computerTools(): Tool[] {
   const actions = nocaActions.filter((action) => available.some(({ controller }) => controllerFor(action) === controller));
   if (!actions.length) return [];
 
-  function check(raw: NocaInput, { actor, signal }: ToolContext) {
+  function check(raw: NocaInput, { actor, signal }: ToolContext, desktopTurn: typeof import("../assistant/engine").desktopTurn) {
     const conversation = actor.kind === "assistant" && !actor.keyId && actor.conversationId && getConversation(actor.conversationId);
     if (!conversation || !["chat", "voice"].includes(conversation.source) || !getSettings("assistant").on || signal.aborted) {
       throw new Refusal("Computer access needs a direct request from the owner in Talk.");
     }
     const brain = chosenBrain();
     if (!brain) throw new Refusal("Choose a brain in Switchyard first.");
+    // The model proxy can finish an existing answer with the previous cloud
+    // provider. A card naming the new selection cannot authorize that recipient.
+    const turn = desktopTurn(conversation.id);
+    if (!turn) throw new Refusal("Computer access needs an active request from you in Talk.");
+    if (turn.model !== modelKey(brain)) throw new Refusal("The brain changed since this request began. Ask again in Talk.");
     const input = validateNoca(raw);
     const device = available.find(({ controller }) => controllerFor(input.action) === controller);
     if (!device) throw new Refusal("Connect this controller in Settings first.");
@@ -45,7 +50,7 @@ export function computerTools(): Tool[] {
       throw new Refusal("This looks like a secret. Ask the owner to enter it on the device.");
     }
     const target = { kind: "computer" as const, id: `noca.${device.controller}`, name: device.name };
-    return { input, device, target, brain, conversationId: conversation.id };
+    return { input, device, target, brain, conversationId: conversation.id, turn };
   }
 
   return [tool<NocaInput>({
@@ -66,14 +71,12 @@ export function computerTools(): Tool[] {
     },
     doing: ({ action }) => `Requesting computer access for ${action}`,
     async plan(raw, context: RunContext) {
-      const { input, device, target, brain, conversationId } = check(raw, context);
+      const { input, device, target, brain, conversationId, turn } = check(raw, context, (await import("../assistant/engine")).desktopTurn);
       delete context.desktopTask;
       const task = device.controller === "computer" && device.taskMode === true;
       if (task) {
-        const turn = (await import("../assistant/engine")).desktopTurn(conversationId);
-        if (!turn || context.signal.aborted) throw new Refusal("Computer access needs an active request from you in Talk.");
         context.desktopTask = {
-          controller: "computer", conversationId, turnId: turn.id, model: modelKey(brain),
+          controller: "computer", conversationId, turnId: turn.id, model: turn.model,
           revision: device.revision, permissionRevision: device.permissionRevision,
         };
       }
@@ -89,17 +92,16 @@ export function computerTools(): Tool[] {
           : `${data} may contain private information. The result goes to ${brain.label}.`,
         lines, target, risk: "danger", final: true, verb: task ? "Allow this task" : "Allow once",
         // The gateway replans before executing. A replacement with the same display name is a different device.
-        stamp: JSON.stringify([device.revision, device.permissionRevision, context.desktopTask, modelKey(brain), brain.label, lines]),
+        stamp: JSON.stringify([device.revision, device.permissionRevision, context.desktopTask, turn.id, turn.model, brain.label, lines]),
       };
     },
     async run(raw, context: RunContext) {
-      const { input, device, target, brain, conversationId } = check(raw, context);
-      const recipient = modelKey(brain);
+      const { input, device, target, conversationId, turn } = check(raw, context, (await import("../assistant/engine")).desktopTurn);
+      const recipient = turn.model;
       let desktop: AbortSignal | null = null;
       if (device.controller === "computer" && device.taskMode === true) {
         const task = context.desktopTask;
-        const turn = (await import("../assistant/engine")).desktopTurn(conversationId);
-        if (!task || !turn || context.signal.aborted || task.turnId !== turn.id || task.conversationId !== conversationId ||
+        if (!task || task.turnId !== turn.id || task.conversationId !== conversationId ||
             task.revision !== device.revision || task.permissionRevision !== device.permissionRevision || task.model !== recipient) {
           throw new Refusal("The desktop task changed. Ask again in Talk.");
         }
@@ -110,7 +112,7 @@ export function computerTools(): Tool[] {
         if (!desktop) throw new Refusal("Computer access for this task ended.");
       }
       const output = await withController(device.controller, device.revision, async (connection, disconnected) => {
-        const signal = AbortSignal.any([context.signal, disconnected, ...(desktop ? [desktop] : [])]);
+        const signal = AbortSignal.any([context.signal, turn.signal, disconnected, ...(desktop ? [desktop] : [])]);
         signal.throwIfAborted();
         const scope = JSON.stringify([device.revision, context.actor.conversationId]);
         const text = await runNoca(connection, input, signal, scope);

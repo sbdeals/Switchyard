@@ -27,6 +27,7 @@ import { findTool, offeredTools } from "../gateway/registry";
 import { answerApproval, callTool } from "../gateway/run";
 import type { ToolContext } from "../gateway/types";
 import { forgetWorkspace } from "../gateway/workspace";
+import { chosenBrain, modelKey } from "../models/brain";
 import { runNoca, type NocaController } from "./noca";
 import { confirmDesktop, desktopSession, revokeGrant } from "./session";
 import { changeController, listControllers } from "./settings";
@@ -38,9 +39,16 @@ const connect = (controller: NocaController) => changeController({
   action: "connect", controller, name: "Lab", consent: true, origin: "https://device.test", token, ca: "test-ca",
 });
 const disconnect = () => changeController({ action: "disconnect", ...listControllers()[0] });
+function beginTurn() {
+  const abort = new AbortController();
+  const turn = { id: crypto.randomUUID(), model: modelKey(chosenBrain()!), signal: abort.signal, cancel: vi.fn(() => abort.abort()) };
+  vi.mocked(desktopTurn).mockReturnValue(turn);
+  return turn;
+}
 const local = () => {
   const model = { model: "local-1", name: "Local model", vision: false, price: null, maxOutput: null, contextLength: 8192 };
   changeSettings("brain", { id: "local", model: model.model, choices: { local: model } });
+  beginTurn();
 };
 let context: ToolContext;
 
@@ -50,9 +58,10 @@ beforeEach(() => {
   closeDb();
   forgetWorkspace();
   vi.mocked(runNoca).mockReset();
-  vi.mocked(desktopTurn).mockReset().mockReturnValue(null);
+  vi.mocked(desktopTurn).mockReset();
   changeSettings("assistant", { on: true, care: "final" });
   changeSettings("brain", { id: "chatgpt", model: "Astra" });
+  beginTurn();
   const actor = { kind: "assistant" as const, name: "Phil", conversationId: createConversation().id };
   context = { actor, signal: new AbortController().signal, note: vi.fn(), later: vi.fn(), fields: {} };
 });
@@ -161,11 +170,8 @@ describe("Windows desktop task permission", () => {
       action: "connect", controller: "computer", name: "Windows", consent: true,
       origin: "https://host.docker.internal:18963", token, ca: "test-ca",
     });
-    const abort = new AbortController();
-    const turn = { id: crypto.randomUUID(), signal: abort.signal, cancel: vi.fn(() => abort.abort()) };
-    vi.mocked(desktopTurn).mockReturnValue(turn);
     vi.mocked(runNoca).mockResolvedValue("Window list");
-    return turn;
+    return beginTurn();
   };
   const request = async () => {
     const result = callTool("computer_use", observe, { actor: context.actor, waitMs: 4000 });
@@ -202,8 +208,19 @@ describe("Windows desktop task permission", () => {
     expect(desktopSession()).toBeNull();
   });
 
-  it("rejects a delayed approval in another turn of the same conversation", async () => {
+  it.each([true, false])("refuses a model switch before the first call without asking or reading (task mode %s)", async taskMode => {
+    prepare();
+    if (!taskMode) changeController({ action: "mode", ...listControllers()[0], taskMode });
+    changeSettings("brain", { id: "openai", model: "different-cloud" });
+    const result = await callTool("computer_use", observe, { actor: context.actor, waitMs: 1 });
+    expect(result.text).toContain("brain changed");
+    expect(listApprovals()).toHaveLength(0);
+    expect(runNoca).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("rejects a delayed approval in another turn of the same conversation (task mode %s)", async taskMode => {
     const turn = prepare();
+    if (!taskMode) changeController({ action: "mode", ...listControllers()[0], taskMode });
     const { card, result } = await request();
     vi.mocked(desktopTurn).mockReturnValue({ ...turn, id: crypto.randomUUID() });
     answerApproval(card.id, "approved", "Fixture owner");
@@ -231,6 +248,7 @@ describe("Windows desktop task permission", () => {
     expect(denied.ok).toBe(false);
     expect(listApprovals()).toHaveLength(0);
     changeController({ action: "mode", ...listControllers()[0], taskMode: false });
+    beginTurn();
     const { result, card } = await request();
     expect(card.plan.verb).toBe("Allow once");
     answerApproval(card.id, "approved", "Fixture owner");

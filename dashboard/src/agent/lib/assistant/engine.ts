@@ -20,7 +20,7 @@ import type { Conversation, ConversationSource, Message, MessageStatus, Presence
 import { safeForAssistant } from "../gateway/redact";
 import { onLateOutcome, type LateOutcome } from "../gateway/run";
 import { findTool } from "../gateway/registry";
-import { activeBrain } from "../models/brain";
+import { activeBrain, modelKey } from "../models/brain";
 import { onlyAsks } from "../models/hints";
 import { brainState, recentBrainProblem } from "../models/state";
 import { wordsAndFiles } from "./added-line";
@@ -71,6 +71,8 @@ interface Turn {
   generation: number | null;
   /** A part of the answer went past us. */
   hole: boolean;
+  /** Bound at submission, before the first computer call. Never infer it from a display label or a restored turn. */
+  computerModel?: string;
   /** Only this answer may use an approved Windows desktop session. */
   desktop?: AbortController;
   /** Keep a delayed computer call from being attributed to the next question. */
@@ -158,7 +160,7 @@ export async function ask({ conversationId, text, source, name }: { conversation
   say(id, brain.label, {
     text: source === "voice" ? `${text}\n\n[Spoken. Answer the way one speaks: one to three short sentences, no lists, no links. The words come from a speech recognizer: names of apps can be misspelled.]` : text,
     files, event: false, fresh: false, onlyAsks: onlyAsks(words),
-  });
+  }, modelKey(brain));
   return getConversation(id)!;
 }
 
@@ -202,10 +204,10 @@ export async function cameBack(conversationId: string, since: number, { event, t
   addMessage({ conversationId, role: "event", content: event });
 }
 
-function say(conversationId: string, model: string, asked: Asked): void {
+function say(conversationId: string, model: string, asked: Asked, computerModel?: string): void {
   const talk = talkOf(conversationId);
   const id = randomUUID();
-  open(talk, id, asked, startAnswer(conversationId, model, { question: id, asked }));
+  open(talk, id, asked, startAnswer(conversationId, model, { question: id, asked })).computerModel = computerModel;
   next(talk);
   showPresence();
 }
@@ -368,11 +370,11 @@ export function desktopTurn(conversationId: string) {
   const talk = shared.talks.get(conversationId);
   if (!talk || talk.stopping || !talk.session || talk.helpers.size) return null;
   const [turn, other] = talk.turns.filter(({ generation }) => generation !== null);
-  if (!turn || other || turn.asked?.event !== false || turn.desktop?.signal.aborted) return null;
+  if (!turn?.computerModel || other || turn.asked?.event !== false || turn.desktop?.signal.aborted) return null;
   const session = talk.session;
   const desktop = turn.desktop ??= new AbortController();
   return {
-    id: turn.id, signal: desktop.signal,
+    id: turn.id, model: turn.computerModel, signal: desktop.signal,
     cancel() {
       if (shared.talks.get(conversationId) !== talk || !talk.turns.includes(turn) || talk.stopping || desktop.signal.aborted) return;
       // Escape applies to this answer only. A queued follow-up and other chats survive.
