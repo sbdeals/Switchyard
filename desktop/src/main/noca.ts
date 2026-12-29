@@ -57,7 +57,9 @@ function startController(root: string, local: string, revision: string) {
     windowsHide: true, cwd: windows, stdio: ["pipe", "ignore", "ignore"],
     // Only file paths, never bearer tokens or the dashboard's environment.
     env: {
-      SystemRoot: root, WINDIR: root, PATH: [windows, root, shell].join(";"), PSModulePath: join(shell, "Modules"),
+      // Windows PowerShell 5.1 otherwise treats even the absolute taskkill.exe
+      // cleanup path as a document and leaves the controller tree running.
+      SystemRoot: root, WINDIR: root, PATH: [windows, root, shell].join(";"), PATHEXT: ".EXE", PSModulePath: join(shell, "Modules"),
       LOCALAPPDATA: local, USERPROFILE: process.env.USERPROFILE, APPDATA: process.env.APPDATA,
       TEMP: process.env.TEMP, TMP: process.env.TMP, ProgramData: process.env.ProgramData,
       SWITCHYARD_REVISION: revision, COMPUTER_INTERACTION_HOST: "127.0.0.1", COMPUTER_INTERACTION_PORT: "18963",

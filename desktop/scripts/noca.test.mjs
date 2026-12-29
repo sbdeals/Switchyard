@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { win32 as path } from "node:path";
@@ -104,6 +105,7 @@ test("one fixed supervisor uses only file paths and loopback, stops on disconnec
   const { exe, args, options, stdin } = f.children[0];
   assert.equal(exe, "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe");
   assert.equal(options.windowsHide, true);
+  assert.equal(options.env.PATHEXT, ".EXE");
   assert.equal(options.env.PRIVATE_KEY, undefined);
   assert.equal(options.env.COMPUTER_INTERACTION_HOST, "127.0.0.1");
   assert.equal(options.env.COMPUTER_INTERACTION_PORT, "18963");
@@ -169,4 +171,60 @@ test("the emergency stop closes the owned process and blocks restarts until conf
   await watch.check();
   assert.equal(f.children.length, 2);
   watch.stop();
+});
+
+test("Windows supervisor EOF terminates its own sleeping test process and child", {
+  skip: process.platform !== "win32", timeout: 35_000,
+}, async () => {
+  const f = fixture();
+  const watch = f.start();
+  await setImmediate();
+  watch.stop();
+  const { args, options } = f.children[0];
+  const cleanup = args.at(-1).split("\n").find((line) => line.includes("taskkill.exe"))?.trim();
+  // Run just the production cleanup against two short, self-expiring sleeps.
+  // No controller, credentials, ports or external process IDs are involved.
+  assert.equal(cleanup, 'if ($p -and !$p.HasExited) { & "$env:SystemRoot\\System32\\taskkill.exe" /F /T /PID $p.Id | Out-Null }');
+  const root = process.env.SystemRoot;
+  const system = path.join(root, "System32");
+  const shell = path.join(system, "WindowsPowerShell", "v1.0");
+  const command = `
+$ErrorActionPreference = 'Stop'
+$inputClosed = [Console]::OpenStandardInput().ReadAsync([byte[]]::new(1),0,1)
+$sleep = 'Start-Process -FilePath (Join-Path $PSHOME ''powershell.exe'') -WindowStyle Hidden -ArgumentList ''-NoProfile -NonInteractive -Command Start-Sleep -Seconds 20''; Start-Sleep -Seconds 20'
+$p = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -WindowStyle Hidden -PassThru -ArgumentList @('-NoProfile','-NonInteractive','-Command',$sleep)
+try {
+  for ($i=0; $i -lt 40; $i++) {
+    if ($p.HasExited) {throw 'The sleeping test process exited early.'}
+    $leaf = Get-CimInstance Win32_Process -Filter ('ParentProcessId=' + $p.Id) | Where-Object Name -eq 'powershell.exe'
+    if ($leaf) {break}
+    Start-Sleep -Milliseconds 100
+  }
+  if (!$leaf) {throw 'No test child.'}
+  $child = Get-Process -Id $leaf.ProcessId
+  [void]$child.Handle
+  [Console]::WriteLine('ready')
+  while (!$inputClosed.IsCompleted -and !$p.WaitForExit(100)) {}
+} finally {
+  ${cleanup}
+}
+if (!$p.WaitForExit(3000) -or !$child.WaitForExit(3000)) {throw 'An owned process survived.'}
+[Console]::WriteLine('stopped')
+`;
+  const child = spawn(path.join(shell, "powershell.exe"), ["-NoProfile", "-NonInteractive", "-Command", command], {
+    cwd: system, windowsHide: true, env: {
+      SystemRoot: root, WINDIR: root, PATH: [system, root, shell].join(";"),
+      PATHEXT: options.env.PATHEXT, PSModulePath: path.join(shell, "Modules"),
+      TEMP: process.env.TEMP, TMP: process.env.TMP, USERPROFILE: process.env.USERPROFILE,
+    },
+  });
+  let output = "", errors = "";
+  child.stdout.on("data", (data) => {
+    output += data;
+    if (output.includes("ready") && !child.stdin.writableEnded) child.stdin.end();
+  });
+  child.stderr.on("data", (data) => { errors += data; });
+  const code = await new Promise((resolve, reject) => { child.once("close", resolve); child.once("error", reject); });
+  assert.equal(code, 0, errors);
+  assert.match(output, /ready\s+stopped/);
 });
