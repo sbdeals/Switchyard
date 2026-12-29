@@ -83,9 +83,16 @@ afterEach(() => {
 });
 
 describe("workspace load failures", () => {
+  it("checks a session before resolving the start view", async () => {
+    const { openSession } = await import("./session");
+    vi.mocked(openSession).mockReturnValueOnce(null);
+    await expect(Page({ searchParams: Promise.resolve({}) })).rejects.toMatchObject({ digest: expect.stringContaining("/login") });
+    expect(mocks.loadWorkspace).not.toHaveBeenCalled();
+  });
+
   it("renders the workspace after a successful load", async () => {
     mocks.loadWorkspace.mockResolvedValueOnce({ services: [], projects: [] });
-    const html = renderToStaticMarkup(await Page());
+    const html = renderToStaticMarkup(await Page({ searchParams: Promise.resolve({ workspace: "1" }) }));
     expect(html).toContain("Workspace loaded");
     expect(html).toContain("Sign out");
     expect(mocks.workspace.mock.calls[0][0]).toEqual({
@@ -98,7 +105,7 @@ describe("workspace load failures", () => {
       cause: new Error("private backend address and credentials"),
     });
     mocks.loadWorkspace.mockRejectedValueOnce(error);
-    const html = renderToStaticMarkup(await Page());
+    const html = renderToStaticMarkup(await Page({ searchParams: Promise.resolve({ workspace: "1" }) }));
     expect(mocks.unstableRethrow).toHaveBeenCalledWith(error);
     expect(html).toContain("Can&#x27;t reach Dokploy");
     expect(html).toContain("Retry");
@@ -124,7 +131,7 @@ describe("workspace load failures", () => {
     }
     expect(authRedirect).toBeDefined();
     mocks.loadWorkspace.mockRejectedValueOnce(authRedirect);
-    await expect(Page()).rejects.toBe(authRedirect);
+    await expect(Page({ searchParams: Promise.resolve({ workspace: "1" }) })).rejects.toBe(authRedirect);
     expect(mocks.unstableRethrow).toHaveBeenCalledWith(authRedirect);
   });
 
@@ -136,7 +143,7 @@ describe("workspace load failures", () => {
       authRedirect = error;
     }
     mocks.loadWorkspace.mockRejectedValueOnce(new TypeError("fetch failed", { cause: authRedirect }));
-    await expect(Page()).rejects.toBe(authRedirect);
+    await expect(Page({ searchParams: Promise.resolve({ workspace: "1" }) })).rejects.toBe(authRedirect);
   });
 
   it.each([
@@ -144,7 +151,7 @@ describe("workspace load failures", () => {
     new SyntaxError("Invalid JSON"),
   ])("renders a generic panel and reference for non-transport errors: %s", async (error) => {
     mocks.loadWorkspace.mockRejectedValueOnce(error);
-    const html = renderToStaticMarkup(await Page());
+    const html = renderToStaticMarkup(await Page({ searchParams: Promise.resolve({ workspace: "1" }) }));
     expect(html).toContain("Something went wrong");
     expect(html).toMatch(/Error reference: <code>[a-f0-9]{8}<\/code>/);
     expect(html).toContain("Show details");
@@ -153,7 +160,7 @@ describe("workspace load failures", () => {
 
   it("says what an account without an organization can do, and lets it sign out", async () => {
     mocks.loadWorkspace.mockRejectedValueOnce(Object.assign(new Error("Your Dokploy account isn't allowed to do this."), { status: 403 }));
-    const html = renderToStaticMarkup(await Page());
+    const html = renderToStaticMarkup(await Page({ searchParams: Promise.resolve({ workspace: "1" }) }));
     expect(html).toContain("Your Dokploy account isn&#x27;t allowed to do this.");
     expect(html).not.toContain("We couldn&#x27;t load this page.");
     expect(html).toContain("Sign out");
@@ -189,7 +196,7 @@ describe("route fallback UI", () => {
     const html = renderToStaticMarkup(element);
     expect(html).toContain("Something went wrong");
     expect(html).toContain("report-123");
-    expect(html).toContain('href="/"');
+    expect(html).toContain('href="/?workspace=1"');
     expect(html).toContain("Back to projects");
     expect(html).not.toContain(error.message);
     expect(html).not.toContain(error.stack);
@@ -220,7 +227,7 @@ describe("route fallback UI", () => {
     const html = renderToStaticMarkup(createElement(NotFound));
     expect(html).toContain("404");
     expect(html).toContain("Page not found");
-    expect(html).toContain('href="/"');
+    expect(html).toContain('href="/?workspace=1"');
     expect(html).toContain("Back to projects");
   });
 

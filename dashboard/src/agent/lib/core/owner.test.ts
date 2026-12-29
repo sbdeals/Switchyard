@@ -31,6 +31,15 @@ beforeEach(() => { vi.stubEnv("SWITCHYARD_DB", ":memory:"); vi.stubEnv("SWITCHYA
 afterEach(() => { closeDb(); vi.unstubAllEnvs(); });
 
 describe("who is an owner", () => {
+  it("keeps device preferences separate from owner controls", async () => {
+    const page = { children: "owner controls", member: "view only" };
+    dokploy.says = { ...ADA, role: "member" };
+    expect(await OwnerOnly(page)).toBe("view only");
+    await expect(OwnerOnly({ children: "owner controls" })).rejects.toMatchObject({ digest: expect.stringContaining("/agent/apps") });
+    dokploy.says = ADA;
+    expect(await OwnerOnly(page)).toBe("owner controls");
+  });
+
   it("is asked every time, and a no counts at once", async () => {
     expect(await ask(from("a"), ADA)).toEqual(ADA);
     expect(await ask(from("a"), { ...ADA, role: "member" })).toBe(403);

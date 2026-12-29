@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { Suspense } from "react";
-import { unstable_rethrow } from "next/navigation";
+import { redirect, unstable_rethrow } from "next/navigation";
 import { cookies } from "next/headers";
 import { openSession, SESSION_COOKIE } from "@/lib/session";
 
@@ -10,6 +10,7 @@ import { buildServiceReferenceGraph } from "@/lib/service-references";
 import { redactServiceForClient } from "@/lib/service-redaction";
 import { ensureCollector } from "@/lib/collector";
 import { Workspace } from "@/components/Workspace";
+import { StartView } from "@/components/platform/StartView";
 import { LogoutButton } from "@/components/LogoutButton";
 import { DokployUnavailable } from "@/components/DokployUnavailable";
 import { ErrorPanel } from "@/components/ErrorPanel";
@@ -20,10 +21,17 @@ import { withVolumeSizes } from "@/lib/volume-usage.server";
 // Always fetch fresh state from Dokploy.
 export const dynamic = "force-dynamic";
 
-export default async function Page() {
+export default async function Page({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   // Start the background metrics/logs collector on first workspace load. Lazy
   // singleton — safe to call on every request (see lib/collector.ts).
   ensureCollector();
+
+  // Only the home address follows the browser's preference. Keep existing
+  // workspace links (service, tool, filters) and explicit visits intact.
+  if (!Object.keys(await searchParams).length) {
+    if (!openSession((await cookies()).get(SESSION_COOKIE)?.value)) redirect("/login");
+    return <StartView />;
+  }
 
   let result: Awaited<ReturnType<typeof loadWorkspace>>;
   try {
@@ -52,7 +60,7 @@ export default async function Page() {
         <ErrorPanel message={kind === "auth" ? scrubbedDetails : undefined} reference={reference} scrubbedDetails={scrubbedDetails}>
           {/* Reload to retry the server-side workspace load. */}
           {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
-          <a href="/" className="rounded-lg bg-[var(--color-brand-strong)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--color-brand-deep)]">
+          <a href="/?workspace=1" className="rounded-lg bg-[var(--color-brand-strong)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--color-brand-deep)]">
             Retry
           </a>
         </ErrorPanel>

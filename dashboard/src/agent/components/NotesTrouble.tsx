@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useState } from "react";
 import { TriangleAlert } from "lucide-react";
 import { BY_HAND } from "@/agent/lib/backup/by-hand";
@@ -19,16 +20,16 @@ const BEGIN_ANEW = "docker exec switchyard sh -c 'cd /app/data && for file in sw
 const WORDS: Record<Trouble, { title: string; text: string; hint?: string }> = {
   damaged: {
     title: "Switchyard can't read its own notes",
-    text: "The file with your conversations, the settings, your keys and what was done here is damaged. That can happen when the power goes off, or when a disk gets old. Your apps go on running. Until the notes are back, Switchyard can't do anything else, and no copies are made.",
+    text: "The file with your conversations, settings, keys and activity is damaged. Your apps keep running, but the assistant and backups are paused until the notes are restored.",
   },
   unwritable: {
-    title: "Switchyard can't save anything",
-    text: "The disk with its own notes is full, or it has a problem. Your apps may notice that, too. Until it can be written again, Switchyard stands still, and no copies are made.",
+    title: "Switchyard can't save its notes",
+    text: "The disk that holds the notes is full or has a problem. This may affect your apps, too. The assistant and backups are paused until Switchyard can save its notes again.",
     hint: "Make room on that disk, or start the computer again. If neither helps, the disk may be about to fail: then bring the folder with your copies to safety first. This page goes on by itself when all is well.",
   },
   newer: {
     title: "Switchyard is older than its own notes",
-    text: "A newer version of Switchyard has written them. Until it is updated, it can't do anything, and no copies are made.",
+    text: "A newer version of Switchyard wrote these notes. Update Switchyard to use the assistant and resume backups.",
     hint: "Type npx switchyard-cli@latest up in a terminal on the computer Switchyard runs on, on Linux with sudo in front.",
   },
 };
@@ -85,6 +86,9 @@ export function NotesTrouble({ trouble }: { trouble: Trouble }) {
             If it stays like this, you can put everything back from a copy in a terminal. <a href={BY_HAND} target="_blank" rel="noreferrer" className="font-medium text-[var(--color-brand)] underline underline-offset-2">How to do that</a>
           </p>
         )}
+        <Link href="/?workspace=1" prefetch={false} className="mt-5 inline-block text-sm font-medium text-[var(--color-brand)] underline underline-offset-2">
+          Open legacy Workspace
+        </Link>
       </div>
     </main>
   );

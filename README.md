@@ -26,11 +26,16 @@ https://github.com/user-attachments/assets/60ac31d6-b5f5-452b-a597-b0219133c061
 to a single project or environment. Viewers can inspect services and deployments.
 Operators can also start and stop existing services.
 
-The dashboard starts in **Simple**. The
-[three-step guide](docs/dashboard-guide.md#first-run) helps you launch an app,
-connect AI or build an automation. Switch to **Pro** to keep more controls in
-view. In either mode, **More tools** (`Cmd+K` or `Ctrl+K`) finds pages and
-actions. Short transitions follow your system's reduced-motion setting.
+The dashboard opens in **[Agent](docs/agent/dashboard-guide.md)** by default
+for owners and admins. Prefer the legacy workspace? In **Settings → Default view**,
+choose **Simple** for guided tasks or **Pro** for more controls. Your choice
+opens immediately and is saved in this browser on this device. Use **View settings**
+in the workspace to switch back.
+
+In either workspace mode, the [three-step guide](docs/dashboard-guide.md#first-run)
+helps you launch an app, connect AI or build an automation. **More tools**
+(`Cmd+K` or `Ctrl+K`) finds pages and actions. Short transitions follow your
+system's reduced-motion setting.
 
 - In **Workspace**, inspect connections on the canvas, investigate incidents in
   [Replay](docs/astra-creation.md), review changes in [Agent Workbench](dashboard/AGENT_RUNTIME.md)
@@ -339,7 +344,7 @@ access, including deployment and deletion. Reserve it for trusted agents.
 |---|---|
 | [CLI reference](docs/cli.md) | `switchyard up/config/status/...`: the one-command install, every flag, config keys, migration notes |
 | [Getting started](docs/getting-started.md) | The fast path on all platforms, plus the manual installs (Linux `make up`, Windows Docker Desktop) and the verification checklist |
-| [Dashboard guide](docs/dashboard-guide.md) | First run, Simple and Pro, keyboard shortcuts and the interactive service diagram |
+| [Dashboard guide](docs/dashboard-guide.md) | Agent, Simple and Pro, first run, keyboard shortcuts and the interactive service diagram |
 | [AI model nodes](docs/ai-nodes.md) | Compare hardware and privacy goals, connect a model and wire it to a service |
 | [Platform guide](docs/PLATFORM.md) | Set up automations, publish sites, review health, schedule backups and choose a stack |
 | [Blueprints](docs/blueprints.md) | Describe a stack, review its wiring and deploy it from the dashboard, CLI or MCP |

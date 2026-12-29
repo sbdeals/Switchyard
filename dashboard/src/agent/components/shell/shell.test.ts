@@ -24,6 +24,7 @@ vi.mock("./live", () => ({
 }));
 
 import { appUrl } from "@/agent/lib/app-url";
+import * as db from "@/agent/lib/core/db";
 import { changeSettings } from "@/agent/lib/core/settings";
 import AppLayout from "@/app/agent/layout";
 
@@ -54,12 +55,12 @@ describe("the frame around every page", () => {
     }
   });
 
-  it("shows the owner every place, and lets them sign out", async () => {
+  it("gives owners a home mark and keeps Settings on both desktop and mobile", async () => {
     currentAccount.mockResolvedValue({ email: "owner@example.test", name: "", role: "owner" });
     const html = await render();
-    expect(new Set(places(html))).toEqual(new Set(["/", "/agent", "/agent/apps", "/agent/activity", "/agent/brain", "/agent/kits", "/agent/settings"]));
-    expect(html).toContain("Workspace");
-    expect(html).toContain("Back to workspace");
+    expect(places(html)).toEqual(["/agent", "/agent", "/agent/apps", "/agent/activity", "/agent/brain", "/agent/kits", "/agent/settings", "/agent/settings"]);
+    expect(html).toContain('aria-label="Switchyard home"');
+    expect(html).not.toContain("Back to workspace");
     expect(html).toContain("Sign out");
     expect(html.match(/<main/g)).toHaveLength(1);
     expect(live).toHaveBeenLastCalledWith(true);
@@ -100,19 +101,36 @@ describe("the frame around every page", () => {
     expect(await tells("owner")).toBe(false);
   });
 
-  it("shows a member only the apps, without the owner's live events", async () => {
+  it("gives members only Apps and Settings, without the owner's live events", async () => {
     currentAccount.mockResolvedValue({ email: "member@example.test", name: "", role: "member" });
     const html = await render();
-    expect(places(html).filter((href) => href !== "/")).toEqual(["/agent/apps"]);
+    expect(places(html)).toEqual(["/agent/apps", "/agent/apps", "/agent/settings", "/agent/settings"]);
+    expect(html).toContain('aria-label="Switchyard home"');
+    expect(html).not.toContain("Back to workspace");
     expect(html).not.toContain(">Talk<");
     expect(html).toContain("Sign out");
     expect(live).toHaveBeenLastCalledWith(false);
+  });
+
+  it.each(["damaged", "unwritable", "newer"] as const)("offers Workspace without loading the shell when notes are %s", async (trouble) => {
+    const notes = vi.spyOn(db, "notesTrouble").mockReturnValue(trouble);
+    try {
+      const html = await render();
+      expect(places(html)).toEqual(["/?workspace=1"]);
+      expect(html).toContain("Open legacy Workspace");
+      expect(currentAccount).not.toHaveBeenCalled();
+      expect(live).not.toHaveBeenCalled();
+    } finally {
+      notes.mockRestore();
+    }
   });
 
   it("still stands, with a way to sign out, when the engine underneath doesn't answer", async () => {
     currentAccount.mockRejectedValue(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }));
     const html = await render();
     expect(html).toContain("the page");
+    expect(places(html)).toEqual(["/?workspace=1", "/agent/apps", "/?workspace=1"]);
+    expect(html).toContain("Back to workspace");
     expect(html).toContain("Sign out");
     expect(html).not.toContain("ECONNREFUSED");
   });

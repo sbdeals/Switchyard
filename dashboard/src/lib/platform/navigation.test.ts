@@ -23,6 +23,8 @@ describe("platform navigation", () => {
       expect(html.match(/<main\b/g)).toHaveLength(1);
       expect(html.match(/<h1\b/g)).toHaveLength(1);
       expect(html).toContain('href="#platform-main"');
+      expect(html).toContain('href="/?workspace=1"');
+      expect(html).toContain('href="/agent/settings#view"');
       expect(html).toContain(destinations[path].title);
       expect(html).toContain("Session recovery");
       expect(html).toContain("Tool contents");
@@ -33,7 +35,11 @@ describe("platform navigation", () => {
   it("links all five tools from Services without bypassing the unsaved work guard", () => {
     const nav = renderToStaticMarkup(createElement(PlatformNav, { path: "/" }));
     expect(nav).toContain('aria-label="Switchyard"');
-    for (const path of Object.keys(destinations)) expect(nav).toContain('href="' + path + '"');
+    expect(nav).toContain('href="/agent/settings#view"');
+    expect(nav).toContain(">View settings<");
+    for (const path of Object.keys(destinations)) {
+      expect(nav).toContain(`href="${path === "/" ? "/?workspace=1" : path}"`);
+    }
     const workspace = readFileSync(new URL("../../components/Workspace.tsx", import.meta.url), "utf8");
     expect(workspace).toContain('<PlatformNav path="/" navigate={navigate} workspaceCommands={commands} />');
     const css = readFileSync(new URL("../../app/globals.css", import.meta.url), "utf8");
@@ -46,7 +52,9 @@ describe("platform navigation", () => {
     auth.mockResolvedValueOnce({ role: "viewer", scope: "account" });
     const site = await PlatformPage({ path: "/publisher", siteDirectory: true, children: "Directory contents" });
     expect(auth).toHaveBeenLastCalledWith(expect.any(Request), "site-directory");
-    expect(renderToStaticMarkup(site)).toContain("Directory contents");
+    const html = renderToStaticMarkup(site);
+    expect(html).toContain("Directory contents");
+    expect(html).toContain('href="/agent/settings#view"');
     await PlatformPage({ path: "/workflows", siteDirectory: true, children: null });
     expect(auth).toHaveBeenLastCalledWith(expect.any(Request), "manage");
   });
@@ -65,7 +73,10 @@ describe("platform navigation", () => {
       expect(assign).toHaveBeenCalledWith("/workflows");
       const tool = PlatformNav({ path: "/workflows" });
       tool.props.children[0].props.onNavigate(event);
-      expect(assign).toHaveBeenLastCalledWith("/");
+      expect(assign).toHaveBeenLastCalledWith("/?workspace=1");
+      const compact = tool.props.children.find((child: React.ReactElement) => child.type === "select");
+      compact.props.onChange({ target: { value: "/" } });
+      expect(assign).toHaveBeenNthCalledWith(3, "/?workspace=1");
     } finally {
       vi.unstubAllGlobals();
     }

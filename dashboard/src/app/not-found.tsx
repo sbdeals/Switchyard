@@ -11,7 +11,7 @@ export default function NotFound() {
         <p className="mt-2 text-sm text-[var(--color-fg-muted)]">
           This page doesn&apos;t exist. Head back to your projects to keep going.
         </p>
-        <Link href="/" className="mt-6 inline-flex rounded-lg bg-[var(--color-brand-strong)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--color-brand-deep)]">
+        <Link href="/?workspace=1" className="mt-6 inline-flex rounded-lg bg-[var(--color-brand-strong)] px-4 py-2 text-sm font-medium text-white hover:bg-[var(--color-brand-deep)]">
           Back to projects
         </Link>
       </div>

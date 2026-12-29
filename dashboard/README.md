@@ -7,11 +7,11 @@ Built with Next.js 16 (App Router) + TypeScript + Tailwind v4 + Framer Motion.
 
 ## Navigation and motion
 
-The [dashboard guide](../docs/dashboard-guide.md#the-workspace) covers the
-five navigation groups and the three-step first run. **Simple** is the default.
-**Pro** exposes more of the toolbar, canvas and advanced sections. The choice
-syncs across tabs through `switchyard:workspace-density` in localStorage.
-It changes presentation only. **More tools** (Cmd+K or Ctrl+K) uses the
+Owners and admins start in **Agent**. In **Settings → Default view**, choose
+**Agent**, **Simple** or **Pro** to [save and open a view](../docs/dashboard-guide.md#choose-your-default-view)
+in this browser on this device. The legacy **Simple** and **Pro** workspace
+includes a **View settings** link. **Pro** exposes more of the toolbar, canvas
+and advanced sections. **More tools** (Cmd+K or Ctrl+K) uses the
 [command catalog](src/lib/platform/commands.ts) in both modes.
 
 CSS in `src/app/globals.css` uses 120 ms for quick feedback, 180 ms for

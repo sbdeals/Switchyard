@@ -30,7 +30,7 @@ describe("project sites", () => {
       expect(html).toContain(`href="${url}"`);
     }
     expect(html.match(/target="_blank" rel="noopener noreferrer"/g)).toHaveLength(3);
-    expect(html).toContain('href="/">Manage deployments in Workspace');
+    expect(html).toContain('href="/?workspace=1">Manage deployments in Workspace');
     expect(html).not.toContain("Publish your site");
     expect(html).not.toContain("?tool=deploy");
   });
@@ -38,7 +38,7 @@ describe("project sites", () => {
   it("provides a Workspace recovery path for a project without domains", () => {
     const html = render(other);
     expect(html).toContain("No sites here yet");
-    expect(html).toContain("Open Workspace");
+    expect(html).toContain('href="/?workspace=1">Open Workspace');
     expect(html).not.toContain("Sales portal");
   });
 

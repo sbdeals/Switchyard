@@ -21,7 +21,7 @@ const PLACES = [
   { href: "/agent/brain", label: "Brain", icon: BrainCircuit, owner: true },
   { href: "/agent/kits", label: "Kits", icon: Package, owner: true },
 ] as const;
-const SETTINGS = { href: "/agent/settings", label: "Settings", icon: Settings, owner: true } as const;
+const SETTINGS = { href: "/agent/settings", label: "Settings", icon: Settings } as const;
 
 export interface Person { email: string; owner: boolean }
 
@@ -49,21 +49,27 @@ function Places({ person }: { person: Person | null }) {
   const pathname = usePathname();
   const { info } = useAssistant();
   const places = PLACES.filter((place) => !place.owner || person?.owner);
+  const home = person?.owner ? "/agent" : "/agent/apps";
   const here = (href: string) => pathname === href || (href !== "/agent" && pathname.startsWith(`${href}/`));
   return (
     <nav
       aria-label="Switchyard"
       className="z-40 flex shrink-0 border-[var(--color-rule)] bg-[var(--color-rail)] max-lg:fixed max-lg:inset-x-0 max-lg:bottom-0 max-lg:h-[calc(4rem+env(safe-area-inset-bottom))] max-lg:justify-around max-lg:border-t max-lg:pb-[env(safe-area-inset-bottom)] lg:sticky lg:top-0 lg:h-dvh lg:w-[76px] lg:flex-col lg:items-center lg:gap-1 lg:border-r lg:py-3.5"
     >
-      <Link href="/" title="Back to workspace" className="mb-1 grid w-[68px] place-items-center rounded-xl text-[11px] text-[var(--color-fg)] hover:bg-[var(--color-surface-hover)] max-lg:hidden">
+      <Link
+        href={person ? home : "/?workspace=1"}
+        aria-label={person ? "Switchyard home" : undefined}
+        title={person ? "Switchyard home" : "Back to workspace"}
+        className="mb-1 grid min-h-11 w-[68px] place-items-center rounded-xl text-[11px] text-[var(--color-fg)] hover:bg-[var(--color-surface-hover)] max-lg:hidden"
+      >
         <Mark className="size-8" />
-        Workspace
+        {!person && "Workspace"}
       </Link>
       {places.map((place) => (
         <Place key={place.href} {...place} active={here(place.href)} {...(place.href === "/agent/activity" && info ? { waiting: info.waiting, wrong: info.wrong } : {})} />
       ))}
       <div className="flex-1 max-lg:hidden" />
-      {person?.owner && <div className="max-lg:hidden"><Place {...SETTINGS} active={here(SETTINGS.href)} /></div>}
+      {person && <div className="max-lg:hidden"><Place {...SETTINGS} active={here(SETTINGS.href)} /></div>}
       <Account person={person} settingsActive={here(SETTINGS.href)} />
     </nav>
   );
@@ -159,12 +165,13 @@ function Account({ person, settingsActive }: { person: Person | null; settingsAc
               Signed in as <span className="text-[var(--color-fg)]">{person.email}</span>
             </p>
           )}
-          <Link href="/" onClick={() => setOpen(false)} className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm hover:bg-[var(--color-surface-hover)] lg:hidden">
-            <ArrowLeft className="size-4" aria-hidden="true" /> Back to workspace
-          </Link>
-          {person?.owner && (
+          {person ? (
             <Link href={SETTINGS.href} onClick={() => setOpen(false)} className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm hover:bg-[var(--color-surface-hover)] lg:hidden">
               <Settings className="size-4" aria-hidden="true" /> Settings
+            </Link>
+          ) : (
+            <Link href="/?workspace=1" onClick={() => setOpen(false)} className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm hover:bg-[var(--color-surface-hover)] lg:hidden">
+              <ArrowLeft className="size-4" aria-hidden="true" /> Back to workspace
             </Link>
           )}
           <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-sm">Look <ThemeToggle /></div>

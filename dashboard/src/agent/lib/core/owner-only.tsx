@@ -4,8 +4,12 @@ import { CantLoad } from "@/agent/components/CantLoad";
 import { currentAccount } from "../dokploy";
 import { isOwner, lastKnownAfter } from "./owner";
 
-/** Around a page that belongs to the owner. Other people of the server get their apps instead. `without`: what works while Dokploy doesn't answer. */
-export async function OwnerOnly({ children, without }: { children: React.ReactNode; without?: React.ReactNode }) {
+/** Only the owner gets children. Members see their apps unless the page supplies a separate member view. */
+export async function OwnerOnly({ children, without, member }: {
+  children: React.ReactNode;
+  without?: React.ReactNode;
+  member?: React.ReactNode;
+}) {
   let account;
   try {
     account = await currentAccount();
@@ -14,6 +18,6 @@ export async function OwnerOnly({ children, without }: { children: React.ReactNo
     if (without && await lastKnownAfter(error)) return without;
     return <CantLoad error={error} what="Could not check who you are." />;
   }
-  if (!isOwner(account)) redirect("/agent/apps");
-  return children;
+  if (isOwner(account)) return children;
+  return member ?? redirect("/agent/apps");
 }

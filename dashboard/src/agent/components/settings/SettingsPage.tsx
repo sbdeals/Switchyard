@@ -10,11 +10,13 @@ import { AssistantsSection } from "./AssistantsSection";
 import { BackupSection } from "./BackupSection";
 import { MessagesSection } from "./MessagesSection";
 import { SignInSection } from "./SignInSection";
+import { ViewSection } from "./ViewSection";
 import { VoiceSection } from "./VoiceSection";
 import { WallsSection } from "./WallsSection";
 
 /** Each part brings its own section, with its own loading and its own problems. The ids are used in links (/agent/settings#backups). */
 const SECTIONS = [
+  { id: "view", Section: ViewSection },
   { id: "assistant", Section: AssistantSection },
   { id: "voice", Section: VoiceSection },
   { id: "messages", Section: MessagesSection },
@@ -54,7 +56,8 @@ export function OnlyBackups() {
   const router = useRouter();
   useAgain(true, () => router.refresh());
   return (
-    <Page title="Settings" line="Dokploy, the program that runs your apps, doesn't answer right now. Until it does, only your backups are here. The rest comes back by itself.">
+    <Page title="Settings" line="Dokploy isn't responding. You can still change your view and access your backups.">
+      <div id="view"><ViewSection /></div>
       <div id="backups" className="scroll-mt-8"><BackupSection /></div>
     </Page>
   );

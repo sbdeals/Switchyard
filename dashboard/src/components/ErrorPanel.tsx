@@ -29,7 +29,7 @@ export function ErrorPanel({
         {scrubbedDetails && <ErrorDetails scrubbedDetails={scrubbedDetails} />}
         <div className="mt-6 flex flex-wrap gap-3">
           {children}
-          <Link href="/" className="rounded-lg border border-[var(--color-border-strong)] px-4 py-2 text-sm font-medium hover:bg-[var(--color-surface)]">
+          <Link href="/?workspace=1" className="rounded-lg border border-[var(--color-border-strong)] px-4 py-2 text-sm font-medium hover:bg-[var(--color-surface)]">
             Back to projects
           </Link>
         </div>

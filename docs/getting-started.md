@@ -77,7 +77,10 @@ installs — is in [cli.md](cli.md).
 
 ### First sign-in
 
-An empty **Workspace** starts in **Simple**. The [three-step guide](dashboard-guide.md#first-run)
+Owners and admins start in **[Agent](agent/dashboard-guide.md)**. To use the
+legacy workspace, choose **Simple** or **Pro** in [**Settings → Default view**](dashboard-guide.md#choose-your-default-view).
+
+In an empty **Workspace**, the [three-step guide](dashboard-guide.md#first-run)
 helps you pick a goal, review AI setup and open the app catalog, AI setup
 or automation editor. Choose **Continue without AI** for an app or workflow.
 To reopen the guide, press `Cmd+K` or `Ctrl+K` and search for **Getting started**.

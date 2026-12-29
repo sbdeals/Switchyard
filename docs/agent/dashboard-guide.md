@@ -1,7 +1,9 @@
 # Agent
 
-Choose **Agent** beside **Canvas** and **Grid** in the workspace. Name your
-assistant, pick a model in **Brain**, then wake it up. This also starts
+Owners and admins start in **Agent** by default. From **Simple** or **Pro**,
+open **View settings** and choose **Agent** under [**Default view**](../dashboard-guide.md#choose-your-default-view).
+
+Name your assistant, pick a model in **Brain**, then wake it up. This also starts
 monitoring, scheduled backups and project network isolation. Opening the view
 alone leaves those services off on a new installation.
 

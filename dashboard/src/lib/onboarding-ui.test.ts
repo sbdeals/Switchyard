@@ -131,7 +131,7 @@ describe("onboarding deployment entry points", () => {
     }));
     expect(html.match(/<nav\b/g)).toHaveLength(1);
     expect(html.match(/aria-current="page"/g)).toHaveLength(1);
-    for (const path of ["/", "/workflows", "/publisher", "/ops", "/backups", "/stacks"]) {
+    for (const path of ["/?workspace=1", "/workflows", "/publisher", "/ops", "/backups", "/stacks", "/agent/settings#view"]) {
       expect(html.split(`href="${path}"`)).toHaveLength(2);
     }
     expect(html).toContain('href="#workspace-main"');

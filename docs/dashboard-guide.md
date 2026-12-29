@@ -10,11 +10,17 @@ Behind HTTPS, session cookies are `Secure` when the proxy sends `X-Forwarded-Pro
 
 The screenshots show a small shop: the apps `storefront`, `api`, `worker` and `analytics` (stopped), the databases `orders-db` (PostgreSQL) and `cache` (Redis), and `mail`, a Compose stack.
 
+## Choose your default view
+
+Open http://localhost:3001. Owners and admins start in **[Agent](agent/dashboard-guide.md)** by default. Under **Settings → Default view**, select **Agent**, **Simple** or **Pro**. Each button opens that view immediately and saves it for this browser on this device. In the legacy workspace, use **View settings** to return to the same choices. Switching views leaves permissions unchanged.
+
+To visit the legacy workspace once, open `/?workspace=1` on your Switchyard server. Existing links to specific pages and services still open directly and leave your default unchanged.
+
 ## The workspace
 
-Open http://localhost:3001 and choose **Workspace**. The other four [navigation groups](PLATFORM.md) are **Automations**, **Website**, **Stacks & AI** and **Health & Backups**. On small screens, use the page selector.
+In **Simple** or **Pro**, choose **Workspace**. The other four [navigation groups](PLATFORM.md) are **Automations**, **Website**, **Stacks & AI** and **Health & Backups**. On small screens, use the page selector.
 
-The workspace starts in **[Simple](images/dx-simple-mode.png)**, which reveals settings as you choose a task. Switch to **Pro** to keep technical controls in view. Your browser remembers the choice when local storage is available. Permissions stay the same. Tabs, drawers and menus use short transitions that respect your system's reduced-motion setting (`prefers-reduced-motion`).
+**[Simple](images/dx-simple-mode.png)** reveals settings as you choose a task. **Pro** keeps technical controls in view. Tabs, drawers and menus use short transitions that respect your system's reduced-motion setting (`prefers-reduced-motion`).
 
 In either mode, open **More tools** (`Cmd+K` or `Ctrl+K`) to find a page or action. In Workspace, try typing a service name and a tab, such as `storefront logs`. Use ↑ and ↓ to select a result, Enter to open it and Esc to close the launcher.
 
@@ -399,7 +405,7 @@ By status: **Idle** shows Deploy; **Running**, **Degraded** and **Starting... ·
 
 - **A login, but no encryption.** You sign in with your Dokploy account, and the dashboard speaks plain HTTP. Keep it local (the default) or put an HTTPS proxy in front ([details](getting-started.md#set-up-switchyard-both-platforms)).
 - **Two-step sign-in.** Enter your authenticator code or a spare code when prompted. See [account recovery](agent/safety.md) if you lose access.
-- **Agent.** Open **Agent** from the workspace to name your assistant, choose a model and decide when it should ask for permission. See the [Agent guide](agent/dashboard-guide.md).
+- **Agent.** Follow the [Agent guide](agent/dashboard-guide.md) to name your assistant, choose a model and decide when it should ask for permission.
 - **Canvas layout is per-browser.** Clearing site data resets your saved positions. Dragging an AI node with edit access also updates its default position for browsers without a saved layout.
 - **Connection health** reflects service status, configuration warnings or model discovery. Dashed arrows are only hints. Verify connectivity from the service itself.
 - **Source access.** The image and clone-URL fields take public sources. **From GitHub** supports private repositories through an installed GitHub App. The quick-deploy fields have no registry-credential or deploy-key inputs.

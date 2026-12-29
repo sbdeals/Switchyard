@@ -1,5 +1,11 @@
 export type Density = "simple" | "pro";
+export type StartView = "agent" | Density;
 export const DENSITY_KEY = "switchyard:workspace-density";
+const HOME_KEY = "switchyard:home";
+
+export function viewPath(view: StartView) {
+  return view === "agent" ? "/agent" : "/?workspace=1";
+}
 
 export function parseDensity(value: unknown): Density {
   return value === "pro" ? "pro" : "simple";
@@ -12,11 +18,31 @@ export function densityStore() {
   const subscribers = new Set<() => void>();
   const notify = () => subscribers.forEach((update) => update());
   function storage(event: StorageEvent) {
-    if (event.key !== DENSITY_KEY && event.key !== null) return;
+    if (event.key !== DENSITY_KEY && event.key !== HOME_KEY && event.key !== null) return;
     temporary = undefined;
     notify();
   }
   return {
+    // A density saved before the Agent view existed is not a choice of home.
+    readView(): StartView {
+      try {
+        const storage = window.localStorage;
+        if (storage.getItem(HOME_KEY) === "workspace") return parseDensity(storage.getItem(DENSITY_KEY));
+      } catch { /* A browser without storage opens the default view. */ }
+      return "agent";
+    },
+    saveView(view: StartView): boolean {
+      try {
+        const storage = window.localStorage;
+        if (view !== "agent") storage.setItem(DENSITY_KEY, view);
+        storage.setItem(HOME_KEY, view === "agent" ? "agent" : "workspace");
+        temporary = undefined;
+      } catch {
+        return false;
+      }
+      notify();
+      return true;
+    },
     read(): Density {
       if (temporary) return temporary;
       try {
