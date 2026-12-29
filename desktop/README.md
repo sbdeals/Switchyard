@@ -176,6 +176,15 @@ quit and launch normally to resume automatic repairs.
 
 ## Desktop updates
 
+On Windows, **Settings → About** shows the running desktop version. If the
+dashboard or bundled CLI differs, About lists each version separately.
+**Copy the details** includes all three. Browsers and older clients can
+report only the dashboard version.
+
+The desktop build requires matching desktop and CLI package versions. The
+bundled CLI selects the matching dashboard image on startup, unless you
+explicitly configured a different image tag.
+
 **Stable** is the default on Windows. In the installed app, open **Settings → About**,
 select **Beta** under **Update channel** and confirm **Use Beta**. The Switchyard
 tray menu has the same setting. **Check for updates** in About checks the

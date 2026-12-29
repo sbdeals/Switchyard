@@ -31,6 +31,15 @@ const Out = ({ to, children }: { to: string; children: React.ReactNode }) => <a 
 export function AboutSection() {
   const { data, problem } = useLoad<About>("/api/agent/about", {});
   const { info } = useAssistant();
+  const [installed, setInstalled] = useState<InstalledVersions>();
+  useEffect(() => {
+    let mounted = true;
+    // Browsers and older preloads only know the running dashboard version.
+    void windowsUpdates()?.getVersions?.().then((versions) => {
+      if (mounted && versions?.desktop && versions.cli) setInstalled(versions);
+    }).catch(() => {});
+    return () => { mounted = false; };
+  }, []);
   return (
     <Section title="About" line="Default view, updates and help.">
       <div id="view" className="scroll-mt-8">
@@ -41,8 +50,8 @@ export function AboutSection() {
       <Problem text={problem} />
       {!data ? !problem && <Waiting lines={2} /> : (
         <>
-          <Version about={data} />
-          <Help about={data} name={info?.name} />
+          <Version about={data} installed={installed} />
+          <Help about={data} installed={installed} name={info?.name} />
         </>
       )}
       <Row title="Built on the work of others" line="Switchyard is open source, and so are the programs on this list. Claude Code, which you can add, isn't, and some models have rules of their own.">
@@ -61,21 +70,27 @@ export function AboutSection() {
 }
 
 type Channel = "stable" | "beta";
+type InstalledVersions = { desktop: string; cli: string };
 type WindowsUpdates = {
   getChannel(): Promise<Channel | null>;
+  getVersions?(): Promise<InstalledVersions | null>;
   setChannel(channel: Channel): Promise<Channel | null>;
   check(): Promise<boolean>;
   onChange(listener: (channel: Channel) => void): () => void;
 };
 
+function windowsUpdates() {
+  return (window as Window & { switchyardUpdates?: WindowsUpdates }).switchyardUpdates;
+}
+
 /** Only the installed Windows client can change its own update channel. */
-export function Version({ about }: { about: About }) {
+export function Version({ about, installed }: { about: About; installed?: InstalledVersions }) {
   const [native, setNative] = useState<{ updates: WindowsUpdates; channel: Channel } | null>();
   const [failed, setFailed] = useState("");
   const [busy, setBusy] = useState<"check" | "switch">();
 
   useEffect(() => {
-    const updates = (window as Window & { switchyardUpdates?: WindowsUpdates }).switchyardUpdates;
+    const updates = windowsUpdates();
     let pending = true;
     const off = updates?.onChange((channel) => {
       // A tray change supersedes an earlier read still in flight.
@@ -112,8 +127,14 @@ export function Version({ about }: { about: About }) {
       setBusy(undefined);
     }
   };
+  const synced = installed && installed.desktop === about.version && installed.cli === about.version;
   return (
-    <Row title={`Switchyard ${about.version}`}
+    <Row title={installed ? `Switchyard desktop ${installed.desktop}` : `Switchyard dashboard ${about.version}`}
+      line={!installed ? "Desktop version unavailable." : synced ? "Desktop, dashboard and CLI in sync" : (
+        <span role="status" className="break-words">
+          Versions differ. Dashboard {about.version} · Bundled CLI {installed.cli}
+        </span>
+      )}
       action={<button type="button" disabled={!!busy} onClick={() => void run()} className={button.plain}>{busy === "check" ? "Checking…" : "Check for updates"}</button>}>
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--color-rule)] pt-3">
         <span className="text-sm font-medium">Update channel</span>
@@ -154,7 +175,7 @@ function WebVersion({ about: { version, desktop } }: { about: About }) {
     : `The latest stable version is ${found.newest}.`;
   return (
     <Row
-      title={version === "dev" ? "Switchyard, built from its source" : `Switchyard ${version}`}
+      title={version === "dev" ? "Switchyard, built from its source" : `Switchyard dashboard ${version}`}
       line={<>{status}{desktop && " Choose Stable or Beta in the Windows app under Settings → About."}</>}
       action={!found?.isNewer && <button type="button" disabled={busy} onClick={() => void look()} className={button.plain}>{busy ? "Checking" : "Check for stable updates"}</button>}
     >
@@ -175,9 +196,18 @@ function WebVersion({ about: { version, desktop } }: { about: About }) {
   );
 }
 
-function Help({ about, name }: { about: About; name?: string }) {
+export function versionDetails(dashboard: string, installed?: InstalledVersions) {
+  const lines = [`Switchyard dashboard ${dashboard}`];
+  if (installed) {
+    lines.unshift(`Switchyard desktop ${installed.desktop}`);
+    lines.push(`Bundled CLI ${installed.cli}`);
+  }
+  return lines.join("\n");
+}
+
+function Help({ about, installed, name }: { about: About; installed?: InstalledVersions; name?: string }) {
   const [copied, flash] = useSavedFlash(1500);
-  const details = [`Switchyard ${about.version}`, `Dokploy ${about.engine ?? "unknown"}`, `Docker ${about.docker ?? "unknown"}`, about.computer ?? "computer unknown"].join("\n");
+  const details = [versionDetails(about.version, installed), `Dokploy ${about.engine ?? "unknown"}`, `Docker ${about.docker ?? "unknown"}`, about.computer ?? "computer unknown"].join("\n");
   return (
     <Row
       title="Something doesn't work?"
