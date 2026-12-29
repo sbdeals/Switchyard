@@ -50,7 +50,7 @@ const webAddress = z.string().max(8192).refine(value => {
   return !url.username && !url.password;
 });
 const inputs = z.union([
-  z.strictObject({ action: z.literal("observe") }),
+  z.strictObject({ action: z.literal("observe"), text: z.string().trim().min(1).max(1024).optional() }),
   z.strictObject({ action: z.literal("observe"), ref: root, text: z.literal("visual").optional() }),
   z.strictObject({ action: z.literal("click"), state, ref }),
   z.strictObject({ action: z.literal("click"), state, x: px, y: px }),
@@ -90,6 +90,12 @@ function send({ origin, ca, token }: NocaConnection, signal: AbortSignal, path: 
         if ([404, 409, 410].includes(status) && /^\/(accessibility|screenshot|keyboard|mouse)\//.test(path)) {
           message = "The desktop observation may have expired or the window changed. Observe again and check the target before requesting a new approval.";
         }
+        if (status === 404 && path === "/accessibility/snapshot") {
+          message = "NOCA found no accessibility window for that ID. List windows again and pass the semantic_observe root_id as ref. A visual_observe ID only works with text set to visual.";
+        }
+        if (status === 404 && path.startsWith("/screenshot/")) {
+          message = "NOCA found no visual window for that ID. List windows again and pass its visual_observe root_id as ref with text set to visual.";
+        }
         reject(new Refusal(message));
         res.destroy();
         return;
@@ -121,7 +127,7 @@ const node = z.object({
   ref, role: z.string(), protected: z.boolean(), name: field, text: field, value: field,
   actions: z.array(z.string()), focused: z.boolean().optional(), enabled: z.boolean().optional(),
 }).transform(n => n.protected ? { ref: n.ref, role: n.role, protected: true } : n);
-const windows = z.object({ roots: z.array(z.object({
+const windows = z.object({ truncated: z.boolean().optional(), roots: z.array(z.object({
   root_id: root, title: z.string().optional(), app_name: z.string().optional(), focused: z.boolean(),
   active: z.boolean().optional(), capabilities: z.array(z.string()).optional(),
 })) });
@@ -139,9 +145,41 @@ function data(response: unknown) {
   return result.data;
 }
 
+async function listWindows(call: Call, query?: string) {
+  // Ask NOCA to filter before its result limit. A busy desktop may have
+  // hundreds of entries, including separate UIA and visual IDs for one HWND.
+  const params = new URLSearchParams({ limit: "500" });
+  if (query) params.set("query", query);
+  const { roots, truncated } = windows.parse(data(await call(`/accessibility/windows?${params}`)));
+  const semantic = (item: typeof roots[number]) => item.capabilities?.includes("semantic_observe") ?? false;
+  roots.sort((a, b) => Number(semantic(b)) - Number(semantic(a)));
+
+  // Leave space for gateway quoting. Cutting through a root ID produces a
+  // valid-looking but unusable target. Only emit complete window records.
+  const shown = [];
+  let remaining = 10_000;
+  for (const item of roots) {
+    const window = {
+      root_id: item.root_id, title: item.title, app_name: item.app_name,
+      active: item.active || undefined, focused: item.focused || undefined,
+      capabilities: item.capabilities,
+      text: !semantic(item) && item.capabilities?.includes("visual_observe") ? "visual" : undefined,
+    };
+    remaining -= JSON.stringify(window).length + 1;
+    if (remaining < 0) break;
+    shown.push(window);
+  }
+  return JSON.stringify({
+    observe: "Use root_id as ref. For fields and controls choose semantic_observe and omit text. For coordinates or focused keys choose visual_observe and set text to visual.",
+    truncated: Boolean(truncated || shown.length < roots.length),
+    filter: "Observe without ref and set text to part of the window title or app name to narrow the list.",
+    roots: shown,
+  });
+}
+
 async function desktop(call: Call, { action, ref, state, x, y, text, amount }: NocaInput) {
   if (action === "observe") {
-    if (!ref) return JSON.stringify(windows.parse(data(await call("/accessibility/windows"))));
+    if (!ref) return listWindows(call, text);
     if (text === "visual") {
       const result = visual.parse(data(await call(`/screenshot/?root_id=${encodeURIComponent(ref)}&media_type=image%2Fjpeg`)));
       return JSON.stringify(result.state);

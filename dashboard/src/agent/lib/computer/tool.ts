@@ -55,9 +55,9 @@ export function computerTools(): Tool[] {
       type: "object", required: ["action"],
       properties: {
         action: { type: "string", enum: actions, description: "Start with observe (desktop), browser_navigate (browser) or command (terminal)." },
-        ref: { type: "string", description: "Window ID for observe or element @e… for click or scroll. Type with a ref replaces the entire field and requires set_text. Omit ref to type into the focused control with a visual state." },
+        ref: { type: "string", description: "For observe use a semantic_observe root_id to read controls. For click or scroll use an @e… advertising press/invoke or scrolling. Type with a ref replaces the entire field and requires set_text. Omit ref to type into the focused control with a visual state." },
         state: { type: "string", description: "Latest desktop state for input or browser state for the same session." },
-        text: { type: "string", description: "Text, keys (ctrl+c), command or URL. For observe with a window ID, use visual for keys and coordinates." },
+        text: { type: "string", description: "Text, keys (ctrl+c), command or URL. Observe without ref filters windows by title or app substring. With a visual_observe root_id use visual for keys and coordinates." },
         x: { type: "integer", description: "Click or scroll position instead of ref." },
         y: { type: "integer", description: "Vertical position with x." },
         amount: { type: "integer", description: "Scroll distance, positive down or negative up." },

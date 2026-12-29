@@ -99,10 +99,57 @@ describe("NOCA controller boundary", () => {
 });
 
 describe("NOCA desktop", () => {
+  it("filters before pagination and keeps every returned ID intact on a busy desktop", async () => {
+    const title = "Switchyard Test Pad & Demo";
+    const editor = { title, focused: false, root_id: "root_editor", capabilities: ["semantic_observe"] };
+    const other = Array.from({ length: 170 }, (_, i) => ({
+      title: "Other window " + i, focused: false, root_id: "root_unknown" + i, capabilities: ["visual_observe"],
+    }));
+    reply({ ok: true, data: { roots: [...other, editor] } });
+    const result = JSON.parse(await run({ action: "observe" }));
+    expect(result.truncated).toBe(true);
+    expect(result.roots[0].root_id).toBe(editor.root_id);
+    expect(result.roots.length).toBeLessThan(other.length);
+    expect(result.roots.at(-1).root_id).toMatch(/^root_unknown\d+$/);
+    reply({ ok: true, data: { roots: [editor] } });
+    const filtered = JSON.parse(await run({ action: "observe", text: "Test Pad & Demo" }));
+    expect(calls[1]).toMatchObject({ method: "GET", path: "/accessibility/windows?limit=500&query=Test+Pad+%26+Demo" });
+    expect(filtered.truncated).toBe(false);
+    expect(filtered.roots[0].title).toBe(title);
+  });
+
+  it("separates accessibility and visual IDs for the same Windows title", async () => {
+    const title = "Test Pad";
+    reply({ ok: true, data: { roots: [
+      { title, focused: true, root_id: "root_screen", capabilities: ["visual_observe", "visual_action"] },
+      { title, focused: false, root_id: "root_editor", capabilities: ["semantic_observe", "semantic_action"] },
+    ] } });
+    const { roots } = JSON.parse(await run({ action: "observe" }));
+    expect(roots.map((item: { root_id: string }) => item.root_id)).toEqual(["root_editor", "root_screen"]);
+    expect(roots[0]).not.toHaveProperty("text");
+    expect(roots[1].text).toBe("visual");
+    reply({ ok: true, data: { state: { header: { ...header, root_id: "root_editor" }, outline: [] } } });
+    await run({ action: "observe", ref: roots[0].root_id });
+    expect(calls[1]).toMatchObject({ path: "/accessibility/snapshot", body: { scope: { type: "root", root_id: "root_editor" } } });
+    reply({ ok: true, data: { state: {
+      header: { ...header, root_id: "root_screen" }, geometry: { image_width_px: 400, image_height_px: 300 },
+    } } });
+    await run({ action: "observe", ref: roots[1].root_id, text: roots[1].text });
+    expect(calls[2].path).toMatch(/^\/screenshot\/\?root_id=root_screen/);
+  });
+
+  it("explains the required window capability on 404 without trying a different target", async () => {
+    reply({ ok: false, error: { code: "root_not_found" } }, 404);
+    await expect(run({ action: "observe", ref: "root_screen" })).rejects.toThrow(/semantic_observe root_id/);
+    reply({ ok: false, error: { code: "root_not_found" } }, 404);
+    await expect(run({ action: "observe", ref: "root_editor", text: "visual" })).rejects.toThrow(/visual_observe root_id/);
+    expect(request).toHaveBeenCalledTimes(2);
+  });
+
   it("returns window IDs, actionable refs and capture geometry without protected fields or pixels", async () => {
     reply({ ok: true, data: { roots: [{ root_id: header.root_id, title: "Editor", focused: true }] } });
     expect(await run({ action: "observe" })).toContain("root_1234");
-    expect(calls[0]).toMatchObject({ method: "GET", path: "/accessibility/windows" });
+    expect(calls[0]).toMatchObject({ method: "GET", path: "/accessibility/windows?limit=500" });
     const node = {
       role: "button", ref: "@e1", actions: ["click"], protected: false,
       name: { status: "present", value: "Save" }, value: { status: "not_collected" }, text: { status: "redacted", value: "private" },
