@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { draftId, helperImage, requireCurrentTag, testRun } from "./guards.mjs";
+import { draftId, helperImage, readDraftId, requireCurrentTag, testRun } from "./guards.mjs";
 
 const stable = "v1.2.1", beta = "v1.2.1-beta.1", sha = "1".repeat(40);
 const repo = { full_name: "sbdeals/Switchyard" };
@@ -67,6 +67,24 @@ for (const tag of [stable, beta]) {
     assert.throws(() => draftId(tag, [draft], "999"), /changed/);
   });
 }
+
+test("only a newly created draft can wait for the releases list to catch up", async () => {
+  const draft = { tag_name: beta, draft: true, prerelease: true, id: 123 };
+  const waits = [];
+  const wait = async ms => waits.push(ms);
+  const pages = [[], [], [draft]];
+  assert.equal(await readDraftId(beta, "created", () => pages.shift(), wait), "123");
+  assert.deepEqual(waits, [1000, 2000]);
+  waits.length = 0;
+  assert.equal(await readDraftId(beta, "find", () => [], wait), "");
+  await assert.rejects(readDraftId(beta, "123", () => [], wait), /unpublished draft/);
+  for (const rows of [[draft, draft], [{ ...draft, draft: false }], [{ ...draft, prerelease: false }]]) {
+    await assert.rejects(readDraftId(beta, "created", () => rows, wait), /unpublished draft/);
+  }
+  assert.deepEqual(waits, []);
+  await assert.rejects(readDraftId(beta, "created", () => [], wait), /unpublished draft/);
+  assert.equal(waits.length, 5);
+});
 
 test("published betas have isolated helper tags while local builds retain their defaults", () => {
   const read = path => readFileSync(new URL("../../dashboard/" + path, import.meta.url), "utf8");

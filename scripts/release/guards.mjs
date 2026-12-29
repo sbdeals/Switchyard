@@ -1,6 +1,7 @@
 // Shared by the unprivileged release check and the jobs that can upload files.
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { channelForTag } from "./channel.mjs";
 
@@ -52,6 +53,19 @@ export function draftId(tag, releases, expected) {
   return id;
 }
 
+// GitHub can acknowledge creation before the draft appears in the releases list.
+// Retry only that absence. A mismatched, duplicate or published release must fail immediately.
+export async function readDraftId(tag, expected, list, wait = delay) {
+  if (expected === "created") {
+    for (const ms of [1000, 2000, 4000, 8000, 16000]) {
+      const id = draftId(tag, list(), "find");
+      if (id) return id;
+      await wait(ms);
+    }
+  }
+  return draftId(tag, list(), expected);
+}
+
 export function helperImage(tag, kind, source) {
   const channel = channelForTag(tag);
   if (kind !== "engine" && kind !== "voice") throw new Error("Unknown helper");
@@ -82,9 +96,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
         console.log(kind + "=" + helperImage(tag, kind, source));
       }
     } else if (operation === "draft") {
-      const pages = execFileSync("gh", ["api", "--paginate", "--slurp", "repos/" + repo + "/releases?per_page=100"],
-        { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-      console.log(draftId(tag, JSON.parse(pages).flat(), expected));
+      console.log(await readDraftId(tag, expected, () => {
+        const pages = execFileSync("gh", ["api", "--paginate", "--slurp", "repos/" + repo + "/releases?per_page=100"],
+          { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+        return JSON.parse(pages).flat();
+      }));
     } else if (operation !== "tag") {
       throw new Error("Unknown release guard");
     }
