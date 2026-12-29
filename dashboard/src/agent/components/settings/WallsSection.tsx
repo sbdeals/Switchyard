@@ -14,7 +14,7 @@ import { Row, Section } from "./Section";
 
 const PATH = "/api/agent/walls";
 /** `at` is when somebody began to look. */
-interface Walls { at: number; newProjects: boolean; projects: ProjectWall[] }
+interface Walls { at: number; newProjects: boolean; canMove: boolean; projects: ProjectWall[] }
 interface Plan { walled: boolean; lines: string[]; loses: Record<string, string>; time: string }
 
 /** Which projects keep to themselves, and the way to change it. */
@@ -43,13 +43,15 @@ export function WallsSection() {
       {!data ? !problem && <Waiting lines={3} /> : (
         <>
           <Row
-            title="A wall around every new project"
-            line={data.newProjects ? "Whatever you put into one starts behind its wall. The projects you have stay as they are." : "New projects start open to the others."}
-            action={<Switch on={data.newProjects} label="A wall around every new project" onChange={(on) => void choose(on)} />}
-          />
+            title="Require a wall for new projects"
+            line={data.newProjects ? (data.canMove ? "New projects start behind a wall. Existing projects stay as they are." : "New projects that need a wall can't start until you update Dokploy or turn this off.") : "New projects start open to the others."}
+            action={<Switch on={data.newProjects} label="Require a wall for new projects" onChange={(on) => void choose(on)} />}
+          >
+            {!data.canMove && <p className="text-sm text-[var(--color-fg-muted)]">You can see current network access below. Update Dokploy to add or remove walls.</p>}
+          </Row>
           {data.projects.length > 0 && (
             <ul className="grid gap-3">
-              {data.projects.map((wall) => <li key={wall.id}><ProjectLine wall={wall} job={lastJob(wall.id)} at={data.at} /></li>)}
+              {data.projects.map((wall) => <li key={wall.id}><ProjectLine wall={wall} job={lastJob(wall.id)} at={data.at} canMove={data.canMove} /></li>)}
             </ul>
           )}
         </>
@@ -58,7 +60,7 @@ export function WallsSection() {
   );
 }
 
-export function ProjectLine({ wall, job, at }: { wall: ProjectWall; job?: Job; at: number }) {
+export function ProjectLine({ wall, job, at, canMove = true }: { wall: ProjectWall; job?: Job; at: number; canMove?: boolean }) {
   const [plan, setPlan] = useState<Plan | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState("");
@@ -103,7 +105,7 @@ export function ProjectLine({ wall, job, at }: { wall: ProjectWall; job?: Job; a
           </p>
           {notesOn(wall).map((note) => <p key={note} className="mt-1 break-words text-[13px] leading-relaxed text-[var(--color-fg-muted)]">{note}</p>)}
         </div>
-        {!runs && !plan && (
+        {canMove && !runs && !plan && (
           <div ref={buttons} className="flex flex-wrap gap-1.5 pl-[2.875rem] sm:pl-0">
             {choices.map(({ walled, text }) => (
               <button key={text} type="button" aria-label={`${text}: ${name}`} disabled={busy} onClick={() => void attempt(() => look(walled))} className={walled ? button.plain : cn(button.quiet, "first:-ml-2.5 sm:first:ml-0 sm:-mr-2.5")}>{text}</button>
@@ -111,7 +113,7 @@ export function ProjectLine({ wall, job, at }: { wall: ProjectWall; job?: Job; a
           </div>
         )}
       </div>
-      {plan && !runs && <Question name={name} plan={plan} busy={busy} onYes={() => void go(plan)} onNo={() => { setPlan(null); requestAnimationFrame(() => buttons.current?.querySelector("button")?.focus()); }} />}
+      {canMove && plan && !runs && <Question name={name} plan={plan} busy={busy} onYes={() => void go(plan)} onNo={() => { setPlan(null); requestAnimationFrame(() => buttons.current?.querySelector("button")?.focus()); }} />}
       <div className="mt-3.5 empty:hidden">{failed ? <Problem text={failed} /> : runs ? <JobLine job={{ ...job!, state: "running" }} stoppable={job?.state === "running"} /> : !isOver && !plan && <JobLine job={job} />}</div>
       <p role="status" className="sr-only">{job?.state === "done" ? job.note : ""}</p>
     </div>

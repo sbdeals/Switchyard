@@ -90,9 +90,9 @@ vi.mock("../containers", async (original) => ({
   },
 }));
 vi.mock("../gateway/tools", () => ({}));
-vi.mock("../models/brain", () => {
+vi.mock("../models/brain", async (original) => {
   const brain = { label: "Test brain", local: true, model: "test", strength: "strong" };
-  return { activeBrain: async () => brain, chosenBrain: () => brain };
+  return { ...await original<typeof import("../models/brain")>(), activeBrain: async () => brain, chosenBrain: () => brain };
 });
 vi.mock("../backup/work", () => ({ isBusy: () => world.busy }));
 

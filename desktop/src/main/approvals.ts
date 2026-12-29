@@ -16,7 +16,9 @@ export type Notify = (title: string, body: string) => () => void;
  * Keep listening while the window is hidden in the tray. Node's fetch avoids
  * tying up one of the browser's six connections to the dashboard.
  */
-export function watchApprovals(ses: Session, dashboardUrl: string, notify: Notify, tryAgainMs = 5_000): () => void {
+export function watchApprovals(
+  ses: Session, dashboardUrl: string, notify: Notify, tryAgainMs = 5_000, onComputerChange?: () => void,
+): () => void {
   const shown = new Map<string, () => void>();
   let connection: AbortController | undefined;
   let retry: NodeJS.Timeout | undefined;
@@ -59,8 +61,9 @@ export function watchApprovals(ses: Session, dashboardUrl: string, notify: Notif
       text = events.pop()!;
       for (const event of events) {
         if (!event.startsWith("data: ")) continue; // connected, heartbeat
-        const { type, approval } = JSON.parse(event.slice(6)) as { type: string; approval: Approval };
+        const { type, approval, area } = JSON.parse(event.slice(6)) as { type: string; approval: Approval; area?: string };
         if (type === "approval") see(approval);
+        if (type === "settings" && area === "computer-use") onComputerChange?.();
       }
     }
   };
@@ -83,6 +86,7 @@ export function watchApprovals(ses: Session, dashboardUrl: string, notify: Notif
   const changed = (_event: unknown, cookie: Cookie) => {
     if (cookie.name !== SESSION_COOKIE) return;
     stop();
+    onComputerChange?.();
     connect();
   };
   ses.cookies.on("changed", changed);

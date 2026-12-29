@@ -45,6 +45,49 @@ beforeEach(() => {
   world.addProject("shop");
 });
 
+describe("older Dokploy without a network registry", () => {
+  beforeEach(() => {
+    const send = world.dokploy;
+    world.dokploy = async (path, init) => {
+      if (path === "network.all") throw Object.assign(new Error("No such procedure"), { status: 404 });
+      return send(path, init);
+    };
+  });
+
+  it("can still start an existing open service and stack", async () => {
+    world.add("shop", "application", "web", [SHARED]);
+    world.add("shop", "compose", "blog");
+    await ask("application.start", { applicationId: "web" });
+    await ask("compose.start", { composeId: "blog" });
+    expect(changes("application.start")).toHaveLength(1);
+    expect(changes("compose.start")).toHaveLength(1);
+    expect(changes("network.")).toEqual([]);
+  });
+
+  it("keeps a legacy stack's network settings after its containers disappear", async () => {
+    world.add("shop", "compose", "blog", undefined, { deployments: [{ status: "error" }, { status: "done" }] });
+    await ask("compose.start", { composeId: "blog" });
+    expect(changes("compose.start")).toHaveLength(1);
+    expect(changes("compose.update")).toEqual([]);
+    expect(own.settings.newProjects).toBe(true);
+  });
+
+  it("doesn't open a new project, a walled stack or a stack with a saved network", async () => {
+    world.add("shop", "compose", "blog");
+    const start = () => ask("compose.start", { composeId: "blog" });
+    await expect(start()).rejects.toThrow("Update Dokploy");
+    Object.assign(world.saved["compose:blog"], { deployments: [{ status: "done" }], composeFile: `services:\n  web: { image: x }\nnetworks:\n  private:\n    external: true\n    name: ${WALL}` });
+    await expect(start()).rejects.toThrow("Update Dokploy");
+    Object.assign(world.saved["compose:blog"], { composeFile: "", serviceNetworks: [{ serviceName: "web", networkIds: ["w"] }] });
+    await expect(start()).rejects.toThrow("Update Dokploy");
+    delete world.saved["compose:blog"].serviceNetworks;
+    world.networks.push(net(WALL));
+    await expect(start()).rejects.toThrow("Update Dokploy");
+    expect(changes("compose.start")).toEqual([]);
+    expect(changes("compose.update")).toEqual([]);
+  });
+});
+
 describe("an app whose saved data is being put back", () => {
   beforeEach(() => { world.add("shop", "application", "web", [SHARED]); world.add("shop", "postgres", "db", [SHARED]); });
 
@@ -373,6 +416,18 @@ describe("a stack that doesn't start", () => {
     await expect(start()).rejects.toThrow("Blog didn't start. The port it wants on this computer is used by something else.");
     // Another try wouldn't change that.
     expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("explains a missing Compose working directory without retrying or redeploying over missing data", async () => {
+    const message = 'Dokploy compose.start failed (500): {"message":"Command execution failed: spawn /bin/sh ENOENT","detail":"PRIVATE_DETAIL"}';
+    send.mockRejectedValue(Object.assign(new Error(message), { status: 500 }));
+    docker.whatFailed.mockResolvedValue(LOST);
+    await expect(start()).rejects.toMatchObject({
+      message: "Blog didn't start. Dokploy couldn't launch Compose. Its deployment folder may be missing. Check the app's mounted files and data first. Redeploying can rebuild the folder from saved settings, but it cannot recover missing data.",
+    });
+    expect(docker.whatFailed).not.toHaveBeenCalled();
+    expect(send).toHaveBeenCalledOnce();
+    expect(changes("compose.deploy")).toHaveLength(0);
   });
 
   it("passes on what Dokploy says where Docker knows nothing, and never looks for a reason when nobody tried", async () => {

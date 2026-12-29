@@ -59,7 +59,9 @@ vi.mock("./runtime", async () => {
 const shown = vi.hoisted(() => ({ asked: [] as string[][] }));
 vi.mock("./pictures", () => ({ picturesOf: async (names: string[]) => { shown.asked.push(names); return names.filter((name) => name.endsWith(".jpg")).map((name) => `small ${name}`); } }));
 const brain = vi.hoisted(() => ({ now: { label: "Test brain", local: true } as object | null, problem: null as string | null, state: { stage: "ready", text: "Test brain is ready." } }));
-vi.mock("../models/brain", () => ({ activeBrain: async () => brain.now }));
+vi.mock("../models/brain", async (original) => ({
+  ...await original<typeof import("../models/brain")>(), activeBrain: async () => brain.now,
+}));
 vi.mock("../models/state", () => ({ recentBrainProblem: () => brain.problem, brainState: () => brain.state }));
 vi.mock("../gateway/redact", () => ({ safeForAssistant: async (text: string) => text.replaceAll("Plum-Cake-7741-tray", "***") }));
 
@@ -74,7 +76,7 @@ import * as registry from "../gateway/registry";
 import * as dokploy from "../dokploy";
 import { callTool } from "../gateway/run";
 import { addMessage, createConversation, deleteConversation, getConversation, listConversations, listMessages } from "./conversations";
-import { ask, cameBack, greet, happened, isAnswering, leaveTalk, onlyBusy, onEvent, placeOfCall, report, startEngine, stopAnswer, stopHelper, tell, terminalLines } from "./engine";
+import { ask, cameBack, desktopTurn, forgetTalk, greet, happened, isAnswering, leaveTalk, onlyBusy, onEvent, placeOfCall, report, startEngine, stopAnswer, stopHelper, tell, terminalLines } from "./engine";
 import type { EngineEvent, Note, PendingTurn } from "./link";
 import { getPresence } from "./presence";
 
@@ -415,6 +417,23 @@ describe("its helpers", () => {
     expect(listMessages(id).filter(({ role }) => role === "assistant").map(({ content }) => content)).toEqual(["Two helpers are on it.", "Immich fits best."]);
   });
 
+  it("does not let a background helper operate a connected computer", async () => {
+    const { session } = await sentOut();
+    helper(session, "h1", "tool", { tool_name: "mcp__switchyard__computer_use" });
+    const place = await placeOfCall("computer_use", { action: "observe" });
+    expect(place.signal.aborted).toBe(true);
+    expect(place.conversationId).toBeUndefined();
+  });
+
+  it("releases desktop access if a helper joins the active turn", async () => {
+    const chat = await talk("Read the desktop");
+    chat.begin();
+    const task = desktopTurn(chat.id)!;
+    helper(chat.session, "h1", "start");
+    expect(task.signal.aborted).toBe(true);
+    expect(desktopTurn(chat.id)).toBeNull();
+  });
+
   it("show their questions in the conversation that sent them, whoever else has helpers out", async () => {
     const one = await sentOut();
     const two = await sentOut();
@@ -539,6 +558,67 @@ describe("which conversation a tool call belongs to", () => {
     place.onStep!({ id: "x", title: "Read the log of news", state: "done", startedAt: 1, ms: 1 });
     expect(steps(two.id).slice(-1)).toEqual([expect.objectContaining({ id: "b", title: "Read the log of news", state: "done" })]);
     expect((await placeOfCall("read_logs", { lines: 5, app: "shop" })).conversationId).toBe(one.id);
+  });
+
+  it("allows a connected computer only on a direct request, even when an event reuses the same chat", async () => {
+    const { id, begin, session } = await talk("Read my windows");
+    const locate = (tool_id: string) => {
+      const args = { action: "observe" };
+      say(session, "tool.start", { tool_id, name: "mcp__switchyard__computer_use", args });
+      return placeOfCall("computer_use", args);
+    };
+    begin();
+    expect((await locate("direct")).conversationId).toBe(id);
+    const task = desktopTurn(id)!;
+    completes(session);
+    expect(task.signal.aborted).toBe(true);
+    await tell(id, "A scheduled check finished.");
+    await settled();
+    beginsWithLast();
+    expect(desktopTurn(id)).toBeNull();
+    const place = await locate("event");
+    expect(place.signal.aborted).toBe(true);
+    expect(place.conversationId).toBeUndefined();
+  });
+
+  it("pins the provider at submission even if another brain with the same display label is selected before the first call", async () => {
+    brain.now = { id: "openai", model: "shared", label: "Test brain" };
+    const one = await talk("Read the desktop");
+    brain.now = { id: "openrouter", model: "shared", label: "Test brain" };
+    one.begin();
+    expect(desktopTurn(one.id)?.model).toBe(JSON.stringify(["openai", null, "shared"]));
+    completes(one.session);
+    const next = await talk("Read the desktop again", one.id);
+    next.begin();
+    expect(desktopTurn(one.id)?.model).toBe(JSON.stringify(["openrouter", null, "shared"]));
+  });
+
+  it("Escape cancels just the owning request and never the next one in the same chat", async () => {
+    const one = await talk("Read my windows");
+    expect(desktopTurn(one.id)).toBeNull();
+    one.begin();
+    const other = await talk("Do something else");
+    other.begin();
+    const task = desktopTurn(one.id)!;
+    expect(task.id).toBe(one.question);
+    await ask({ conversationId: one.id, text: "My next request", source: "chat" });
+    task.cancel();
+    expect(task.signal.aborted).toBe(true);
+    await settled();
+    expect(engine.calls.filter(({ method }) => method === "prompt.cancel")).toEqual([
+      { method: "prompt.cancel", params: { session_id: one.session, input_ids: [one.question] } },
+    ]);
+    expect(desktopTurn(other.id)?.id).toBe(other.question);
+    beginsWithLast();
+    const next = desktopTurn(one.id)!;
+    expect(next.id).not.toBe(task.id);
+    task.cancel();
+    expect(next.signal.aborted).toBe(false);
+    await stopAnswer(one.id);
+    expect(next.signal.aborted).toBe(true);
+    const remaining = desktopTurn(other.id)!;
+    forgetTalk();
+    expect(remaining.signal.aborted).toBe(true);
   });
 
   it("knows whether the owner only wants an answer there", async () => {

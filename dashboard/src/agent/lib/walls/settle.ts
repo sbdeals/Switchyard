@@ -83,7 +83,8 @@ export function networksFor({ networkSwarm, networkIds, detachDokployNetwork }: 
 async function settleService(kind: Kind, saved: Saved, mode: Mode): Promise<Partial<Saved>> {
   const wall = wallOf(saved.environment.projectId);
   const change: Partial<Saved> = { networkSwarm: olderWay(saved.networkSwarm, mode, wall) };
-  const chosen = chosenFrom(await listNetworks())(saved.networkIds);
+  // Open apps can run on older Dokploy versions with no network registry.
+  const chosen = mode === "open" && !saved.networkIds?.length ? [] : chosenFrom(await listNetworks())(saved.networkIds);
   if (mode !== "open" || chosen.length !== (saved.networkIds?.length ?? 0)) {
     change.networkIds = [...chosen, ...(mode === "open" ? [] : [await ensureNetwork(wall)])];
     change.detachDokployNetwork = mode === "wall";
@@ -97,8 +98,8 @@ async function settleService(kind: Kind, saved: Saved, mode: Mode): Promise<Part
 
 /** Everything that has to be known about a stack before it goes anywhere. Says no if its file doesn't go with a wall. */
 async function study(id: string, saved: Saved, mode: Mode, fresh: boolean) {
-  const rows = await listNetworks();
   const before = saved.serviceNetworks ?? [];
+  const rows = mode === "open" && !before.length ? [] : await listNetworks();
   const wallName = wallOf(saved.environment.projectId);
   const isRaw = saved.sourceType === "raw";
   const written = await fileOf(id, saved, fresh);

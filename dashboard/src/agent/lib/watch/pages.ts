@@ -4,11 +4,10 @@ import { moment } from "../backup/words";
 import { findTraefik } from "../docker";
 import type { AppDomain } from "../dokploy";
 import { domainsOf, targetOf } from "../gateway/workspace";
-import { listContainers, routerIn, ROUTERS } from "../labels";
 import { isBreakdown } from "../watch-types";
 import { conditionOf, deployedAt, heldSince, isSettled, lastChange, lookOnceMore, runOf, SETTLE_MS } from "./apps";
 import { lookAtCertificate } from "./certificates";
-import { docker, within } from "./docker";
+import { runningRouter, within } from "./docker";
 import { evidence, lastMoments, likelyReason } from "./evidence";
 import { closeIncident, markMended, notOver, openIncident, PROOF_MS } from "./incidents";
 import { tellPages, watch, type WatchedApp } from "./memory";
@@ -35,9 +34,8 @@ const complain = (error: unknown) => console.warn("[watch] a page check failed:"
 async function localRouter(): Promise<string | null> {
   const { router } = watch();
   if (Date.now() < (router.retryAt ?? 0)) return null;
-  return router.checking ??= within(listContainers(docker, { filters: { name: ROUTERS }, abortSignal: AbortSignal.timeout(LIMIT_MS) }), LIMIT_MS)
-    .then(async (containers) => {
-      const host = ROUTERS.find((name) => containers.some((item) => item.State === "running" && routerIn(item) === name));
+  return router.checking ??= within(runningRouter(AbortSignal.timeout(LIMIT_MS)), LIMIT_MS)
+    .then(async (host) => {
       if (host) return host;
       router.retryAt = Date.now() + PACE_BAD_MS;
       // A router that used to answer and disappeared is still one outage.

@@ -175,9 +175,23 @@ async function toTheEnd(service: Service, { deployments, before, stored, port, l
       text: `DONE. ${works.text}${but ? ` But ${but}. Look again in a minute with check_app.` : ""}${next ? ` ${next}` : ""}`,
     };
   }
-  // With the reason in its hands, a small model would go on and repair what nobody asked it to.
-  if (before && works.short === `its page ${before.pages[0]?.words}`) return failed(`DONE, but ${service.name} still isn't working, as before: ${works.short}. Tell the owner both. Look for the reason only if they asked for that.`, `${works.short}, as before`);
-  return failed(`NOT WORKING: ${works.text}${!before ? "" : before.ok ? " Before this it worked." : " It didn't work before this either."}`, works.short);
+  // A missing route alone doesn't justify undoing a recorded deployment.
+  if (works.pageUnverified) {
+    // Dokploy records no deployment for a rollback. followCopy can time out
+    // with the original copy still running, or without hearing from Docker.
+    const { run } = works;
+    if (unrecorded && !(run?.running && !run.wentBack && run.upSince !== null && run.upSince >= startedAt)) {
+      return {
+        ok: false, target, summary: `Couldn’t confirm the rollback of ${service.name}`,
+        text: `ROLLBACK UNVERIFIED. Switchyard couldn't confirm that the previous version started. ${works.text}`,
+      };
+    }
+    return { ok: true, target, summary: `${title}: ${works.short}`, text: `PAGE UNVERIFIED: ${works.text}` };
+  }
+  if (before && !before.ok && !before.pageUnverified && works.short === `its page ${before.pages[0]?.words}`) {
+    return failed(`NOT WORKING: ${works.text} The same check failed before this change.`, `${works.short}, as before`);
+  }
+  return failed(`NOT WORKING: ${works.text}${!before || before.pageUnverified ? "" : before.ok ? " Before this it worked." : " It didn't work before this either."}`, works.short);
 }
 
 /** An open page says nothing about the other parts of a stack. One that keeps stopping is up now and then, too. Null when all of them run. */
@@ -230,6 +244,8 @@ const runStateOf = (service: Service, since: number) =>
 
 export interface Verdict {
   ok: boolean;
+  /** The route could not be checked and there is no independent evidence of an app failure. */
+  pageUnverified?: true;
   /** For the AI, with the evidence. */
   text: string;
   /** For the owner's line: "it opens at shop.localhost". */
@@ -279,13 +295,17 @@ async function verdictOn(service: Service, context: Watcher, { since = 0, waitMs
   const until = Date.now() + waitMs;
   const kept = () => keptOut(service.appName, since || lastStart(service));
 
-  if (!address) {
+  const waitForRuntime = async () => {
     context.note("Waiting until it runs");
     let run = await look();
     while (Date.now() < until && !kept() && !(run?.running && run.stopped === 0 && Date.now() - run.upSince! > STAYS_MS) && !(run && (run.stopped >= 2 || run.wentBack))) {
       await pause(1_500);
       run = await look();
     }
+    return run;
+  };
+  if (!address) {
+    const run = await waitForRuntime();
     if (!kept() && run && run.running > 0 && (run.wentBack ? asItIs : run.stopped < 2)) {
       const [who, ports] = await Promise.all([whoReaches(service.projectId, service.name), openPorts(service.appName)]);
       return {
@@ -299,11 +319,13 @@ async function verdictOn(service: Service, context: Watcher, { since = 0, waitMs
   context.note("Waiting for its page to open");
   let page = await checkPage(address);
   let run: RunState | null = null;
-  while (NOTHING_YET.has(page.state) && Date.now() < until && !kept()) {
+  while (!page.routingDisabled && NOTHING_YET.has(page.state) && Date.now() < until && !kept()) {
     run = await look();
     if (run && run.stopped >= 2 && run.running === 0) break; // It won't get better by waiting.
     page = await waitForPage(address, { forMs: Math.min(6_000, Math.max(0, until - Date.now())) });
   }
+  // Without a route, still allow Docker time to start a newly deployed or restarted app.
+  if (page.routingDisabled && !asItIs && waitMs) run = await waitForRuntime();
   const pages = [page, ...(await Promise.all(others.map((domain) => checkPage(domain))))];
   if (!kept() && (page.ok || page.state === "certificate")) {
     const title = page.title ? ` Its title is “${page.title}”.` : "";
@@ -319,7 +341,7 @@ async function verdictOn(service: Service, context: Watcher, { since = 0, waitMs
   return { ok: false, pages, run, ...why };
 }
 
-async function whyNot(service: Service, run: RunState | null, kept: string | null, page?: PageCheck): Promise<{ text: string; short: string }> {
+async function whyNot(service: Service, run: RunState | null, kept: string | null, page?: PageCheck): Promise<Pick<Verdict, "text" | "short" | "pageUnverified">> {
   if (kept) return { short: KEPT_OUT, text: kept };
   const about = page ? `${page.url} ${page.words}. ` : "";
   if (run?.reason && run.stopped > 0 && !run.container) {
@@ -336,6 +358,10 @@ async function whyNot(service: Service, run: RunState | null, kept: string | nul
   }
   if (run && run.running === 0) {
     return { short: "it isn't running", text: `${about}${service.name} is not running (${stateOf(service).words}).` };
+  }
+  if (page?.state === "no-router") {
+    const status = run ? `${service.name} is running.` : `Switchyard couldn't verify whether ${service.name} is running.`;
+    return { pageUnverified: true, short: run ? "it runs, page unverified" : "status unknown", text: `${status} ${page.url} ${page.words}.` };
   }
   if (page?.state === "unknown") {
     // Dokploy tells the router about a stack with each deployment, and about an app only when its address is saved.

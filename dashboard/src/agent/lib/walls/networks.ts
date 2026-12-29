@@ -1,5 +1,6 @@
 /** The networks of walls in Dokploy's list. Dokploy has ids of its own for them, and doesn't notice when Docker loses one. */
 import "server-only";
+import { Refusal } from "../core/route";
 import { getSettings } from "../core/settings";
 import { quietly } from "../dokploy";
 import { connect, disconnect, dockerNetworks, look, type Look, type Place } from "./docker";
@@ -9,8 +10,21 @@ import { connectRouter } from "./router";
 
 interface Row { networkId: string; name: string; serverId?: string | null }
 
-/** The ones on this computer. */
-export const listNetworks = async (): Promise<Row[]> => (await quietly<Row[]>("network.all")).filter(({ serverId }) => !serverId);
+/** Old Dokploy releases have no network API. An unavailable API isn't an empty network list. */
+export async function availableNetworks(): Promise<Row[] | null> {
+  try {
+    return (await quietly<Row[]>("network.all")).filter(({ serverId }) => !serverId);
+  } catch (error) {
+    if ((error as { status?: number } | null)?.status === 404) return null;
+    throw error;
+  }
+}
+
+export async function listNetworks(): Promise<Row[]> {
+  const rows = await availableNetworks();
+  if (!rows) throw new Refusal("This version of Dokploy can't manage project networks. Update Dokploy to use Walls.", 409);
+  return rows;
+}
 
 const g = globalThis as unknown as { __switchyardWallNetworks?: Promise<unknown> };
 
@@ -101,7 +115,7 @@ export async function removeNetworks(names: readonly string[]): Promise<void> {
 /** Walls of projects that are gone or whose wall is down, and the networks of stacks that are gone or don't use theirs any more. */
 export async function idleNetworks(): Promise<string[]> {
   // In this order: a project that is made right now is in the second list if its network is in the first.
-  const rows = (await listNetworks()).filter(({ name }) => ownerOf(name));
+  const rows = (await availableNetworks())?.filter(({ name }) => ownerOf(name)) ?? [];
   if (!rows.length) return [];
   const [projects, { places }] = await Promise.all([readProjects(), look()]);
   const stacks = new Set(projects.flatMap(({ apps }) => apps).filter(({ kind }) => kind === "compose").map(({ id }) => id));

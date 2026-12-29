@@ -6,6 +6,35 @@ GUI shell around the CLI's converge logic — it imports `cli/src/core/*` and
 `cli/src/platform/docker-desktop.ts` directly, so the CLI stays the single
 source of truth for HOW the stack is provisioned.
 
+## Windows pairing
+
+Computer use is optional. Connecting an existing [NVIDIA NOCA controller](https://docs.nvidia.com/noca/docs/how-it-works/controllers)
+in **Settings → Computer use** does not install any software or start a service.
+The packaged Windows app can also manage a local Desktop controller that you
+have explicitly paired. This requires a separate local setup.
+
+* Use the [NVIDIA v0.0.2 Windows x64 package](https://github.com/NVIDIA/NOCA/releases/tag/v0.0.2).
+  Verify the signed release and place the original `computer_controller.exe`
+  in `%LOCALAPPDATA%\Switchyard\NOCA`. Restrict this folder to your account and SYSTEM.
+* Use `ca.pem`, `leaf.pem` and `leaf-key.pem` for the private TLS connection.
+  The server certificate must cover `host.docker.internal`. Use NVIDIA's
+  `sha256-v1` credential file format in `controller.auth`. Keep the bearer
+  token and private key out of chat and source control.
+* In Settings, connect Desktop at `https://host.docker.internal:18963` using
+  the CA and token. To enable automatic startup, put the matching computer
+  revision from the authenticated `/api/agent/computer-use` response into
+  `pairing.json` as `{"revision":"<revision UUID>"}` in the same folder.
+  A new connection needs a new pairing. The revision is an identifier,
+  separate from the token.
+* Switchyard checks the local pairing and executable digest before launching
+  as your signed-in user. The controller listens on `127.0.0.1:18963`.
+  The desktop must be unlocked. By default you approve each task once. A
+  floating banner appears before the first desktop action. Press **Esc** or
+  click **Stop** to cancel. If the banner or hotkey is unavailable, the task
+  cannot start. You can choose per-action approval in **Settings → Computer use**.
+  Disconnect in Settings to revoke the grant. Quit from the tray to stop
+  the controller that Switchyard started.
+
 ## What it does on launch
 
 1. **Prereq wizard** (first run only): if Docker Desktop is missing, it
@@ -13,13 +42,15 @@ source of truth for HOW the stack is provisioned.
    (`install --accept-license` after the user accepts in our UI), silent
    attach+copy on macOS with a Finder fallback. Handles the reboot-required
    (3010) case.
-2. **Engine**: starts Docker Desktop if installed but not running, checks
-   for a responsive engine, then checks [Swarm readiness](#docker-swarm-startup).
-3. **Converge**: the same flow as `switchyard up` headless — port
-   adoption/auto-bump, generated admin credentials, `ensureDokploy`,
-   `ensureSwitchyard`, deep health check. Progress streams into the status
-   view; failures become friendly error cards (including the stale-volume trap,
-   which offers "keep data" (`--force`) vs a confirmed control-plane reset).
+2. **Engine**: starts Docker Desktop if needed and checks for a responsive
+   engine. On Windows, a normal launch opens a healthy, matching local
+   dashboard directly. It verifies the version, configuration, networks,
+   ports, Dokploy health and any enabled local router. Use **Restart /
+   converge** from the tray to run the full startup checks on demand.
+3. **Converge** runs when setup or repair is needed. As with `switchyard up`,
+   Desktop checks [Swarm readiness](#docker-swarm-startup), resolves port
+   conflicts, sets up the admin account, starts Dokploy and Switchyard, and
+   verifies their health. The status view shows progress and recovery options.
 4. **Auto-login**: mints the dashboard's `switchyard_session` cookie itself
    (it knows the admin credentials and the session secret from config.json)
    and injects it into Electron's cookie jar — the window opens straight into
@@ -128,7 +159,9 @@ Test recovery on an isolated copy first.
 ### Start without automatic app repairs
 
 After restoring the Swarm, quit Switchyard from the tray. For one launch,
-set `SWITCHYARD_RECOVERY=1` in the environment of the Desktop process.
+set `SWITCHYARD_RECOVERY=1` in the environment of the Desktop process only.
+The assistant stays asleep in recovery mode. A value saved in Windows
+user environment variables also affects future Start menu launches.
 Switchyard skips automatic Compose repairs, HTTP log setup and local ingress
 setup. It still checks the manager, saves configuration and can create or
 update Dokploy services and the dashboard. Review your apps before you
@@ -136,8 +169,10 @@ quit and launch normally to resume automatic repairs.
 
 ## Desktop updates
 
-**Stable** is the default on Windows. To try early builds, open the Switchyard
-tray menu, choose **Update channel (Stable) → Beta** and confirm **Use Beta**.
+**Stable** is the default on Windows. In the installed app, open **Settings → About**,
+select **Beta** under **Update channel** and confirm **Use Beta**. The Switchyard
+tray menu has the same setting. **Check for updates** in About checks the
+chosen channel through the Windows updater.
 Switchyard saves your choice and checks for an update. Beta builds may be
 less reliable. This channel also accepts newer stable releases.
 
@@ -146,7 +181,7 @@ If a stable patch ships after a higher-numbered beta, that patch can take
 precedence in the feed until the next beta ships. A fresh check also clears
 a pending install if it finds that the release was withdrawn.
 
-To leave Beta, choose **Update channel (Beta) → Stable**. Your installed
+To leave Beta, choose **Stable** in the same place. Your installed
 version stays in place until a newer stable release is available. For example,
 if you're on `1.2.1-beta.1`, switching back skips `1.2.1-beta.2` and accepts
 `1.2.1` when it ships. macOS receives stable releases only.

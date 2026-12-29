@@ -133,7 +133,7 @@ jobs:
                 exe="Switchyard-Setup-${GITHUB_REF_NAME#v}.exe"
                 printf '## Windows beta\n\n[Download %s](https://github.com/%s/releases/download/%s/%s)\n\n' \
                   "$exe" "$GITHUB_REPOSITORY" "$GITHUB_REF_NAME" "$exe"
-                printf 'Choose Beta in the Windows tray update menu to receive preview updates.\n\n'
+                printf 'To receive preview updates on Windows, choose Beta under Settings → About → Update channel or in the Switchyard tray menu.\n\n'
               fi
               awk -v version="${GITHUB_REF_NAME#v}" '/^## /{ found = $2 == version; next } found' CHANGELOG.md
             } > "$RUNNER_TEMP/notes.md"
@@ -188,6 +188,18 @@ jobs:
           push: true
           platforms: linux/amd64,linux/arm64
           tags: ${{ steps.helper.outputs.name }}
+      - name: Verify public voice download and offline speech
+        if: matrix.image == 'voice'
+        timeout-minutes: 10
+        env:
+          VOICE_IMAGE: ${{ steps.helper.outputs.name }}
+        run: |
+          # A signed-in builder can see an image that the installed app cannot.
+          docker --config "$(mktemp -d)" pull "$VOICE_IMAGE"
+          id=$(docker run -d --pull=never --network none --read-only --cap-drop ALL \
+            --security-opt no-new-privileges --memory 1g --pids-limit 128 "$VOICE_IMAGE")
+          trap 'docker rm -f "$id" >/dev/null' EXIT
+          docker exec -i "$id" python - < voice/check.py
 
   image:
     needs: [check, helpers]

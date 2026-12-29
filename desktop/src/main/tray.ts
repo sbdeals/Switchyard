@@ -25,7 +25,7 @@ export interface TrayDeps {
 let tray: Tray | null = null;
 
 let choosingChannel = false;
-async function chooseUpdateChannel(deps: TrayDeps, channel: UpdateChannel): Promise<void> {
+export async function chooseUpdateChannel(deps: TrayDeps, channel: UpdateChannel, stillAllowed?: () => Promise<boolean>): Promise<void> {
   if (choosingChannel || channel === deps.getUpdateChannel()) return;
   choosingChannel = true;
   try {
@@ -40,7 +40,7 @@ async function chooseUpdateChannel(deps: TrayDeps, channel: UpdateChannel): Prom
         cancelId: 1,
         noLink: true,
       });
-      if (response !== 0) return;
+      if (response !== 0 || (stillAllowed && !(await stillAllowed()))) return;
     }
     deps.setUpdateChannel(channel);
   } catch {

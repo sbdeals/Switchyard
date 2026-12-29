@@ -10,6 +10,7 @@
  */
 import "server-only";
 import { randomUUID } from "node:crypto";
+import { clearGrant } from "../computer/session";
 import { finishActivity } from "../core/activity";
 import { listApprovals, withdraw } from "../core/approvals";
 import { publish, subscribe } from "../core/live";
@@ -19,7 +20,7 @@ import type { Conversation, ConversationSource, Message, MessageStatus, Presence
 import { safeForAssistant } from "../gateway/redact";
 import { onLateOutcome, type LateOutcome } from "../gateway/run";
 import { findTool } from "../gateway/registry";
-import { activeBrain } from "../models/brain";
+import { activeBrain, modelKey } from "../models/brain";
 import { onlyAsks } from "../models/hints";
 import { brainState, recentBrainProblem } from "../models/state";
 import { wordsAndFiles } from "./added-line";
@@ -70,6 +71,12 @@ interface Turn {
   generation: number | null;
   /** A part of the answer went past us. */
   hole: boolean;
+  /** Bound at submission, before the first computer call. Never infer it from a display label or a restored turn. */
+  computerModel?: string;
+  /** Only this answer may use an approved Windows desktop session. */
+  desktop?: AbortController;
+  /** Keep a delayed computer call from being attributed to the next question. */
+  computerCalls?: AbortController;
   /** Calls to Switchyard's tools that the engine has announced and that haven't come through the door yet. */
   announced: { step: string; name: string; input: string }[];
 }
@@ -153,7 +160,7 @@ export async function ask({ conversationId, text, source, name }: { conversation
   say(id, brain.label, {
     text: source === "voice" ? `${text}\n\n[Spoken. Answer the way one speaks: one to three short sentences, no lists, no links. The words come from a speech recognizer: names of apps can be misspelled.]` : text,
     files, event: false, fresh: false, onlyAsks: onlyAsks(words),
-  });
+  }, modelKey(brain));
   return getConversation(id)!;
 }
 
@@ -197,10 +204,10 @@ export async function cameBack(conversationId: string, since: number, { event, t
   addMessage({ conversationId, role: "event", content: event });
 }
 
-function say(conversationId: string, model: string, asked: Asked): void {
+function say(conversationId: string, model: string, asked: Asked, computerModel?: string): void {
   const talk = talkOf(conversationId);
   const id = randomUUID();
-  open(talk, id, asked, startAnswer(conversationId, model, { question: id, asked }));
+  open(talk, id, asked, startAnswer(conversationId, model, { question: id, asked })).computerModel = computerModel;
   next(talk);
   showPresence();
 }
@@ -227,6 +234,8 @@ function openReport(talk: Talk, name: string, at = Date.now()): Turn {
 function end(talk: Talk, turn: Turn, status: Exclude<MessageStatus, "streaming">, problem?: string): void {
   if (!talk.turns.includes(turn)) return;
   talk.turns = talk.turns.filter((one) => one !== turn);
+  turn.computerCalls?.abort();
+  releaseDesktop(turn);
   turn.answer.finish(status, problem);
   if (turn.asked?.entry) {
     finishActivity(turn.asked.entry, {
@@ -350,6 +359,33 @@ async function insist<T>({ conversationId }: Talk, work: (link: EngineLink) => P
 
 // ---- stopping -----------------------------------------------------------------------------------------------------
 
+function releaseDesktop(turn: Turn): void {
+  if (!turn.desktop) return;
+  turn.desktop.abort();
+  clearGrant(turn.id);
+}
+
+/** The engine, never a model argument, identifies the one request that owns the desktop. */
+export function desktopTurn(conversationId: string) {
+  const talk = shared.talks.get(conversationId);
+  if (!talk || talk.stopping || !talk.session || talk.helpers.size) return null;
+  const [turn, other] = talk.turns.filter(({ generation }) => generation !== null);
+  if (!turn?.computerModel || other || turn.asked?.event !== false || turn.desktop?.signal.aborted) return null;
+  const session = talk.session;
+  const desktop = turn.desktop ??= new AbortController();
+  return {
+    id: turn.id, model: turn.computerModel, signal: desktop.signal,
+    cancel() {
+      if (shared.talks.get(conversationId) !== talk || !talk.turns.includes(turn) || talk.stopping || desktop.signal.aborted) return;
+      // Escape applies to this answer only. A queued follow-up and other chats survive.
+      const ids = turn.answer.message.steps.flatMap((step) => step.approvalId ? [step.approvalId] : []);
+      ifPossible(() => withdraw(conversationId, ids));
+      void insist(talk, (link) => link.call("prompt.cancel", { session_id: session, input_ids: [turn.id] }));
+      end(talk, turn, "stopped");
+    },
+  };
+}
+
 /**
  * Everything this conversation is waiting for or working on, wherever that is
  * at this moment. Resolves when the engine has stopped, too. If that takes long
@@ -444,6 +480,10 @@ export async function stopEverything(): Promise<void> {
 
 /** What is still in memory of all that was said. Only after the line to the engine is closed. */
 export function forgetTalk(): void {
+  for (const { turns } of shared.talks.values()) for (const turn of turns) {
+    turn.computerCalls?.abort();
+    releaseDesktop(turn);
+  }
   shared.talks.clear();
   shared.terminal = [];
 }
@@ -497,6 +537,7 @@ function begin(talk: Talk, { name, isReport, admission, generation }: { name: st
   const turn = talk.turns.find((one) => one.id === name || one.admission === admission) ?? (isWanted ? openReport(talk, name) : null);
   // It was stopped or given up, or it comes from something that was.
   if (!turn) return void insist(talk, (link) => link.call("prompt.cancel", { session_id: talk.session, admission_ids: [admission] }));
+  for (const one of talk.turns) if (one !== turn || one.generation !== generation) releaseDesktop(one);
   Object.assign(turn, { admission, generation, hole: missed });
   if (!missed) turn.answer.rewrite("");
 }
@@ -567,6 +608,7 @@ function onHelper(talk: Talk, { type, payload }: EngineEvent): void {
     if (!answer || (step && !known)) return;
     const helper = known ?? { answer, announced: [], calls: new AbortController() };
     talk.helpers.set(id, helper);
+    if (!known) talk.turns.forEach(releaseDesktop);
     const tool = type === "subagent.tool" ? String(tool_name) : "";
     if (tool.startsWith(OURS)) helper.announced.push(tool.slice(OURS.length));
     const did = tool && !tool.startsWith(OURS) ? helperDid(tool, tool_preview) : null;
@@ -747,8 +789,14 @@ export async function placeOfCall(name: string, input: unknown): Promise<{ conve
       if (direct.length) {
         const [{ talk, turn, at }] = direct;
         const [{ step: id }] = turn.announced.splice(at, 1);
+        // Only a direct request from the owner can operate a connected controller.
+        // Events and background helpers can share the very same conversation.
+        if (name === "computer_use" && turn.asked?.event !== false) return stop();
         return {
-          conversationId: talk.conversationId, signal: talk.calls.signal,
+          conversationId: talk.conversationId,
+          signal: name === "computer_use"
+            ? AbortSignal.any([talk.calls.signal, (turn.computerCalls ??= new AbortController()).signal])
+            : talk.calls.signal,
           onStep: (step: Step) => { turn.answer.step({ ...step, id, ours: true }); showPresence(); },
           onlyAsked: name !== "ask_for_access" && turn.asked?.onlyAsks,
         };
@@ -756,6 +804,7 @@ export async function placeOfCall(name: string, input: unknown): Promise<{ conve
       if (assistants.length) {
         const [one] = assistants;
         one.helper.announced.splice(one.helper.announced.indexOf(name), 1);
+        if (name === "computer_use") return stop();
         return by(one, one.id);
       }
       if ((!active.length && !present.length) || shared.stoppedAt > calledAt - ANNOUNCED_WITHIN_MS) return stop();
@@ -853,6 +902,7 @@ export function startEngine(): void {
     onEvent,
     onState({ awake, problem, note }) {
       shared.away = awake ? null : shared.away ?? Date.now();
+      if (!awake) for (const talk of shared.talks.values()) talk.turns.forEach(releaseDesktop);
       if (problem) unreachable(problem);
       if (!awake) return setPresence(problem ? "problem" : "starting", problem ?? note);
       showPresence();

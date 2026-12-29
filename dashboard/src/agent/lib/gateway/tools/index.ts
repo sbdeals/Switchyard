@@ -8,6 +8,7 @@ import { coderTools } from "../../assistant/coder-tools";
 import { folderTools } from "../../assistant/folder-tools";
 import { assistantTools } from "../../assistant/tools";
 import { backupTools } from "../../backup/tools";
+import { computerTools } from "../../computer/tool";
 import { kitsTools } from "../../kits/tools";
 import { wallsTools } from "../../walls/tools";
 import { watchTools } from "../../watch/tools";
@@ -24,6 +25,7 @@ register("switchyard", (kind) => [
 ]);
 register("assistant", () => [...assistantTools, ...folderTools]);
 register("coders", coderTools);
+register("computer", (kind) => kind === "assistant" ? computerTools() : []);
 register("walls", () => wallsTools);
 register("watch", () => watchTools);
 register("backup", () => backupTools);

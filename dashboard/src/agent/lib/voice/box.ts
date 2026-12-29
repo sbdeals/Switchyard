@@ -6,13 +6,15 @@
 import "server-only";
 import { readFileSync } from "node:fs";
 import { statfs } from "node:fs/promises";
+import { setTimeout as pause } from "node:timers/promises";
 import {
   addressOf, ensureBox, ensureCoreNetwork, ensureImage, ensureJoinedNetwork, hasImage, ownContainer, removeBox, stopBox, CORE_NETWORK,
 } from "../containers";
-import { runningJob, startJob, stopJob } from "../core/jobs";
+import { jobEnd, runningJob, startJob, stopJob, type JobHandle } from "../core/jobs";
 import { Refusal, SEE_LOG } from "../core/route";
 import { changeSettings, getSettings } from "../core/settings";
 import type { Job } from "../core/types";
+import { redactErrorMessage } from "../error-redaction";
 import type { VoiceInfo } from "./types";
 
 /** Its container and its network. */
@@ -26,6 +28,20 @@ const SLEEPS_AFTER_MS = 10 * 60_000;
 
 const TOO_OLD = "The processor of this computer is too old to speak. It still understands you.";
 const DID_NOT_START = `Voice didn't start. Try again. ${SEE_LOG}`;
+
+// Docker can fail before the pull starts (HTTP status) or while reading its
+// progress stream (message only). Keep registry details out of the UI.
+function downloadProblem(error: unknown): string {
+  const status = (error as { statusCode?: number } | null)?.statusCode;
+  const reason = error instanceof Error ? error.message : "";
+  if (status === 404 || /manifest unknown|failed to resolve reference .*not found/i.test(reason)) {
+    return "The voice image for this build is missing from the registry. Update Switchyard or install the matching voice image in Docker, then try again.";
+  }
+  if (status === 403 || status === 401 || /pull access denied|unauthorized/i.test(reason)) {
+    return "The registry refused access to the voice image. Check the image permissions and try again.";
+  }
+  return "Docker couldn't download the voice image. Check its connection to the registry and try again.";
+}
 
 type Skill = "hear" | "say";
 interface Life {
@@ -43,7 +59,6 @@ interface Life {
 }
 const g = globalThis as unknown as { __switchyardVoice?: Life };
 const life = (): Life => (g.__switchyardVoice ??= { address: null, ready: { hear: false, say: false }, starting: null, needed: Date.now(), asleep: false, failed: false });
-const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** What its program needs to speak. The container shares the processor, so it can be asked before the download. */
 export function canSpeak(): boolean {
@@ -76,15 +91,18 @@ async function start(): Promise<string> {
 }
 
 /** Wakes it up if it sleeps, and waits until it can do this. Where it answers then. */
-async function awake(skill: Skill): Promise<string> {
+async function awake(skill: Skill, signal?: AbortSignal): Promise<string> {
   const now = life();
   now.needed = Date.now();
   if (now.address && now.ready[skill]) return now.address;
   try {
     const address = await (now.starting ??= start().finally(() => { now.starting = null; }));
-    for (const until = Date.now() + WAKES_WITHIN_MS; ; await pause(100)) {
-      const health = await fetch(`http://${address}/health`, { cache: "no-store", signal: AbortSignal.timeout(2_000) })
+    for (const until = Date.now() + WAKES_WITHIN_MS; ; await pause(100, undefined, { signal })) {
+      signal?.throwIfAborted();
+      const timeout = AbortSignal.timeout(2_000);
+      const health = await fetch(`http://${address}/health`, { cache: "no-store", signal: signal ? AbortSignal.any([signal, timeout]) : timeout })
         .then((response) => response.json() as Promise<{ hear: boolean; speak: boolean; problem: string | null }>).catch(() => null);
+      signal?.throwIfAborted();
       if (health) {
         now.address = address;
         now.ready = { hear: health.hear, say: health.speak };
@@ -93,6 +111,7 @@ async function awake(skill: Skill): Promise<string> {
       if (health?.problem || Date.now() > until) throw new Error(health?.problem ?? "no answer");
     }
   } catch (error) {
+    signal?.throwIfAborted();
     if (error instanceof Refusal) throw error;
     console.error("[voice] didn't start:", error instanceof Error ? error.message : error);
     now.failed = true;
@@ -109,28 +128,37 @@ export async function restVoice(): Promise<void> {
   now.asleep = true;
 }
 
+async function prepareVoice({ signal, progress }: JobHandle): Promise<void> {
+  // A computer that can't close it off needs no download.
+  await itsNetwork();
+  signal.throwIfAborted();
+  if (await hasImage(IMAGE)) return;
+  const { bavail, bsize } = await statfs("/");
+  // Some room has to stay: a full disk stops every app.
+  if (bavail * bsize < 2 * GB) throw new Refusal(`Only ${(bavail * bsize / GB).toFixed(1)} GB of disk space are free. The voice needs 1 GB, and some has to stay free. Make room first.`);
+  signal.throwIfAborted();
+  await ensureImage(IMAGE, (note, value) => progress(value, note), signal).catch((error) => {
+    signal.throwIfAborted();
+    console.error("[voice] download:", redactErrorMessage(error, "Voice image pull failed."));
+    throw new Refusal(downloadProblem(error));
+  });
+}
+
 /** Gets it, starts it, and switches voice on when it works. */
 export function switchVoiceOn(): Job {
-  return startJob({ kind: "voice", subject: VOICE, title: "Getting the voice" }, async ({ signal, progress }) => {
-    // A computer that can't close it off needs no download.
-    await itsNetwork();
-    if (!(await hasImage(IMAGE))) {
-      const { bavail, bsize } = await statfs("/");
-      // Some room has to stay: a full disk stops every app.
-      if (bavail * bsize < 2 * GB) throw new Refusal(`Only ${(bavail * bsize / GB).toFixed(1)} GB of disk space are free. The voice needs 1 GB, and some has to stay free. Make room first.`);
-      await ensureImage(IMAGE, (note, value) => progress(value, note), signal).catch((error) => {
-        signal.throwIfAborted();
-        console.error("[voice] download:", error instanceof Error ? error.message : error);
-        throw new Refusal("The download didn't work. Is this computer connected to the internet?");
-      });
-    }
-    progress(null, "Starting it");
+  return startJob({ kind: "voice", subject: VOICE, title: "Getting the voice" }, async (job) => {
+    const { signal, progress } = job;
     const speaks = canSpeak();
+    let starting = false;
     try {
-      await awake(speaks ? "say" : "hear");
+      await prepareVoice(job);
+      signal.throwIfAborted();
+      progress(null, "Starting it");
+      starting = true;
+      await awake(speaks ? "say" : "hear", signal);
       signal.throwIfAborted();
     } catch (error) {
-      await forget();
+      if (starting || signal.aborted) await forget();
       throw error;
     }
     changeSettings("voice", { on: true, ...(speaks ? {} : { speak: "never" }) });
@@ -146,10 +174,13 @@ async function forget(): Promise<void> {
 /** What it downloaded stays, so that switching it on again takes seconds. */
 export async function switchVoiceOff(): Promise<void> {
   const getting = runningJob("voice");
-  if (getting) stopJob(getting.id);
   changeSettings("voice", { on: false });
   life().failed = false;
-  await forget();
+  if (getting) {
+    // Let setup remove its own container, even if Docker is still creating it.
+    stopJob(getting.id);
+    await jobEnd(getting.id);
+  } else await forget();
 }
 
 /** At the start of Switchyard: a new version can need a new one. */

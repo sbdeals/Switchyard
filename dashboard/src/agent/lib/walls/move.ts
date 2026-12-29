@@ -20,7 +20,7 @@ import { checkPage, waitForPage } from "../watch/page-check";
 import { DidNotStart, arrived, connect, disconnect, leadVisitors, look, switchService, type Look, type Place } from "./docker";
 import { own } from "./keeper";
 import { SHARED_NETWORK, isWall, wallOf } from "./names";
-import { ensureNetwork, removeNetworks } from "./networks";
+import { ensureNetwork, listNetworks, removeNetworks } from "./networks";
 import { readProject, readSaved, updating, type App, type Project } from "./projects";
 import { connectRouter, networksOf } from "./router";
 import { settle, tryWall, type Mode } from "./settle";
@@ -49,6 +49,7 @@ export async function moveProject(id: string, walled: boolean, actor: Actor): Pr
   if (runningJob("walls", id)) throw new Refusal("The wall around this project is changing already.", 409);
   const project = await projectOr404(id);
   refuseWhilePutBack(...project.apps);
+  await own(listNetworks);
   const did = walled ? `Put a wall around ${project.name}` : `Took the wall around ${project.name} down`;
   const target = { kind: "project" as const, id, name: project.name };
   // What an assistant does is written down already.
@@ -185,6 +186,7 @@ async function step(project: Project, walled: boolean, job: JobHandle): Promise<
 
 /** What the owner should know before: what changes, what each app loses, what stands still for a moment, and how long it takes. */
 export async function planMove(id: string, walled: boolean): Promise<{ name: string; lines: string[]; loses: Record<string, string>; time: string }> {
+  await own(listNetworks);
   const [project, seen, links] = await Promise.all([projectOr404(id), look(), walled ? linksAcross(id) : []]);
   const work = workFor(project, walled, seen);
   const moved = (is: (place: Place) => boolean) => [...new Set(work.filter(({ seconds }) => seconds).map(({ app }) => app))]

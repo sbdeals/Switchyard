@@ -6,7 +6,7 @@ const box = vi.hoisted(() => ({ canSpeak: vi.fn(() => true), switchVoiceOff: vi.
 vi.mock("@/agent/lib/voice/box", () => box);
 import { listActivity } from "@/agent/lib/core/activity";
 import { run } from "@/agent/lib/core/db";
-import { jobEnd, startJob } from "@/agent/lib/core/jobs";
+import { jobEnd, startJob, stopJob } from "@/agent/lib/core/jobs";
 import { POST } from "./route";
 
 const post = (body: unknown) => POST(new Request("http://switchyard.test/api/agent/voice", { method: "POST", body: JSON.stringify(body) }));
@@ -41,6 +41,14 @@ it("writes why it couldn't be switched on", async () => {
   ends.fail("There is no room for it.");
   await jobEnd(job);
   await vi.waitFor(() => expect(told()).toEqual([["Couldn't switch voice on", "failed", expect.any(String)]]));
+});
+
+it("records a deliberate stop without reporting a setup failure", async () => {
+  await post({ on: true });
+  stopJob(job);
+  ends.fail("Interrupted.");
+  await jobEnd(job);
+  await vi.waitFor(() => expect(told()).toEqual([["Stopped voice setup", "done", null]]));
 });
 
 it("takes only what there is", async () => {

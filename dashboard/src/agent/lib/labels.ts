@@ -43,7 +43,15 @@ export async function listContainers(docker: Docker, options?: Docker.ContainerL
   // Either Compose built the image of a task, or a stack dresses up as one. Only Docker knows which.
   const unclear = found.some((one) => looksLikeTask(one) && STACK in one.Labels);
   const tasks = unclear && await docker.listContainers({ all: true, filters: { "is-task": ["true"] } });
-  const list = found.map((one) => ({ ...one, Labels: trueLabels(one, looksLikeTask(one) && (!tasks || tasks.some(({ Id }) => Id === one.Id))) }));
+  // The Engine sometimes serializes an empty list as null, even for running
+  // containers. Keep the container in the inventory with no entries.
+  const list = found.map((one) => ({
+    ...one,
+    Names: one.Names ?? [],
+    Ports: one.Ports ?? [],
+    Mounts: one.Mounts ?? [],
+    Labels: trueLabels(one, looksLikeTask(one) && (!tasks || tasks.some(({ Id }) => Id === one.Id))),
+  }));
   const { label = [] } = (options?.filters ?? {}) as { label?: string[] };
   return list.filter(({ Labels }) => label.every((one) => {
     const [, name, value] = /^([^=]+)(?:=(.*))?$/.exec(one) ?? [];

@@ -13,10 +13,11 @@ import { hasSystemCredentials, request, withSystemSession, type Keeper } from ".
 import { redactErrorMessage } from "../error-redaction";
 import { MISSES_NETWORK, disconnect, dockerNetworks, giveUpAddress, keepPlace, look, removeNetwork, whatFailed, type Look } from "./docker";
 import { stackNetworkOf, wallOf } from "./names";
-import { listNetworks, makeReady, removeNetworks } from "./networks";
+import { availableNetworks, listNetworks, makeReady, removeNetworks } from "./networks";
 import { isKind, readProject, readProjects, readSaved, type App, type Kind } from "./projects";
 import { connectRouter, networksOf } from "./router";
 import { endpointOf, networksFor, settle } from "./settle";
+import { foreignIn } from "./stack";
 import { forgetWalls, modeFor } from "./state";
 
 /** After one of these, a new copy of the app runs. */
@@ -45,7 +46,17 @@ async function join(kind: Kind, id: string, seen: Look, fresh = false): Promise<
   const saved = await readSaved(kind, id);
   if (saved.serverId) return;
   const project = await readProject(saved.environment.projectId);
-  await settle(kind, id, modeFor(project, id, seen, getSettings("walls")), { saved, fresh });
+  let mode = modeFor(project, id, seen, getSettings("walls"));
+  // Older Dokploy has neither serviceNetworks nor a network registry. A
+  // previously deployed stack doesn't become a new project when Docker loses
+  // its containers. Preserve its network choices without rewriting a wall.
+  if (mode === "wall" && kind === "compose" && saved.serviceNetworks === undefined &&
+      saved.deployments?.some(({ status }) => status === "done") &&
+      !seen.networks.some(({ name }) => name === wallOf(project.id) || name === stackNetworkOf(id)) &&
+      !foreignIn(saved.composeFile ?? "", []).length && await availableNetworks() === null) {
+    mode = "open";
+  }
+  await settle(kind, id, mode, { saved, fresh });
 }
 
 /** Early, because a push to the code of an app can start it without asking us. If it fails, the next start tries again and says so. */
@@ -104,6 +115,15 @@ async function startStack<T>(id: string, send: () => Promise<T>, isSecond = fals
     // With any other answer, nobody has tried to start it.
     if ((error as { status?: number }).status !== 500) throw error;
     const { name, appName } = await readSaved("compose", id);
+    // Docker Desktop can lose Dokploy's working directory while its database
+    // survives. The shell never ran, so old container errors can't explain it.
+    if (error instanceof Error && /\bspawn \/bin\/sh ENOENT\b/.test(error.message)) {
+      throw new Refusal(
+        `${name} didn't start. Dokploy couldn't launch Compose. Its deployment folder may be missing. ` +
+        "Check the app's mounted files and data first. Redeploying can rebuild the folder from saved settings, but it cannot recover missing data.",
+        502,
+      );
+    }
     const why = await whatFailed(appName).catch(() => null);
     if (!why) throw error;
     if (isSecond || !MISSES_NETWORK.test(why)) throw new Refusal(`${name} didn't start. ${whyItStopped(null, why)}.`, 502);

@@ -24,6 +24,39 @@ its linked notes unless you choose to keep them. Existing backups and data
 already sent to a provider are unaffected. In **Brain**, disconnecting a
 host model leaves the original in Ollama. Deleting it is a separate action.
 
+## Computer use
+
+To work on a separate computer, start the [NVIDIA NOCA controller](https://docs.nvidia.com/noca/docs/how-it-works/controllers)
+for the capability you need on that machine. Start with an isolated test
+account. A terminal command can read or change anything that account can.
+
+1. In **Settings → Computer use**, choose **Desktop**, **Browser** or **Terminal**.
+2. Enter a device name, its HTTPS address, the controller token and the CA
+   certificate in the form. Keep the token out of chat. Each connection is optional.
+3. In **Talk**, ask the assistant to list the desktop windows, open a page or
+   run a command. Review the device, action and model before approving.
+   Window titles, accessibility text, page contents or command output may go
+   to your selected model. Desktop observation currently returns text and
+   geometry only. A subscription model can process that text off this computer.
+4. A paired Windows desktop defaults to **Ask once per task**. **Allow this task**
+   permits reading, clicking, scrolling, typing and pressing keys for that request.
+   While the banner is visible, press **Esc** in any app or choose **Stop** to
+   cancel. A new request needs a new approval. To review each step instead,
+   select **Ask before every action** under **Settings → Computer use**.
+   Browser and terminal connections still ask before each action.
+5. Use **Disconnect** in the same section to revoke access. Disconnecting
+   invalidates pending approvals. It cannot undo an action already performed.
+
+The built-in terminal still runs inside Agent's own computer. Computer use
+is available in direct conversations for both local and subscription models.
+Scheduled tasks and external MCP clients cannot operate a connected computer.
+
+If you paired a controller on this Windows PC, the installed app can start
+it when you sign in. It runs while Switchyard is open, including in the tray.
+**Disconnect** revokes the pairing. Quitting Switchyard stops the controller
+it started. Controllers you started separately remain under your control.
+See [Windows pairing](../../desktop/README.md#windows-pairing) for setup details.
+
 ## Running from source
 
 Release builds provide two optional images. Before their first release,

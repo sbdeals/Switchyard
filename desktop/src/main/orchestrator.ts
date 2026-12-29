@@ -18,6 +18,7 @@ import { clearSession } from "../../../cli/src/core/dokploy-session.js";
 import { repairComposeStacks } from "../../../cli/src/core/repair.js";
 import { UserError } from "../../../cli/src/core/errors.js";
 import { ensureHttpLogs } from "../../../cli/src/core/http-logs.js";
+import { LOCAL_INGRESS_CONTAINER, renderLocalIngress } from "../../../cli/src/core/local-ingress.js";
 import { nextFreePort, portFree } from "../../../cli/src/core/ports.js";
 import { serviceExists, servicePublishedPort } from "../../../cli/src/core/swarm.js";
 import {
@@ -108,9 +109,9 @@ export interface ReadyInfo {
   needsOwner?: boolean;
 }
 
-// Explicit Agent launches can use a healthy installation without provisioning
-// or repairing anything. Inspect only identity and routing fields, never env.
-async function runningDashboard(cfg: SwitchyardConfig) {
+// Opening the app can reuse a healthy installation without provisioning or
+// repairing anything. Inspect only identity and routing fields, never env.
+async function runningDashboard(cfg: SwitchyardConfig, checkIngress: boolean) {
   // withDesktopDockerContext pins a verified local engine unless overridden.
   if (process.env.DOCKER_HOST || process.env.DOCKER_CONTEXT || cfg.platform !== "docker-desktop" ||
       cfg.expose || !cfg.adminEmail || !cfg.adminPassword || !cfg.sessionSecret ||
@@ -135,6 +136,14 @@ async function runningDashboard(cfg: SwitchyardConfig) {
   if (network.code !== 0 || network.stdout.trim() !== networkId) return;
   if (await inspectDesktopCoreNetwork() !== coreId) return;
   if ((await servicePublishedPort("dokploy"))?.PublishedPort !== cfg.dokployPort) return;
+  // A normal launch must still bring back a missing opt-in local router.
+  if (checkIngress && cfg.localIngress) {
+    const router = await docker(["container", "inspect", LOCAL_INGRESS_CONTAINER, "--format", [
+      "{{.State.Running}}", '{{index .Config.Labels "switchyard.config-hash"}}',
+      `{{with index .NetworkSettings.Networks "${NETWORK_NAME}"}}{{.NetworkID}}{{end}}`,
+    ].join("|")], { timeout: 5_000 });
+    if (router.code !== 0 || router.stdout.trim() !== `true|${renderLocalIngress(cfg).hash}|${networkId}`) return;
+  }
   const health = await waitSwitchyardHealthy(cfg.dashboardPort, 5_000);
   if (health.shallow && health.version === CLI_VERSION && (health.deep || health.needsOwner)) return health;
 }
@@ -225,6 +234,10 @@ export class Orchestrator extends EventEmitter {
     if (this.busy) return;
     this.busy = true;
     const recovery = process.env.SWITCHYARD_RECOVERY === "1";
+    // Only the initial open is a shortcut. Tray restart, retry and recovery
+    // deliberately run the full checks. A recovery container has a different
+    // config hash and cannot be reused when resuming normal operation.
+    const openingWindows = process.platform === "win32" && this.state.phase === "boot" && !recovery;
     const start = async (loaded: LoadedConfig) => {
       const cfg = loaded.config;
       this.cfg = cfg;
@@ -233,10 +246,10 @@ export class Orchestrator extends EventEmitter {
           "This desktop app drives Docker Desktop (Windows/macOS). On Linux, use `npx switchyard-cli up`.",
         );
       }
-      if (opts.agent && !opts.force && loaded.existed) {
-        const live = await runningDashboard(cfg).catch(() => undefined);
+      if ((opts.agent || openingWindows) && !opts.force && loaded.existed) {
+        const live = await runningDashboard(cfg, !opts.agent).catch(() => undefined);
         if (live) {
-          log("Opening Agent on the running Switchyard dashboard.");
+          log("Opening the running Switchyard dashboard.");
           this.state.steps = freshSteps().map((step) => ({ ...step, status: "done" }));
           return this.ready(cfg, live.needsOwner);
         }

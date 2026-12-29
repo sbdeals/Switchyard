@@ -37,6 +37,7 @@ def check(what, right, seen=""):
 quiet = lambda seconds: bytes(int(seconds * 32000))
 
 began = time.monotonic()
+health = {"hear": False, "speak": False, "problem": "no response"}
 while time.monotonic() - began < 90:
     try:
         health = json.loads(ask("GET", "/health")[1])
@@ -95,7 +96,9 @@ if health["speak"]:
     check("no voice of that name", say("Hello.", "Nobody")[0] == 400)
     check("nothing to say", say("...")[0] == 400)
 else:
-    check("no speech on this processor", say("Hello.")[0] == 503, health["problem"])
+    missing = server.missing_in_processor()
+    check("no speech on this processor", bool(missing) and health["problem"] == f"no {', '.join(missing)}"
+          and say("Hello.")[0] == 503, health["problem"])
 check("no names", ask("POST", "/hear", b"no json\n" + quiet(1))[0] == 400)
 check("nothing recorded", hear(b"")[1] == {"text": "", "quiet": 0.0})
 check("no such address", ask("GET", "/etc/passwd")[0] == 404 and ask("POST", "/v1/models", b"x")[0] == 404)

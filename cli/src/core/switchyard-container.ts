@@ -74,8 +74,9 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
   if (cfg.hostIp) env.SWITCHYARD_HOST_IP = cfg.hostIp;
   if (process.env.SWITCHYARD_RECOVERY === "1") env.SWITCHYARD_RECOVERY = "1";
   // Agent links on Desktop use the opt-in local router. Linux has its own Traefik on port 80.
-  if (cfg.platform === "docker-desktop" && cfg.localIngress && cfg.localIngressHttpPort !== 80) {
-    env.SWITCHYARD_APPS_PORT = String(cfg.localIngressHttpPort);
+  if (cfg.platform === "docker-desktop") {
+    if (!cfg.localIngress) env.SWITCHYARD_LOCAL_INGRESS = "off";
+    else if (cfg.localIngressHttpPort !== 80) env.SWITCHYARD_APPS_PORT = String(cfg.localIngressHttpPort);
   }
   // Only add the TLS opt-in when enabled, preserving existing default hashes.
   if (cfg.assumeHttps) env.SWITCHYARD_ASSUME_HTTPS = "1";

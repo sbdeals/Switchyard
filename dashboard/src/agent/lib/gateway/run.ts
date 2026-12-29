@@ -10,6 +10,7 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
+import { hasGrant, type GrantScope } from "../computer/session";
 import { finishActivity, reasonOf, recordActivity } from "../core/activity";
 import { actAs } from "../core/actor";
 import { approvalInput, askOwner, decide, finishApproval, getApproval, waitForAnswer, waitForOutcome, writeDown } from "../core/approvals";
@@ -44,6 +45,8 @@ export interface CallOptions {
 }
 
 const WAIT_MS = 10 * 60_000;
+/** Several calls can arrive together before the owner sees the first card. */
+const desktopQuestions = new Map<string, string>();
 /** After their OK, the work itself. Codex ends a call after five minutes, so both together have to stay below that. */
 const WORK_MS = 4 * 60_000;
 /** The same call more often than this in three minutes is a loop, not a plan. Whoever waits for something may well look a few times. */
@@ -89,7 +92,12 @@ const problem = (text: string, summary: string): ToolResult => ({ ok: false, tex
 const sentence = (error: unknown): string => error instanceof Refusal ? error.message : reasonOf(error);
 
 /** `late`: what comes of work that went on after the answer. */
-interface RunContext extends ToolContext { late?: Promise<ToolResult> }
+export interface RunContext extends ToolContext {
+  late?: Promise<ToolResult>;
+  /** Server-only. Neither value can come from the model's input or an MCP key. */
+  desktopTask?: GrantScope;
+  approvalId?: string;
+}
 
 function contextFor(actor: Actor, signal: AbortSignal, note: (text: string) => void, fields: Record<string, string> = {}): RunContext {
   const since = Date.now();
@@ -124,6 +132,7 @@ async function writtenDown(entry: Parameters<typeof asOneAction>[0], context: Ru
 
 async function perform(tool: Tool, input: Record<string, unknown>, context: RunContext, plan: PlanWithStamp | null, approvalId: string | null): Promise<ToolResult> {
   const { actor } = context;
+  if (approvalId) context.approvalId = approvalId;
   if (!plan || plan.risk === "look") {
     const startedAt = Date.now();
     const result = await tool.run(input, context);
@@ -216,16 +225,25 @@ export async function callTool(name: string, raw: unknown, options: CallOptions)
     if (plan) Object.assign(step, { undone: false });
     began = true;
     if (plan?.target) show({ target: plan.target });
-    // Whoever wanted this has left meanwhile. Nobody is asked about it, and nothing is changed.
+    const task = name === "computer_use" && context.desktopTask ? JSON.stringify(context.desktopTask) : undefined;
+    const pending = task ? desktopQuestions.get(task) : undefined;
+    if (pending) await waitForOutcome(pending, options.waitMs ?? WAIT_MS, signal);
+    // Desktop access always starts with a card. Only a live Windows grant for
+    // this exact turn can cover another action. Each still goes through the audit.
+    const allowed = name === "computer_use"
+      ? actor.kind === "assistant" && plan?.target?.id === "noca.computer" && context.desktopTask && hasGrant(context.desktopTask)
+      : !plan || !needsOk(getSettings("assistant").care, plan);
     if (plan && signal.aborted) return end(problem("This was stopped before anything was done.", `Stopped: ${plan.title}`));
-    if (!plan || !needsOk(getSettings("assistant").care, plan)) {
+    if (allowed) {
       return end(await clean(await onBehalfOf(actor, () => {
         check?.();
         return perform(tool, input, context, plan, null);
       })));
     }
     check?.();
-    return await afterOk(tool, input, plan, options, show, end);
+    if (pending) return end(problem("The desktop task has no active permission.", "Desktop access was not granted"));
+    if (!plan) throw new Refusal("A computer action needs an approval plan.");
+    return await afterOk(tool, input, plan, options, show, end, task);
   } catch (error) {
     const text = sentence(error);
     const result = await clean(problem(text, text.split("\n")[0]));
@@ -236,11 +254,13 @@ export async function callTool(name: string, raw: unknown, options: CallOptions)
 async function afterOk(
   tool: Tool, input: Record<string, unknown>, plan: PlanWithStamp, { actor, signal, waitMs = WAIT_MS, checkMs }: CallOptions,
   show: (change: Partial<Step>) => void, end: (result: ToolResult, state?: Step["state"]) => ToolResult,
+  desktopTask?: string,
 ): Promise<ToolResult> {
   const approval = askOwner({ actor, tool: tool.name, input, plan: { ...plan, stamp: undefined } as Plan, stamp: stampOf(plan) });
   show({ title: plan.title, state: "waiting", approvalId: approval.id });
   shared.waiting.set(approval.id, (shared.waiting.get(approval.id) ?? 0) + 1);
   let outcome: Approval | null;
+  if (desktopTask) desktopQuestions.set(desktopTask, approval.id);
   try {
     outcome = await waitForAnswer(approval.id, waitMs, signal);
     if (outcome?.status === "approved") {
@@ -248,6 +268,7 @@ async function afterOk(
       outcome = await waitForOutcome(approval.id, WORK_MS, signal);
     }
   } finally {
+    if (desktopTask) desktopQuestions.delete(desktopTask);
     const left = shared.waiting.get(approval.id)! - 1;
     if (left > 0) shared.waiting.set(approval.id, left);
     else shared.waiting.delete(approval.id);

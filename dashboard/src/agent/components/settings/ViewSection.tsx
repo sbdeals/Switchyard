@@ -13,6 +13,14 @@ const views = [
 const store = densityStore();
 
 export function ViewSection() {
+  return (
+    <Section title="Default view" line="Choose a view to open it now and remember it on this device.">
+      <ViewPicker />
+    </Section>
+  );
+}
+
+export function ViewPicker() {
   const current = useSyncExternalStore(store.subscribe, store.readView, () => "agent");
   const [failed, setFailed] = useState(false);
 
@@ -25,7 +33,7 @@ export function ViewSection() {
   }
 
   return (
-    <Section title="Default view" line="Choose a view to open it now and remember it on this device.">
+    <>
       <div role="group" aria-label="Default view" className="grid gap-2 sm:grid-cols-3">
         {views.map(({ id, name, description, Icon }) => (
           <button type="button" key={id} aria-label={`Use ${name}`} aria-pressed={id === current} onClick={() => choose(id)}
@@ -40,6 +48,6 @@ export function ViewSection() {
         ))}
       </div>
       {failed && <p role="alert" className="text-sm">Couldn’t save your view. Allow site storage on this device and try again.</p>}
-    </Section>
+    </>
   );
 }

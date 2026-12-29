@@ -13,6 +13,7 @@ const world = vi.hoisted(() => ({
   did: [] as string[],
   asked: [] as string[],
   jobs: [] as Promise<unknown>[],
+  setup: null as AbortController | null,
 }));
 vi.mock("server-only", () => ({}));
 vi.mock("node:fs", async (original) => ({ ...(await original<object>()), readFileSync: (path: string, how: "utf8") => (path === "/proc/cpuinfo" ? `processor: 0\nflags\t\t: ${world.processor}\n` : actualRead(path, how)) }));
@@ -22,10 +23,12 @@ vi.mock("../core/settings", () => ({
   changeSettings: (_: string, change: object) => Object.assign(world.settings, change),
 }));
 vi.mock("../core/jobs", () => ({
-  runningJob: () => null,
-  stopJob: () => {},
+  runningJob: () => world.setup ? { id: "setup" } : null,
+  stopJob: () => world.setup?.abort(),
+  jobEnd: () => world.jobs.at(-1)?.catch(() => {}),
   startJob: (_: unknown, work: (job: unknown) => Promise<unknown>) => {
-    const job = work({ signal: new AbortController().signal, progress: () => {} });
+    world.setup = new AbortController();
+    const job = work({ signal: world.setup.signal, progress: () => {} }).finally(() => { world.setup = null; });
     job.catch(() => {});
     world.jobs.push(job);
     return {};
@@ -42,7 +45,7 @@ vi.mock("../containers", async () => {
       if (world.oldDocker) throw new Refusal(`${who} needs Docker 28 or newer.`);
     },
     hasImage: async () => world.image,
-    ensureImage: does("download", () => { world.image = true; }),
+    ensureImage: vi.fn(does("download", () => { world.image = true; })),
     ensureBox: does("start", () => { world.running = true; }),
     stopBox: does("stop", () => { world.running = false; }),
     removeBox: does("remove", () => { world.running = false; }),
@@ -51,6 +54,7 @@ vi.mock("../containers", async () => {
 });
 
 const { readFileSync: actualRead } = await vi.importActual<typeof import("node:fs")>("node:fs");
+import { ensureImage } from "../containers";
 import { askVoice, refreshVoice, restVoice, switchVoiceOff, switchVoiceOn, voiceInfo } from "./box";
 import { VOICES } from "./voices";
 
@@ -66,7 +70,7 @@ beforeEach(() => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
   Object.assign(world, {
     settings: { on: true, voice: "Hadley", speak: "spoken" }, running: false, image: true, oldDocker: false, free: 50, processor: "fpu avx2 fma f16c bmi2",
-    health: { hear: true, speak: true, problem: null }, did: [], asked: [], jobs: [],
+    health: { hear: true, speak: true, problem: null }, did: [], asked: [], jobs: [], setup: null,
   });
   delete (globalThis as Record<string, unknown>).__switchyardVoice;
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
@@ -149,6 +153,27 @@ describe("asleep and awake", () => {
 });
 
 describe("on and off", () => {
+  it.each([
+    [Object.assign(new Error("unexpected"), { statusCode: 404 }), "missing from the registry"],
+    [new Error("failed to resolve reference registry.example/voice:1: not found"), "missing from the registry"],
+    [new Error("manifest unknown"), "missing from the registry"],
+    [Object.assign(new Error("forbidden"), { statusCode: 403 }), "refused access"],
+    [new Error("pull access denied for registry.example/voice"), "refused access"],
+    [new Error("ETIMEDOUT"), "connection to the registry"],
+  ] as const)("explains a failed pull (%s) and lets the owner retry after installing the image", async (failure, reason) => {
+    world.settings.on = false;
+    world.image = false;
+    vi.mocked(ensureImage).mockRejectedValueOnce(failure);
+    switchVoiceOn();
+    await expect(world.jobs[0]).rejects.toThrow(reason);
+    expect(voiceInfo().state).toBe("off");
+    expect(world.did).not.toContain("start");
+    world.image = true;
+    switchVoiceOn();
+    await world.jobs[1];
+    expect(voiceInfo().state).toBe("on");
+  });
+
   it("is switched on only when it works", async () => {
     Object.assign(world, { settings: { on: false, voice: "Hadley", speak: "spoken" }, image: false });
     await expect(say()).rejects.toThrow("Voice is switched off.");
@@ -187,6 +212,36 @@ describe("on and off", () => {
     await switchVoiceOff();
     expect(world.running).toBe(false);
     await expect(hear()).rejects.toThrow("Voice is switched off.");
+  });
+
+  it("cancels before starting a download when switched off during the network check", async () => {
+    Object.assign(world, { image: false });
+    switchVoiceOn();
+    await switchVoiceOff();
+    expect(world.did).toEqual(["network switchyard-voice closed", "remove"]);
+    expect(voiceInfo().state).toBe("off");
+  });
+
+  it("interrupts a pending health check, removes the container once and can start again immediately", async () => {
+    const checking = Promise.withResolvers<AbortSignal>();
+    vi.stubGlobal("fetch", vi.fn(fetch).mockImplementationOnce((_url, init) => new Promise<Response>((_, reject) => {
+      const signal = init!.signal!;
+      checking.resolve(signal);
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    })));
+    world.settings.on = false;
+    switchVoiceOn();
+    const signal = await checking.promise;
+    const off = switchVoiceOff();
+    expect(signal.aborted).toBe(true);
+    await off;
+    expect(world.running).toBe(false);
+    expect(world.did.filter((what) => what === "remove")).toHaveLength(1);
+    expect(voiceInfo().state).toBe("off");
+    expect(console.error).not.toHaveBeenCalled();
+    switchVoiceOn();
+    await world.jobs[1];
+    expect(voiceInfo().state).toBe("on");
   });
 
   it("only writes when the processor is too old to speak", async () => {

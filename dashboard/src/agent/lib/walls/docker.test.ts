@@ -39,6 +39,20 @@ beforeEach(() => {
 });
 
 describe("a look at what runs", () => {
+  it("keeps all projects visible when Docker returns null lists for a running container", async () => {
+    api.listContainers.mockResolvedValue([
+      container("unrelated", "unrelated", [], { Ports: null, Mounts: null }),
+      container("web", "shop-web", ["shop_default"], {
+        Labels: { "com.docker.compose.project": "shop", "com.docker.compose.service": "web" },
+        Ports: [{ PublicPort: 8080, IP: "127.0.0.1" }],
+      }),
+    ]);
+    const { places } = await look();
+    expect(places).toHaveLength(2);
+    expect(places).toContainEqual(expect.objectContaining({ id: "unrelated", running: true, doors: [], free: null }));
+    expect(places).toContainEqual(expect.objectContaining({ appName: "shop", networks: ["shop_default"], doors: [{ port: 8080, here: true }] }));
+  });
+
   it("doesn't believe an app that calls itself the router: that one stands in every project", async () => {
     const evil = { "com.docker.compose.project": "evil", "com.docker.compose.service": "web" };
     const all = [
