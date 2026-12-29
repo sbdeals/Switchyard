@@ -248,7 +248,7 @@ jobs:
         working-directory: dashboard
         run: |
           npm ci
-          npm test -- src/lib/wire-bus next.config.test.ts
+          npm test -- src/lib/wire-bus next.config.test.ts src/agent/lib/desktop-setup.test.ts
           TMPDIR=/tmp npm test -- src/lib/wire-bus/store.test.ts
       - name: Build and test the Mac desktop application
         working-directory: desktop
