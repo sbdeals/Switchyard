@@ -27,8 +27,18 @@ For Colima, start the desired profile and run `export DOCKER_CONTEXT=colima`
 for the default profile. Use the actual context name for a named profile.
 See [engine selection](cli.md#install).
 
-From the repository root, build the CLI and dashboard together. Use a unique local tag so the CLI can
-use the locally built image when the registry has no matching tag.
+Use a separate configuration file for each test engine. Keep this shell
+open for the later checks. If OrbStack provides the only Docker CLI,
+run `export PATH="$HOME/.orbstack/bin:$PATH"` in this shell for the
+manual Docker commands and the smoke script.
+
+```bash
+export SWITCHYARD_CONFIG="$(mktemp -d)/config.json"
+```
+
+From the repository root, build the CLI and dashboard together. Use a
+unique local tag so the CLI can find the local image when the registry
+has no matching tag. These shell checks need `docker` on your PATH.
 
 ```bash
 docker context inspect --format '{{.Name}} {{.Endpoints.docker.Host}}'
@@ -48,8 +58,7 @@ node cli/dist/cli.js up --tag "$tag" --no-claude
    relaunching the app.
 3. Run `node cli/dist/cli.js up --no-claude` again. The saved image tag
    and ports should persist and an unchanged dashboard should stay running.
-   Check config permissions with
-   `ls -l "$HOME/Library/Application Support/switchyard/config.json"`.
+   Check config permissions with `ls -l "$SWITCHYARD_CONFIG"`.
    Expect owner-only access. Keep the contents private.
 
 ## Check networking and storage
@@ -85,12 +94,21 @@ curl --max-time 10 -sSI http://127.0.0.1:3000/
 
 ## Check local ingress
 
-Deploy a disposable app using [local ingress](cli.md#local-ingress-demo-domain-routing)
-with this checkout's CLI. Open its .localhost link on the Mac and verify
-the response. Confirm the proxy and the dashboard use the selected daemon.
-With a second engine running, select an unavailable context explicitly.
-Startup should report that engine as unavailable and leave the other
-engine alone.
+Deploy a disposable HTTP app. In the dashboard, attach `smoke.localhost`
+to the app's internal port. Turn off HTTPS and set the certificate to
+**None**. Start [local ingress](cli.md#local-ingress-demo-domain-routing)
+and check the app content from the Mac. Substitute the configured HTTP
+port if you changed it.
+
+```bash
+node cli/dist/cli.js local-ingress up
+curl --fail --max-time 10 --resolve smoke.localhost:8080:127.0.0.1 http://smoke.localhost:8080/
+```
+
+Confirm the proxy and dashboard use the selected daemon. With a second
+engine running, try a missing context for a single command.
+`DOCKER_CONTEXT=missing-smoke-context node cli/dist/cli.js up --no-claude`
+should report the unavailable engine and leave the other engine alone.
 
 ## Check the desktop app
 
@@ -104,7 +122,7 @@ npm --prefix desktop run smoke
 npm --prefix desktop start
 ```
 
-For the visible run, verify that the window opens the workspace directly
+For the visible run, verify that the window opens the selected view
 and the tray can open both dashboards and restart the stack. On a separate
 clean test Mac without an engine, check the first-run wizard, Docker
 Desktop installation and any macOS approval prompts. Record which steps

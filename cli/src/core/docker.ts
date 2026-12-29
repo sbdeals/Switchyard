@@ -100,7 +100,7 @@ async function inspectDesktopContext(allowBundled = false) {
   if (allowBundled && current.code === 127 && process.platform === "darwin") {
     // OrbStack can supply the only CLI. Still inspect the selected context
     // before contacting a daemon, so an implicit SSH context is never probed.
-    command = darwinEngineCandidates(homedir()).find(c => c.cliPath && existsSync(c.cliPath) && existsSync(c.socketPath))?.cliPath;
+    command = darwinEngineCandidates(homedir()).find(c => c.cliPath && existsSync(c.cliPath))?.cliPath;
     if (command) current = await run(command, args, { timeout: 5_000 });
   }
   const [, name, host] = /^(\S+) (.+)$/.exec(current.stdout.trim()) ?? [];
@@ -132,9 +132,13 @@ export async function withDesktopDockerContext<T>(start: () => Promise<T>, requi
   return startupContext.run(context, start);
 }
 
+function isLocalEngine(host: string): boolean {
+  return /^unix:\/\/\/(?!\/)[^\\:?#\p{Cc}\p{Cf}\p{Cs}]+$/u.test(host) ||
+    /^(?:npipe:\/\/\/\/\.\/pipe\/[\w.-]+|tcp:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):\d+)$/i.test(host);
+}
+
 function assertLocalEngine(host: string) {
-  if (!/^unix:\/\/\/(?!\/)[^\\:?#\p{Cc}\p{Cf}\p{Cs}]+$/u.test(host) &&
-      !/^(?:npipe:\/\/\/\/\.\/pipe\/[\w.-]+|tcp:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):\d+)$/i.test(host)) {
+  if (!isLocalEngine(host)) {
     throw new UserError("The selected Docker context is not local. Check `docker context show`, select your local engine, then try again.");
   }
 }
@@ -311,10 +315,8 @@ export interface DockerProbe {
 }
 
 /**
- * dockerAvailability() plus the macOS fallbacks above. Any engine whose
- * daemon answers is accepted; adoption routes every later docker()/
- * dockerInherit() call through the found CLI + DOCKER_HOST. On Linux and
- * Windows this is exactly dockerAvailability().
+ * Discover alternative macOS sockets only when Docker's default local
+ * context is unavailable. A named context may deliberately be stopped.
  */
 export async function probeDocker(): Promise<DockerProbe> {
   // Never substitute another daemon for an explicit choice, even after a
@@ -323,21 +325,41 @@ export async function probeDocker(): Promise<DockerProbe> {
   const context = startupContext.getStore();
   const discover = context?.discover;
   if (context) context.discover = false; // Only the first preflight can select an engine.
+  else if (process.platform === "darwin" && !explicit) {
+    // A fresh startup or Desktop retry must see a later `docker context use`,
+    // even if the last socket we discovered is still answering.
+    dockerCommand = "docker";
+    dockerExtraEnv = {};
+  }
   const result = await docker(["version", "--format", "{{.Server.Version}}"], { timeout: 10_000 });
-  const availability = availabilityFromResult(result);
+  let availability = availabilityFromResult(result);
   if (availability === "ok") return { availability };
   if (process.platform !== "darwin" || explicit || (context && !discover)) {
     const hint = process.platform === "linux" ? dockerPermissionHint(result.stderr) : undefined;
     return hint ? { availability, hint } : { availability };
   }
 
-  const cliOnPath = availability !== "no-cli";
   const present = darwinEngineCandidates(homedir()).filter((c) => existsSync(c.socketPath));
-  let haveCli = cliOnPath;
+  if (!context) {
+    const selected = await inspectDesktopContext(true);
+    if (!selected) {
+      const hint = availability === "no-cli" ? engineFallbackHint(present, false) : undefined;
+      return hint ? { availability, hint } : { availability };
+    }
+    if (!isLocalEngine(selected.host)) return { availability: "no-daemon" };
+    if (selected.command) {
+      // A bundled CLI can drive the selected context, even a Colima profile.
+      // Finding that CLI alone does not authorize choosing its own socket.
+      dockerCommand = selected.command;
+      availability = await dockerAvailability();
+      if (availability === "ok") return { availability };
+    }
+    if (selected.name !== "default") return { availability };
+  }
+
+  const cli = context?.command ?? dockerCommand;
+  if (availability === "no-cli") return { availability, hint: engineFallbackHint(present, false) };
   for (const cand of present) {
-    const cli = cliOnPath ? context?.command ?? "docker" : cand.cliPath && existsSync(cand.cliPath) ? cand.cliPath : undefined;
-    if (!cli) continue;
-    haveCli = true;
     const host = dockerHostUrl(cand.socketPath);
     const res = await run(cli, ["version", "--format", "{{.Server.Version}}"], {
       env: { ...process.env, DOCKER_HOST: host }, timeout: 10_000,
@@ -353,7 +375,7 @@ export async function probeDocker(): Promise<DockerProbe> {
       return { availability: "ok", engine: `${cand.name} (DOCKER_HOST=${host})` };
     }
   }
-  return { availability, hint: engineFallbackHint(present, haveCli) };
+  return { availability, hint: engineFallbackHint(present, true) };
 }
 
 /** `docker <list cmd> --format json` emits NDJSON — one object per line. */

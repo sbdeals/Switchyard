@@ -61,8 +61,9 @@ for (const root of [true, false]) {
   test("Linux proxy pins the inspected endpoint through " + (root ? "root bash" : "sudo"), unix, t => {
     const { result, calls, saved } = proxy(t, { root, env: { DOCKER_CONTEXT: "selected", DOCKER_HOST: "unix:///stale.sock" } });
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(calls.slice(1, 5), ["version", "info", "info", "rm"].map(cmd => cmd + "|" + socket + "|"));
-    assert.ok(calls.slice(1).every(call => call.endsWith("|" + socket + "|")));
+    // A Linux proxy shutdown ends at proxy removal, without inspecting,
+    // pulling or recreating the dashboard even with a different CLI version.
+    assert.deepEqual(calls.slice(1), ["version", "info", "info", "rm"].map(cmd => cmd + "|" + socket + "|"));
     assert.equal(saved.localIngress, false);
   });
 }

@@ -83,8 +83,7 @@ export async function upCommand(flags: UpFlags): Promise<void> {
 
   // ---- prerequisites ---------------------------------------------------
   // Any Docker engine with Swarm support works. On macOS that includes
-  // OrbStack and Colima, not just Docker Desktop — probeDocker() adopts
-  // whichever daemon answers (see core/docker.ts).
+  // OrbStack and Colima. Discovery must respect a selected engine.
   const probe = await probeDocker();
   const avail = probe.availability;
   if (probe.engine) info(`Using the ${probe.engine} Docker engine.`);

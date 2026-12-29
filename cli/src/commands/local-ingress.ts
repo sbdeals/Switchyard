@@ -38,6 +38,9 @@ async function changeProxy(action: "up" | "down", { config: cfg, path }: ReturnT
     );
   }
 
+  // Only desktop dashboards embed the local routing state, including port 80.
+  // Stopping the proxy elsewhere must not trigger a dashboard upgrade.
+  const removeDesktopRoute = cfg.platform === "docker-desktop" && cfg.localIngress;
   cfg.localIngress = action === "up";
   const platform = platformFor(cfg.platform);
   await platform.localIngress(action, cfg, (m) => p.log.step(m));
@@ -48,7 +51,9 @@ async function changeProxy(action: "up" | "down", { config: cfg, path }: ReturnT
     await ensureHttpLogs(cfg, (m) => p.log.step(m)).catch((e) => p.log.warn(e instanceof Error ? e.message : String(e)));
     saveConfig(cfg, path);
   }
-  await ensureSwitchyard(cfg, CLI_VERSION, (m) => p.log.step(m), { refreshRunningOnly: true });
+  if (action === "up" || removeDesktopRoute) {
+    await ensureSwitchyard(cfg, CLI_VERSION, (m) => p.log.step(m), { refreshRunningOnly: true });
+  }
   if (action === "up") {
     p.log.warn(
       "HTTP only — this is NOT real TLS. Real HTTPS custom domains need a Linux host on 80/443 or a tunnel (cloudflared).",

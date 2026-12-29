@@ -47,7 +47,12 @@ async function start(env, failAt, signIn = "ok", health = healthy, runtime, opts
       assertLocalDokployEndpoint: () => record("validate"), saveConfig: () => record("save"),
     },
     "docker.js": {
-      dockerAvailability: () => stopped ? "no-daemon" : "ok",
+      dockerAvailability: () => runtime?.bundledOnly ? "no-cli" : stopped ? "no-daemon" : "ok",
+      probeDocker: () => {
+        assert.equal(platform, "darwin");
+        record("probe");
+        return { availability: stopped ? "no-daemon" : "ok" };
+      },
       desktopEngineName: () => runtime?.engine ?? "Docker Desktop",
       dockerOk: () => true, withDesktopDockerContext: (fn) => fn(),
       docker: ([kind, command, name, flag, fields]) => {
@@ -117,7 +122,8 @@ async function start(env, failAt, signIn = "ok", health = healthy, runtime, opts
   const orchestrator = new exports.Orchestrator();
   let ready, wizard;
   orchestrator.on("state", state => {
-    if (state.phase !== "wizard" || !stopped) return;
+    if (state.phase !== "wizard") return;
+    assert.ok(stopped, `Unexpected setup prompt: ${state.wizard.kind}`);
     wizard = state.wizard;
     stopped = false;
     queueMicrotask(() => orchestrator.handleAction("recheckDocker"));
@@ -126,6 +132,15 @@ async function start(env, failAt, signIn = "ok", health = healthy, runtime, opts
   await orchestrator.run(opts);
   return { calls, logs, orchestrator, phase: orchestrator.currentPhase(), ready, wizard };
 }
+
+test("Finder startup uses OrbStack's bundled CLI without a Docker Desktop setup prompt", async () => {
+  const runtime = { platform: "darwin", engine: "OrbStack", bundledOnly: true, desktopInstalled: false };
+  const { calls, phase, orchestrator } = await start({}, null, "ok", healthy, runtime);
+  assert.equal(phase, "ready");
+  assert.equal(calls[0], "probe");
+  assert.ok(!calls.includes("launch-desktop"));
+  assert.equal(orchestrator.snapshot().steps.find(item => item.id === "engine").note, "OrbStack");
+});
 
 for (const engine of ["Colima", "OrbStack"]) {
   test(`macOS waits for the selected ${engine} even when Docker Desktop is installed`, async () => {
@@ -137,6 +152,7 @@ for (const engine of ["Colima", "OrbStack"]) {
       assert.ok(wizard.message.includes(engine));
       assert.doesNotMatch(wizard.message, /Docker Desktop/);
       assert.ok(!calls.includes("launch-desktop"));
+      assert.deepEqual(calls.slice(0, 2), ["probe", "probe"]);
       assert.equal(calls.includes("manager"), !agent);
       const step = orchestrator.snapshot().steps.find(item => item.id === "engine");
       assert.equal(step.label, "Container engine");
@@ -152,7 +168,7 @@ test("Docker Desktop still starts on Windows and macOS when selected", async () 
     const { calls, wizard, phase } = await start({}, null, "ok", healthy, runtime);
     assert.equal(phase, "ready");
     assert.equal(wizard, undefined);
-    assert.equal(calls[0], "launch-desktop");
+    assert.equal(calls[platform === "darwin" ? 1 : 0], "launch-desktop");
   }
 });
 

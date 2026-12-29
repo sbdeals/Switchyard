@@ -12,7 +12,7 @@ import { EventEmitter } from "node:events";
 
 import type { LoadedConfig, SwitchyardConfig } from "../../../cli/src/core/config.js";
 import { assertLocalDokployEndpoint, loadHostConfig, saveConfig } from "../../../cli/src/core/config.js";
-import { desktopEngineName, docker, dockerAvailability, dockerOk, withDesktopDockerContext } from "../../../cli/src/core/docker.js";
+import { desktopEngineName, docker, dockerAvailability, dockerOk, probeDocker, withDesktopDockerContext } from "../../../cli/src/core/docker.js";
 import { hasNoAdmin, replaceWeakPassword, signInProbe, signUp, waitHttpReady } from "../../../cli/src/core/dokploy-api.js";
 import { clearSession } from "../../../cli/src/core/dokploy-session.js";
 import { repairComposeStacks } from "../../../cli/src/core/repair.js";
@@ -421,7 +421,9 @@ export class Orchestrator extends EventEmitter {
     for (;;) {
       this.set({ phase: "starting", wizard: undefined });
       this.setStep("engine", "active");
-      const available = await dockerAvailability();
+      // Finder may not see a Docker CLI on PATH. Adopt the selected engine's
+      // bundled CLI before offering to install or launch Docker Desktop.
+      const available = platform === "darwin" ? (await probeDocker()).availability : await dockerAvailability();
       if (available === "ok") return;
       if (available === "no-daemon" && platform === "darwin") {
         const engine = await desktopEngineName();
