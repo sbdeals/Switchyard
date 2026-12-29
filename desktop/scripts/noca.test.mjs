@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { EventEmitter, once } from "node:events";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { win32 as path } from "node:path";
 import { test } from "node:test";
 import { setImmediate, setTimeout as delay } from "node:timers/promises";
@@ -282,22 +283,39 @@ for (const abrupt of [false, true]) {
     const root = process.env.SystemRoot;
     const system = path.join(root, "System32");
     const shell = path.join(system, "WindowsPowerShell", "v1.0");
+    const scratch = mkdtempSync(path.join(tmpdir(), "switchyard-job-"));
+    t.after(() => rmSync(scratch, { recursive: true, force: true, maxRetries: 3 }));
+    // Launch directly even in a non-interactive runner. Have the leaf report
+    // its own PID so a shell broker or a slow CIM query cannot hide the child.
     const command = `
 $ErrorActionPreference = 'Stop'
 $inputClosed = [Console]::OpenStandardInput().ReadAsync([byte[]]::new(1),0,1)
 $exe = Join-Path $PSHOME 'powershell.exe'
 $dir = $PSHOME
-$sleep = '-NoProfile -NonInteractive -Command [Console]::WriteLine(99); [Console]::Error.WriteLine(98); Start-Process -FilePath (Join-Path $PSHOME ''powershell.exe'') -WindowStyle Hidden -ArgumentList ''-NoProfile -NonInteractive -Command Start-Sleep -Seconds 45''; Start-Sleep -Seconds 45'
+$sleep = @'
+-NoProfile -NonInteractive -Command
+$ErrorActionPreference = 'Stop'
+[Console]::WriteLine(99)
+[Console]::Error.WriteLine(98)
+$info = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'powershell.exe'))
+$info.UseShellExecute = $false
+$info.CreateNoWindow = $true
+$info.Arguments = '-NoProfile -NonInteractive -Command [IO.File]::WriteAllText($env:TEST_LEAF, $PID); Start-Sleep -Seconds 45'
+$leaf = [Diagnostics.Process]::Start($info)
+if ($leaf.WaitForExit(45000)) { exit 2 }
+'@
 ${launch}
-for ($i=0; $i -lt 40; $i++) {
-  if ($p.HasExited) {throw 'The sleeping test process exited early.'}
-  $leaf = Get-CimInstance Win32_Process -Filter ('ParentProcessId=' + $p.Id) | Where-Object Name -eq 'powershell.exe'
-  if ($leaf) {break}
+for ($i=0; $i -lt 150; $i++) {
+  if ($p.HasExited) {throw ('The test launcher exited early: ' + $p.ExitCode)}
+  if ([IO.File]::Exists($env:TEST_LEAF)) {
+    try { $leaf = [int][IO.File]::ReadAllText($env:TEST_LEAF) } catch [IO.IOException] { }
+    if ($leaf -gt 0) {break}
+  }
   Start-Sleep -Milliseconds 100
 }
-if (!$leaf) {throw 'No test child.'}
+if (!$leaf -or $leaf -eq $p.Id) {throw 'No distinct test child.'}
 ${ready}
-[Console]::WriteLine(('{0} {1}' -f $p.Id, $leaf.ProcessId))
+[Console]::WriteLine(('{0} {1}' -f $p.Id, $leaf))
 while (!$inputClosed.IsCompleted -and !$p.WaitForExit(100)) {}
 if (!$inputClosed.IsCompleted -or $p.HasExited) {throw 'No live ready acknowledgement.'}
 `;
@@ -309,6 +327,7 @@ if (!$inputClosed.IsCompleted -or $p.HasExited) {throw 'No live ready acknowledg
         SystemRoot: root, WINDIR: root, PATH: [system, root, shell].join(";"),
         PATHEXT: options.env.PATHEXT, PSModulePath: path.join(shell, "Modules"),
         TEMP: process.env.TEMP, TMP: process.env.TMP, USERPROFILE: process.env.USERPROFILE,
+        TEST_LEAF: path.join(scratch, "leaf.pid"),
       },
     });
     t.after(() => child.kill());

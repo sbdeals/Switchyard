@@ -118,6 +118,14 @@ jobs:
         with:
           node-version: 22
 
+      # Run these before starting WSL. The Linux desktop suite skips the
+      # Windows process-tree tests and they need neither Docker nor NOCA.
+      - name: Verify NOCA cleanup on normal and forced shutdown
+        working-directory: desktop
+        run: |
+          npm ci
+          node --test scripts/noca.test.mjs
+
       # Docker Desktop runs Docker there too, but somebody has to accept its terms first.
       - name: Start Docker in Windows' virtual machine for Linux (WSL)
         timeout-minutes: 10
@@ -138,13 +146,7 @@ jobs:
         working-directory: desktop
         run: |
           echo '{"imageTag": "server-test"}' > "$SWITCHYARD_CONFIG"
-          npm ci
           npm run dist
-
-      # The Linux desktop suite skips the Windows process-tree tests.
-      - name: Verify NOCA cleanup on normal and forced shutdown
-        working-directory: desktop
-        run: node --test scripts/noca.test.mjs
 
       - name: Install, sign in twice and test the packed MCP client
         timeout-minutes: 15
