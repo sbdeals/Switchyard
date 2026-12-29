@@ -160,7 +160,7 @@ describe("putting back", () => {
 
   it("copies how it is now, puts it back, and looks whether it works", async () => {
     const end = await jobEnd((await putBack(NIGHT, ["shop"])).id);
-    expect(end).toMatchObject({ state: "done", note: "“Shop” is back" });
+    expect(end).toMatchObject({ state: "done", note: "“Shop” is back. Safety copy ID: 2026-12-26T09-00-00Z" });
     expect(fake.calls).toEqual([{ words: ["make"], env: { REASON: "before", ONLY: "shop", FROM: NIGHT } }, { words: ["one", NIGHT, "shop"], env: undefined }]);
     expect(fake.look).toHaveBeenCalledTimes(1);
     expect(titles()[0]).toEqual(["Put “Shop” back as it was on December 26, 2:00 AM", "done", null]);
@@ -169,11 +169,11 @@ describe("putting back", () => {
   it("doesn't call an app back that isn't there, only what was saved in it", async () => {
     fake.services = fake.services.filter(({ appName }) => appName !== "shop");
     const end = await jobEnd((await putBack(NIGHT, ["shop"])).id);
-    expect(end).toMatchObject({ state: "done", note: "What was saved in “Shop” is back, but the app itself isn't there" });
+    expect(end).toMatchObject({ state: "done", note: "What was saved in “Shop” is back, but the app itself isn't there. Safety copy ID: 2026-12-26T09-00-00Z" });
     expect(fake.look).not.toHaveBeenCalled();
     fake.services = [];
     fake.says.one = [`from | ${NIGHT} | shop shop-db`, "changed", "back | shop shop-db", ...LISTED];
-    expect((await jobEnd((await putBack(NIGHT, ["shop", "shop-db"])).id))?.note).toBe("What was saved in “Shop” and “Shop database” is back, but the apps themselves aren't there");
+    expect((await jobEnd((await putBack(NIGHT, ["shop", "shop-db"])).id))?.note).toBe("What was saved in “Shop” and “Shop database” is back, but the apps themselves aren't there. Safety copy ID: 2026-12-26T09-00-00Z");
   });
 
   it("says that nobody knows whether it works, if Dokploy doesn't answer afterwards", async () => {
@@ -192,7 +192,7 @@ describe("putting back", () => {
     const all = [...LISTED, `part | volume | ${app} | ${app}-data | 300 | 420`];
     Object.assign(fake.says, { make: [...GOOD.slice(0, -LISTED.length), ...all], list: all, one: [`from | ${NIGHT} | ${app}`, "changed", `back | ${app}`, ...all] });
     await jobEnd(makeCopy("owner").id);
-    expect(await jobEnd((await putBack(NIGHT, [app])).id)).toMatchObject({ state: "done", note });
+    expect(await jobEnd((await putBack(NIGHT, [app])).id)).toMatchObject({ state: "done", note: `${note}. Safety copy ID: 2026-12-26T09-00-00Z` });
   });
 
   it("nobody else touches it from the first moment until it is back, also not who shares its data", async () => {
@@ -234,7 +234,7 @@ describe("putting back", () => {
     writeDown({ copies: listCopies().map((copy) => ({ ...copy, apps: [] })), folder: { free: 1, size: 1, disk: "same" } });
     fake.services = [];
     fake.says.before = ["made | x | 5 | 0", ...some]; fake.says.one = [`from | ${NIGHT} | shop`, "changed", "gone | shop", "back | shop", ...some];
-    expect((await jobEnd((await putBack(NIGHT, ["shop"])).id))?.note).toBe("What was saved in “shop” is back, but the app itself isn't there");
+    expect((await jobEnd((await putBack(NIGHT, ["shop"])).id))?.note).toBe("What was saved in “shop” is back, but the app itself isn't there. Safety copy ID: x");
   });
 
   it("without a copy of what can't be read anymore, if the owner was told so", async () => {
@@ -402,7 +402,7 @@ describe("putting back what nobody had given storage", () => {
 
   it("the app gets some first, after the copy of how it is now: Docker throws the rest away with its container", async () => {
     fake.nameless.shop = ["/data"];
-    expect(await restore("shop")).toMatchObject({ state: "done", note: "“Shop” is back" });
+    expect(await restore("shop")).toMatchObject({ state: "done", note: "“Shop” is back. Safety copy ID: x" });
     expect(did()).toEqual(["before", "storage shop", "one shop"]);
     expect(fake.keep).toHaveBeenCalledWith(expect.objectContaining({ appName: "shop", type: "application" }), ["/data"], { empty: true });
     // Now it has some.
@@ -416,7 +416,7 @@ describe("putting back what nobody had given storage", () => {
     fake.deploy.mockImplementation(async () => { fake.calls.push({ words: ["deploy", "shop"] }); fake.nameless.shop = ["/data"]; return { ok: false, summary: "it doesn't start without its data" }; });
     const held: unknown[] = [];
     fake.says.one = async () => { held.push(beingPutBack()); return held.length === 1 ? [`from | ${NIGHT} | shop`, noPlace, "changed", ...gone, "back | shop", ...listed] : back; };
-    expect(await restore("shop")).toMatchObject({ state: "done", note: "“Shop” is back" });
+    expect(await restore("shop")).toMatchObject({ state: "done", note: "“Shop” is back. Safety copy ID: x" });
     expect(did()).toEqual(["before", "one shop", "deploy shop", "storage shop", "one shop"]);
     expect(held).toEqual([["shop"], ["shop"]]);
     expect(fake.look).toHaveBeenCalledTimes(1);
@@ -449,7 +449,7 @@ describe("putting back what nobody had given storage", () => {
     expect((await restore("shop"))?.error).toBe("“Shop” is there again, but not all that was saved in it: some of that has no place in it anymore.");
     fake.calls.length = 0;
     fake.says.one = async () => (did().filter((one) => one === "one shop").length === 1 ? [`from | ${NIGHT} | shop`, noPlace, "changed", "gone | shop", "back | shop", ...stack] : [...back.slice(0, 3), ...stack]);
-    expect(await restore("shop")).toMatchObject({ state: "done", note: "“Shop” is back" });
+    expect(await restore("shop")).toMatchObject({ state: "done", note: "“Shop” is back. Safety copy ID: x" });
     expect(did()).toEqual(["before", "one shop", "one shop"]);
     expect(fake.deploy).toHaveBeenCalledTimes(1);
   });

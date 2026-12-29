@@ -257,11 +257,12 @@ async function someApps(job: JobHandle, plan: Planned): Promise<string> {
   const startedAt = Date.now();
   const { copy, apps } = plan;
   const nameOf = await namesToday(copy);
-  const ended = await holding(withSharing(copy, apps), async () => {
-    await keepPresent(job, plan, nameOf);
-    return putInto(job, copy, apps, nameOf);
+  const { ended, safetyCopy } = await holding(withSharing(copy, apps), async () => {
+    const safetyCopy = await keepPresent(job, plan, nameOf);
+    return { ended: await putInto(job, copy, apps, nameOf), safetyCopy };
   });
-  return someBack(job, ended, copy.id, apps, startedAt);
+  const result = await someBack(job, ended, copy.id, apps, startedAt);
+  return safetyCopy ? `${result}. Safety copy ID: ${safetyCopy}` : result;
 }
 
 /**

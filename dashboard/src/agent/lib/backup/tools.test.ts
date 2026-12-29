@@ -79,7 +79,8 @@ describe("what an assistant can do with the copies", () => {
     expect(plan).toMatchObject({ risk: "danger", final: true, title: "Put “Shop” and “Shop database” back as they were on December 25, 2:00 AM", why: "What was saved in them since then will be gone.", target: { id: "1", kind: "application" } });
     expect((await restore.plan!({ app: "Shop", with_database: false }, context)).title).toBe("Put “Shop” back as it was on December 25, 2:00 AM");
     expect((await restore.plan!({ app: "Shop", copy: NEWEST, with_database: false }, context)).title).toBe("Put “Shop” back as it was on December 26, 9:00 AM");
-    expect(await restore.run({ app: "shop" }, context)).toMatchObject({ ok: true, text: "DONE. Put “Shop” and “Shop database” back as they were on December 25, 2:00 AM: “Shop” is back." });
+    fake.end = { state: "done", note: `“Shop” is back. Safety copy ID: ${NEWEST}` };
+    expect(await restore.run({ app: "shop" }, context)).toMatchObject({ ok: true, text: `DONE. Put “Shop” and “Shop database” back as they were on December 25, 2:00 AM: “Shop” is back. Safety copy ID: ${NEWEST}.` });
     expect(fake.putBack).toHaveBeenCalledWith(OLD, ["shop", "shop-db"]);
     fake.end = { state: "failed", error: "Nothing was changed." };
     expect(await restore.run({ app: "shop" }, context)).toMatchObject({ ok: false, text: "NOT DONE. Nothing was changed." });
