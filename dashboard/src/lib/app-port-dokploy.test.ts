@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
@@ -83,6 +86,10 @@ beforeEach(() => {
     }
   });
   vi.stubGlobal("fetch", fetchMock);
+  // The workspace and Agent suites both write metadata for app-1 in parallel.
+  const pendingDir = mkdtempSync(join(tmpdir(), "app-port-"));
+  vi.stubEnv("SWITCHYARD_PENDING_CHANGES_DIR", pendingDir);
+  return () => rmSync(pendingDir, { recursive: true, force: true });
 });
 
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
