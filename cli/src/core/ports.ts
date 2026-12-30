@@ -12,14 +12,17 @@ export async function portFree(port: number): Promise<boolean> {
   return true;
 }
 
+/** Bind errors that mean this address is not in use on this computer. */
+export function listenErrorMeansFree(code: string | undefined): boolean {
+  return code === "EAFNOSUPPORT" || code === "EADDRNOTAVAIL" || // This computer doesn't use IPv6.
+    (process.platform === "linux" && code === "EACCES"); // Without root, low ports are refused even when they're free.
+}
+
 function canListen(port: number, host: string): Promise<boolean> {
   return new Promise((resolve) => {
     const srv = net.createServer();
     srv.unref();
-    srv.once("error", ({ code }: NodeJS.ErrnoException) => resolve(
-      code === "EAFNOSUPPORT" || code === "EADDRNOTAVAIL" || // This computer doesn't use IPv6.
-      (process.platform === "linux" && code === "EACCES"), // Without root, low ports are refused even when they're free.
-    ));
+    srv.once("error", ({ code }: NodeJS.ErrnoException) => resolve(listenErrorMeansFree(code)));
     srv.listen({ port, host, exclusive: true }, () => {
       srv.close(() => resolve(true));
     });

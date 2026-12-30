@@ -53,7 +53,7 @@ export {
 export { UserError } from "./core/errors.js";
 export { refreshHostIp, setHostIp } from "./core/host-ip.js";
 export { LOCAL_INGRESS_CONTAINER, ensureLocalIngress, renderLocalIngress } from "./core/local-ingress.js";
-export { nextFreePort, portFree } from "./core/ports.js";
+export { listenErrorMeansFree, nextFreePort, portFree } from "./core/ports.js";
 export {
   collectComposeIds,
   needsRepair,

@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 
-import { defaultConfig, ensureLocalIngress, ensureSwitchyard, isStrongPassword, loadConfig, portFree, renderContainer, saveConfig, upCommand, usingColima } from "../dist/lib.js";
+import { defaultConfig, ensureLocalIngress, ensureSwitchyard, isStrongPassword, listenErrorMeansFree, loadConfig, renderContainer, saveConfig, upCommand, usingColima } from "../dist/lib.js";
 
 const host = (port) => ({ Protocol: "tcp", TargetPort: 3000, PublishedPort: port, PublishMode: "host" });
 
@@ -187,7 +187,7 @@ function desktopEngine(t, platform, host, context) {
     t.mock.method(fs, "fchmodSync", (_fd, mode) => assert.equal(mode, 0o600));
     syncBuiltinESMExports();
   }
-  Object.defineProperty(process, "platform", { value: platform });
+  Object.defineProperty(process, "platform", { configurable: true, value: platform });
   t.after(() => Object.defineProperty(process, "platform", original));
   for (const [key, value] of Object.entries({ DOCKER_HOST: host, DOCKER_CONTEXT: context })) {
     const previous = process.env[key];
@@ -826,12 +826,11 @@ test("Ctrl+C in the launcher isn't a failure", async (t) => {
   await assert.rejects(up(), (error) => /^Stopped/.test(error.message) && !/failed|--force|--purge/.test(error.message));
 });
 
-test("a port that only root may open isn't in use", { skip: process.platform !== "linux" }, async (t) => {
-  t.mock.method(net, "createServer", () => Object.assign(new EventEmitter(), {
-    unref() {},
-    listen() { this.emit("error", Object.assign(new Error("not allowed"), { code: "EACCES" })); },
-  }));
-  assert.equal(await portFree(80), true);
+test("a port that only root may open isn't in use", { skip: process.platform !== "linux" }, () => {
+  // Do not mock net.createServer here. setup() in this file also mocks it, and
+  // node:test runs those in parallel, so a busy:[80] fixture can make portFree
+  // return false even though EACCES means the port is free.
+  assert.equal(listenErrorMeansFree("EACCES"), true);
 });
 
 for (const situation of ["absent", "unmanaged", "stopped", "changed during pull", "backup running", "running"]) {

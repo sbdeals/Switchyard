@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import net from "node:net";
 import test from "node:test";
 
-import { nextFreePort, portFree } from "../dist/lib.js";
+import { listenErrorMeansFree, nextFreePort, portFree } from "../dist/lib.js";
 
 function occupy() {
   return new Promise((resolve) => {
@@ -28,6 +28,20 @@ for (const host of ["0.0.0.0", "127.0.0.1", "::", "::1"]) {
     assert.equal(await portFree(srv.address().port), false);
   });
 }
+
+test("EAFNOSUPPORT and EADDRNOTAVAIL mean this computer has no such address", () => {
+  assert.equal(listenErrorMeansFree("EAFNOSUPPORT"), true);
+  assert.equal(listenErrorMeansFree("EADDRNOTAVAIL"), true);
+  assert.equal(listenErrorMeansFree("EADDRINUSE"), false);
+});
+
+test("a port that only root may open isn't in use", { skip: process.platform !== "linux" }, () => {
+  assert.equal(listenErrorMeansFree("EACCES"), true);
+});
+
+test("EACCES is not a free port on Windows and macOS", { skip: process.platform === "linux" }, () => {
+  assert.equal(listenErrorMeansFree("EACCES"), false);
+});
 
 test("nextFreePort skips the busy port", async () => {
   const srv = await occupy();
