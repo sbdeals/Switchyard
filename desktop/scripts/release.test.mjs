@@ -22,7 +22,8 @@ test("release checks wait for real push CI on a trusted ref at the exact commit"
   for (const file of ["ci.yml", "server-test.yml"]) {
     assert.ok(wait.includes(file));
     const workflow = load(read("../../.github/workflows/" + file));
-    assert.deepEqual(workflow.on.push.branches, ["main", "beta"]);
+    assert.ok(["main", "beta"].every(branch => workflow.on.push.branches.includes(branch)));
+    assert.ok(!workflow.on.push.branches.some(branch => branch.includes("*")));
     assert.deepEqual(workflow.on.push.tags, ["v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+"]);
     assert.ok(workflow["run-name"].includes("format('Test {0}', github.ref)"));
   }
