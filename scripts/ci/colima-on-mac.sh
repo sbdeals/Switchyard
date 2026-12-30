@@ -48,10 +48,11 @@ trap on_err ERR
 
 start_colima() {
   colima start --cpu 3 --memory 6 --disk 10 --runtime docker
-  local i
-  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  local attempt=1
+  while [[ $attempt -le 15 ]]; do
     docker info >/dev/null 2>&1 && return 0
     sleep 2
+    attempt=$((attempt + 1))
   done
   echo "::error::Docker did not answer after Colima start"
   return 1
