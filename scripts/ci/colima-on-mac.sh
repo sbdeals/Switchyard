@@ -58,6 +58,19 @@ start_colima() {
   return 1
 }
 
+# Keep in sync with DEFAULT_DOKPLOY_VERSION in cli/src/platform/docker-desktop.ts.
+pull_control_plane_images() {
+  echo "Pulling Dokploy images before switchyard up so the 10-minute converge wait is not spent on first pulls"
+  local image
+  for image in "dokploy/dokploy:${DOKPLOY_VERSION:-v0.32.0}" postgres:16 redis:7 alpine:latest nginx:alpine; do
+    docker pull "$image"
+  done
+}
+
+docker_answers() {
+  docker info >/dev/null 2>&1
+}
+
 echo "runner $(uname -m) $(sw_vers -productVersion) hv=$(sysctl -n kern.hv_support 2>/dev/null || echo unknown)"
 
 # Homebrew stopped publishing Intel Mac bottles in Sep 2026. `brew install qemu`
@@ -157,21 +170,33 @@ docker version
 docker info
 colima status
 load_dashboard_image
+pull_control_plane_images
 
 sy() { npx --yes --package "$CLI_TGZ" switchyard "$@"; }
 
 echo "==== switchyard up (clean Colima) ===="
+# `trap ERR` still runs under `set +e`. Drop it so a first-up timeout can retry.
+# PR run 52669476629 died here with dokploy still Starting; the retry never ran.
+trap '' ERR
 set +e
 sy up --headless --yes --tag "$TAG"
 up_status=$?
 set -e
+trap on_err ERR
 if [[ $up_status -ne 0 ]]; then
-  echo "switchyard up failed; deleting Colima and retrying once (Docker socket can vanish on this runner)"
-  colima delete --force || true
-  start_colima
-  load_dashboard_image
-  echo "==== switchyard up (retry) ===="
-  sy up --headless --yes --tag "$TAG"
+  if docker_answers; then
+    echo "switchyard up failed while Docker still answers; retrying up without wiping Colima"
+    echo "==== switchyard up (retry, keep VM) ===="
+    sy up --headless --yes --tag "$TAG"
+  else
+    echo "switchyard up failed; deleting Colima and retrying once (Docker socket can vanish on this runner)"
+    colima delete --force || true
+    start_colima
+    load_dashboard_image
+    pull_control_plane_images
+    echo "==== switchyard up (retry) ===="
+    sy up --headless --yes --tag "$TAG"
+  fi
 fi
 echo "dokploy ports: $(docker service inspect dokploy --format '{{json .Endpoint.Ports}}')"
 curl -sS --fail --max-time 8 --output /dev/null --write-out 'dokploy_http:%{http_code}\n' http://127.0.0.1:3000/
