@@ -8,6 +8,7 @@ import { Refusal } from "../core/route";
 import { changeSettings, getSettings, type Settings } from "../core/settings";
 import type { Actor, Job } from "../core/types";
 import { dropSecret, putSecret, takeSecret } from "../core/vault";
+import type { Account } from "../dokploy";
 import { ownAddress } from "./address";
 import { dropPieces, withKeeper } from "./box";
 import { asBrain, chosenBrain, keyName, modelKey, upstreamOf, type Upstream } from "./brain";
@@ -253,10 +254,12 @@ export async function enterKey(owner: Actor, id: Company, typed: unknown): Promi
 }
 
 /** A brain at an address of the owner's. Returns what there is to choose from, if it isn't clear which one is meant. */
-export async function enterAddress(owner: Actor, { url, key: typed, model }: { url: unknown; key?: unknown; model?: unknown }): Promise<{ models: ModelOption[] } | null> {
+export async function enterAddress(owner: Actor, { url, key: typed, model }: { url: unknown; key?: unknown; model?: unknown }, account?: Pick<Account, "role">): Promise<{ models: ModelOption[] } | null> {
   openToOutside();
+  // The owner route also accepts admins. Only the owner may select the host itself.
+  const allowLocal = owner.kind === "owner" && account?.role === "owner";
   let at: string;
-  try { at = ownAddress(typeof url === "string" ? url : ""); } catch (error) { throw new Refusal((error as Error).message); }
+  try { at = ownAddress(typeof url === "string" ? url : "", allowLocal); } catch (error) { throw new Refusal((error as Error).message); }
   // A key belongs to its address, so this one can only find its own.
   const key = cleanKey(typed) || takeSecret(keyName("custom", at));
   const models = await ownModels(at, key);

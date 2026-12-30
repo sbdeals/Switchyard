@@ -48,7 +48,7 @@ vi.mock("./plan", async (original) => ({
 }));
 vi.mock("./address", async (original) => {
   const real = await original<typeof import("./address")>();
-  return { ...real, ownAddress: (typed: string) => (typed.startsWith("home") ? `${at.url}/${typed}/v1` : real.ownAddress(typed)) };
+  return { ...real, ownAddress: (typed: string, allowLocal: boolean) => (typed.startsWith("home") ? `${at.url}/${typed}/v1` : real.ownAddress(typed, allowLocal)) };
 });
 import { listActivity } from "../core/activity";
 import { all } from "../core/db";
@@ -304,6 +304,19 @@ describe("a key", () => {
 });
 
 describe("an address of one's own", () => {
+  it("lets only the authenticated owner choose the host computer", async () => {
+    answers = home([{ id: "llama" }]);
+    const url = at.url.replace("127.0.0.1", "localhost");
+    for (const target of [url, "http://host.docker.internal:11434", "http://host.lima.internal:1234"]) {
+      await refused(enterAddress(OWNER, { url: target }));
+      await refused(enterAddress(OWNER, { url: target }, { role: "admin" }));
+      await refused(enterAddress({ kind: "agent", name: "Agent" }, { url: target }, { role: "owner" }));
+    }
+    expect(asked).toHaveLength(0);
+    expect(await enterAddress(OWNER, { url }, { role: "owner" })).toBeNull();
+    expect(getSettings("brain")).toMatchObject({ id: "custom", model: "llama", url: `${at.url}/v1` });
+  });
+
   it("retains a custom model's explicitly declared Responses support without changing its chat protocol", async () => {
     answers = home([{ id: "two", supported_endpoints: ["/v1/chat/completions", "/v1/responses"] }]);
     await enterAddress(OWNER, { url: "home" });

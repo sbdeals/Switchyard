@@ -74,7 +74,7 @@ describe("a folder of source code", () => {
   it("leaves out every place where programs keep passwords", async () => {
     write("index.html", "<p>");
     // On a case-insensitive filesystem .ENV cannot be a file next to a directory called .env.
-    const envFolder = process.platform === "win32" ? "api/.env/production" : ".env/production";
+    const envFolder = "api/.env/production";
     const closed = [".ENV", envFolder, ".envrc", ".env.local.bak", ".envs/.production/.django", ".ssh/id_rsa", ".aws/credentials", ".netrc", "api/.git-credentials", "api/.pypirc", ".mcp.json", ".dev.vars", ".my.cnf", ".s3cfg", ".docker/config.json", ".terraform/terraform.tfstate"];
     for (const name of closed) write(name, "secret");
     write(".npmrc", "legacy-peer-deps=true");
@@ -172,11 +172,13 @@ describe("a folder of source code", () => {
   it("refuses an archive that broke off, reaches outside, or explodes", async () => {
     write("index.html", "<p>".repeat(100_000));
     const whole = pack();
-    // Windows bsdtar pads compressed output. Cut into the gzip data, beyond the header and before the padding.
-    const partial = whole.subarray(0, process.platform === "win32" ? 40 : whole.length - 200);
+    // bsdtar can pad compressed output. Cut into the gzip data just past the header.
+    const partial = whole.subarray(0, 40);
     await expect(unpackSource(partial)).rejects.toMatchObject({ message: expect.stringMatching(/incomplete/) });
-    const outside = process.platform === "win32" ? tarOf([{ path: "../../etc/index.html", content: "<p>" }])
-      : execFileSync("tar", ["-C", folder, "-cf", "-", "--transform=s,^,../../etc/,", "index.html"], { maxBuffer: 1e9 });
+    // Only GNU tar supports --transform. Supply the same traversal entry on macOS and Windows.
+    const outside = process.platform === "linux"
+      ? execFileSync("tar", ["-C", folder, "-cf", "-", "--transform=s,^,../../etc/,", "index.html"], { maxBuffer: 1e9 })
+      : tarOf([{ path: "../../etc/index.html", content: "<p>" }]);
     await expect(unpackSource(outside)).rejects.toMatchObject({ message: expect.stringMatching(/outside/) });
     await expect(unpackSource(gzipSync(Buffer.alloc(260 * 1024 * 1024)))).rejects.toMatchObject({ message: expect.stringMatching(/MB/) });
   }, 30_000);

@@ -1,14 +1,15 @@
 import { basename, resolve } from "node:path";
 import { Command, Option } from "commander";
 
-import { configPath, dokployBaseUrl, isLocalDokployEndpoint, loadConfig, type SwitchyardConfig } from "../core/config.js";
+import { configPath, dokployBaseUrl, loadConfig, type SwitchyardConfig } from "../core/config.js";
 import { packDirectory } from "../core/deploy-pack.js";
-import { createDeploymentLogStream, deployLogRedactor, ensureDeployDomain, publicDomainUrl, type DeployDomain } from "../core/deploy-output.js";
+import { attachLocalDomain, createDeploymentLogStream, deployLogRedactor, ensureDeployDomain, publicDomainUrl, type DeployDomain } from "../core/deploy-output.js";
 import { managedAppPort, uploadPortEnvironment } from "../core/app-port-env.js";
 import { applicationEnv, connectDokployClient, DokployAuthError, DokployHttpError, environmentPayload } from "../core/dokploy-api.js";
 import { sessionPath } from "../core/dokploy-session.js";
 import { UserError } from "../core/errors.js";
 import { defaultEnvironment, linkedApplication, linkedEnvironment, readLink, type Application, type Project } from "../core/link.js";
+import { deployRouting, localRoot, localRouterResponds, readyLocalUrl, type DeployRouting } from "../core/local-links.js";
 import { sleep } from "../core/util.js";
 
 export interface DeployFlags {
@@ -42,8 +43,8 @@ export function createDeployCommand(
     .option("--service <name>", "application name (default: linked service or directory name)")
     .option("--project <name>", "project to reuse or create (default: linked project or the only project)")
     .option("--detach", "return once the upload has queued a deployment")
-    .option("--domain", "create a generated public domain, including for an existing private application")
-    .option("--no-domain", "skip automatic public domain creation for a new application")
+    .option("--domain", "add a local HTTP route or a public server domain, including for an existing application")
+    .option("--no-domain", "skip route creation and keep existing domains")
     .option("--include-env", "allow .env and .env.* files in the upload (ignore rules still apply)")
     .addOption(new Option("--builder <builder>", "choose a builder (default: preserve the app's builder, otherwise detect Dockerfile)").choices(BUILDERS))
     .action(action);
@@ -56,10 +57,15 @@ export async function connectDeployClient(cfg: SwitchyardConfig, configPath?: st
 }
 
 export async function deployCommand(path: string, flags: DeployFlags): Promise<void> {
-  const loaded = loadConfig();
-  const { config } = loaded;
-  const autoDomain = !isLocalDokployEndpoint(config) || !config.skipTraefik;
-  await deployDirectory(path, flags, await connectDeployClient(config, loaded.path), { hostIp: config.hostIp, autoDomain, configFilePath: loaded.path });
+  const { config, path: configFilePath } = loadConfig();
+  const routing = deployRouting(config);
+  if (flags.domain && routing.localOnly && (!routing.localPort || !await localRouterResponds(routing.localPort))) {
+    throw new UserError("Local routing is unavailable. No files uploaded. Run `switchyard local-ingress up` and retry. " +
+      "If Dokploy has not created its routing configuration yet, deploy once with --no-domain first.");
+  }
+  await deployDirectory(path, flags, await connectDeployClient(config, configFilePath), {
+    hostIp: config.hostIp, ...routing, configFilePath,
+  });
 }
 
 /** Kept separate from auth/argument parsing so the full API sequence is testable. */
@@ -67,7 +73,7 @@ export async function deployDirectory(
   path: string,
   flags: DeployFlags,
   client: DeployClient,
-  options: { log?: (message: string) => void; pollIntervalMs?: number; timeoutMs?: number; directory?: string; hostIp?: string; autoDomain?: boolean; configFilePath?: string } = {},
+  options: DeployRouting & { log?: (message: string) => void; pollIntervalMs?: number; timeoutMs?: number; directory?: string; hostIp?: string; configFilePath?: string } = {},
 ): Promise<void> {
   const log = options.log ?? console.log;
   let name = flags.service ?? basename(resolve(path));
@@ -122,18 +128,19 @@ export async function deployDirectory(
   });
   name = application.name;
   const { applicationId } = application;
-  // Project summaries may be stale or omit build settings. Read the current
-  // application before deciding, so deploy never resets a Build-tab choice.
-  let existing: Application | undefined;
-  if (applications[0]) {
+  const detailPath = `application.one?applicationId=${encodeURIComponent(applicationId)}`;
+  async function readBuildSettings() {
     try {
-      existing = await client.request<Application>(`application.one?applicationId=${encodeURIComponent(applicationId)}`);
+      return await client.request<Application & { applicationStatus?: string }>(detailPath);
     } catch (error) {
       if (error instanceof DokployAuthError) throw error;
       // The response can contain environment values. Do not echo its body.
       throw new UserError("Could not prepare application variables and build settings. Check the dashboard before retrying the upload.");
     }
   }
+  // Project summaries may be stale or omit build settings. Read the current
+  // application before deciding, so deploy never resets a Build-tab choice.
+  const existing = applications[0] ? await readBuildSettings() : undefined;
   const preserved = flags.builder === undefined && !!existing?.buildType;
   const buildType = flags.builder ?? (existing?.buildType || (packed.hasDockerfile ? "dockerfile" : "nixpacks"));
   const origin = flags.builder ? "chosen" : preserved ? "preserved" : packed.hasDockerfile ? "auto-detected" : "auto";
@@ -155,13 +162,19 @@ export async function deployDirectory(
   }
   const previousIds = new Set(previous.map((d) => d.deploymentId));
   log(`Deploying ${project.name}/${environment.name}/${name} (${applicationId}).`);
-  const detailPath = `application.one?applicationId=${encodeURIComponent(applicationId)}`;
-  let current: Application & { applicationStatus?: string; buildArgs?: string | null; buildSecrets?: string | null };
-  let createDomain: boolean;
+  const current = await readBuildSettings();
+  if (options.localOnly && flags.domain && current.serverId !== null) {
+    throw new UserError("Cannot confirm this application runs locally. Use --no-domain and configure its server domain in the dashboard.");
+  }
+  // Only a new app on a loopback proxy gets an automatic local address.
+  // Explicit --domain can add a local route alongside an old public domain.
+  const autoDomain = applications.length === 0 && !current.domains?.length &&
+    (options.localOnly ? !!options.localPort && !options.exposed : options.autoDomain !== false);
+  const createDomain = (flags.domain ?? autoDomain) && (options.localOnly
+    ? current.serverId === null && !current.domains?.some(localRoot)
+    : !current.domains?.length);
   let env: string;
   try {
-    current = await client.request<Application>(detailPath);
-    createDomain = !current.domains?.length && (flags.domain ?? (applications.length === 0 && options.autoDomain !== false));
     const before = applicationEnv(current);
     // Other apps may already call an app without an address on its current port.
     // A stopped app is idle again, and somebody can delete an app's deployments.
@@ -206,7 +219,7 @@ export async function deployDirectory(
   let saidPublic = false;
   // Like the dashboard, give a new app its URL first. Later runs create none, so
   // it would have no URL for good if its first deployment failed.
-  if (createDomain && applications.length === 0) {
+  if (createDomain && !options.localOnly && applications.length === 0) {
     try {
       const created = await ensureDeployDomain(client, current, env, options.hostIp, imagePort);
       const url = created && publicDomainUrl(created);
@@ -287,10 +300,19 @@ export async function deployDirectory(
     }
   }
   let domains: DeployDomain[];
+  let localApp = false;
   try {
-    const detail = await client.request<Application>(`application.one?applicationId=${encodeURIComponent(applicationId)}`);
+    const detail = await client.request<Application>(detailPath);
     domains = detail.domains ?? [];
-    if (createDomain && !domains.length) {
+    localApp = current.serverId === null && detail.serverId === null;
+    if (options.localOnly && localApp && options.localPort && createDomain && !domains.some(localRoot)) {
+      if (!await localRouterResponds(options.localPort)) {
+        log("Local routing is unavailable. Run `switchyard local-ingress up` and deploy with --domain.");
+        return;
+      }
+      if (options.exposed) log("This proxy is exposed. Anyone who can reach it can request the app.");
+      domains = [...domains, await attachLocalDomain(client, application, env, imagePort)];
+    } else if (!options.localOnly && createDomain && !domains.length) {
       const generated = await ensureDeployDomain(client, detail, env, options.hostIp, imagePort);
       if (generated) domains = [generated];
     }
@@ -299,16 +321,37 @@ export async function deployDirectory(
     log("Could not verify the application's domain. Check its domains in the dashboard.");
     return;
   }
-  for (const domain of domains) {
-    const url = publicDomainUrl(domain);
-    if (url) log(`URL: ${url}`);
-    else log("Could not display a configured domain. Check its hostname in the dashboard.");
+  if (options.localOnly) {
+    const root = domains.find(localRoot);
+    if (!localApp) {
+      log("Local placement could not be confirmed. Check the app's server and domains in the dashboard.");
+      return;
+    } else if (!options.localPort) {
+      log("Local routing is off. To add a link, run `switchyard local-ingress up` and deploy with --domain.");
+      return;
+    } else if (!root) {
+      log("No local HTTP route. Deploy with --domain to add a local link.");
+      return;
+    }
+    if (flags.detach) {
+      log(`Route queued for ${root.host} on HTTP port ${options.localPort}. Check the dashboard after deployment.`);
+    } else {
+      const url = await readyLocalUrl(root, options.localPort);
+      if (url) log(`URL: ${url}`);
+      else log("The local app did not return a successful HTTP response. Check local ingress, the app port and its logs.");
+    }
+  } else {
+    for (const domain of domains) {
+      const url = publicDomainUrl(domain);
+      if (url) log(`URL: ${url}`);
+      else log("Could not display a configured domain. Check its hostname in the dashboard.");
+    }
+    if (!domains.length) {
+      log("No domain configured. Add one in the dashboard or use --domain to expose this application.");
+      return;
+    }
+    if (createDomain && !saidPublic) log(publicNote);
   }
-  if (!domains.length) {
-    log("No domain configured. Add one in the dashboard or use --domain to expose this application.");
-    return;
-  }
-  if (createDomain && !saidPublic) log(publicNote);
   const worked = previous.some((d) => d.status === "done");
   // An image can ignore PORT and use its own. Port 3000 is Switchyard's default.
   const port = managedAppPort(env);

@@ -189,6 +189,11 @@ export async function desktopEngineName(): Promise<string> {
   return "Docker";
 }
 
+/** Colima-only publish and dashboard host mappings. Linux and Windows stay false. */
+export async function usingColima(): Promise<boolean> {
+  return (await desktopEngineName()) === "Colima";
+}
+
 export const docker = (args: string[], opts: RunOptions = {}): Promise<RunResult> =>
   run(startupContext.getStore()?.command ?? dockerCommand, args, { ...opts, env: dockerEnv(opts.env) });
 

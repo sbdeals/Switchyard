@@ -75,7 +75,7 @@ export function ComputerSection() {
             <details className="rounded-2xl border border-[var(--color-border)] px-4 py-3" onToggle={(e) => {
               if (!e.currentTarget.open) setEditing(null);
             }}>
-              <summary className="cursor-pointer text-sm font-medium">Set up NVIDIA NOCA</summary>
+              <summary className="cursor-pointer text-sm font-medium">Set up NVIDIA NOCA (Windows only)</summary>
               <p className="mt-3 text-[13px] leading-relaxed text-[var(--color-fg-muted)]">
                 Start a <a className="underline underline-offset-2" href="https://docs.nvidia.com/noca/docs/how-it-works/controllers" target="_blank" rel="noreferrer">NOCA controller</a> on a trusted test computer. Choose one type of access at a time.
               </p>

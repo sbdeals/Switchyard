@@ -74,7 +74,7 @@ function macProbe(t) {
     }
     rmSync(home, { recursive: true, force: true });
   });
-  Object.defineProperty(process, "platform", { value: "darwin" });
+  Object.defineProperty(process, "platform", { configurable: true, value: "darwin" });
   process.env.HOME = process.env.USERPROFILE = home;
   delete process.env.DOCKER_HOST;
   delete process.env.DOCKER_CONTEXT;

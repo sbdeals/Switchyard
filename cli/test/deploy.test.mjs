@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import test from "node:test";
 
-import { connectDeployClient, createDeployCommand, defaultConfig, deployDirectory, DokployAuthError } from "../dist/lib.js";
+import { connectDeployClient, createDeployCommand, defaultConfig, deployDirectory, deployRouting, DokployAuthError } from "../dist/lib.js";
 
 const app = { applicationId: "app/1", name: "web", env: null, buildArgs: null, buildSecrets: null, createEnvFile: false };
 const environment = { environmentId: "env1", name: "production", applications: [app] };
@@ -738,6 +738,29 @@ for (const [label, expected, { dockerfile = "FROM nginx:alpine\n", builder, prev
 
 const url = "URL: https://web.203.0.113.10.traefik.me";
 const isPublic = /^This address is public: anyone who can reach your server can open it\./;
+
+for (const [scenario, platform, expected] of [
+  ["Linux Swarm prints its Traefik URL", "linux", [url]],
+  ["Windows Docker Desktop without local ingress omits a saved Linux Traefik URL", "docker-desktop", []],
+]) {
+  test(scenario, async (t) => {
+    const path = await fixture(t);
+    const current = { ...app, domains, serverId: null };
+    const client = clientFor([
+      ...startSteps([done], "dockerfile", current),
+      { path: deployments, value: [{ deploymentId: "new", status: "done" }, done] },
+      { path: "deployment.readLogs?deploymentId=new&tail=10000", value: "" },
+      { path: detail, value: current },
+    ]);
+    const output = [];
+    await deployDirectory(path, { service: "web" }, client, {
+      ...quiet, ...deployRouting(defaultConfig(platform)), log: (line) => output.push(line),
+    });
+    client.done();
+    assert.deepEqual(output.filter((line) => line.includes("://")), expected);
+    assert.equal(output.some((line) => line.includes("local-ingress up")), platform === "docker-desktop");
+  });
+}
 
 test("the run that gives a new app its URL says before the upload that it is public, and how to get none", async (t) => {
   const path = await fixture(t);

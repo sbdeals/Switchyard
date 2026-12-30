@@ -3,7 +3,7 @@ run-name: ${{ github.event_name == 'push' && format('Test {0}', github.ref) || '
 
 on:
   push:
-    branches: [main, beta]
+    branches: [main, beta, codex/macos-colima-main-fixes]
     tags: ['v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+']
   pull_request:
 
@@ -76,7 +76,12 @@ jobs:
         run: npm pack --dry-run
 
   desktop:
-    runs-on: ubuntu-latest
+    name: ${{ matrix.machine == 'ubuntu-latest' && 'desktop' || format('desktop on {0}', matrix.machine) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.machine }}
     defaults:
       run:
         working-directory: desktop

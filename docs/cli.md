@@ -69,7 +69,9 @@ curl -fsSL .../install.sh | bash -s -- --headless --email you@example.com
      mode on Windows, Docker Desktop for Mac and OrbStack. With a Colima
      socket, `up` uses host mode and can migrate a single matching ingress
      binding in place, preserving the port. It leaves a closed port closed
-     and stops on ambiguous bindings. See [macOS verification](macos-verification.md).
+     and stops on ambiguous bindings. The dashboard on Colima maps
+     `host.lima.internal` and `host.docker.internal` to the Mac. See
+     [macOS verification](macos-verification.md).
 4. **Creates the Dokploy admin from the terminal** — prompts for email and
    password (or generates one). Dokploy wants at least 8 characters, including
    a capital letter, a small letter, a number and a special character. Registers via

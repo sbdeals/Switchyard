@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 
-import { defaultConfig, ensureLocalIngress, ensureSwitchyard, isStrongPassword, loadConfig, portFree, renderContainer, saveConfig, upCommand } from "../dist/lib.js";
+import { defaultConfig, ensureLocalIngress, ensureSwitchyard, isStrongPassword, listenErrorMeansFree, loadConfig, renderContainer, saveConfig, upCommand, usingColima } from "../dist/lib.js";
 
 const host = (port) => ({ Protocol: "tcp", TargetPort: 3000, PublishedPort: port, PublishMode: "host" });
 
@@ -187,7 +187,7 @@ function desktopEngine(t, platform, host, context) {
     t.mock.method(fs, "fchmodSync", (_fd, mode) => assert.equal(mode, 0o600));
     syncBuiltinESMExports();
   }
-  Object.defineProperty(process, "platform", { value: platform });
+  Object.defineProperty(process, "platform", { configurable: true, value: platform });
   t.after(() => Object.defineProperty(process, "platform", original));
   for (const [key, value] of Object.entries({ DOCKER_HOST: host, DOCKER_CONTEXT: context })) {
     const previous = process.env[key];
@@ -199,12 +199,35 @@ function desktopEngine(t, platform, host, context) {
 
 const colima = "unix:///Users/test/.colima/default/docker.sock";
 const orb = "unix:///Users/test/.orbstack/run/docker.sock";
+const wsl = "tcp://127.0.0.1:2375";
+
+for (const [os, name] of [["linux", "Linux"], ["win32", "Windows"]]) {
+  test(`usingColima rejects a Colima socket on ${name}`, async t => {
+    desktopEngine(t, os, colima);
+    assert.equal(await usingColima(), false);
+    desktopEngine(t, os, wsl);
+    assert.equal(await usingColima(), false);
+  });
+}
+
+test("Linux Swarm up skips Colima migration and republishes in host mode only on a port move", async t => {
+  desktopEngine(t, "linux", colima);
+  const { up, state } = setup(t, { platform: "linux", ports: [ingress(3000)] });
+  await assert.rejects(up(), /already has an admin/);
+  assert.equal(state.updates, 0);
+  assert.deepEqual(state.ports, [ingress(3000)]);
+  await assert.rejects(up({ dokployPort: 3300 }), /already has an admin/);
+  assert.equal(state.updates, 1);
+  assert.deepEqual(state.ports, [host(3300)]);
+});
+
 for (const [engine, os, hostUrl, context, endpoint, expected] of [
   ["Colima socket", "darwin", colima, undefined, orb, "host"],
   ["Colima profile", "darwin", orb, "colima-work", "unix:///Users/test/.colima/work/docker.sock", "host"],
   ["OrbStack context", "darwin", colima, "orbstack", orb, "ingress"],
   ["Mac Docker Desktop", "darwin", undefined, undefined, "unix:///Users/test/.docker/run/docker.sock", "ingress"],
   ["Windows Docker Desktop", "win32", undefined, undefined, "npipe:////./pipe/dockerDesktopLinuxEngine", "ingress"],
+  ["WSL (loopback TCP)", "win32", wsl, undefined, wsl, "ingress"],
 ]) {
   test(`Desktop publishes a fresh Dokploy in ${expected} mode on ${engine}`, async t => {
     desktopEngine(t, os, hostUrl, context);
@@ -220,6 +243,7 @@ for (const [engine, os, hostUrl, context, endpoint, expected] of [
     state.context = (context ?? "desktop-linux") + " " + endpoint;
     await assert.rejects(up({ dokployPort: 3010 }), /already has an admin/);
     assert.equal(publish, `mode=${expected},published=3010,target=3000`);
+    assert.equal(await usingColima(), expected === "host");
     assert.equal(state.updates, 0);
   });
 }
@@ -802,12 +826,13 @@ test("Ctrl+C in the launcher isn't a failure", async (t) => {
   await assert.rejects(up(), (error) => /^Stopped/.test(error.message) && !/failed|--force|--purge/.test(error.message));
 });
 
-test("a port that only root may open isn't in use", { skip: process.platform !== "linux" }, async (t) => {
-  t.mock.method(net, "createServer", () => Object.assign(new EventEmitter(), {
-    unref() {},
-    listen() { this.emit("error", Object.assign(new Error("not allowed"), { code: "EACCES" })); },
-  }));
-  assert.equal(await portFree(80), true);
+test("a port that only root may open isn't in use", () => {
+  // Pass linux explicitly. Other tests in this file rewrite process.platform,
+  // and node:test runs them in parallel, so reading process.platform here can
+  // see Windows or macOS even on the Ubuntu runner.
+  assert.equal(listenErrorMeansFree("EACCES", "linux"), true);
+  assert.equal(listenErrorMeansFree("EACCES", "win32"), false);
+  assert.equal(listenErrorMeansFree("EACCES", "darwin"), false);
 });
 
 for (const situation of ["absent", "unmanaged", "stopped", "changed during pull", "backup running", "running"]) {

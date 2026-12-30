@@ -48,19 +48,22 @@ describe("what is at work there", () => {
     symlinkSync(`/proc/${one.pid}`, path.join(box.root, "proc", String(one.pid)));
     one.stdout.once("data", () => resolve());
   });
-  /** One that isn't there any more, as the system describes it. */
-  const pretend = (pid: number, parent: number, written: number, environ = "") => {
+  /** A program as Linux describes it. */
+  const pretend = (pid: number, parent: number, written: number, environ = "", name = "a (strange) name") => {
     const place = path.join(box.root, "proc", String(pid));
     mkdirSync(path.join(place, "fd"), { recursive: true });
     for (const [file, text] of Object.entries({
-      stat: `${pid} (a (strange) name) S ${parent} ${"0 ".repeat(17)}100 0 0`, io: `rchar: 1\nwrite_bytes: ${written}\ncancelled_write_bytes: 0\n`, environ,
+      stat: `${pid} (${name}) S ${parent} ${"0 ".repeat(17)}100 0 0`, io: `rchar: 1\nwrite_bytes: ${written}\ncancelled_write_bytes: 0\n`, environ,
     })) writeFileSync(path.join(place, file), text);
     symlinkSync(box.root, path.join(place, "cwd"));
+    return place;
   };
   beforeEach(() => {
     box.root = mkdtempSync(path.join(tmpdir(), "programs-"));
     mkdirSync(path.join(box.root, "proc"));
-    symlinkSync("/proc/uptime", path.join(box.root, "proc", "uptime"));
+    const uptime = path.join(box.root, "proc", "uptime");
+    if (process.platform === "linux") symlinkSync("/proc/uptime", uptime);
+    else writeFileSync(uptime, "1.00 0.00\n");
     Object.assign(box, { ended: [], killed: [] });
     started = [];
   });
@@ -70,12 +73,26 @@ describe("what is at work there", () => {
   });
 
   it("is told apart by the name it was started with, with what has already ended", async () => {
-    const write = (name: string, mb: number) => `dd if=/dev/zero of=${name} bs=1000000 count=${mb} conv=fsync 2>/dev/null`;
-    await begin(`${write("a.bin", 3)}; ${write("b.bin", 2)}`, { SWITCHYARD_JOB: "job_1" });
-    await begin(`exec 8>>log.txt; ${write("log.txt", 2)}`, { SWITCHYARD_JOB: "job_1" });
-    await begin(write("c.bin", 1), { SWITCHYARD_TERMINAL: "term_1" });
-    await begin(write("d.bin", 1), { HERMES_SESSION_CHAT_ID: "local-a" });
-    await begin("true", {});
+    if (process.platform === "linux") {
+      const write = (name: string, mb: number) => `dd if=/dev/zero of=${name} bs=1000000 count=${mb} conv=fsync 2>/dev/null`;
+      await begin(`${write("a.bin", 3)}; ${write("b.bin", 2)}`, { SWITCHYARD_JOB: "job_1" });
+      await begin(`exec 8>>log.txt; ${write("log.txt", 2)}`, { SWITCHYARD_JOB: "job_1" });
+      await begin(write("c.bin", 1), { SWITCHYARD_TERMINAL: "term_1" });
+      await begin(write("d.bin", 1), { HERMES_SESSION_CHAT_ID: "local-a" });
+      await begin("true", {});
+    } else {
+      // macOS has no /proc. Give the same reader the Linux entries and a real file to measure.
+      pretend(8, 7, 5 * MB, "SWITCHYARD_JOB=job_1\0", "sleep");
+      const writer = pretend(9, 7, 2 * MB, "SWITCHYARD_JOB=job_1\0");
+      const log = path.join(box.root, "log.txt");
+      writeFileSync(log, Buffer.alloc(2 * MB, 1));
+      symlinkSync(log, path.join(writer, "fd", "8"));
+      mkdirSync(path.join(writer, "fdinfo"));
+      writeFileSync(path.join(writer, "fdinfo", "8"), "flags: 02001\n");
+      pretend(10, 7, MB, "SWITCHYARD_TERMINAL=term_1\0");
+      pretend(11, 7, MB, "HERMES_SESSION_CHAT_ID=local-a\0");
+      pretend(12, 7, 0);
+    }
     // The first program and the engine have written everything that anybody there ever has.
     pretend(1, 0, 900 * MB);
     pretend(7, 1, 800 * MB);

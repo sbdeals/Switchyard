@@ -10,7 +10,7 @@ import {
   validateConfigHttpLogs,
   validateConfigPorts,
 } from "./config.js";
-import { docker, dockerInherit, dockerOk } from "./docker.js";
+import { docker, dockerInherit, dockerOk, usingColima } from "./docker.js";
 import { UserError } from "./errors.js";
 import { DATA_VOLUME_NAME } from "./switchyard-data.js";
 import { sha256, sleep } from "./util.js";
@@ -37,7 +37,7 @@ export interface ContainerPlan {
  * the hash only changes when config that matters to the container changes,
  * which is what makes `up` idempotent and `config set` a targeted recreate.
  */
-export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): ContainerPlan {
+export function renderContainer(cfg: SwitchyardConfig, cliVersion: string, colima = false): ContainerPlan {
   validateConfigHttpLogs(cfg);
   const tag = cfg.imageTag || cliVersion;
   const image = `${cfg.image}:${tag}`;
@@ -73,8 +73,14 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
   // containers) unchanged; a changed IP recreates the container.
   if (cfg.hostIp) env.SWITCHYARD_HOST_IP = cfg.hostIp;
   if (process.env.SWITCHYARD_RECOVERY === "1") env.SWITCHYARD_RECOVERY = "1";
+  const extraHosts: string[] = [];
   // Agent links on Desktop use the opt-in local router. Linux has its own Traefik on port 80.
   if (cfg.platform === "docker-desktop") {
+    if (colima) {
+      // Containers can lack Lima's DNS. Saved model URLs may still use Docker's alias.
+      env.SWITCHYARD_MODEL_HOST = "host.lima.internal";
+      extraHosts.push("host.lima.internal:host-gateway", "host.docker.internal:host-gateway");
+    }
     if (!cfg.localIngress) env.SWITCHYARD_LOCAL_INGRESS = "off";
     else if (cfg.localIngressHttpPort !== 80) env.SWITCHYARD_APPS_PORT = String(cfg.localIngressHttpPort);
   }
@@ -104,6 +110,7 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
     // container can break its published port. Include this in the fingerprint
     // even when Agent already attached it late, so those installs migrate too.
     ...(cfg.platform === "docker-desktop" ? { coreNetwork: `name=${CORE_NETWORK},alias=${CONTAINER_NAME}` } : {}),
+    ...(extraHosts.length ? { extraHosts } : {}),
     publish: `${bindHost}:${cfg.dashboardPort}:3001`,
     socket: "/var/run/docker.sock:/var/run/docker.sock",
     data: `${DATA_VOLUME_NAME}:/app/data`,
@@ -124,6 +131,7 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
     "--network",
     spec.network,
     ...(spec.coreNetwork ? ["--network", spec.coreNetwork] : []),
+    ...extraHosts.map(host => `--add-host=${host}`),
     "-p",
     spec.publish,
     "-v",
@@ -198,7 +206,8 @@ export async function ensureSwitchyard(
   options: { refreshRunningOnly?: boolean } = {},
 ): Promise<EnsureResult> {
   validateConfigPorts(cfg);
-  const plan = renderContainer(cfg, cliVersion);
+  validateConfigHttpLogs(cfg);
+  const plan = renderContainer(cfg, cliVersion, cfg.platform === "docker-desktop" && await usingColima());
   const runningId = options.refreshRunningOnly ? await runningDashboardId() : undefined;
   if (options.refreshRunningOnly && !runningId) return "unchanged";
 

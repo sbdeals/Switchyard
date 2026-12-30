@@ -29,6 +29,8 @@ async function withFakeSudo(t, fn) {
     delete process.env.SWITCHYARD_METRICS_PASSWORD;
     delete process.env.SWITCHYARD_ENV_FILE;
     delete process.env.SWITCHYARD_TEST_CAPTURE_ONLY;
+    // The launcher checks Dokploy's published port even when sudo is stubbed.
+    writeFileSync(join(dir, "docker"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     writeFileSync(join(dir, "sudo"), `#!${process.execPath}
 import { appendFileSync, readFileSync, statSync } from "node:fs";
 import { dirname } from "node:path";
@@ -127,9 +129,8 @@ test("Linux metrics provisioning passes its password through the private env fil
 });
 
 test("without Dokploy's Traefik, the launcher doesn't start it", needsBash, async (t) => {
-  await withFakeSudo(t, async ({ dir, records }) => {
+  await withFakeSudo(t, async ({ records }) => {
     process.env.SWITCHYARD_TEST_CAPTURE_ONLY = "1";
-    writeFileSync(join(dir, "docker"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
     await linuxPlatform.ensureDokploy({ ...defaultConfig("linux"), store: false, skipTraefik: true }, {}, () => {});
     assert.deepEqual(records()[0].args.slice(0, -2), ["SWITCHYARD_HTTP_LOGS=0", "SWITCHYARD_SKIP_TRAEFIK=1"]);
   });

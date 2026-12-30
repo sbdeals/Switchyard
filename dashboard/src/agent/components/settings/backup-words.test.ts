@@ -3,7 +3,9 @@ import type { CopyTest } from "@/agent/lib/backup/types";
 import { andList, copyReason, copyTime, testedWhat, testText } from "./backup-words";
 
 const NOW = Date.parse("2026-12-26T09:00:00Z");
-const test = (change: Partial<CopyTest> = {}): CopyTest => ({ state: "ok", at: NOW - 3 * 3_600_000, servers: 3, tables: 83, files: 1, what: "", why: "", ...change });
+// ago() uses the viewer's calendar. Keep both times on the same local day.
+const noon = new Date(2026, 11, 26, 12).getTime();
+const test = (change: Partial<CopyTest> = {}): CopyTest => ({ state: "ok", at: noon - 3 * 3_600_000, servers: 3, tables: 83, files: 1, what: "", why: "", ...change });
 
 describe("what the page says about copies", () => {
   it("when", () => {
@@ -19,7 +21,7 @@ describe("what the page says about copies", () => {
   });
 
   it("whether it was tested, and never that it is fine when it wasn't", () => {
-    expect(testText(test(), NOW)).toEqual({ good: true, text: "Tested: put back and opened, 3 h ago" });
+    expect(testText(test(), noon)).toEqual({ good: true, text: "Tested: put back and opened, 3 h ago" });
     expect(testText(null, NOW)).toEqual({ good: null, text: "Not tested yet" });
     expect(testText(test({ state: "skipped" }), NOW).good).toBeNull();
     expect(testText(test({ state: "failed", what: "Shop database" }), NOW)).toEqual({ good: false, text: "The test failed: “Shop database” couldn't be opened" });

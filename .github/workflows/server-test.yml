@@ -5,11 +5,16 @@ run-name: ${{ github.event_name == 'push' && format('Test {0}', github.ref) || '
 # it there: see scripts/ci/server-test.mjs. They run inside GitHub's machines, and
 # nobody can reach them from the internet, so this doesn't cover a public address
 # and its certificates. The desktop app gets a Windows machine, with Docker in WSL
-# instead of Docker Desktop. Mac checks run daily or by manual dispatch.
+# instead of Docker Desktop. Mac unit checks run daily or by manual dispatch.
+# Colima itself runs on macos-15-intel: GitHub's Apple silicon runners cannot
+# start a Linux VM, which is how main passed CI while `switchyard up` failed
+# on a real Colima Mac.
 
 on:
   push:
-    branches: [main, beta]
+    # Feature-branch push is a stand-in until this PR is mergeable. Remove the
+    # extra branch after GitHub runs pull_request workflows.
+    branches: [main, beta, codex/macos-colima-main-fixes]
     tags: ['v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+']
   pull_request:
     paths:
@@ -41,7 +46,9 @@ permissions:
 
 concurrency:
   group: server-test-${{ inputs.intel_mac_only && 'intel-' || inputs.mac_only && 'mac-' || '' }}${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Cancel the extra-branch push too: an in-flight Colima job that is still
+  # compiling Homebrew qemu cannot be saved by a later SHA.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref_name == 'codex/macos-colima-main-fixes' }}
 
 jobs:
   server-test:
@@ -100,6 +107,7 @@ jobs:
 
       - name: Keep the screenshots
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.scenario }}-${{ matrix.ubuntu }}${{ matrix.machine && '-arm' }}
@@ -259,9 +267,50 @@ jobs:
           npm test
       - run: npm test
 
+  colima-on-mac:
+    name: Colima on macos-15-intel
+    # Apple silicon GitHub runners cannot start Colima. Intel Macs can, and this
+    # is the flow that failed on a real Colima Mac while main's Mac job only ran npm test.
+    if: github.event_name != 'workflow_dispatch' || inputs.intel_mac_only
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Colima from a clean VM, then up, deploy, and open the printed link
+        timeout-minutes: 70
+        run: bash scripts/ci/colima-on-mac.sh
+      - name: State of the machine
+        if: failure()
+        timeout-minutes: 5
+        run: |
+          set +e
+          colima status
+          docker service ls
+          docker service inspect dokploy --format '{{json .Endpoint.Ports}}'
+          docker service ps --no-trunc dokploy
+          docker ps --all
+          docker logs --tail 40 switchyard
+          curl --silent --show-error --max-time 5 --head http://127.0.0.1:3000/ || true
+          curl --silent --show-error --max-time 5 --head http://127.0.0.1:3001/api/health || true
+      - name: Keep the deploy log and the opened page
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: colima-on-mac
+          path: |
+            ${{ runner.temp }}/deploy.out
+            ${{ runner.temp }}/app.body
+            ${{ runner.temp }}/app.headers
+          if-no-files-found: ignore
+          retention-days: 7
+
   tell:
     name: when the daily run fails, try again, then open an issue
-    needs: [server-test, desktop-app, cli-on-mac]
+    needs: [server-test, desktop-app, cli-on-mac, colima-on-mac]
     # A job that runs out of time counts as cancelled.
     if: ${{ !cancelled() && (failure() || contains(needs.*.result, 'cancelled')) && (github.event_name == 'schedule' || (inputs.second_try && !inputs.intel_mac_only && !inputs.mac_only)) }}
     runs-on: ubuntu-24.04

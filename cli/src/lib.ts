@@ -9,6 +9,7 @@ export { createVariablesCommand, variables } from "./commands/variables.js";
 export { readLink, resolveApplication } from "./core/link.js";
 export { DEFAULT_DEPLOY_MAX_BYTES, packDirectory } from "./core/deploy-pack.js";
 export { createDeploymentLogStream, ensureDeployDomain } from "./core/deploy-output.js";
+export { deployRouting, readyLocalUrl } from "./core/local-links.js";
 export { uploadPortEnvironment } from "./core/app-port-env.js";
 export { connectDokployClient, DokployAuthError, httpReady, signInProbe, signUp, uploadApplication } from "./core/dokploy-api.js";
 export { sessionPath } from "./core/dokploy-session.js";
@@ -36,6 +37,7 @@ export {
   dockerPermissionHint,
   containerPortBinding,
   probeDocker,
+  usingColima,
   engineFallbackHint,
   parseJsonLines,
   run,
@@ -51,7 +53,7 @@ export {
 export { UserError } from "./core/errors.js";
 export { refreshHostIp, setHostIp } from "./core/host-ip.js";
 export { LOCAL_INGRESS_CONTAINER, ensureLocalIngress, renderLocalIngress } from "./core/local-ingress.js";
-export { nextFreePort, portFree } from "./core/ports.js";
+export { listenErrorMeansFree, nextFreePort, portFree } from "./core/ports.js";
 export {
   collectComposeIds,
   needsRepair,

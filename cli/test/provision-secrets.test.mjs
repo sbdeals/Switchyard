@@ -19,6 +19,17 @@ function assertNoSecrets(args) {
   }
 }
 
+// Keep the developer's selected engine out of the fake Desktop installs.
+test.beforeEach((t) => {
+  const { DOCKER_HOST, DOCKER_CONTEXT } = process.env;
+  delete process.env.DOCKER_HOST;
+  delete process.env.DOCKER_CONTEXT;
+  t.after(() => {
+    if (DOCKER_HOST !== undefined) process.env.DOCKER_HOST = DOCKER_HOST;
+    if (DOCKER_CONTEXT !== undefined) process.env.DOCKER_CONTEXT = DOCKER_CONTEXT;
+  });
+});
+
 function fakeDocker(t, failCreate = false) {
   const dir = mkdtempSync(join(tmpdir(), "switchyard-argv-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

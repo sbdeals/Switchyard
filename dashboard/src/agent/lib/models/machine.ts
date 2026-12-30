@@ -5,6 +5,7 @@ import { readdir, readFile, statfs } from "node:fs/promises";
 import path from "node:path";
 import { dockerInfo } from "../containers";
 import { dataDir } from "../core/data-dir";
+import { modelComputer, usingColima } from "./address";
 import { gigabytes } from "./catalog";
 
 export interface Card {
@@ -30,7 +31,7 @@ export interface Machine {
 }
 
 /** The name under which a container finds the Mac or Windows computer it runs on. */
-export const COMPUTER = "host.docker.internal";
+export const COMPUTER = modelComputer();
 /** Less is a part of the processor that borrows from the normal memory. */
 const LEAST_CARD = 4 * 1024 ** 3;
 const KEEP_MS = 10 * 60_000;
@@ -64,8 +65,9 @@ async function findCard(root: string, info: Awaited<ReturnType<typeof dockerInfo
 
 async function lasting(root: string): Promise<Lasting> {
   const info = await dockerInfo();
-  const around = await lookup(COMPUTER).then(({ address }) => address, () => null);
-  const inside = /docker desktop|orbstack/i.test(info.OperatingSystem) || (around !== null && !/^172\.(1[6-9]|2\d|3[01])\.|^127\./.test(around));
+  const desktop = usingColima() || /docker desktop|orbstack/i.test(info.OperatingSystem);
+  const around = desktop ? null : await lookup(COMPUTER).then(({ address }) => address, () => null);
+  const inside = desktop || (around !== null && !/^172\.(1[6-9]|2\d|3[01])\.|^127\./.test(around));
   return { inside, processors: info.NCPU || 1, card: inside ? undefined : await findCard(root, info) };
 }
 
