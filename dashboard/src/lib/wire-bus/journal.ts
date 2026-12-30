@@ -42,14 +42,15 @@ export function defaultDirectory() {
 export function projectPath(baseDir: string, projectId: string) {
   requireValid(isWireId(projectId));
   const directory = path.resolve(/*turbopackIgnore: true*/ baseDir, digest(process.env.DOKPLOY_URL ?? "", projectId));
-  // Pin only macOS's two system aliases. Resolving the whole path here
-  // would hide symlinked parents from prepare() before it creates the lock.
+  // macOS reports temporary directories under /var or /tmp. Pin only these
+  // system links to their known targets before deriving lock and receipt paths.
+  // Resolving the full path here would hide untrusted links from prepare().
   const alias = process.platform === "darwin" && directory.match(/^\/(?:var|tmp)(?=\/)/)?.[0];
   if (alias) {
     try {
       const target = readlinkSync(alias);
       if (target === "private" + alias || target === "/private" + alias) return "/private" + directory;
-    } catch { /* A regular directory still goes through the usual checks. */ }
+    } catch { /* A real directory still goes through the ordinary ancestor checks. */ }
   }
   return directory;
 }

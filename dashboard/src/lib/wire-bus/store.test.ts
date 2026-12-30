@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import {
-  fsyncSync, linkSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
+  fsyncSync, linkSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -12,7 +12,7 @@ import { projectPath } from "./journal";
 vi.mock("server-only", () => ({}));
 vi.mock("node:fs", async original => {
   const fs = await original<typeof import("node:fs")>();
-  return { ...fs, fsyncSync: vi.fn(fs.fsyncSync) };
+  return { ...fs, fsyncSync: vi.fn(fs.fsyncSync), readlinkSync: vi.fn(fs.readlinkSync) };
 });
 
 const project = "p1";
@@ -57,12 +57,26 @@ beforeEach(() => {
 afterEach(() => rmSync(baseDir, { force: true, recursive: true }));
 
 describe("wire input boundary", () => {
-  it("pins only the macOS system aliases for project paths", () => {
-    for (const root of ["/var", "/tmp"]) {
-      const canonical = projectPath("/private" + root + "/wire", project);
-      expect(projectPath(root + "/wire", project) === canonical).toBe(process.platform === "darwin");
-      expect(projectPath(root + "-other", project)).not.toBe(projectPath("/private" + root + "-other", project));
-    }
+  it.skipIf(process.platform === "win32")("pins only the two standard macOS aliases and leaves nested paths for validation", () => {
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "darwin" } }));
+    try {
+      for (const alias of ["/var", "/tmp"]) {
+        const directory = alias + "/folders/untrusted-link/subdir";
+        const canonical = projectPath("/private" + directory, project);
+        for (const target of ["private" + alias, "/private" + alias]) {
+          vi.mocked(readlinkSync).mockReturnValueOnce(target);
+          expect(projectPath(directory, project)).toBe(canonical);
+          expect(readlinkSync).toHaveBeenLastCalledWith(alias);
+        }
+        vi.mocked(readlinkSync).mockReturnValueOnce("/untrusted");
+        expect(projectPath(directory, project)).toBe(join(directory, basename(canonical)));
+      }
+      vi.mocked(readlinkSync).mockClear();
+      for (const directory of ["/tmp-other", "/variable", "/user/tmp", "/private/var"]) {
+        expect(projectPath(directory, project)).toMatch(directory + "/");
+      }
+      expect(readlinkSync).not.toHaveBeenCalled();
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it.each([

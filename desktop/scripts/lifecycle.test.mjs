@@ -25,6 +25,7 @@ const profile = { dokployPort: 4111, dashboardPort: 4222, adminEmail: "client@ex
 async function desktop({ preferences, platform = "win32", writable = true, argv = [], local = {} } = {}) {
   const events = [];
   const app = Object.assign(new EventEmitter(), {
+    getVersion: () => "1.2.1-beta.19",
     isPackaged: true, requestSingleInstanceLock: () => { events.push("lock"); return true; }, whenReady: async () => {},
     setPath: (name, dir) => events.push([name, dir]), quit: () => events.push("quit"),
     getPath: () => ".", getLoginItemSettings: () => ({}), setLoginItemSettings() { events.push("login-item"); }, setAppUserModelId() {},
@@ -109,6 +110,7 @@ async function desktop({ preferences, platform = "win32", writable = true, argv 
       validateConfigPorts(cfg) { if (cfg.dashboardPort > 65535) throw Error("bad port"); },
       assertLocalDokployEndpoint(cfg) { if (cfg.dokployUrl) throw Error("external"); },
     },
+    "../../../cli/src/version.js": { CLI_VERSION: "1.2.1-beta.18" },
     "../../../cli/src/core/switchyard-container.js": {
       waitSwitchyardHealthy: (port) => {
         events.push(["health", port]);
@@ -353,6 +355,7 @@ test("About uses the actual Windows updater, honors cancel, and follows tray cha
   const exposed = settingsBridge(state);
   const bridge = exposed.switchyardUpdates;
   assert.equal(await exposed.switchyardDesktop.getState(), null);
+  assert.deepEqual({ ...await bridge.getVersions() }, { desktop: "1.2.1-beta.19", cli: "1.2.1-beta.18" });
   assert.equal(await bridge.getChannel(), "stable");
   assert.deepEqual(events.at(-1), [dashboardUrl + "/api/agent/assistant", "include", "error"]);
   const seen = [];
@@ -389,12 +392,15 @@ test("the update bridge rejects other windows, subframes, pages and sessions wit
   assert.equal(await ipc["updates:get"]({ sender: {}, senderFrame }), null);
   assert.equal(await ipc["updates:get"]({ sender: contents, senderFrame: { ...senderFrame } }), null);
   assert.equal(await ipc["updates:get"]({ sender: contents, senderFrame: null }), null);
+  assert.equal(await ipc["updates:versions"]({ sender: {}, senderFrame }), null);
+  assert.equal(await ipc["updates:versions"]({ sender: contents, senderFrame: { ...senderFrame } }), null);
   for (const invalid of [null, "alpha", "https://invalid.test", { channel: "beta" }]) {
     assert.equal(await bridge.setChannel(invalid), null);
   }
   for (const url of [dashboardUrl + "/login", dashboardUrl + "/agent", dashboardUrl + "/agent/settings-other",
     "http://127.0.0.1:3102/agent/settings", "https://external.invalid/agent/settings", "http://user@127.0.0.1:3101/agent/settings"]) {
     contents.mainFrame = { url };
+    assert.equal(await bridge.getVersions(), null);
     assert.equal(await bridge.setChannel("beta"), null);
     assert.equal(await bridge.check(), false);
   }
@@ -402,6 +408,7 @@ test("the update bridge rejects other windows, subframes, pages and sessions wit
   contents.mainFrame = senderFrame;
   for (const response of [() => Response.json({}, { status: 403 }), () => new Response("<html/>"), () => { throw Error("offline"); }]) {
     contents.session.fetch = response;
+    assert.equal(await bridge.getVersions(), null);
     assert.equal(await bridge.getChannel(), null);
     assert.equal(await bridge.setChannel("beta"), null);
     assert.equal(await bridge.check(), false);

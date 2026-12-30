@@ -1,7 +1,7 @@
 import { createElement, isValidElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
-import { AboutSection, Version } from "./AboutSection";
+import { AboutSection, Version, versionDetails } from "./AboutSection";
 
 const mocks = vi.hoisted(() => ({ state: vi.fn(), effect: vi.fn() }));
 vi.mock("react", async (original) => ({ ...await original<typeof import("react")>(), useState: mocks.state, useEffect: mocks.effect }));
@@ -36,7 +36,7 @@ function button(node: ReactNode, title: string): (() => void) | undefined {
   }
 }
 
-async function mount(initial: Channel | null, web = false) {
+async function mount(initial: Channel | null, web = false, installed?: { desktop: string; cli: string }) {
   let notify: (channel: Channel) => void = () => {};
   const off = vi.fn();
   const updates = {
@@ -54,7 +54,7 @@ async function mount(initial: Channel | null, web = false) {
       if (!(at in states)) states[at] = initial;
       return [states[at], (value: unknown) => { states[at] = typeof value === "function" ? value(states[at]) : value; }];
     });
-    const result = Version({ about });
+    const result = Version({ about, installed });
     mocks.state.mockImplementation((initial) => [initial, vi.fn()]);
     return result;
   };
@@ -67,6 +67,36 @@ async function mount(initial: Channel | null, web = false) {
     click: async (label: string) => { button(draw(), label)!(); await settle(); },
   };
 }
+
+it("reports the installed desktop and bundled CLI separately from the running dashboard", async () => {
+  const installed = { desktop: "1.2.1-beta.18", cli: "1.2.1-beta.16" };
+  const app = await mount("stable", false, installed);
+  const initial = app.html();
+  app.notify("beta");
+  for (const html of [initial, app.html()]) {
+    expect(html).toContain("Switchyard desktop 1.2.1-beta.18");
+    expect(html).toContain("Versions differ");
+    expect(html).toContain("Dashboard 1.2.1-beta.11");
+    expect(html).toContain("Bundled CLI 1.2.1-beta.16");
+    expect(html).not.toContain("in sync");
+  }
+  expect(versionDetails(about.version, installed)).toBe(
+    "Switchyard desktop 1.2.1-beta.18\nSwitchyard dashboard 1.2.1-beta.11\nBundled CLI 1.2.1-beta.16",
+  );
+});
+
+it("shows a single matched version only when all three components agree", async () => {
+  const app = await mount("stable", false, { desktop: about.version, cli: about.version });
+  expect(app.html()).toContain("Desktop, dashboard and CLI in sync");
+  expect(app.html().split(about.version)).toHaveLength(2);
+});
+
+it("labels only the known dashboard version on older Windows clients", async () => {
+  const app = await mount("beta");
+  expect(app.html()).toContain("Switchyard dashboard " + about.version);
+  expect(app.html()).not.toContain("in sync");
+  expect(versionDetails(about.version)).toBe("Switchyard dashboard " + about.version);
+});
 
 it("uses the actual native channel, follows tray changes and honors cancelled switches", async () => {
   const app = await mount("stable");

@@ -80,61 +80,129 @@ export function runInherit(cmd: string, args: string[], opts: Omit<RunOptions, "
  */
 let dockerCommand = "docker";
 let dockerExtraEnv: Record<string, string> = {};
-const startupContext = new AsyncLocalStorage<{ name: string; host: string }>();
+const startupContext = new AsyncLocalStorage<{ name?: string; host: string; discover?: boolean; command?: string }>();
 
-async function inspectDesktopContext() {
-  // Read both together so a change to Docker's default cannot mix engines.
-  const current = await docker(["context", "inspect", "--format", "{{.Name}} {{.Endpoints.docker.Host}}"], { timeout: 5_000 });
+function explicitTarget() {
+  const explicit = process.env.DOCKER_HOST || process.env.DOCKER_CONTEXT;
+  if (explicit && dockerExtraEnv.DOCKER_HOST) {
+    dockerCommand = "docker";
+    dockerExtraEnv = {};
+  }
+  return explicit;
+}
+
+async function inspectDesktopContext(allowBundled = false) {
+  // Read name and endpoint together. A developer may have switched the CLI
+  // default to an SSH server while Desktop was launching in the background.
+  const args = ["context", "inspect", "--format", "{{.Name}} {{.Endpoints.docker.Host}}"];
+  let command: string | undefined;
+  let current = await docker(args, { timeout: 5_000 });
+  if (allowBundled && current.code === 127 && process.platform === "darwin") {
+    // OrbStack can supply the only CLI. Still inspect the selected context
+    // before contacting a daemon, so an implicit SSH context is never probed.
+    command = darwinEngineCandidates(homedir()).find(c => c.cliPath && existsSync(c.cliPath))?.cliPath;
+    if (command) current = await run(command, args, { timeout: 5_000 });
+  }
   const [, name, host] = /^(\S+) (.+)$/.exec(current.stdout.trim()) ?? [];
-  return current.code === 0 && name && host ? { name, host } : undefined;
+  return current.code === 0 && name && host ? { name, host, command } : undefined;
 }
 
 /** Keep one startup on the selected context. Never change Docker's global
  * selection, override a socket (including OrbStack/Colima), or pin a retry. */
-export async function withDesktopDockerContext<T>(start: () => Promise<T>): Promise<T> {
-  if (dockerExtraEnv.DOCKER_HOST || process.env.DOCKER_HOST || process.env.DOCKER_CONTEXT) return start();
-  const context = await inspectDesktopContext();
+export async function withDesktopDockerContext<T>(start: () => Promise<T>, requireLocal = false): Promise<T> {
+  const outer = startupContext.getStore();
+  if (outer && (!requireLocal || !outer.name)) return start();
+  const explicit = explicitTarget();
+  const host = dockerExtraEnv.DOCKER_HOST || (!process.env.DOCKER_CONTEXT && process.env.DOCKER_HOST);
+  if (!requireLocal && (host || explicit)) return start();
+  if (host) {
+    assertLocalEngine(host);
+    return startupContext.run({ host }, start);
+  }
+  const context = outer ?? await inspectDesktopContext(requireLocal && !explicit);
   if (!context) {
     throw new UserError("Could not identify the Docker context. Wait for Docker to finish switching, check `docker context show`, then try again.");
   }
-  if (!/^(?:unix:\/\/\/|npipe:\/\/\/\/\.\/pipe\/|tcp:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):\d+$)/i.test(context.host)) {
+  assertLocalEngine(context.host);
+  // A context name can resolve differently under sudo, or be edited between
+  // the preflight and a write. Local proxy operations pin the endpoint itself.
+  if (requireLocal) return startupContext.run({
+    host: context.host, command: context.command, discover: !explicit && !outer && context.name === "default",
+  }, start);
+  return startupContext.run(context, start);
+}
+
+function isLocalEngine(host: string): boolean {
+  return /^unix:\/\/\/(?!\/)[^\\:?#\p{Cc}\p{Cf}\p{Cs}]+$/u.test(host) ||
+    /^(?:npipe:\/\/\/\/\.\/pipe\/[\w.-]+|tcp:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):\d+)$/i.test(host);
+}
+
+function assertLocalEngine(host: string) {
+  if (!isLocalEngine(host)) {
     throw new UserError("The selected Docker context is not local. Check `docker context show`, select your local engine, then try again.");
   }
-  return startupContext.run(context, start);
 }
 
 function dockerEnv(env = process.env): NodeJS.ProcessEnv {
   const context = startupContext.getStore();
-  return { ...env, ...dockerExtraEnv, ...(context && { DOCKER_CONTEXT: context.name }) };
+  const result = { ...env, ...dockerExtraEnv };
+  if (context?.name) result.DOCKER_CONTEXT = context.name;
+  else if (context) {
+    delete result.DOCKER_CONTEXT;
+    result.DOCKER_HOST = context.host;
+  }
+  return result;
 }
 
-/** Check the active socket, including named profiles and symlinks. Docker
- * gives DOCKER_CONTEXT precedence over DOCKER_HOST. */
-export async function usingColima(): Promise<boolean> {
-  if (process.platform !== "darwin") return false;
+/** Pass the same local endpoint through bash and sudo, where even the default
+ * context may point at a different engine. The script verifies its identity. */
+export async function localDockerScriptEnv(): Promise<string[]> {
+  return withDesktopDockerContext(async () => {
+    const host = startupContext.getStore()!.host;
+    const info = await docker(["info", "--format", "{{.ID}}"], { timeout: 10_000 });
+    const id = info.stdout.trim();
+    if (info.code !== 0 || !/^[\w.:-]+$/.test(id)) throw new UserError("Could not verify the local Docker engine for the proxy.");
+    return [`DOCKER_HOST=${host}`, "DOCKER_CONTEXT=", `SWITCHYARD_EXPECTED_DOCKER_ID=${id}`];
+  }, true);
+}
+
+/** Identify the selected engine, including a named profile or a symlink at
+ * /var/run/docker.sock. Merely having Colima installed says nothing about
+ * the daemon currently in use. Docker gives DOCKER_CONTEXT precedence. */
+export async function desktopEngineName(): Promise<string> {
+  if (process.platform === "win32") return "Docker Desktop";
+  if (process.platform !== "darwin") return "Docker";
   const env = dockerEnv();
   const host = startupContext.getStore()?.host ?? (env.DOCKER_HOST && !env.DOCKER_CONTEXT
     ? env.DOCKER_HOST : (await inspectDesktopContext())?.host);
-  if (!host?.startsWith("unix:///")) return false;
+  if (!host?.startsWith("unix:///")) return "Docker";
   const socket = host.slice("unix://".length);
-  const colima = /\/\.colima\/(?:[^/]+\/)?docker\.sock$/;
-  if (colima.test(socket)) return true;
+  const paths = [socket];
   try {
-    return colima.test(realpathSync.native(socket));
+    paths.push(realpathSync.native(socket));
   } catch {
-    return false;
+    // A stopped engine may not have created its socket yet.
   }
+  if (paths.some(path => /\/\.colima\/(?:[^/]+\/)?docker\.sock$/.test(path))) return "Colima";
+  if (paths.some(path => /\/\.orbstack\/run\/docker\.sock$/.test(path))) return "OrbStack";
+  if (paths.some(path => /\/\.docker\/run\/docker\.sock$/.test(path))) return "Docker Desktop";
+  return "Docker";
+}
+
+/** Colima-only publish and dashboard host mappings. Linux and Windows stay false. */
+export async function usingColima(): Promise<boolean> {
+  return (await desktopEngineName()) === "Colima";
 }
 
 export const docker = (args: string[], opts: RunOptions = {}): Promise<RunResult> =>
-  run(dockerCommand, args, { ...opts, env: dockerEnv(opts.env) });
+  run(startupContext.getStore()?.command ?? dockerCommand, args, { ...opts, env: dockerEnv(opts.env) });
 
 export async function dockerOk(args: string[]): Promise<boolean> {
   return (await docker(args)).code === 0;
 }
 
 export const dockerInherit = (args: string[], opts: Omit<RunOptions, "input"> = {}): Promise<number> =>
-  runInherit(dockerCommand, args, { ...opts, env: dockerEnv(opts.env) });
+  runInherit(startupContext.getStore()?.command ?? dockerCommand, args, { ...opts, env: dockerEnv(opts.env) });
 
 export type DockerAvailability = "ok" | "no-cli" | "no-daemon";
 
@@ -252,38 +320,67 @@ export interface DockerProbe {
 }
 
 /**
- * dockerAvailability() plus the macOS fallbacks above. Any engine whose
- * daemon answers is accepted; adoption routes every later docker()/
- * dockerInherit() call through the found CLI + DOCKER_HOST. On Linux and
- * Windows this is exactly dockerAvailability().
+ * Discover alternative macOS sockets only when Docker's default local
+ * context is unavailable. A named context may deliberately be stopped.
  */
 export async function probeDocker(): Promise<DockerProbe> {
+  // Never substitute another daemon for an explicit choice, even after a
+  // previous probe in this process adopted a fallback socket.
+  const explicit = explicitTarget();
+  const context = startupContext.getStore();
+  const discover = context?.discover;
+  if (context) context.discover = false; // Only the first preflight can select an engine.
+  else if (process.platform === "darwin" && !explicit) {
+    // A fresh startup or Desktop retry must see a later `docker context use`,
+    // even if the last socket we discovered is still answering.
+    dockerCommand = "docker";
+    dockerExtraEnv = {};
+  }
   const result = await docker(["version", "--format", "{{.Server.Version}}"], { timeout: 10_000 });
-  const availability = availabilityFromResult(result);
+  let availability = availabilityFromResult(result);
   if (availability === "ok") return { availability };
-  if (process.platform !== "darwin") {
+  if (process.platform !== "darwin" || explicit || (context && !discover)) {
     const hint = process.platform === "linux" ? dockerPermissionHint(result.stderr) : undefined;
     return hint ? { availability, hint } : { availability };
   }
 
-  const cliOnPath = availability !== "no-cli";
   const present = darwinEngineCandidates(homedir()).filter((c) => existsSync(c.socketPath));
-  let haveCli = cliOnPath;
+  if (!context) {
+    const selected = await inspectDesktopContext(true);
+    if (!selected) {
+      const hint = availability === "no-cli" ? engineFallbackHint(present, false) : undefined;
+      return hint ? { availability, hint } : { availability };
+    }
+    if (!isLocalEngine(selected.host)) return { availability: "no-daemon" };
+    if (selected.command) {
+      // A bundled CLI can drive the selected context, even a Colima profile.
+      // Finding that CLI alone does not authorize choosing its own socket.
+      dockerCommand = selected.command;
+      availability = await dockerAvailability();
+      if (availability === "ok") return { availability };
+    }
+    if (selected.name !== "default") return { availability };
+  }
+
+  const cli = context?.command ?? dockerCommand;
+  if (availability === "no-cli") return { availability, hint: engineFallbackHint(present, false) };
   for (const cand of present) {
-    const cli = cliOnPath ? "docker" : cand.cliPath && existsSync(cand.cliPath) ? cand.cliPath : undefined;
-    if (!cli) continue;
-    haveCli = true;
     const host = dockerHostUrl(cand.socketPath);
     const res = await run(cli, ["version", "--format", "{{.Server.Version}}"], {
-      env: { ...process.env, DOCKER_HOST: host },
+      env: { ...process.env, DOCKER_HOST: host }, timeout: 10_000,
     });
     if (res.code === 0) {
-      dockerCommand = cli;
-      dockerExtraEnv = { DOCKER_HOST: host };
+      if (context) {
+        context.command = cli;
+        context.host = host;
+      } else {
+        dockerCommand = cli;
+        dockerExtraEnv = { DOCKER_HOST: host };
+      }
       return { availability: "ok", engine: `${cand.name} (DOCKER_HOST=${host})` };
     }
   }
-  return { availability, hint: engineFallbackHint(present, haveCli) };
+  return { availability, hint: engineFallbackHint(present, true) };
 }
 
 /** `docker <list cmd> --format json` emits NDJSON — one object per line. */

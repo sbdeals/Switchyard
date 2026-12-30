@@ -14,7 +14,7 @@ const DEMO_STATE = {
   version: "dev",
   phase: "starting",
   steps: [
-    { id: "engine", label: "Container engine (Docker Desktop)", status: "done" },
+    { id: "engine", label: "Container engine", status: "done", note: "Docker Desktop" },
     { id: "services", label: "Core services — Dokploy and Postgres", status: "active", note: "pulling images ..." },
     { id: "dokploy", label: "Dokploy API", status: "pending" },
     { id: "admin", label: "Admin account", status: "pending" },
@@ -99,8 +99,10 @@ function wizardView(state) {
   switch (w.kind) {
     case "docker-missing": {
       const isMac = w.platform === "darwin";
-      return `<h2>One-time setup: Docker Desktop</h2>
-        <p>Switchyard runs your apps in containers, which needs <strong>Docker Desktop</strong> (free for personal use). This is the only prerequisite — Switchyard installs and manages everything else itself.</p>
+      return `<h2>Set up a container engine</h2>
+        <p>Switchyard can install <strong>Docker Desktop</strong> to run your apps in containers.${
+          isMac ? " If you use Colima or OrbStack, start it and check again with the Docker CLI on your PATH." : ""
+        }</p>
         ${notice}
         <div class="actions">
           <button class="btn primary" data-action="installDocker" type="button">Install Docker Desktop for me</button>
@@ -131,7 +133,7 @@ function wizardView(state) {
         ${notice}
         <div class="actions"><button class="btn" data-action="recheckDocker" type="button">Check again</button></div>`;
     case "start-failed":
-      return `<h2>Docker Desktop didn't start</h2>
+      return `<h2>Container engine unavailable</h2>
         ${notice}
         <div class="actions">
           <button class="btn primary" data-action="recheckDocker" type="button">Try again</button>

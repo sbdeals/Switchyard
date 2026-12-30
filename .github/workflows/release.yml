@@ -482,6 +482,25 @@ jobs:
         timeout-minutes: 10
         shell: bash
         run: bash scripts/ci/windows-docker.sh
+      # npm can accept the publish before the package download is available.
+      # A registry edge can cache that initial 404 for another five minutes.
+      - name: Wait for the beta CLI download on this Windows runner
+        if: needs.check.outputs.channel == 'beta'
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart("v")
+          $uri = "https://registry.npmjs.org/switchyard-cli/-/switchyard-cli-$version.tgz"
+          $deadline = [DateTime]::UtcNow.AddMinutes(8)
+          while ($true) {
+            $response = Invoke-WebRequest -Uri $uri -SkipHttpErrorCheck -TimeoutSec 30
+            if ($response.StatusCode -eq 200) { break }
+            if ($response.StatusCode -ne 404 -or [DateTime]::UtcNow -ge $deadline) {
+              throw "CLI $version download returned HTTP $($response.StatusCode)"
+            }
+            Write-Host "Waiting for switchyard-cli@$version on npm."
+            Start-Sleep -Seconds 30
+          }
       - name: Install, sign in twice and exercise the published MCP client
         shell: pwsh
         run: |

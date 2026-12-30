@@ -74,13 +74,13 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string, colim
   if (cfg.hostIp) env.SWITCHYARD_HOST_IP = cfg.hostIp;
   if (process.env.SWITCHYARD_RECOVERY === "1") env.SWITCHYARD_RECOVERY = "1";
   const extraHosts: string[] = [];
+  // Agent links on Desktop use the opt-in local router. Linux has its own Traefik on port 80.
   if (cfg.platform === "docker-desktop") {
     if (colima) {
       // Containers can lack Lima's DNS. Saved model URLs may still use Docker's alias.
       env.SWITCHYARD_MODEL_HOST = "host.lima.internal";
       extraHosts.push("host.lima.internal:host-gateway", "host.docker.internal:host-gateway");
     }
-    // Agent links on Desktop use the opt-in local router. Linux has its own Traefik on port 80.
     if (!cfg.localIngress) env.SWITCHYARD_LOCAL_INGRESS = "off";
     else if (cfg.localIngressHttpPort !== 80) env.SWITCHYARD_APPS_PORT = String(cfg.localIngressHttpPort);
   }
@@ -190,14 +190,26 @@ async function ensureDesktopCoreNetwork(): Promise<string> {
   throw new UserError(`Docker could not create ${CORE_NETWORK}. Check Docker's network settings and permissions, then retry.`);
 }
 
+/** Proxy changes only refresh the running dashboard owned by Switchyard. */
+async function runningDashboardId(): Promise<string | undefined> {
+  const result = await docker([
+    "container", "inspect", CONTAINER_NAME, "--format",
+    `{{.Id}}|{{eq .State.Status "running"}}|{{with .Config.Labels}}{{index . "${MANAGED_LABEL}"}}{{end}}`,
+  ], { timeout: 5_000 });
+  if (result.code === 0) return /^([a-f0-9]{64})\|true\|true$/.exec(result.stdout.trim())?.[1];
+}
+
 export async function ensureSwitchyard(
   cfg: SwitchyardConfig,
   cliVersion: string,
   log: (msg: string) => void,
+  options: { refreshRunningOnly?: boolean } = {},
 ): Promise<EnsureResult> {
   validateConfigPorts(cfg);
   validateConfigHttpLogs(cfg);
   const plan = renderContainer(cfg, cliVersion, cfg.platform === "docker-desktop" && await usingColima());
+  const runningId = options.refreshRunningOnly ? await runningDashboardId() : undefined;
+  if (options.refreshRunningOnly && !runningId) return "unchanged";
 
   const network = await docker(["network", "inspect", NETWORK_NAME, "--format", "{{.Id}}"]);
   if (network.code !== 0) {
@@ -217,6 +229,7 @@ export async function ensureSwitchyard(
     `${desktopFields}{{ index .Config.Labels "${HASH_LABEL}" }}|{{ .State.Running }}|{{ with index .NetworkSettings.Networks "${NETWORK_NAME}" }}{{ .NetworkID }}{{ end }}`,
   ]);
   const exists = existing.code === 0;
+  if (runningId && !exists) return "unchanged";
   if (coreId && exists && !existing.stdout.startsWith("true|")) {
     throw new UserError(`A container named ${CONTAINER_NAME} is not managed by Switchyard. Check the Docker context and container ownership before retrying.`);
   }
@@ -242,7 +255,10 @@ export async function ensureSwitchyard(
 
   if (exists) {
     await checkAgentBackup("start");
-    const removed = await docker(["rm", "-f", CONTAINER_NAME]);
+    // The pull can take minutes. Recheck ownership and state, then remove by
+    // ID so a replacement that took the same name is never removed.
+    if (runningId && await runningDashboardId() !== runningId) return "unchanged";
+    const removed = await docker(["rm", "-f", runningId ?? CONTAINER_NAME]);
     if (removed.code !== 0) {
       throw new UserError("Could not remove the existing Switchyard container; replacement aborted. Check `docker ps -a` before retrying.");
     }

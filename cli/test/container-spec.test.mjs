@@ -200,7 +200,12 @@ test("legacy HTTP logs mount only access.log, never the dynamic directory contai
   const dedicated = renderContainer({ ...cfg, httpLogsSource: "/etc/dokploy/traefik/dynamic/switchyard-access/access.log" }, "1.0.0");
   assert.notEqual(plan.hash, dedicated.hash);
   const desktop = renderContainer({ ...cfg, platform: "docker-desktop" }, "1.0.0");
-  assert.equal(plan.runArgs[plan.runArgs.indexOf("--mount") + 1], desktop.runArgs[desktop.runArgs.indexOf("--mount") + 1]);
+  const proxy = renderContainer({ ...cfg, platform: "docker-desktop", localIngress: true }, "1.0.0");
+  assert.notEqual(desktop.hash, proxy.hash);
+  for (const { runArgs } of [desktop, proxy]) {
+    assert.equal(plan.runArgs[plan.runArgs.indexOf("--mount") + 1], runArgs[runArgs.indexOf("--mount") + 1]);
+    assert.ok(runArgs.includes("SWITCHYARD_NETWORK_LOGS=1"));
+  }
 });
 
 test("replacing a legacy log file recreates its bind while dedicated directory hashes stay stable", () => {

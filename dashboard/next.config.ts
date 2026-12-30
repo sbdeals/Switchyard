@@ -1,6 +1,8 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // The CLI opens numeric loopback URLs even when Next dev starts on localhost.
+  allowedDevOrigins: ["127.0.0.1", "[::1]"],
   poweredByHeader: false,
   headers: () => [{
     source: "/:path*",

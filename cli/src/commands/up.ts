@@ -83,8 +83,7 @@ export async function upCommand(flags: UpFlags): Promise<void> {
 
   // ---- prerequisites ---------------------------------------------------
   // Any Docker engine with Swarm support works. On macOS that includes
-  // OrbStack and Colima, not just Docker Desktop — probeDocker() adopts
-  // whichever daemon answers (see core/docker.ts).
+  // OrbStack and Colima. Discovery must respect a selected engine.
   const probe = await probeDocker();
   const avail = probe.availability;
   if (probe.engine) info(`Using the ${probe.engine} Docker engine.`);
@@ -347,12 +346,14 @@ async function converge(
   }
 
   // ---- summary -------------------------------------------------------------
-  // Traefik serves every site. While it's down, this server isn't ready.
-  const traefik = await docker(["container", "inspect", "dokploy-traefik", "--format", "{{.State.Status}} {{.RestartCount}}"]);
-  // Windows and a Mac have none. On older Linux installs, it's a service.
-  const missing = traefik.code !== 0 && cfg.platform === "linux" && !(await serviceExists("dokploy-traefik"));
-  const down = traefik.code === 0 && traefik.stdout.trim() !== "running 0" && !(await staysUp("dokploy-traefik"));
-  const sitesDown = !cfg.skipTraefik && (missing || down);
+  // Only managed Linux servers rely on Dokploy's public proxy. Desktop
+  // routes use the independent switchyard-traefik container checked above.
+  const traefik = cfg.platform === "linux" && !cfg.skipTraefik
+    ? await docker(["container", "inspect", "dokploy-traefik", "--format", "{{.State.Status}} {{.RestartCount}}"])
+    : undefined;
+  const missing = traefik && traefik.code !== 0 && !(await serviceExists("dokploy-traefik"));
+  const down = traefik?.code === 0 && traefik.stdout.trim() !== "running 0" && !(await staysUp("dokploy-traefik"));
+  const sitesDown = missing || down;
   const dashHost = cfg.expose ? "<this-machine's-ip>" : "127.0.0.1";
   const sudo = process.env.SUDO_USER ? "sudo " : "";
   const command = VIA_NPX ? "npx switchyard-cli@latest" : "switchyard";

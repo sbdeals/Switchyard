@@ -3,15 +3,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-const docker = vi.hoisted(() => ({ availability: vi.fn(), wait: vi.fn(), install: vi.fn(), mac: vi.fn(), download: vi.fn(), running: false }));
+const docker = vi.hoisted(() => ({
+  availability: vi.fn(), installed: vi.fn(), wait: vi.fn(), install: vi.fn(), mac: vi.fn(), download: vi.fn(),
+}));
 
 vi.mock("../../../../desktop/src/main/logging.js", () => ({ log: vi.fn(), onLog: vi.fn(), recentLogs: () => [] }));
 vi.mock("../../../../desktop/src/main/prereqs.js", async (original) => ({
-  ...await original<object>(), augmentPath: vi.fn(), launchDockerDesktop: vi.fn(), dockerDesktopInstalled: () => false,
+  ...await original<object>(), augmentPath: vi.fn(), launchDockerDesktop: vi.fn(), dockerDesktopInstalled: docker.installed,
   waitDockerReady: docker.wait, downloadInstaller: docker.download, runInstallerWindows: docker.install, installMacDmg: docker.mac,
 }));
 vi.mock("../../../../cli/src/core/docker.js", async (original) => ({
   ...await original<object>(), dockerAvailability: docker.availability, withDesktopDockerContext: (start: () => Promise<void>) => start(),
+  probeDocker: async () => ({ availability: await docker.availability() }),
+  desktopEngineName: async () => "Docker Desktop",
 }));
 vi.mock("../../../../cli/src/platform/desktop-swarm.js", () => ({
   ensureDesktopSwarm: async () => { throw new Error("That is as far as this test goes."); },
@@ -25,6 +29,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "desktop-setup-"));
   writeFileSync(join(dir, "config.json"), JSON.stringify({ platform: "docker-desktop" }));
   vi.stubEnv("SWITCHYARD_CONFIG", join(dir, "config.json"));
+  docker.installed.mockReturnValue(false);
 });
 afterEach(() => {
   Object.defineProperty(process, "platform", { value: platform });
@@ -57,7 +62,7 @@ async function setUp(on: NodeJS.Platform, buttons: string[]): Promise<string[]> 
   return seen;
 }
 
-const LOOKS = "starting: Container engine (Docker Desktop)";
+const LOOKS = "starting: Container engine";
 const STARTS = `${LOOKS}, starting Docker Desktop ...`;
 const GOES_ON = "starting: Core services — Dokploy and Postgres, checking Docker Swarm manager ...";
 
@@ -103,7 +108,11 @@ it("tells when Windows needs a restart", async () => {
 it("installs Docker Desktop on a Mac, where a person may have to drag it into its place", async () => {
   docker.availability.mockResolvedValue("no-cli");
   docker.download.mockRejectedValueOnce(new Error("fetch failed")).mockResolvedValue("Docker.dmg");
-  docker.mac.mockImplementation(async () => { docker.availability.mockResolvedValue("no-daemon"); return "manual"; });
+  docker.mac.mockImplementation(async () => {
+    docker.installed.mockReturnValue(true);
+    docker.availability.mockResolvedValue("no-daemon");
+    return "manual";
+  });
   docker.wait.mockResolvedValueOnce(false).mockResolvedValue(true);
 
   expect(await setUp("darwin", ["installDocker", "installDocker", "recheckDocker", "recheckDocker"])).toEqual([
