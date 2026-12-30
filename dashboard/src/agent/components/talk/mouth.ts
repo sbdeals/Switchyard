@@ -1,21 +1,32 @@
 /** The loudspeaker of this page: says one sentence after the other, and gets quiet at once. */
-import { ApiProblem, problemText } from "@/agent/components/shell/api";
-import { voiceCall } from "./voice-call";
+import { ApiProblem } from "@/agent/components/shell/api";
+import { voiceCall, voiceProblem } from "./voice-call";
 
 const SAYS_PER_SECOND = 24_000;
 /** Seconds of speech that are made before they are needed. */
 const AHEAD = 4;
 /** What it said this many seconds ago can still come back through the microphone. */
 const ECHO = 1.5;
+const PLAYBACK = "Audio playback failed. Check the speaker, then choose Read aloud on the reply.";
+/** A brief reply already on the page can be spoken in one breath. Never wait for more text. */
+const PHRASE = 160;
 export const pause = (ms: number) => new Promise<void>((next) => setTimeout(next, ms));
 
 interface Events {
   /** The first sentence is on its way. */
   soon(): void;
-  /** Now it can be heard. */
-  begins(): void;
+  requested?(): void;
+  /** Audio has been scheduled. The output device adds its own delay. */
+  begins(delayMs: number): void;
   /** Everything was said, or it couldn't be. */
-  ends(problem: string | null): void;
+  ends(problem: string | null, failure?: "synthesis" | "playback"): void;
+}
+
+interface Speech {
+  stop: AbortController;
+  volume: GainNode;
+  sources: Set<AudioBufferSourceNode>;
+  heard: boolean;
 }
 
 export class Mouth {
@@ -23,7 +34,7 @@ export class Mouth {
   private meter: AnalyserNode | null = null;
   private queue: string[] = [];
   /** What is being said now. `volume` belongs to it alone, so that fading it out doesn't touch what comes next. */
-  private speech: { stop: AbortController; volume: GainNode; heard: boolean } | null = null;
+  private speech: Speech | null = null;
   /** It stopped in the middle of a word. The clock of the context stands still, and with it everything that is planned. */
   private held = false;
   /** When the sound that is planned so far ends, on the clock of the context. */
@@ -38,12 +49,21 @@ export class Mouth {
 
   /** Browsers play sound only after a click or a key. This is one. */
   unlock(): void {
-    const { ctx } = this.open();
-    void ctx.resume().then(() => { if (!this.speech) void ctx.suspend(); });
+    try {
+      const { ctx } = this.open();
+      void ctx.resume().then(() => this.rest()).catch(() => {});
+    } catch { /* Listening still works without a speaker. Report playback errors only when asked to speak. */ }
   }
 
   say(sentences: string[]): void {
-    this.queue.push(...sentences);
+    // Only group adjacent sentences delivered together, never across a tool or approval boundary.
+    for (let i = 0; i < sentences.length; i++) {
+      let phrase = sentences[i];
+      if (/[.!?]$/.test(phrase) && i + 1 < sentences.length && phrase.length + 1 + sentences[i + 1].length <= PHRASE) {
+        phrase += " " + sentences[++i];
+      }
+      this.queue.push(phrase);
+    }
     if (this.queue.length && !this.speech) void this.speak();
   }
 
@@ -51,7 +71,7 @@ export class Mouth {
   hush(): void {
     this.queue = [];
     if (!this.speech || !this.ctx) return;
-    const { stop, volume } = this.speech, now = this.ctx.currentTime;
+    const { stop, volume, sources } = this.speech, now = this.ctx.currentTime;
     this.speech = null;
     this.held = false;
     this.until = 0;
@@ -59,6 +79,9 @@ export class Mouth {
     stop.abort();
     volume.gain.cancelScheduledValues(now);
     volume.gain.setTargetAtTime(0, now, 0.008);                     // 20 ms: a cut would click
+    // A paused context may resume for a different turn before the delayed disconnect.
+    const cutoff = this.ctx.state === "running" ? now + 0.02 : now;
+    for (const source of sources) source.stop(cutoff);
     setTimeout(() => { volume.disconnect(); this.rest(); }, 60);
   }
 
@@ -68,7 +91,8 @@ export class Mouth {
     if (!ctx || !speech) return;
     this.held = to === 0;
     speech.volume.gain.setTargetAtTime(to, ctx.currentTime, to < 1 ? 0.01 : 0.1);
-    if (to) void ctx.resume(); else setTimeout(() => { if (this.held) void ctx.suspend(); }, 50);
+    if (to) void ctx.resume().catch(() => {});
+    else setTimeout(() => { if (this.speech === speech && this.held) void ctx.suspend().catch(() => {}); }, 50);
   }
 
   /** What it is saying, and what it said just now. */
@@ -95,50 +119,62 @@ export class Mouth {
   }
 
   /** An open loudspeaker costs a little all the time. */
-  private rest(): void { if (!this.speech) void this.ctx?.suspend(); }
+  private rest(): void { if (!this.speech) void this.ctx?.suspend().catch(() => {}); }
 
   private async speak(): Promise<void> {
-    const { ctx, meter } = this.open();
-    const speech = (this.speech = { stop: new AbortController(), volume: new GainNode(ctx), heard: false });
-    const { signal } = speech.stop;
-    speech.volume.connect(meter);
-    this.on.soon();
+    const stop = new AbortController(), { signal } = stop;
     let problem: string | null = null;
+    let failure: "synthesis" | "playback" | undefined;
     try {
+      const { ctx, meter } = this.open();
+      const speech: Speech = { stop, volume: new GainNode(ctx), sources: new Set(), heard: false };
+      this.speech = speech;
+      speech.volume.connect(meter);
+      this.on.soon();
       // Without a click before, or without a loudspeaker, some browsers never answer.
       await Promise.race([ctx.resume(), pause(1_500)]);
-      if (!signal.aborted && ctx.state !== "running") throw new ApiProblem("The browser doesn't play sound here. Click once on the page, or check the loudspeaker.");
+      if (!signal.aborted && !this.held && ctx.state !== "running") throw new Error(PLAYBACK);
       // A wireless loudspeaker says it a little later.
       while (!signal.aborted && (this.queue.length || this.until + (ctx.outputLatency || 0) > ctx.currentTime)) {
         if (this.queue.length && (this.slow || this.until - ctx.currentTime < AHEAD)) await this.sentence(this.queue.shift()!, ctx, speech, signal);
         else await pause(50);
       }
     } catch (error) {
-      problem = problemText(error);
+      failure = error instanceof ApiProblem ? "synthesis" : "playback";
+      problem = error instanceof ApiProblem ? error.message : PLAYBACK;
     }
     if (signal.aborted) return;
     this.hush();
-    this.on.ends(problem);
+    this.on.ends(problem, failure);
   }
 
-  private async sentence(text: string, ctx: AudioContext, speech: { volume: GainNode; heard: boolean }, signal: AbortSignal): Promise<void> {
+  private async sentence(text: string, ctx: AudioContext, speech: Speech, signal: AbortSignal): Promise<void> {
     const saying = { text, until: Infinity };
     this.said = [...this.said.filter(({ until }) => until > ctx.currentTime - ECHO), saying];
+    this.on.requested?.();
     const { body } = await voiceCall("say", JSON.stringify({ text }), signal);
-    const reader = body!.getReader(), began = ctx.currentTime;
+    if (!body) throw voiceProblem("say");
+    const reader = body.getReader(), began = ctx.currentTime;
     let rest: Uint8Array = new Uint8Array(0), length = 0, waiting: AudioBuffer[] = [];
     const play = () => {
       for (const buffer of waiting) {
         const source = new AudioBufferSourceNode(ctx, { buffer });
         source.connect(speech.volume);
-        const at = Math.max(this.until, ctx.currentTime + 0.03);
+        const at = this.until > ctx.currentTime ? this.until : ctx.currentTime + 0.03;
         source.start(at);
+        speech.sources.add(source);
+        source.onended = () => speech.sources.delete(source);
         this.until = at + buffer.duration;
+        if (!speech.heard) {
+          speech.heard = true;
+          this.on.begins(1_000 * (at - ctx.currentTime + (ctx.outputLatency || 0)));
+        }
       }
       waiting = [];
-      if (!speech.heard) { speech.heard = true; this.on.begins(); }
     };
-    for (let piece = await reader.read(); !piece.done && !signal.aborted; piece = await reader.read()) {
+    while (!signal.aborted) {
+      const piece = await reader.read().catch(() => { throw voiceProblem("say"); });
+      if (piece.done || signal.aborted) break;
       const bytes = new Uint8Array(rest.length + piece.value.length);
       bytes.set(rest);
       bytes.set(piece.value, rest.length);
@@ -154,6 +190,7 @@ export class Mouth {
       if (!this.slow) play();
     }
     if (signal.aborted) return;
+    if (!length || rest.length) throw voiceProblem("say");
     play();
     this.slow = ctx.currentTime - began > length;
     saying.until = this.until;

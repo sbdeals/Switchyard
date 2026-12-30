@@ -192,20 +192,25 @@ export async function refreshVoice(): Promise<void> {
 export async function askVoice(skill: Skill, body: Uint8Array<ArrayBuffer> | string, signal: AbortSignal): Promise<Response> {
   if (!getSettings("voice").on) throw new Refusal("Voice is switched off. You can switch it on in the settings.", 409);
   if (skill === "say" && !canSpeak()) throw new Refusal(TOO_OLD, 503);
+  const failure = skill === "hear" ? "Speech recognition failed." : "Speech synthesis failed.";
   for (let again = true; ; again = false) {
-    const address = await awake(skill);
-    const response = await fetch(`http://${address}/${skill}`, { method: "POST", body, signal, cache: "no-store" }).catch((error) => {
+    if (signal.aborted) throw new Refusal("Interrupted.", 499);
+    const address = await awake(skill, signal).catch((error) => {
       if (signal.aborted) throw new Refusal("Interrupted.", 499);
-      console.warn("[voice] doesn't answer:", error instanceof Error ? error.message : error);
+      throw error;
+    });
+    const response = await fetch(`http://${address}/${skill}`, { method: "POST", body, signal, cache: "no-store" }).catch(() => {
+      if (signal.aborted) throw new Refusal("Interrupted.", 499);
+      console.warn("[voice]", failure);
       return null;
     });
     if (response?.ok) return response;
     await response?.body?.cancel();
     if (response?.status === 413) throw new Refusal("That was too long. Say it in parts.", 413);
-    if (response && response.status !== 503) throw new Refusal("That didn't work. Try again.", response.status);
+    if (response && response.status !== 503) throw new Refusal(failure, response.status);
     // Somebody stopped it or started it anew. Look for it, once.
     life().address = null;
-    if (!again) throw new Refusal("Voice doesn't answer. Try again in a few seconds.", 503);
+    if (!again) throw new Refusal(failure, 503);
   }
 }
 

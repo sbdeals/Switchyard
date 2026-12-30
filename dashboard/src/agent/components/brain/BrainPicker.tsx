@@ -43,7 +43,7 @@ function Ways({ brain, problem, jobs, reload, onReady }: BrainAccess & { onReady
   const calm = useReducedMotion() ?? false;
   if (!brain) return problem ? <Problem text={problem} /> : <Waiting lines={4} />;
 
-  const active = brain.active && wayOf(brain.active.id);
+  const active = brain.active && brain.active.id !== "peer" ? wayOf(brain.active.id) : null;
   const open = chosen ?? active ?? "here";
   return (
     <div className="@container">
@@ -78,7 +78,7 @@ function Details({ way, brain, jobs, acting }: { way: Way; brain: BrainInfo; job
     <div className="grid gap-5">
       {brain.private && (
         <div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2.5 rounded-xl border border-[var(--color-border-strong)] bg-[var(--color-surface)] px-4 py-3">
-          <p className="inline-flex min-w-0 flex-1 basis-64 items-center gap-2.5 text-[14px]"><Lock className="size-4 shrink-0 text-[var(--color-fg-muted)]" aria-hidden="true" /> Private mode is on, so nobody outside of this computer is asked.</p>
+          <p className="inline-flex min-w-0 flex-1 basis-64 items-center gap-2.5 text-[14px]"><Lock className="size-4 shrink-0 text-[var(--color-fg-muted)]" aria-hidden="true" />{brain.active?.peerId ? "Only the selected paired computer can answer." : "Private mode is on, so nobody outside of this computer is asked."}</p>
           <button type="button" disabled={acting.busy !== ""} onClick={() => void acting.act("open", () => api("/api/agent/brain", { method: "PATCH", body: { private: false } }))} className={button.plain}>Switch it off</button>
           <Problem text={acting.failed("open")} />
         </div>

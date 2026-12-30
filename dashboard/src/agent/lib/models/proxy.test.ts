@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 const local = vi.hoisted(() => ({ ready: null as null | (() => Promise<void>), read: [] as string[], letters: 0, hints: "", why: { text: "Granite 4 ran out of memory. It wakes up again when there is room.", again: true } }));
 const at = vi.hoisted(() => ({ url: "" }));
 vi.mock("server-only", () => ({}));
+vi.mock("@/agent/lib/peers", () => ({ peerUpstream: vi.fn() }));
 vi.mock("./engines", () => ({ ENGINES: { own: { chat: async () => `${at.url}/engine/v1` } } }));
 vi.mock("./local", () => ({
   localReady: async () => { await local.ready?.(); },
@@ -14,7 +15,9 @@ vi.mock("./local", () => ({
 }));
 vi.mock("./hints", async (original) => ({ ...(await original<object>()), hintsFor: async () => local.hints }));
 vi.mock("./first-words", () => ({ known: (system: string) => ({ hash: `words of ${system}` }) }));
+import { peerUpstream } from "@/agent/lib/peers";
 import { all } from "../core/db";
+import { Refusal } from "../core/route";
 import { changeSettings, DEFAULT_SETTINGS } from "../core/settings";
 import { putSecret, takeSecret } from "../core/vault";
 import { chosenBrain, modelKey } from "./brain";
@@ -396,6 +399,63 @@ describe("a brain that says the owner's key again", () => {
       reply = json({ error: { message: "maximum context length is 11111 tokens, exceeded by 1" } }, 400);
       expect(await refusal(await post(CHAT, hello))).toEqual([400, "context_overflow", "maximum context length is 11111 tokens, exceeded by 1"]);
     }
+  });
+});
+
+describe("a paired computer", () => {
+  const peer = { ...kimi, peerId: "peer_1", model: "qwen", name: "Office", price: null };
+  const token = "a".repeat(43);
+  const resolve = vi.mocked(peerUpstream);
+  const way = () => ({ model: peer.model, name: peer.name, url: `${at.url}/peer/v1`, headers: { authorization: `Bearer ${token}` } });
+  beforeEach(() => {
+    resolve.mockReset().mockResolvedValue(way());
+    changeSettings("brain", { id: "peer", model: peer.model, choices: { peer } });
+  });
+
+  it("resolves each request, masks the pairing key and never falls back when paused, unlinked or changed", async () => {
+    reply = stream(chatPiece(token));
+    expect(await heard(await post(CHAT, { ...hello, stream: true }))).not.toContain(token);
+    expect(seen[0]).toMatchObject({ path: "/peer/v1/chat/completions", headers: way().headers, body: { model: "qwen" } });
+    reply = json({ error: token }, 502, { "retry-after": token });
+    const error = await post(CHAT, hello);
+    expect(error.status).toBe(502);
+    expect(error.headers.has("retry-after")).toBe(false);
+    expect(await error.text()).not.toContain(token);
+    resolve.mockRejectedValueOnce(new Refusal("Paused", 409)).mockRejectedValueOnce(new Refusal("Unlinked", 404))
+      .mockResolvedValueOnce({ ...way(), model: "replacement" });
+    for (const status of [409, 404, 409]) expect((await post(CHAT, hello)).status).toBe(status);
+    expect(resolve.mock.calls).toEqual(Array(5).fill([peer.peerId]));
+    expect(seen).toHaveLength(2);
+  });
+
+  it("sends nothing if privacy changes or another computer takes over during the connection check", async () => {
+    resolve.mockImplementationOnce(async () => {
+      changeSettings("brain", { choices: { peer: { ...peer, peerId: "peer_2" } } });
+      return way();
+    });
+    expect((await post(CHAT, hello)).status).toBe(409);
+    resolve.mockImplementationOnce(async () => {
+      changeSettings("brain", { private: true });
+      return way();
+    });
+    expect((await post(CHAT, hello)).status).toBe(409);
+    expect(seen).toEqual([]);
+  });
+
+  it("never carries a local conversation to a paired model with the same name", async () => {
+    choose("local", { ...granite, model: peer.model });
+    await heard(await post(CHAT, { ...hello, model: peer.model }));
+    changeSettings("brain", { id: "peer", model: peer.model, choices: { peer } });
+    expect(await kind(await post(CHAT, { ...hello, model: peer.model }))).toEqual([409, "changed"]);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(seen.map(({ path }) => path)).toEqual(["/engine/v1/chat/completions"]);
+    const listing = await think(new Request("http://door/v1/models"), "v1/models");
+    const alias = (await listing.json()).data[0].id;
+    expect(alias).not.toBe(peer.model);
+    await heard(await post(CHAT, { ...hello, model: alias }));
+    expect(seen.at(-1)).toMatchObject({ path: "/peer/v1/chat/completions", body: { model: peer.model } });
+    changeSettings("brain", { choices: { peer: { ...peer, peerId: "peer_2" } } });
+    expect(await kind(await post(CHAT, { ...hello, model: alias }))).toEqual([409, "changed"]);
   });
 });
 

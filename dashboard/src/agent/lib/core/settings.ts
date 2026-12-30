@@ -9,6 +9,7 @@ import type { CoderId, MemoryState } from "../assistant/types";
 import type { BrainId, Chosen } from "../models/types";
 import type { ModelOptions } from "../models/options";
 import type { Care, OpenFolder } from "./types";
+import type { CallProvider } from "../voice/providers";
 
 export interface Settings {
   /** Only the owner-facing Memory API changes this. Kept out of the assistant settings response. */
@@ -42,8 +43,10 @@ export interface Settings {
     id: BrainId | null;
     /** The name its own server knows. */
     model: string | null;
-    /** Only a model on this computer may answer, whatever else is set up. */
+    /** No cloud models or helpers. By default, only a model on this computer may answer. */
     private: boolean;
+    /** Only set when the owner explicitly pinned a paired model under Self-hosted only. */
+    privatePeer: string | null;
     /** Stop paid models at this many dollars a month. */
     monthlyLimit: number | null;
     /** For "custom": where it is. Its key is in the vault. */
@@ -59,6 +62,7 @@ export interface Settings {
   };
   voice: {
     on: boolean;
+    provider: CallProvider;
     voice: string;
     /** Which answers are read out loud: all, those to what was said and not typed, or none. */
     speak: "always" | "spoken" | "never";
@@ -106,8 +110,8 @@ export const DEFAULT_SETTINGS: Settings = {
   assistant: {
     on: false, name: "Friday", ownerName: "", care: "risky", projects: "all", internet: false, folders: [], coders: [], watch: true, timezone: "", greeted: false, greeting: null,
   },
-  brain: { id: null, model: null, private: false, monthlyLimit: null, url: null, choices: {}, options: {}, here: [], pieces: {} },
-  voice: { on: false, voice: "Hadley", speak: "spoken" },
+  brain: { id: null, model: null, private: false, privatePeer: null, monthlyLimit: null, url: null, choices: {}, options: {}, here: [], pieces: {} },
+  voice: { on: false, voice: "Hadley", speak: "spoken", provider: "agent" },
   backup: { on: true, hour: 3, keep: 7, timezone: "", folder: "", since: 0, unkept: [] },
   walls: { newProjects: true, open: [], heeded: null },
   signIn: { trustedSince: 0, owners: {}, spareUsed: {}, signedOut: {} },

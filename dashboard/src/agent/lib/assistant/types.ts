@@ -24,7 +24,7 @@ export interface AssistantInfo {
   waiting: number;
   /** How many things are wrong that the owner hasn't said they know about. */
   wrong: number;
-  voice: Pick<Settings["voice"], "on" | "speak">;
+  voice: Pick<Settings["voice"], "on" | "speak"> & { provider?: Settings["voice"]["provider"] };
 }
 
 /** What the owner chose for it, and what there is to choose from. GET /api/agent/assistant/settings */

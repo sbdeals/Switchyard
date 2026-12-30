@@ -150,6 +150,33 @@ describe("asleep and awake", () => {
     await expect(askVoice("say", "{}", stop.signal)).rejects.toMatchObject({ message: "Interrupted.", status: 499 });
     expect(console.warn).not.toHaveBeenCalled();
   });
+
+  it.each([["hear", "Speech recognition failed."], ["say", "Speech synthesis failed."]] as const)(
+    "identifies a failed %s request after one service restart", async (skill, message) => {
+      const original = fetch;
+      const attempts = vi.fn(async () => { throw new Error("private transport details"); });
+      vi.stubGlobal("fetch", (url: string, init: RequestInit) => url.endsWith("/health") ? original(url, init) : attempts());
+      await expect(askVoice(skill, "{}", never)).rejects.toMatchObject({ message, status: 503 });
+      expect(attempts).toHaveBeenCalledTimes(2);
+      expect(console.warn).toHaveBeenLastCalledWith("[voice]", message);
+    },
+  );
+
+  it("ends a pending wake-up when an interrupted request no longer needs it", async () => {
+    const stop = new AbortController();
+    const checking = Promise.withResolvers<AbortSignal>();
+    vi.stubGlobal("fetch", (_: string, { signal }: { signal: AbortSignal }) => new Promise<Response>((_, reject) => {
+      checking.resolve(signal);
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    }));
+    const pending = askVoice("say", "{}", stop.signal);
+    const signal = await checking.promise;
+    stop.abort();
+    expect(signal.aborted).toBe(true);
+    await expect(pending).rejects.toMatchObject({ status: 499 });
+    expect(voiceInfo().state).toBe("on");
+    expect(console.warn).not.toHaveBeenCalled();
+  });
 });
 
 describe("on and off", () => {

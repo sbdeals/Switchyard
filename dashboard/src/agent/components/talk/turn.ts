@@ -92,6 +92,9 @@ export class Turn {
 
   /** Everything that was said was looked at. */
   get known(): boolean { return this.words !== "" && !this.looking && !this.blind && this.loud + FADES <= this.seen; }
+
+  /** Milliseconds of captured sound after the last word, as estimated by the recognizer. */
+  get trailingQuiet(): number { return this.words ? Math.max(0, this.now - this.ended) : 0; }
 }
 
 /** It gets quieter after this much of somebody else's voice, and stops to find out what that was after a bit more. */

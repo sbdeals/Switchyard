@@ -11,7 +11,8 @@ import { planModels } from "./plan";
 import type { BrainId } from "./types";
 import { ask, type Answer } from "./web";
 
-export type Outside = Exclude<BrainId, "local">;
+/** Paired computers are selected separately, with explicit consent in Settings. */
+export type Outside = Exclude<BrainId, "local" | "peer">;
 export const isOutside = (id: unknown): id is Outside => id === "chatgpt" || id === "custom" || isCompany(id);
 
 /** They change every few weeks. */

@@ -1,7 +1,7 @@
 /** Who does the thinking. Types only, so that the server and the pages can use them. */
 import type { ModelOptions } from "./options";
 
-export type BrainId = "local" | "chatgpt" | "openai" | "anthropic" | "openrouter" | "google" | "custom";
+export type BrainId = "local" | "chatgpt" | "openai" | "anthropic" | "openrouter" | "google" | "custom" | "peer";
 
 /** What a company takes for a million tokens (a little fewer words), in dollars. */
 export interface Price {
@@ -73,6 +73,8 @@ export type EngineKind = "own" | "ollama" | "lmstudio" | "docker";
 
 /** What the owner chose for one of the ways, with what is known about it. */
 export interface Chosen {
+  /** A paired computer is referenced by its pairing, never by a saved address or key. */
+  peerId?: string;
   /** A second endpoint explicitly advertised by this custom model for a coding helper. */
   supportsResponses?: boolean;
   /** The name its server knows. */
@@ -94,6 +96,7 @@ export interface Chosen {
 
 /** What answers right now. */
 export interface ActiveBrain {
+  peerId?: string;
   /** Only for custom models that also accept the Responses API. Internal to the door. */
   responsesPath?: string;
   id: BrainId;
@@ -150,7 +153,7 @@ export interface SignIn {
 /** GET /api/agent/brain */
 export interface BrainInfo {
   state: BrainState;
-  active: (Pick<ActiveBrain, "id" | "label" | "local" | "model" | "speaks" | "options" | "maxOutput"> & { key: string; instructions?: string }) | null;
+  active: (Pick<ActiveBrain, "id" | "peerId" | "label" | "local" | "model" | "speaks" | "options" | "maxOutput"> & { key: string; instructions?: string }) | null;
   /** Who gets the questions, said from what is really set up. */
   leaves: string;
   private: boolean;

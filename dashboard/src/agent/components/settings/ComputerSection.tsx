@@ -7,6 +7,7 @@ import { api, problemText } from "@/agent/components/shell/api";
 import { button, field, Problem, Waiting } from "@/agent/components/shell/panel-ui";
 import { useLoad } from "@/agent/components/shell/use-load";
 import { Choice, Row, Section } from "./Section";
+import { Computers } from "./Computers";
 
 const PATH = "/api/agent/computer-use";
 const kinds = [
@@ -50,6 +51,7 @@ export function ComputerSection() {
     <Section title="Computer use" line={data?.some((device) => device.taskMode !== undefined)
       ? "Choose how often to approve desktop access. Browser and terminal actions always ask first."
       : "Choose what your assistant can control. An owner or admin must approve each action."}>
+      <Computers />
       <Problem text={problem || error} />
       {!data ? !problem && <Waiting lines={1} /> : (
         <>

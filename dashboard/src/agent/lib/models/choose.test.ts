@@ -13,6 +13,8 @@ const tried = vi.hoisted(() => ({ fails: null as null | (() => Promise<void>), l
 const settled = vi.hoisted(() => ({ times: 0 }));
 const signedIn = vi.hoisted(() => ({ onIn: null as null | (() => Promise<void>), models: [] as unknown[], out: 0 }));
 vi.mock("server-only", () => ({}));
+vi.mock("../core/owner", () => ({ ownerOrRefusal: async () => ({ name: "Ada" }) }));
+vi.mock("@/agent/lib/peers", () => ({ peerUpstream: vi.fn() }));
 vi.mock("./machine", () => ({ lookAtMachine: async () => machine, describeMachine: () => "This computer." }));
 vi.mock("./box", () => ({ engineUse: async () => 0, dropPieces: async () => { engine.dropped += 1; }, withKeeper: async (work: (at: string) => Promise<unknown>) => work("") }));
 vi.mock("./first-words", () => ({ switchyardTools: async () => [{ type: "function", function: { name: "mcp__switchyard__list_apps", description: "", parameters: {} } }] }));
@@ -50,13 +52,15 @@ vi.mock("./address", async (original) => {
   const real = await original<typeof import("./address")>();
   return { ...real, ownAddress: (typed: string) => (typed.startsWith("home") ? `${at.url}/${typed}/v1` : real.ownAddress(typed)) };
 });
+import { GET, PATCH } from "@/app/api/agent/brain/route";
+import { peerUpstream } from "@/agent/lib/peers";
 import { listActivity } from "../core/activity";
 import { all } from "../core/db";
 import { jobEnd, stopJob } from "../core/jobs";
 import { Refusal } from "../core/route";
 import { changeSettings, DEFAULT_SETTINGS, getSettings } from "../core/settings";
 import { putSecret, takeSecret } from "../core/vault";
-import { chosenBrain } from "./brain";
+import { activePeerId, chosenBrain } from "./brain";
 import { enterAddress, enterKey, forgetWay, forgetWishes, removeLocal, setLimit, setPrivate, signInToPlan, chooseLocal, chooseOutside } from "./choose";
 import { COMPANIES } from "./clouds";
 import { forgetOffers } from "./offered";
@@ -300,6 +304,84 @@ describe("a key", () => {
     expect(takeSecret("brain.anthropic")).toBeNull();
     expect(chosenBrain()).toBeNull();
     expect(written()[0]).toBe("Took the key for Anthropic away");
+  });
+});
+
+describe("a paired computer", () => {
+  const id = "peer_mc3k1x9f_4f2a9c7340";
+  const pick = { peer: { id, model: "qwen", consent: true } };
+  const path = "http://localhost/api/agent/brain";
+  const patch = (body: object) => PATCH(new Request(path, { method: "PATCH", body: JSON.stringify(body) }));
+  const resolve = vi.mocked(peerUpstream);
+  beforeEach(() => {
+    resolve.mockReset().mockImplementation(async () => ({
+      model: "qwen", name: "Office", url: `${at.url}/peer/v1`, headers: { authorization: "Bearer peer-secret" },
+    }));
+    answers = home([{ id: "qwen" }]);
+  });
+
+  it("requires separate, explicit consent and respects private mode before asking anything", async () => {
+    for (const body of [{ peer: { id } }, { peer: { id, consent: true, url: at.url } }, { use: { id: "peer" } }, { ...pick, private: false }]) {
+      expect((await patch(body)).status).toBe(400);
+    }
+    await setPrivate(OWNER, true);
+    expect((await patch(pick)).status).toBe(409);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(asked).toEqual([]);
+  });
+
+  it("tries the shared model and a tool, keeps the saved servers and stores only the pairing reference", async () => {
+    const saved = { local: local(GRANITE, "Granite 4"), custom: { model: "other", name: "Other", price: null, contextLength: 65536, maxOutput: null, vision: false } };
+    const url = `${at.url}/home/v1`;
+    changeSettings("brain", { id: "custom", model: "other", url, choices: saved });
+    putSecret(`brain.custom:${url}`, "kept-key");
+    expect((await patch(pick)).status).toBe(200);
+    expect(asked.map(({ path }) => path)).toEqual(["/peer/v1/models", "/peer/v1/chat/completions"]);
+    expect(asked.every(({ headers }) => headers.authorization === "Bearer peer-secret")).toBe(true);
+    expect(asked[1].body).toMatchObject({ model: "qwen", stream: true, tools: [{ function: { name: "list_apps" } }] });
+    expect(resolve.mock.calls).toEqual([[id], [id], [id]]);
+    expect(activePeerId()).toBe(id);
+    const info = await (await GET(new Request(path))).json();
+    expect(info.active).toMatchObject({ id: "peer", peerId: id, model: "qwen", local: false, speaks: "chat" });
+    expect(info.leaves).toContain("paired computer");
+    expect(getSettings("brain")).toMatchObject({ url, choices: saved });
+    expect(takeSecret(`brain.custom:${url}`)).toBe("kept-key");
+    expect(JSON.stringify([info, getSettings("brain"), written()])).not.toMatch(/peer-secret|\/peer\/v1/);
+    await setPrivate(OWNER, true);
+    expect(chosenBrain()?.id).toBe("local");
+    expect(activePeerId()).toBeUndefined();
+  });
+
+  it("pins only the selected peer, closes live cloud calls, and keeps the ordinary private switch local", async () => {
+    changeSettings("voice", { provider: "openai" });
+    expect((await patch({ selfHostedPeer: id })).status).toBe(409);
+    expect((await patch(pick)).status).toBe(200);
+    expect((await patch({ selfHostedPeer: id + "other" })).status).toBe(409);
+    expect((await patch({ selfHostedPeer: id })).status).toBe(200);
+    expect(getSettings("brain")).toMatchObject({ private: true, privatePeer: id });
+    expect(getSettings("voice").provider).toBe("agent");
+    expect(activePeerId()).toBe(id);
+    expect((await patch({ use: { id: "openai" } })).status).toBe(409);
+    expect((await patch({ private: true })).status).toBe(200);
+    expect(activePeerId()).toBeUndefined();
+    expect((await patch({ selfHostedPeer: id })).status).toBe(409);
+    await setPrivate(OWNER, false);
+    expect(getSettings("voice").provider).toBe("agent");
+  });
+
+  it("keeps the prior brain on a wrong model, a failed tool test, or a pause during the test", async () => {
+    changeSettings("brain", { id: "local", model: `switchyard/${GRANITE}`, choices: { local: local(GRANITE, "Granite 4") } });
+    const before = getSettings("brain");
+    answers = home([{ id: "different" }]);
+    expect((await patch(pick)).status).toBe(502);
+    answers = home([{ id: "qwen" }], (path) => path.endsWith("completions") ? { stream: [] } : undefined);
+    expect((await patch(pick)).status).toBe(400);
+    answers = home([{ id: "qwen" }], (path) => {
+      if (path.endsWith("completions")) resolve.mockRejectedValueOnce(new Refusal("Sharing paused.", 409));
+      return undefined;
+    });
+    expect((await patch(pick)).status).toBe(409);
+    expect(getSettings("brain")).toEqual(before);
   });
 });
 

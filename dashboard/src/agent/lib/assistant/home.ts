@@ -7,6 +7,7 @@ import type { BoxFile } from "../containers";
 import type { Settings } from "../core/settings";
 import { DEFAULT_OPTIONS } from "../models/options";
 import type { ActiveBrain } from "../models/types";
+import { relayName } from "../models/relay-name";
 
 /** Its container and its network. */
 export const ASSISTANT = "switchyard-assistant";
@@ -48,7 +49,7 @@ function modelSettings(brain: ActiveBrain | null): Record<string, unknown> {
   return {
     model: {
       provider: responses ? "custom:switchyard" : "custom", base_url, ...mode, api_key: "${SWITCHYARD_DOOR_TOKEN}",
-      default: brain?.model ?? "none", context_length: brain?.contextLength ?? 65_536, supports_vision: brain?.vision ?? false,
+      default: brain ? relayName(brain) : "none", context_length: brain?.contextLength ?? 65_536, supports_vision: brain?.vision ?? false,
     },
     ...(responses && { providers: { switchyard: { base_url, ...mode, key_env: "SWITCHYARD_DOOR_TOKEN" } } }),
   };
