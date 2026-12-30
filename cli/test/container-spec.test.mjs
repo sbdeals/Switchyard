@@ -55,14 +55,23 @@ test("Desktop adds the Agent bridge at dashboard creation and migrates overlay-o
   assert.equal(desktop.hash, renderContainer(cfg, "1.0.0").hash);
 });
 
-test("only Colima routes the owner's model server through Lima", () => {
+test("only Colima maps both Mac model hostnames and recreates dashboards missing the mappings", () => {
   const cfg = defaultConfig("docker-desktop");
   const colima = renderContainer(cfg, "1.0.0", true);
   const desktop = renderContainer(cfg, "1.0.0");
   const linux = renderContainer(defaultConfig("linux"), "1.0.0", true);
+  const extraHosts = plan => plan.runArgs.filter(arg => arg.startsWith("--add-host"));
   assert.ok(colima.runArgs.includes("SWITCHYARD_MODEL_HOST=host.lima.internal"));
+  assert.deepEqual(extraHosts(colima), [
+    "--add-host=host.lima.internal:host-gateway",
+    "--add-host=host.docker.internal:host-gateway",
+  ]);
+  // The previous Colima plan already set SWITCHYARD_MODEL_HOST but had no host mappings.
+  assert.notEqual(colima.hash, "af1e1bab27622fa036708bc35e1d10920b4a69ad1b7c870bc91cb95c38085705");
+  assert.equal(colima.hash, renderContainer(cfg, "1.0.0", true).hash);
   assert.notEqual(colima.hash, desktop.hash);
   for (const plan of [desktop, linux]) {
+    assert.deepEqual(extraHosts(plan), []);
     assert.ok(!plan.runArgs.some(arg => arg.startsWith("SWITCHYARD_MODEL_HOST=")));
   }
   assert.deepEqual(linux, renderContainer(defaultConfig("linux"), "1.0.0"));

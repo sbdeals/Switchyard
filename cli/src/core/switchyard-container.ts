@@ -73,11 +73,14 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string, colim
   // containers) unchanged; a changed IP recreates the container.
   if (cfg.hostIp) env.SWITCHYARD_HOST_IP = cfg.hostIp;
   if (process.env.SWITCHYARD_RECOVERY === "1") env.SWITCHYARD_RECOVERY = "1";
-  // Agent links on Desktop use the opt-in local router. Linux has its own Traefik on port 80.
+  const extraHosts: string[] = [];
   if (cfg.platform === "docker-desktop") {
-    // Lima routes this name to the Mac. Docker's host-gateway can point
-    // to the Linux VM instead.
-    if (colima) env.SWITCHYARD_MODEL_HOST = "host.lima.internal";
+    if (colima) {
+      // Containers can lack Lima's DNS. Saved model URLs may still use Docker's alias.
+      env.SWITCHYARD_MODEL_HOST = "host.lima.internal";
+      extraHosts.push("host.lima.internal:host-gateway", "host.docker.internal:host-gateway");
+    }
+    // Agent links on Desktop use the opt-in local router. Linux has its own Traefik on port 80.
     if (!cfg.localIngress) env.SWITCHYARD_LOCAL_INGRESS = "off";
     else if (cfg.localIngressHttpPort !== 80) env.SWITCHYARD_APPS_PORT = String(cfg.localIngressHttpPort);
   }
@@ -107,6 +110,7 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string, colim
     // container can break its published port. Include this in the fingerprint
     // even when Agent already attached it late, so those installs migrate too.
     ...(cfg.platform === "docker-desktop" ? { coreNetwork: `name=${CORE_NETWORK},alias=${CONTAINER_NAME}` } : {}),
+    ...(extraHosts.length ? { extraHosts } : {}),
     publish: `${bindHost}:${cfg.dashboardPort}:3001`,
     socket: "/var/run/docker.sock:/var/run/docker.sock",
     data: `${DATA_VOLUME_NAME}:/app/data`,
@@ -127,6 +131,7 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string, colim
     "--network",
     spec.network,
     ...(spec.coreNetwork ? ["--network", spec.coreNetwork] : []),
+    ...extraHosts.map(host => `--add-host=${host}`),
     "-p",
     spec.publish,
     "-v",
