@@ -14,7 +14,9 @@ run-name: ${{ github.event_name == 'push' && format('Test {0}', github.ref) || '
 
 on:
   push:
-    branches: [main, beta]
+    # Feature-branch push is a stand-in: this PR's pull_request workflows did not
+    # start (draft from the agent). Remove the extra branch after GitHub runs them.
+    branches: [main, beta, codex/macos-colima-main-fixes]
     tags: ['v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+']
   pull_request:
     paths:
