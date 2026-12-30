@@ -35,12 +35,13 @@ test("EAFNOSUPPORT and EADDRNOTAVAIL mean this computer has no such address", ()
   assert.equal(listenErrorMeansFree("EADDRINUSE"), false);
 });
 
-test("a port that only root may open isn't in use", { skip: process.platform !== "linux" }, () => {
-  assert.equal(listenErrorMeansFree("EACCES"), true);
+test("a port that only root may open isn't in use", () => {
+  assert.equal(listenErrorMeansFree("EACCES", "linux"), true);
 });
 
-test("EACCES is not a free port on Windows and macOS", { skip: process.platform === "linux" }, () => {
-  assert.equal(listenErrorMeansFree("EACCES"), false);
+test("EACCES is not a free port on Windows and macOS", () => {
+  assert.equal(listenErrorMeansFree("EACCES", "win32"), false);
+  assert.equal(listenErrorMeansFree("EACCES", "darwin"), false);
 });
 
 test("nextFreePort skips the busy port", async () => {

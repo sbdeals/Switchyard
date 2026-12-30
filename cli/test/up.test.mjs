@@ -826,11 +826,13 @@ test("Ctrl+C in the launcher isn't a failure", async (t) => {
   await assert.rejects(up(), (error) => /^Stopped/.test(error.message) && !/failed|--force|--purge/.test(error.message));
 });
 
-test("a port that only root may open isn't in use", { skip: process.platform !== "linux" }, () => {
-  // Do not mock net.createServer here. setup() in this file also mocks it, and
-  // node:test runs those in parallel, so a busy:[80] fixture can make portFree
-  // return false even though EACCES means the port is free.
-  assert.equal(listenErrorMeansFree("EACCES"), true);
+test("a port that only root may open isn't in use", () => {
+  // Pass linux explicitly. Other tests in this file rewrite process.platform,
+  // and node:test runs them in parallel, so reading process.platform here can
+  // see Windows or macOS even on the Ubuntu runner.
+  assert.equal(listenErrorMeansFree("EACCES", "linux"), true);
+  assert.equal(listenErrorMeansFree("EACCES", "win32"), false);
+  assert.equal(listenErrorMeansFree("EACCES", "darwin"), false);
 });
 
 for (const situation of ["absent", "unmanaged", "stopped", "changed during pull", "backup running", "running"]) {

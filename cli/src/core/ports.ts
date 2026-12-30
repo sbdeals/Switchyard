@@ -13,9 +13,9 @@ export async function portFree(port: number): Promise<boolean> {
 }
 
 /** Bind errors that mean this address is not in use on this computer. */
-export function listenErrorMeansFree(code: string | undefined): boolean {
+export function listenErrorMeansFree(code: string | undefined, platform: NodeJS.Platform = process.platform): boolean {
   return code === "EAFNOSUPPORT" || code === "EADDRNOTAVAIL" || // This computer doesn't use IPv6.
-    (process.platform === "linux" && code === "EACCES"); // Without root, low ports are refused even when they're free.
+    (platform === "linux" && code === "EACCES"); // Without root, low ports are refused even when they're free.
 }
 
 function canListen(port: number, host: string): Promise<boolean> {
