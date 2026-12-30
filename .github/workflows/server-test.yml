@@ -107,6 +107,7 @@ jobs:
 
       - name: Keep the screenshots
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.scenario }}-${{ matrix.ubuntu }}${{ matrix.machine && '-arm' }}
@@ -296,6 +297,7 @@ jobs:
           curl --silent --show-error --max-time 5 --head http://127.0.0.1:3001/api/health || true
       - name: Keep the deploy log and the opened page
         if: always()
+        continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: colima-on-mac
