@@ -5,7 +5,12 @@ run-name: ${{ github.event_name == 'push' && format('Test {0}', github.ref) || '
 # it there: see scripts/ci/server-test.mjs. They run inside GitHub's machines, and
 # nobody can reach them from the internet, so this doesn't cover a public address
 # and its certificates. The desktop app gets a Windows machine, with Docker in WSL
-# instead of Docker Desktop. On a Mac, only the CLI's own tests run, once a day.
+# instead of Docker Desktop. On a Mac, the CLI's own tests still run on Apple
+# silicon once a day. Colima itself runs on macos-15-intel: GitHub's Apple silicon
+# runners are VMs and cannot start a Linux VM, which is how main passed CI while
+# `switchyard up` failed on a real Colima Mac. That Intel job starts Colima from
+# a clean VM, runs `switchyard up`, deploys a sample app, and opens the printed
+# link from the host.
 
 on:
   push:
@@ -27,6 +32,10 @@ on:
         description: Open an issue if this run fails
         type: boolean
         default: false
+      mac_only:
+        description: Run only the Mac Colima install test
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -38,6 +47,7 @@ concurrency:
 jobs:
   server-test:
     name: ${{ matrix.scenario }} on Ubuntu ${{ matrix.ubuntu }}${{ matrix.machine && ' (Arm)' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.mac_only != true }}
     strategy:
       fail-fast: false
       matrix:
@@ -100,6 +110,7 @@ jobs:
 
   desktop-app:
     name: desktop app on windows-latest
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.mac_only != true }}
     runs-on: windows-latest
     # Some of GitHub's Windows machines freeze when WSL starts, and then only this limit ends
     # the job, as cancelled: https://github.com/actions/runner-images/issues/14938
@@ -196,7 +207,7 @@ jobs:
   cli-on-mac:
     name: the CLI's own tests on macos-latest
     # Only once a day: too often, GitHub has no Mac and gives up after 15 minutes.
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mac_only != true)
     runs-on: macos-latest
     timeout-minutes: 15
     defaults:
@@ -210,9 +221,50 @@ jobs:
       - run: npm ci
       - run: npm test
 
+  colima-on-mac:
+    name: Colima on macos-15-intel
+    # Apple silicon GitHub runners cannot start Colima. Intel Macs can, and this
+    # is the flow that failed on a real Colima Mac while main's Mac job only ran npm test.
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    env:
+      SWITCHYARD_CONFIG: ${{ runner.temp }}/switchyard.json
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+      - name: Colima from a clean VM, then up, deploy, and open the printed link
+        timeout-minutes: 50
+        run: bash scripts/ci/colima-on-mac.sh
+      - name: State of the machine
+        if: failure()
+        timeout-minutes: 5
+        run: |
+          set +e
+          colima status
+          docker service ls
+          docker service inspect dokploy --format '{{json .Endpoint.Ports}}'
+          docker service ps --no-trunc dokploy
+          docker ps --all
+          docker logs --tail 40 switchyard
+          curl --silent --show-error --max-time 5 --head http://127.0.0.1:3000/ || true
+          curl --silent --show-error --max-time 5 --head http://127.0.0.1:3001/api/health || true
+      - name: Keep the deploy log and the opened page
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: colima-on-mac
+          path: |
+            ${{ runner.temp }}/deploy.out
+            ${{ runner.temp }}/app.body
+            ${{ runner.temp }}/app.headers
+          if-no-files-found: ignore
+          retention-days: 7
+
   tell:
     name: when the daily run fails, try again, then open an issue
-    needs: [server-test, desktop-app, cli-on-mac]
+    needs: [server-test, desktop-app, cli-on-mac, colima-on-mac]
     # A job that runs out of time counts as cancelled.
     if: ${{ !cancelled() && (failure() || contains(needs.*.result, 'cancelled')) && (github.event_name == 'schedule' || inputs.second_try) }}
     runs-on: ubuntu-24.04
