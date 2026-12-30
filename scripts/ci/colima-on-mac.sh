@@ -23,23 +23,39 @@ APP_HDR="$TMP/app.headers"
 TAG=server-test
 
 on_err() {
+  # Subshell so `set +e` cannot turn the rest of this script into a false green.
+  # Run 52662776648 printed "succeeded" after *.localhost failed to resolve.
   echo "::group::Colima diagnostics"
-  set +e
-  uname -a
-  sysctl kern.hv_support
-  colima status
-  docker context show
-  docker info
-  docker service ls
-  docker service inspect dokploy --format 'spec={{json .Spec.EndpointSpec.Ports}} endpoint={{json .Endpoint.Ports}}'
-  docker service ps --no-trunc dokploy
-  docker ps --all
-  docker logs --tail 60 switchyard
-  curl -sS --max-time 5 --dump-header - --output /dev/null http://127.0.0.1:3000/ || true
-  curl -sS --max-time 5 --dump-header - --output /dev/null http://127.0.0.1:3001/api/health || true
+  (
+    set +e
+    uname -a
+    sysctl kern.hv_support
+    colima status
+    docker context show
+    docker info
+    docker service ls
+    docker service inspect dokploy --format 'spec={{json .Spec.EndpointSpec.Ports}} endpoint={{json .Endpoint.Ports}}'
+    docker service ps --no-trunc dokploy
+    docker ps --all
+    docker logs --tail 60 switchyard
+    curl -sS --max-time 5 --dump-header - --output /dev/null http://127.0.0.1:3000/ || true
+    curl -sS --max-time 5 --dump-header - --output /dev/null http://127.0.0.1:3001/api/health || true
+  )
   echo "::endgroup::"
+  exit 1
 }
 trap on_err ERR
+
+start_colima() {
+  colima start --cpu 3 --memory 6 --disk 10 --runtime docker
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    docker info >/dev/null 2>&1 && return 0
+    sleep 2
+  done
+  echo "::error::Docker did not answer after Colima start"
+  return 1
+}
 
 echo "runner $(uname -m) $(sw_vers -productVersion) hv=$(sysctl -n kern.hv_support 2>/dev/null || echo unknown)"
 
@@ -128,20 +144,34 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 CMD ["node", "server.js"]
 DF
 
+load_dashboard_image() {
+  echo "Loading this checkout's dashboard image"
+  docker build --build-arg SWITCHYARD_VERSION="$TAG" --tag "ghcr.io/sbdeals/switchyard:$TAG" "$TMP/dashboard-image"
+}
+
 echo "Starting Colima from a clean VM"
 colima delete --force || true
-colima start --cpu 3 --memory 6 --disk 10 --runtime docker
+start_colima
 docker version
 docker info
 colima status
-
-echo "Loading this checkout's dashboard image"
-docker build --build-arg SWITCHYARD_VERSION="$TAG" --tag "ghcr.io/sbdeals/switchyard:$TAG" "$TMP/dashboard-image"
+load_dashboard_image
 
 sy() { npx --yes --package "$CLI_TGZ" switchyard "$@"; }
 
 echo "==== switchyard up (clean Colima) ===="
+set +e
 sy up --headless --yes --tag "$TAG"
+up_status=$?
+set -e
+if [[ $up_status -ne 0 ]]; then
+  echo "switchyard up failed; deleting Colima and retrying once (Docker socket can vanish on this runner)"
+  colima delete --force || true
+  start_colima
+  load_dashboard_image
+  echo "==== switchyard up (retry) ===="
+  sy up --headless --yes --tag "$TAG"
+fi
 echo "dokploy ports: $(docker service inspect dokploy --format '{{json .Endpoint.Ports}}')"
 curl -sS --fail --max-time 8 --output /dev/null --write-out 'dokploy_http:%{http_code}\n' http://127.0.0.1:3000/
 curl -sS --fail --max-time 8 --output /dev/null --write-out 'dashboard_http:%{http_code}\n' http://127.0.0.1:3001/api/health
@@ -164,6 +194,19 @@ print(matches[-1])
 PY
 )
 echo "printed_url=$URL"
+
+# GitHub's Intel Mac image does not implement RFC 6761 *.localhost (getaddrinfo
+# returns EAI_NONAME). A real Mac does. Map only the printed hostname so the
+# job still opens that URL, with that Host header, and does not rewrite it.
+HOST=$(python3 -c 'from urllib.parse import urlparse; import sys; print(urlparse(sys.argv[1]).hostname or "")' "$URL")
+[[ "$HOST" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.localhost$ ]] || {
+  echo "::error::Printed URL host is not a single .localhost label: $HOST"
+  exit 1
+}
+if ! python3 -c 'import socket, sys; socket.getaddrinfo(sys.argv[1], None)' "$HOST"; then
+  echo "GitHub Intel Mac does not resolve *.localhost; adding $HOST to /etc/hosts"
+  echo "127.0.0.1 $HOST" | sudo tee -a /etc/hosts >/dev/null
+fi
 
 echo "==== open the printed link from the Mac host ===="
 # http.client does not follow redirects. The Host and address come from the
