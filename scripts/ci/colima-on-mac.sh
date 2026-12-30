@@ -43,8 +43,33 @@ trap on_err ERR
 
 echo "runner $(uname -m) $(sw_vers -productVersion) hv=$(sysctl -n kern.hv_support 2>/dev/null || echo unknown)"
 
+# Homebrew stopped publishing Intel Mac bottles in Sep 2026. `brew install qemu`
+# then compiles cmake/openssl from source and the 50-minute step dies before
+# Colima starts (see run 52654625483). Pin brew + homebrew/core to the last
+# commit that still has the Intel qemu 11.1.0 bottle, as lima-vm/lima#6000.
+export HOMEBREW_NO_INSTALL_FROM_API=1
 export HOMEBREW_NO_AUTO_UPDATE=1
+export HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1
+BREW_VERSION=7.0.19
+BREW_CORE_COMMIT=4851c1f19466880a685aafb3241e4b20328a0c72
+BREW_REPO="$(brew --repository)"
+git -C "$BREW_REPO" fetch -q --depth 1 https://github.com/Homebrew/brew "refs/tags/${BREW_VERSION}:refs/tags/${BREW_VERSION}"
+git -C "$BREW_REPO" checkout -q "refs/tags/${BREW_VERSION}"
+TAP_DIR="${BREW_REPO}/Library/Taps/homebrew/homebrew-core"
+rm -rf "$TAP_DIR"
+mkdir -p "$TAP_DIR"
+git -C "$TAP_DIR" init -q
+git -C "$TAP_DIR" remote add origin https://github.com/Homebrew/homebrew-core
+git -C "$TAP_DIR" fetch -q --depth=1 origin "$BREW_CORE_COMMIT"
+git -C "$TAP_DIR" checkout -q -B master FETCH_HEAD
+echo "brew $(brew --version | head -n 1); homebrew/core $(git -C "$TAP_DIR" log -1 --format='%h %cs')"
+echo "Pouring Colima, Docker CLI, and QEMU from pinned Intel bottles"
 brew install colima docker qemu
+command -v colima
+command -v docker
+command -v qemu-system-x86_64
+colima version
+docker --version
 
 # Host compile first so Colima's VM is not competing for RAM during Next.js.
 echo "Building this checkout's dashboard on the Mac"

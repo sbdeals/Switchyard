@@ -44,7 +44,7 @@ permissions:
 
 concurrency:
   group: server-test-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref_name == 'cursor/colima-ci-baseline-50b9' }}
 
 jobs:
   server-test:
@@ -228,14 +228,14 @@ jobs:
     # Apple silicon GitHub runners cannot start Colima. Intel Macs can, and this
     # is the flow that failed on a real Colima Mac while main's Mac job only ran npm test.
     runs-on: macos-15-intel
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
       - name: Colima from a clean VM, then up, deploy, and open the printed link
-        timeout-minutes: 50
+        timeout-minutes: 70
         run: bash scripts/ci/colima-on-mac.sh
       - name: State of the machine
         if: failure()
