@@ -56,14 +56,26 @@ test("engineFallbackHint: dead socket with a CLI suggests starting the engine an
   assert.doesNotMatch(hint, /brew install/);
 });
 
+function useFakeDocker(t, dir) {
+  const { PATH, DOCKER_HOST, DOCKER_CONTEXT } = process.env;
+  process.env.PATH = `${dir}${delimiter}${PATH}`;
+  delete process.env.DOCKER_HOST;
+  delete process.env.DOCKER_CONTEXT;
+  t.after(() => {
+    process.env.PATH = PATH;
+    if (DOCKER_HOST !== undefined) process.env.DOCKER_HOST = DOCKER_HOST;
+    if (DOCKER_CONTEXT !== undefined) process.env.DOCKER_CONTEXT = DOCKER_CONTEXT;
+    rmSync(dir, { recursive: true, force: true });
+  });
+}
+
 for (const [situation, problem, retried] of [
   ["has several addresses, as in WSL", "could not choose an IP address to advertise since this system has multiple addresses on different interfaces (10.255.255.254 on lo and 172.29.115.227 on eth0) - specify one with --advertise-addr", true],
   ["can't start a Swarm at all", "bridge driver is missing", false],
 ]) {
   test(`install where Docker ${situation}`, { skip: process.platform === "win32" }, async (t) => {
     const dir = mkdtempSync(join(tmpdir(), "switchyard-swarm-"));
-    const path = process.env.PATH;
-    t.after(() => { process.env.PATH = path; rmSync(dir, { recursive: true, force: true }); });
+    useFakeDocker(t, dir);
     writeFileSync(join(dir, "docker"), `#!/bin/sh
 echo "$*" >> "${dir}/calls"
 case "$*" in
@@ -77,7 +89,6 @@ case "$*" in
   "service ls --format json") for name in dokploy dokploy-postgres dokploy-redis; do echo "{\\"Name\\":\\"$name\\",\\"Replicas\\":\\"1/1\\"}"; done ;;
 esac
 `, { mode: 0o755 });
-    process.env.PATH = `${dir}${delimiter}${path}`;
     const install = dockerDesktopPlatform.ensureDokploy({ ...defaultConfig("docker-desktop"), store: false }, { force: false }, () => {});
     if (retried) await install;
     else await assert.rejects(install, /Docker could not initialize Swarm.*networking settings/);
@@ -89,8 +100,7 @@ esac
 for (const disappears of [true, false]) {
   test(`Docker Desktop re-run when Redis ${disappears ? "disappears during startup" : "stays at 0/1"}`, { skip: process.platform === "win32" }, async (t) => {
     const dir = mkdtempSync(join(tmpdir(), "switchyard-redis-"));
-    const path = process.env.PATH;
-    t.after(() => { process.env.PATH = path; rmSync(dir, { recursive: true, force: true }); });
+    useFakeDocker(t, dir);
     writeFileSync(join(dir, "docker"), `#!/bin/sh
 case "$*" in
   "info "*) echo '["desktop","active",true,""]' ;;
@@ -108,7 +118,6 @@ case "$*" in
     echo '{"Name":"dokploy-redis","Replicas":"0/1"}' ;;
 esac
 `, { mode: 0o755 });
-    process.env.PATH = `${dir}${delimiter}${path}`;
     let waits = 0;
     t.mock.method(globalThis, "setTimeout", (resume) => {
       assert.equal(++waits, 1, "only Dokploy should delay startup");
@@ -123,8 +132,7 @@ esac
 for (const [situation, failures] of [["is back within a minute", 15], ["has stopped", 1000]]) {
   test(`install during which Docker ${situation}`, { skip: process.platform === "win32" }, async (t) => {
     const dir = mkdtempSync(join(tmpdir(), "switchyard-stopped-"));
-    const path = process.env.PATH;
-    t.after(() => { process.env.PATH = path; rmSync(dir, { recursive: true, force: true }); });
+    useFakeDocker(t, dir);
     writeFileSync(join(dir, "docker"), `#!/bin/sh
 case "$*" in
   "info "*) echo '["desktop","active",true,""]' ;;
@@ -137,7 +145,6 @@ case "$*" in
     for name in dokploy dokploy-postgres dokploy-redis; do echo "{\\"Name\\":\\"$name\\",\\"Replicas\\":\\"$ready/1\\"}"; done ;;
 esac
 `, { mode: 0o755 });
-    process.env.PATH = `${dir}${delimiter}${path}`;
     let now = 0;
     t.mock.method(Date, "now", () => now);
     t.mock.method(globalThis, "setTimeout", (resume, ms) => setImmediate(() => { now += ms; resume(); }));

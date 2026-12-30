@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 export const POST = (request: Request) => forOwner(request, async (owner) => {
   const { id, key, url, model } = await bodyOf(request, 10_000);
   const by = { kind: "owner", name: nameOfOwner(owner) } as const;
-  if (id === "custom") return answer(await enterAddress(by, { url, key, model }) ?? {});
+  if (id === "custom") return answer(await enterAddress(by, { url, key, model }, owner) ?? {});
   if (!isCompany(id)) throw new Refusal("Choose whose key this is.");
   await enterKey(by, id, key);
   return answer({});

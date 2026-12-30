@@ -50,6 +50,15 @@ describe("what this computer has", () => {
     expect((await lookAtMachine(root)).inside).toBe(false);
   });
 
+  it.each([null, "172.17.0.1"])("recognizes Colima even when the host lookup would give %s", async (host) => {
+    docker.host = host;
+    vi.stubEnv("SWITCHYARD_MODEL_HOST", "untrusted.example");
+    expect((await lookAtMachine(root)).inside).toBe(false);
+    forgetMachine();
+    vi.stubEnv("SWITCHYARD_MODEL_HOST", "host.lima.internal");
+    expect((await lookAtMachine(root)).inside).toBe(true);
+  });
+
   it("knows an AMD card with memory of its own, and not the small ones inside of a processor", async () => {
     await put("sys/class/drm/card0/device/vendor", "0x1002\n");
     await put("sys/class/drm/card0/device/mem_info_vram_total", `${512 * 1024 ** 2}\n`);

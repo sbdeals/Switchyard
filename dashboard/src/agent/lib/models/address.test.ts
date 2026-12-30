@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { hostOf, isAllowedAddress, ownAddress } from "./address";
+
+afterEach(() => vi.unstubAllEnvs());
 
 describe("an address of one's own", () => {
   it.each([
@@ -21,6 +23,40 @@ describe("an address of one's own", () => {
 
   it("explains what this computer's own name means from here", () => {
     for (const typed of ["http://localhost:11434", "http://127.0.0.1:1234/v1"]) expect(() => ownAddress(typed)).toThrow(/this computer's address in your home network/);
+  });
+
+  it("accepts exact loopback addresses for an owner running the dashboard directly", () => {
+    expect(ownAddress("http://localhost:1234/v1/", true)).toBe("http://127.0.0.1:1234/v1");
+    expect(ownAddress("127.0.0.1:11434", true)).toBe("http://127.0.0.1:11434/v1");
+    expect(ownAddress("http://[::1]:8080", true)).toBe("http://[::1]:8080/v1");
+  });
+
+  it("uses the Mac host alias only on Colima", () => {
+    vi.stubEnv("SWITCHYARD_COMPUTER_MEMORY", "8589934592");
+    expect(ownAddress("localhost:1234", true)).toBe("http://host.docker.internal:1234/v1");
+    vi.stubEnv("SWITCHYARD_MODEL_HOST", "untrusted.example");
+    expect(ownAddress("localhost:1234", true)).toBe("http://host.docker.internal:1234/v1");
+    expect(() => ownAddress("host.lima.internal:1234", true)).toThrow();
+    vi.stubEnv("SWITCHYARD_MODEL_HOST", "host.lima.internal");
+    expect(isAllowedAddress("192.168.5.2", "host.lima.internal")).toBe(true);
+    for (const host of ["localhost", "127.0.0.1", "[::1]", "host.docker.internal", "host.lima.internal"]) {
+      const typed = `http://${host}:1234/v1/`;
+      expect(ownAddress(typed, true)).toBe("http://host.lima.internal:1234/v1");
+      expect(() => ownAddress(typed)).toThrow();
+    }
+  });
+
+  it("keeps loopback closed on a server", () => {
+    vi.stubEnv("SWITCHYARD_HOST_IP", "192.0.2.5");
+    expect(() => ownAddress("localhost:11434", true)).toThrow();
+  });
+
+  it("refuses alternate loopback spellings, credentials and metadata even for an owner on Colima", () => {
+    vi.stubEnv("SWITCHYARD_MODEL_HOST", "host.lima.internal");
+    for (const host of ["127.1", "127.0.0.2", "2130706433", "0x7f.1", "[::ffff:127.0.0.1]", "localhost.", "other.localhost",
+      "user@localhost", "user@host.lima.internal", "metadata.google.internal", "169.254.169.254", "100.100.100.200", "[fd00:ec2::254]", "[fe80::1]"]) {
+      expect(() => ownAddress(`http://${host}:1234`, true), host).toThrow();
+    }
   });
 
   it("knows what may be talked to, also after a name was looked up", () => {

@@ -55,6 +55,19 @@ test("Desktop adds the Agent bridge at dashboard creation and migrates overlay-o
   assert.equal(desktop.hash, renderContainer(cfg, "1.0.0").hash);
 });
 
+test("only Colima routes the owner's model server through Lima", () => {
+  const cfg = defaultConfig("docker-desktop");
+  const colima = renderContainer(cfg, "1.0.0", true);
+  const desktop = renderContainer(cfg, "1.0.0");
+  const linux = renderContainer(defaultConfig("linux"), "1.0.0", true);
+  assert.ok(colima.runArgs.includes("SWITCHYARD_MODEL_HOST=host.lima.internal"));
+  assert.notEqual(colima.hash, desktop.hash);
+  for (const plan of [desktop, linux]) {
+    assert.ok(!plan.runArgs.some(arg => arg.startsWith("SWITCHYARD_MODEL_HOST=")));
+  }
+  assert.deepEqual(linux, renderContainer(defaultConfig("linux"), "1.0.0"));
+});
+
 test("only an enabled alternate Desktop ingress port changes Agent app links", () => {
   const cfg = { ...defaultConfig("docker-desktop"), localIngressHttpPort: 8282 };
   const off = renderContainer(cfg, "1.0.0");

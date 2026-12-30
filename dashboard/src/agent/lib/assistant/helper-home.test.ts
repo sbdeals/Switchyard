@@ -12,7 +12,17 @@ vi.mock("../containers", () => ({
   runInBox: (_name: string, command: string[], { user, input }: { user: string; input?: Buffer }) => new Promise((resolve, reject) => {
     world.users.push(user);
     const [program, ...args] = command.map((one) => one.replaceAll(/\/(?=opt\/data|home\/helper|workspace)/g, `${world.root}/`));
-    const child = spawn(program, args.map((one) => (one === "10002" ? String(process.getgid!()) : one)));
+    const child = spawn(program, args.map((one) => {
+      if (one === "10002") return String(process.getgid!());
+      if (process.platform !== "darwin") return one;
+      // BSD find can compare ctime with a file's mtime but cannot parse GNU @seconds.
+      return one.replace(/-newerct @([\d.]+)/, (_, seconds) => {
+        const cutoff = path.join(world.root, "cutoff");
+        writeFileSync(cutoff, "");
+        utimesSync(cutoff, Number(seconds), Number(seconds));
+        return `-newercm "${cutoff}"`;
+      });
+    }));
     const out: Buffer[] = [];
     child.stdout.on("data", (part: Buffer) => out.push(part));
     child.on("error", reject).on("close", (code) => { const bytes = Buffer.concat(out); resolve({ code, bytes, out: bytes.toString(), err: "" }); });

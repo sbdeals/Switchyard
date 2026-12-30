@@ -9,6 +9,7 @@ export { createVariablesCommand, variables } from "./commands/variables.js";
 export { readLink, resolveApplication } from "./core/link.js";
 export { DEFAULT_DEPLOY_MAX_BYTES, packDirectory } from "./core/deploy-pack.js";
 export { createDeploymentLogStream, ensureDeployDomain } from "./core/deploy-output.js";
+export { deployRouting, readyLocalUrl } from "./core/local-links.js";
 export { uploadPortEnvironment } from "./core/app-port-env.js";
 export { connectDokployClient, DokployAuthError, httpReady, signInProbe, signUp, uploadApplication } from "./core/dokploy-api.js";
 export { sessionPath } from "./core/dokploy-session.js";

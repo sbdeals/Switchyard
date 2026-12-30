@@ -10,7 +10,7 @@ import {
   validateConfigHttpLogs,
   validateConfigPorts,
 } from "./config.js";
-import { docker, dockerInherit, dockerOk } from "./docker.js";
+import { docker, dockerInherit, dockerOk, usingColima } from "./docker.js";
 import { UserError } from "./errors.js";
 import { DATA_VOLUME_NAME } from "./switchyard-data.js";
 import { sha256, sleep } from "./util.js";
@@ -37,7 +37,7 @@ export interface ContainerPlan {
  * the hash only changes when config that matters to the container changes,
  * which is what makes `up` idempotent and `config set` a targeted recreate.
  */
-export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): ContainerPlan {
+export function renderContainer(cfg: SwitchyardConfig, cliVersion: string, colima = false): ContainerPlan {
   validateConfigHttpLogs(cfg);
   const tag = cfg.imageTag || cliVersion;
   const image = `${cfg.image}:${tag}`;
@@ -75,6 +75,9 @@ export function renderContainer(cfg: SwitchyardConfig, cliVersion: string): Cont
   if (process.env.SWITCHYARD_RECOVERY === "1") env.SWITCHYARD_RECOVERY = "1";
   // Agent links on Desktop use the opt-in local router. Linux has its own Traefik on port 80.
   if (cfg.platform === "docker-desktop") {
+    // Lima routes this name to the Mac. Docker's host-gateway can point
+    // to the Linux VM instead.
+    if (colima) env.SWITCHYARD_MODEL_HOST = "host.lima.internal";
     if (!cfg.localIngress) env.SWITCHYARD_LOCAL_INGRESS = "off";
     else if (cfg.localIngressHttpPort !== 80) env.SWITCHYARD_APPS_PORT = String(cfg.localIngressHttpPort);
   }
@@ -188,7 +191,8 @@ export async function ensureSwitchyard(
   log: (msg: string) => void,
 ): Promise<EnsureResult> {
   validateConfigPorts(cfg);
-  const plan = renderContainer(cfg, cliVersion);
+  validateConfigHttpLogs(cfg);
+  const plan = renderContainer(cfg, cliVersion, cfg.platform === "docker-desktop" && await usingColima());
 
   const network = await docker(["network", "inspect", NETWORK_NAME, "--format", "{{.Id}}"]);
   if (network.code !== 0) {

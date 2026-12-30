@@ -57,6 +57,14 @@ beforeEach(() => {
 afterEach(() => rmSync(baseDir, { force: true, recursive: true }));
 
 describe("wire input boundary", () => {
+  it("pins only the macOS system aliases for project paths", () => {
+    for (const root of ["/var", "/tmp"]) {
+      const canonical = projectPath("/private" + root + "/wire", project);
+      expect(projectPath(root + "/wire", project) === canonical).toBe(process.platform === "darwin");
+      expect(projectPath(root + "-other", project)).not.toBe(projectPath("/private" + root + "-other", project));
+    }
+  });
+
   it.each([
     { version: 2 }, { schema: "@1" }, { schema: "document@-3" }, { schema: "document" }, { schema: "a@1@2" }, { schema: "x@123456789" },
     { traceId: "0".repeat(32) }, { traceId: "A".repeat(32) }, { spanId: "0".repeat(16) }, { spanId: "abc" },

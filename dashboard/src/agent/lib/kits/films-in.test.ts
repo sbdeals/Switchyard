@@ -40,8 +40,9 @@ let disk: string;
 beforeEach(async () => {
   vi.stubEnv("SWITCHYARD_SESSION_SECRET", "test-secret"); vi.stubEnv("SWITCHYARD_HOST_IP", "");
   closeDb(); forgetWorkspace(); await reset();
-  // Windows normally puts its temp directory under AppData, which must stay closed to the Agent.
-  disk = mkdtempSync(path.join(process.platform === "win32" ? process.cwd() : tmpdir(), "films-"));
+  // The Agent keeps both AppData on Windows and /var on macOS closed.
+  const base = process.platform === "win32" || process.platform === "darwin" ? process.cwd() : tmpdir();
+  disk = mkdtempSync(path.join(base, "films-"));
   yard.disk = path.join(disk, "volume");
   mkdirSync(yard.disk);
   await end(await installKit("home", { parts: ["films"] }, sam));

@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { isIP } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -80,20 +80,24 @@ export function runInherit(cmd: string, args: string[], opts: Omit<RunOptions, "
  */
 let dockerCommand = "docker";
 let dockerExtraEnv: Record<string, string> = {};
-const startupContext = new AsyncLocalStorage<string>();
+const startupContext = new AsyncLocalStorage<{ name: string; host: string }>();
+
+async function inspectDesktopContext() {
+  // Read both together so a change to Docker's default cannot mix engines.
+  const current = await docker(["context", "inspect", "--format", "{{.Name}} {{.Endpoints.docker.Host}}"], { timeout: 5_000 });
+  const [, name, host] = /^(\S+) (.+)$/.exec(current.stdout.trim()) ?? [];
+  return current.code === 0 && name && host ? { name, host } : undefined;
+}
 
 /** Keep one startup on the selected context. Never change Docker's global
  * selection, override a socket (including OrbStack/Colima), or pin a retry. */
 export async function withDesktopDockerContext<T>(start: () => Promise<T>): Promise<T> {
   if (dockerExtraEnv.DOCKER_HOST || process.env.DOCKER_HOST || process.env.DOCKER_CONTEXT) return start();
-  // Read name and endpoint together. A developer may have switched the CLI
-  // default to an SSH server while Desktop was launching in the background.
-  const current = await docker(["context", "inspect", "--format", "{{.Name}} {{.Endpoints.docker.Host}}"], { timeout: 5_000 });
-  const [, context, host] = /^(\S+) (.+)$/.exec(current.stdout.trim()) ?? [];
-  if (current.code !== 0 || !context || !host) {
+  const context = await inspectDesktopContext();
+  if (!context) {
     throw new UserError("Could not identify the Docker context. Wait for Docker to finish switching, check `docker context show`, then try again.");
   }
-  if (!/^(?:unix:\/\/\/|npipe:\/\/\/\/\.\/pipe\/|tcp:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):\d+$)/i.test(host)) {
+  if (!/^(?:unix:\/\/\/|npipe:\/\/\/\/\.\/pipe\/|tcp:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):\d+$)/i.test(context.host)) {
     throw new UserError("The selected Docker context is not local. Check `docker context show`, select your local engine, then try again.");
   }
   return startupContext.run(context, start);
@@ -101,7 +105,25 @@ export async function withDesktopDockerContext<T>(start: () => Promise<T>): Prom
 
 function dockerEnv(env = process.env): NodeJS.ProcessEnv {
   const context = startupContext.getStore();
-  return { ...env, ...dockerExtraEnv, ...(context && { DOCKER_CONTEXT: context }) };
+  return { ...env, ...dockerExtraEnv, ...(context && { DOCKER_CONTEXT: context.name }) };
+}
+
+/** Check the active socket, including named profiles and symlinks. Docker
+ * gives DOCKER_CONTEXT precedence over DOCKER_HOST. */
+export async function usingColima(): Promise<boolean> {
+  if (process.platform !== "darwin") return false;
+  const env = dockerEnv();
+  const host = startupContext.getStore()?.host ?? (env.DOCKER_HOST && !env.DOCKER_CONTEXT
+    ? env.DOCKER_HOST : (await inspectDesktopContext())?.host);
+  if (!host?.startsWith("unix:///")) return false;
+  const socket = host.slice("unix://".length);
+  const colima = /\/\.colima\/(?:[^/]+\/)?docker\.sock$/;
+  if (colima.test(socket)) return true;
+  try {
+    return colima.test(realpathSync.native(socket));
+  } catch {
+    return false;
+  }
 }
 
 export const docker = (args: string[], opts: RunOptions = {}): Promise<RunResult> =>

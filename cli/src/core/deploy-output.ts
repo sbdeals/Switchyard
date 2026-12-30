@@ -4,6 +4,7 @@ import { stripVTControlCharacters } from "node:util";
 import { autoDomainPrefix, replaceAutoDomainIp } from "../../../dashboard/src/lib/auto-domains.js";
 import { createTextRedactor } from "../../../dashboard/src/lib/error-redaction.js";
 import { storedLogSecrets, type StoredVariables } from "../../../dashboard/src/lib/log-secret-policy.js";
+import { randomServiceName } from "../../../dashboard/src/lib/names.js";
 import { dotenvAssignments } from "./dotenv.js";
 import { DokployAuthError } from "./dokploy-api.js";
 
@@ -12,6 +13,7 @@ interface DeployApi {
 }
 
 export interface DeployDomain {
+  enabled?: boolean | null;
   host: string;
   https?: boolean;
   path?: string | null;
@@ -57,6 +59,19 @@ function usableGeneratedHost(value: unknown): string | undefined {
       /(?:^|\.)(127(?:\.\d+){3}|0\.0\.0\.0|localhost)(?:\.|$)/i.test(host) ||
       /-(?:127(?:-\d+){3}|0-0-0-0)\./.test(host)) return undefined;
   return host;
+}
+
+/** Traefik routes a bare hostname to the container port. Only the browser uses the proxy port. */
+export async function attachLocalDomain(
+  client: DeployApi, app: { applicationId: string; name: string }, env: string, imagePort?: number,
+): Promise<DeployDomain> {
+  const slug = app.name.toLowerCase().replace(/[^a-z0-9-]+/g, "-").slice(0, 45).replace(/^-+|-+$/g, "") || "app";
+  const host = `${randomServiceName(slug)}.localhost`;
+  await client.request("domain.create", {
+    method: "POST",
+    body: { applicationId: app.applicationId, host, port: deploymentPort(env, imagePort), https: false, certificateType: "none" },
+  });
+  return { host, https: false };
 }
 
 /** Existing domains are authoritative; this only attaches the first public URL. */

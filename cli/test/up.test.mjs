@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import fs, { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -29,10 +29,21 @@ function update(ports, args) {
  * `account` the stored one, and `newAccount` says that Dokploy has none yet.
  * `docker` answers a command in another way than below. `version` is the running dashboard's.
  */
-function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboard = false, accepts, volume, account = { adminEmail: "admin@example.test", adminPassword: "Fixture-1" }, dockerOff = false, newAccount = false, docker = () => undefined, version, hostIp = "" }) {
+function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboard = false, accepts, volume, account = { adminEmail: "admin@example.test", adminPassword: "Fixture-1" }, dockerOff = false, newAccount = false, docker = () => undefined, version, hostIp = "", dockerHost, dockerContext }) {
   const dir = mkdtempSync(join(tmpdir(), "switchyard-ports-"));
-  const original = process.env.SWITCHYARD_CONFIG;
-  process.env.SWITCHYARD_CONFIG = join(dir, "config.json");
+  // On macOS a failed probe also looks for engine sockets under the home directory.
+  const env = {
+    SWITCHYARD_CONFIG: join(dir, "config.json"),
+    DOCKER_HOST: dockerHost,
+    DOCKER_CONTEXT: dockerContext,
+    ...(dockerOff && { HOME: dir }),
+  };
+  for (const [key, value] of Object.entries(env)) {
+    const previous = process.env[key];
+    const set = v => { if (v === undefined) delete process.env[key]; else process.env[key] = v; };
+    set(value);
+    t.after(() => set(previous));
+  }
   saveConfig({ ...defaultConfig(), platform, skipTraefik: false, store: false, ...account });
 
   t.mock.method(net, "createServer", () => Object.assign(new EventEmitter(), {
@@ -101,8 +112,6 @@ function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboar
   t.after(() => {
     t.mock.restoreAll();
     syncBuiltinESMExports();
-    if (original === undefined) delete process.env.SWITCHYARD_CONFIG;
-    else process.env.SWITCHYARD_CONFIG = original;
     rmSync(dir, { recursive: true, force: true });
   });
   const stored = () => loadConfig().config;
@@ -111,13 +120,6 @@ function setup(t, { ports, busy = [], launcher = 0, platform = "linux", dashboar
 
 const ingress = (port) => ({ ...host(port), PublishMode: "ingress" });
 test("Desktop pins one local context per attempt and refuses an implicit remote target", async (t) => {
-  const { DOCKER_CONTEXT, DOCKER_HOST } = process.env;
-  delete process.env.DOCKER_CONTEXT;
-  delete process.env.DOCKER_HOST;
-  t.after(() => {
-    if (DOCKER_CONTEXT !== undefined) process.env.DOCKER_CONTEXT = DOCKER_CONTEXT;
-    if (DOCKER_HOST !== undefined) process.env.DOCKER_HOST = DOCKER_HOST;
-  });
   const { up, state } = setup(t, {
     platform: "docker-desktop", busy: [3000],
     docker: ([cmd]) => {
@@ -177,6 +179,106 @@ test("--dokploy-port leaves Dokploy alone when another program uses the new port
 });
 
 const services = (args) => args[1] === "ls" ? { stdout: ["dokploy-postgres", "dokploy-redis", "dokploy"].map((Name) => JSON.stringify({ Name, Replicas: "1/1" })).join("\n") } : undefined;
+
+function desktopSetup(t, options, os = "darwin") {
+  const original = Object.getOwnPropertyDescriptor(process, "platform");
+  // A simulated macOS config write needs POSIX fchmod even on Windows.
+  if (process.platform === "win32" && os === "darwin") {
+    t.mock.method(fs, "fchmodSync", () => {});
+    syncBuiltinESMExports();
+  }
+  Object.defineProperty(process, "platform", { value: os });
+  t.after(() => Object.defineProperty(process, "platform", original));
+  return setup(t, { platform: "docker-desktop", docker: services, ...options });
+}
+
+const colima = "unix:///Users/test/.colima/default/docker.sock";
+const orb = "unix:///Users/test/.orbstack/run/docker.sock";
+for (const [engine, os, dockerHost, dockerContext, endpoint, expected] of [
+  ["Colima socket", "darwin", colima, undefined, orb, "host"],
+  ["Colima profile", "darwin", orb, "colima-work", "unix:///Users/test/.colima/work/docker.sock", "host"],
+  ["OrbStack context", "darwin", colima, "orbstack", orb, "ingress"],
+  ["Mac Docker Desktop", "darwin", undefined, undefined, "unix:///Users/test/.docker/run/docker.sock", "ingress"],
+  ["Windows Docker Desktop", "win32", undefined, undefined, "npipe:////./pipe/dockerDesktopLinuxEngine", "ingress"],
+]) {
+  test(`Desktop publishes a fresh Dokploy in ${expected} mode on ${engine}`, async t => {
+    let publish, modelHosts;
+    const { state, up } = desktopSetup(t, {
+      dockerHost, dockerContext, accepts: "Fixture-1",
+      docker: args => {
+        if (args[0] === "node" && args[1] === "inspect") return { stdout: "10.0.0.2" };
+        if (args[0] === "service" && args[1] === "create" && args.includes("dokploy")) {
+          publish = args[args.indexOf("--publish") + 1];
+          state.ports = [expected === "host" ? host(3010) : ingress(3010)];
+        }
+        if (args[0] === "run" && args.includes("switchyard")) {
+          modelHosts = args.filter(arg => arg.startsWith("SWITCHYARD_MODEL_HOST="));
+        }
+        return services(args) ?? network(args);
+      },
+    }, os);
+    state.context = (dockerContext ?? "desktop-linux") + " " + endpoint;
+    await up({ dokployPort: 3010, httpLogs: false });
+    assert.equal(publish, `mode=${expected},published=3010,target=3000`);
+    assert.deepEqual(modelHosts, expected === "host" ? ["SWITCHYARD_MODEL_HOST=host.lima.internal"] : []);
+    assert.equal(state.updates, 0);
+  });
+}
+
+test("Colima migrates ingress once on the pinned engine and keeps other targets", async t => {
+  const other = { ...ingress(8080), TargetPort: 8080 };
+  const { state, up, port } = desktopSetup(t, { ports: [other, ingress(3010)], docker: args => {
+    if (args[0] === "info") state.context = "orbstack " + orb;
+    return services(args);
+  } });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    state.context = "custom " + colima;
+    await assert.rejects(up(), /already has an admin/);
+    assert.deepEqual(state.ports, [other, host(3010)]);
+    assert.equal(port(), 3010);
+    assert.equal(state.updates, 1);
+    assert.deepEqual([...new Set(state.targets)], ["custom"]);
+  }
+});
+
+for (const [label, ports, message] of [
+  ["closed", [], /port is closed/],
+  ["ambiguous", [ingress(3000), ingress(3010)], /multiple ports/],
+]) {
+  test(`Colima leaves the ${label} port configuration unchanged`, async t => {
+    const { up, state } = desktopSetup(t, { dockerHost: colima, ports });
+    await assert.rejects(up(), message);
+    assert.equal(state.updates, 0);
+  });
+}
+
+test("Colima stops before HTTP checks if the mode change fails", async t => {
+  const { state, up } = desktopSetup(t, { dockerHost: colima, ports: [ingress(3010)], docker: args =>
+    args[1] === "update" ? { code: 1 } : services(args) });
+  await assert.rejects(up(), /Could not switch Dokploy on :3010 to host mode/);
+  assert.deepEqual(state.requests, []);
+});
+
+test("Colima never retries publication on a failed inspection after the update", async t => {
+  const { state, up } = desktopSetup(t, { dockerHost: colima, ports: [ingress(3010)], docker: args =>
+    state.updates > 0 && args[1] === "inspect" ? { code: 1 } : services(args) });
+  await assert.rejects(up(), /Could not verify Dokploy's published ports/);
+  assert.equal(state.updates, 1);
+});
+
+test("Colima restores an existing port if Docker only applied the removal", async t => {
+  const { state, up } = desktopSetup(t, { dockerHost: colima, ports: [ingress(3010)], docker: args => {
+    if (args[1] === "update" && args.includes("--publish-rm")) {
+      state.ports = [];
+      state.updates++;
+      return { code: 0 };
+    }
+    return services(args);
+  } });
+  await assert.rejects(up(), /already has an admin/);
+  assert.equal(state.updates, 2);
+  assert.deepEqual(state.ports, [host(3010)]);
+});
 
 // Dokploy's own guide closes the port once Dokploy has a domain.
 test("`up` doesn't open a closed port of its own accord, and says at once how to do it", { timeout: 60_000 }, async (t) => {

@@ -7,7 +7,7 @@ import { lookup as lookUp, type LookupAddress } from "node:dns";
 import http, { type IncomingMessage } from "node:http";
 import https from "node:https";
 import { isIP } from "node:net";
-import { isAllowedAddress } from "./address";
+import { hostAlias, isAllowedAddress } from "./address";
 
 const LONGEST = 20_000_000;
 
@@ -34,18 +34,18 @@ const refused = (address: string) => new Error(`${address} may not be asked`);
 export function open(address: string | URL, { method, headers = {}, body, signal, timeoutMs, silentMs, own, lookup = lookUp }: Ask = {}): Promise<IncomingMessage> {
   const url = new URL(address);
   const host = url.hostname.replace(/^\[|\]$/g, "");
-  if (own && isIP(host) && !isAllowedAddress(host)) return Promise.reject(refused(host));
+  if (own && (url.username || url.password || (isIP(host) && !isAllowedAddress(host)))) return Promise.reject(refused(host));
   const text = body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body);
   const signals = [signal, timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs)].filter((one) => one !== undefined);
   return new Promise((resolve, reject) => {
     const out = (url.protocol === "https:" ? https : http).request(url, {
       method: method ?? (text === undefined ? "GET" : "POST"), agent: false, signal: signals.length ? AbortSignal.any(signals) : undefined,
       headers: { ...(text === undefined ? {} : { "content-type": "application/json", "content-length": Buffer.byteLength(text) }), ...headers },
-      ...(own ? {
+      ...(own || hostAlias(host) ? {
         // Checked where the connection is made: a name could lead elsewhere a moment later.
         lookup: (name: string, options: { all?: boolean }, done: (error: Error | null, address: string | LookupAddress[], family?: number) => void) =>
           lookup(name, { all: true }, (error, addresses) => {
-            const allowed = error ? [] : addresses.filter((one) => isAllowedAddress(one.address));
+            const allowed = error ? [] : addresses.filter((one) => isAllowedAddress(one.address, name));
             if (!allowed.length) return done(error ?? refused(name), []);
             if (options.all) done(null, allowed); else done(null, allowed[0].address, allowed[0].family);
           }),

@@ -1,9 +1,10 @@
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 import { ask, linesOf, open } from "./web";
+import { ownAddress } from "./address";
 
 const servers: http.Server[] = [];
 async function serve(answer: http.RequestListener): Promise<string> {
@@ -13,6 +14,7 @@ async function serve(answer: http.RequestListener): Promise<string> {
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
 afterAll(() => { for (const server of servers) { server.closeAllConnections(); server.close(); } });
+afterEach(() => vi.unstubAllEnvs());
 
 describe("asking a brain's server", () => {
   it("sends and reads JSON", async () => {
@@ -26,6 +28,7 @@ describe("asking a brain's server", () => {
   it("does not follow to another place", async () => {
     const url = await serve((_, res) => res.writeHead(302, { location: "http://169.254.169.254/" }).end("moved"));
     expect(await ask(url)).toMatchObject({ status: 302, json: null });
+    expect(await ask(url, { own: true })).toMatchObject({ status: 302, json: null });
   });
 
   it("gives up when nobody answers in time, and when it is told to stop", async () => {
@@ -47,7 +50,27 @@ describe("asking a brain's server", () => {
     // A name is looked at when it is looked up, so it can't change its mind in between.
     const url = new URL(await serve((_, res) => res.end("{}")));
     await expect(open(`http://localhost:${url.port}/`, { own: true, lookup: (_, __, done) => done(null, [{ address: "169.254.169.254", family: 4 }]) })).rejects.toThrow(/may not/);
-    expect((await ask(`http://localhost:${url.port}/`, { own: true })).status).toBe(200);
+    await expect(open(`http://user@127.0.0.1:${url.port}/`, { own: true })).rejects.toThrow(/may not/);
+    expect((await ask(ownAddress(`http://localhost:${url.port}/`, true), { own: true })).status).toBe(200);
+    // Only a literal chosen by the owner can reach loopback.
+    await expect(open(`http://model.test:${url.port}/`, {
+      own: true, lookup: (_, __, done) => done(null, [{ address: "127.0.0.1", family: 4 }, { address: "::1", family: 6 }]),
+    })).rejects.toThrow(/may not/);
+  });
+
+  it("checks both host aliases at the socket without changing a saved address", async () => {
+    vi.stubEnv("SWITCHYARD_MODEL_HOST", "host.lima.internal");
+    for (const [url, expected] of [
+      [ownAddress("localhost:1234", true), "host.lima.internal"],
+      ["http://host.docker.internal:11434/v1", "host.docker.internal"],
+    ]) {
+      let lookedUp = "";
+      await expect(open(url, { own: true, lookup: (host, _, done) => {
+        lookedUp = host;
+        done(null, [{ address: "169.254.169.254", family: 4 }, { address: "8.8.8.8", family: 4 }, { address: "::1", family: 6 }]);
+      } })).rejects.toThrow(/may not/);
+      expect(lookedUp).toBe(expected);
+    }
   });
 
   it("reads line by line, whatever the pieces are", async () => {

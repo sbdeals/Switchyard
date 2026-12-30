@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
-import { readdirSync } from "node:fs";
+import { readdirSync, readlinkSync } from "node:fs";
 import path from "node:path";
 import type { RouteRequest } from "../compute-router/types";
 import { directoryStamp, publish, readRegular, storageFailure } from "./storage";
@@ -41,7 +41,17 @@ export function defaultDirectory() {
 
 export function projectPath(baseDir: string, projectId: string) {
   requireValid(isWireId(projectId));
-  return path.resolve(/*turbopackIgnore: true*/ baseDir, digest(process.env.DOKPLOY_URL ?? "", projectId));
+  const directory = path.resolve(/*turbopackIgnore: true*/ baseDir, digest(process.env.DOKPLOY_URL ?? "", projectId));
+  // Pin only macOS's two system aliases. Resolving the whole path here
+  // would hide symlinked parents from prepare() before it creates the lock.
+  const alias = process.platform === "darwin" && directory.match(/^\/(?:var|tmp)(?=\/)/)?.[0];
+  if (alias) {
+    try {
+      const target = readlinkSync(alias);
+      if (target === "private" + alias || target === "/private" + alias) return "/private" + directory;
+    } catch { /* A regular directory still goes through the usual checks. */ }
+  }
+  return directory;
 }
 
 function binding(envelope: SwitchyardEnvelope) {

@@ -167,6 +167,9 @@ async function mayVisit(rawHost, port, worker) {
   if (isIP(host)) addresses = [{ address: host, family: isIP(host) }];
   else if (!host.includes(".") || HOME_NAME.test(host)) return no(HOME);
   else {
+    // Resolvers disagree on abbreviated, octal and hexadecimal IPv4 addresses.
+    // Only accept numeric hosts that passed isIP above.
+    if (host.split(".").every((label) => /^(?:\d*|0x[\da-f]*)$/.test(label))) return no(HOME);
     addresses = await lookup(host, { all: true }).catch(() => []);
     if (!addresses.length && !UPSTREAM) return no("there is no such address");
   }
