@@ -76,7 +76,12 @@ jobs:
         run: npm pack --dry-run
 
   desktop:
-    runs-on: ubuntu-latest
+    name: ${{ matrix.machine == 'ubuntu-latest' && 'desktop' || format('desktop on {0}', matrix.machine) }}
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.machine }}
     defaults:
       run:
         working-directory: desktop

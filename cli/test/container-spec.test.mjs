@@ -59,10 +59,8 @@ test("only Colima maps both Mac model hostnames and recreates dashboards missing
   const cfg = defaultConfig("docker-desktop");
   const colima = renderContainer(cfg, "1.0.0", true);
   const desktop = renderContainer(cfg, "1.0.0");
-  const linux = renderContainer(defaultConfig("linux"), "1.0.0", true);
-  const extraHosts = plan => plan.runArgs.filter(arg => arg.startsWith("--add-host"));
   assert.ok(colima.runArgs.includes("SWITCHYARD_MODEL_HOST=host.lima.internal"));
-  assert.deepEqual(extraHosts(colima), [
+  assert.deepEqual(colima.runArgs.filter(arg => arg.startsWith("--add-host")), [
     "--add-host=host.lima.internal:host-gateway",
     "--add-host=host.docker.internal:host-gateway",
   ]);
@@ -70,11 +68,27 @@ test("only Colima maps both Mac model hostnames and recreates dashboards missing
   assert.notEqual(colima.hash, "af1e1bab27622fa036708bc35e1d10920b4a69ad1b7c870bc91cb95c38085705");
   assert.equal(colima.hash, renderContainer(cfg, "1.0.0", true).hash);
   assert.notEqual(colima.hash, desktop.hash);
-  for (const plan of [desktop, linux]) {
-    assert.deepEqual(extraHosts(plan), []);
-    assert.ok(!plan.runArgs.some(arg => arg.startsWith("SWITCHYARD_MODEL_HOST=")));
-  }
-  assert.deepEqual(linux, renderContainer(defaultConfig("linux"), "1.0.0"));
+});
+
+function assertNoColimaHosts(plan) {
+  assert.deepEqual(plan.runArgs.filter(arg => /^(--add-host|SWITCHYARD_MODEL_HOST)(=|$)/.test(arg)), []);
+  assert.ok(!Object.hasOwn(plan.runEnv, "SWITCHYARD_MODEL_HOST"));
+}
+
+test("Linux Swarm ignores the Colima flag and omits host mappings", () => {
+  const cfg = defaultConfig("linux");
+  const plan = renderContainer(cfg, "1.0.0", true);
+  assertNoColimaHosts(plan);
+  assert.deepEqual(plan, renderContainer(cfg, "1.0.0"));
+});
+
+test("Windows Electron and Mac Docker Desktop keep the original dashboard hash without Colima host mappings", () => {
+  const cfg = defaultConfig("docker-desktop");
+  const plan = renderContainer(cfg, "1.0.0", false);
+  assertNoColimaHosts(plan);
+  assert.deepEqual(plan, renderContainer(cfg, "1.0.0"));
+  // Electron's runningDashboard must recognize the pre-Colima Desktop label.
+  assert.equal(plan.hash, "632f5278c809f602dca730146d1a6c8105c2e0b18a4d0dc060caa3211b3efbbe");
 });
 
 test("only an enabled alternate Desktop ingress port changes Agent app links", () => {

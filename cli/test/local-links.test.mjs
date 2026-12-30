@@ -28,14 +28,19 @@ async function listen(t, handler) {
   return server.address().port;
 }
 
-test("local routing respects the selected endpoint, proxy and configured port", () => {
+test("Linux Swarm keeps Traefik auto-domains and never selects Desktop link printing", () => {
+  assert.deepEqual(deployRouting(linux), { autoDomain: true });
+  assert.deepEqual(deployRouting({ ...linux, localIngress: true }), { autoDomain: true });
+  for (const localIngress of [false, true]) {
+    assert.deepEqual(deployRouting({ ...linux, skipTraefik: true, localIngress }), { autoDomain: false });
+  }
+});
+
+test("Desktop routing respects the selected endpoint, proxy and configured port", () => {
   assert.equal(deployRouting({ ...desktop, skipTraefik: false }).localOnly, true);
   assert.equal(deployRouting(desktop).localPort, undefined);
   assert.equal(deployRouting({ ...desktop, localIngress: true }).localPort, 8080);
   assert.deepEqual(deployRouting({ ...desktop, localIngress: true, dokployUrl: "https://remote.example.test" }), { autoDomain: true });
-  assert.deepEqual(deployRouting(linux), { autoDomain: true });
-  assert.deepEqual(deployRouting({ ...linux, skipTraefik: true }), { autoDomain: false });
-  assert.equal(deployRouting({ ...linux, skipTraefik: true, localIngress: true, localIngressHttpPort: 9085 }).localPort, 9085);
 });
 
 test("deploy --domain with local ingress off stops before sign-in or upload", async (t) => {

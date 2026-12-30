@@ -1,7 +1,15 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hostOf, isAllowedAddress, ownAddress } from "./address";
 
-afterEach(() => vi.unstubAllEnvs());
+beforeEach(() => {
+  vi.stubEnv("SWITCHYARD_HOST_IP", undefined);
+  vi.stubEnv("SWITCHYARD_COMPUTER_MEMORY", undefined);
+  vi.stubEnv("SWITCHYARD_MODEL_HOST", undefined);
+});
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+});
 
 describe("an address of one's own", () => {
   it.each([
@@ -31,9 +39,18 @@ describe("an address of one's own", () => {
     expect(ownAddress("http://[::1]:8080", true)).toBe("http://[::1]:8080/v1");
   });
 
+  it("maps owner loopback to host.docker.internal on Windows Docker Desktop and Mac Docker Desktop (Electron)", () => {
+    vi.stubEnv("SWITCHYARD_COMPUTER_MEMORY", "8589934592");
+    for (const host of ["localhost", "127.0.0.1", "[::1]", "host.docker.internal"]) {
+      const typed = `http://${host}:1234/v1/`;
+      expect(ownAddress(typed, true)).toBe("http://host.docker.internal:1234/v1");
+      expect(() => ownAddress(typed)).toThrow();
+    }
+    expect(() => ownAddress("host.lima.internal:1234", true)).toThrow();
+  });
+
   it("uses the Mac host alias only on Colima", () => {
     vi.stubEnv("SWITCHYARD_COMPUTER_MEMORY", "8589934592");
-    expect(ownAddress("localhost:1234", true)).toBe("http://host.docker.internal:1234/v1");
     vi.stubEnv("SWITCHYARD_MODEL_HOST", "untrusted.example");
     expect(ownAddress("localhost:1234", true)).toBe("http://host.docker.internal:1234/v1");
     expect(() => ownAddress("host.lima.internal:1234", true)).toThrow();
@@ -46,9 +63,12 @@ describe("an address of one's own", () => {
     }
   });
 
-  it("keeps loopback closed on a server", () => {
+  it("refuses loopback even with allowLocal on a Linux server with SWITCHYARD_HOST_IP", () => {
+    vi.stubGlobal("process", Object.create(process, { platform: { value: "linux" } }));
     vi.stubEnv("SWITCHYARD_HOST_IP", "192.0.2.5");
-    expect(() => ownAddress("localhost:11434", true)).toThrow();
+    for (const host of ["localhost", "127.0.0.1", "[::1]"]) {
+      expect(() => ownAddress(`http://${host}:11434`, true)).toThrow(/this computer's address in your home network/);
+    }
   });
 
   it("refuses alternate loopback spellings, credentials and metadata even for an owner on Colima", () => {

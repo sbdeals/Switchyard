@@ -15,8 +15,9 @@ function render(data: unknown[], editing: string | null = null) {
   return renderToStaticMarkup(createElement(ComputerSection));
 }
 
-it("offers independent access types without opening a form or allowing anything by default", () => {
+it("labels NVIDIA NOCA as Windows only and offers independent access types with no default access", () => {
   const html = render([]);
+  expect(html).toContain("Set up NVIDIA NOCA (Windows only)");
   expect(html).toContain("An owner or admin must approve each action");
   for (const label of ["Desktop", "Browser", "Terminal"]) expect(html).toContain(label);
   expect(html).not.toContain("<form");

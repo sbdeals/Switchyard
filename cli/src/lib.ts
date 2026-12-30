@@ -37,6 +37,7 @@ export {
   dockerPermissionHint,
   containerPortBinding,
   probeDocker,
+  usingColima,
   engineFallbackHint,
   parseJsonLines,
   run,

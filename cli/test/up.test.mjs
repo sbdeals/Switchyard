@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 
-import { defaultConfig, ensureLocalIngress, ensureSwitchyard, isStrongPassword, loadConfig, portFree, renderContainer, saveConfig, upCommand } from "../dist/lib.js";
+import { defaultConfig, ensureLocalIngress, ensureSwitchyard, isStrongPassword, loadConfig, portFree, renderContainer, saveConfig, upCommand, usingColima } from "../dist/lib.js";
 
 const host = (port) => ({ Protocol: "tcp", TargetPort: 3000, PublishedPort: port, PublishMode: "host" });
 
@@ -180,29 +180,57 @@ test("--dokploy-port leaves Dokploy alone when another program uses the new port
 
 const services = (args) => args[1] === "ls" ? { stdout: ["dokploy-postgres", "dokploy-redis", "dokploy"].map((Name) => JSON.stringify({ Name, Replicas: "1/1" })).join("\n") } : undefined;
 
-function desktopSetup(t, options, os = "darwin") {
+function mockPlatform(t, os) {
   const original = Object.getOwnPropertyDescriptor(process, "platform");
-  // A simulated macOS config write needs POSIX fchmod even on Windows.
-  if (process.platform === "win32" && os === "darwin") {
+  // Simulated macOS and Linux config writes need POSIX fchmod even on Windows.
+  if (process.platform === "win32" && os !== "win32") {
     t.mock.method(fs, "fchmodSync", () => {});
     syncBuiltinESMExports();
   }
   Object.defineProperty(process, "platform", { value: os });
   t.after(() => Object.defineProperty(process, "platform", original));
+}
+
+function desktopSetup(t, options, os = "darwin") {
+  mockPlatform(t, os);
   return setup(t, { platform: "docker-desktop", docker: services, ...options });
 }
 
 const colima = "unix:///Users/test/.colima/default/docker.sock";
 const orb = "unix:///Users/test/.orbstack/run/docker.sock";
+const wsl = "tcp://127.0.0.1:2375";
+
+for (const [os, name] of [["linux", "Linux"], ["win32", "Windows"]]) {
+  test(`usingColima rejects a Colima socket and WSL TCP endpoint on ${name}`, async t => {
+    mockPlatform(t, os);
+    setup(t, { dockerHost: colima });
+    assert.equal(await usingColima(), false);
+    process.env.DOCKER_HOST = wsl;
+    assert.equal(await usingColima(), false);
+  });
+}
+
+test("Linux Swarm up skips Colima migration and republishes in host mode only on a port move", async t => {
+  mockPlatform(t, "linux");
+  const { up, state } = setup(t, { platform: "linux", dockerHost: colima, ports: [ingress(3000)] });
+  await assert.rejects(up(), /already has an admin/);
+  assert.equal(state.updates, 0);
+  assert.deepEqual(state.ports, [ingress(3000)]);
+  await assert.rejects(up({ dokployPort: 3300 }), /already has an admin/);
+  assert.equal(state.updates, 1);
+  assert.deepEqual(state.ports, [host(3300)]);
+});
+
 for (const [engine, os, dockerHost, dockerContext, endpoint, expected] of [
   ["Colima socket", "darwin", colima, undefined, orb, "host"],
   ["Colima profile", "darwin", orb, "colima-work", "unix:///Users/test/.colima/work/docker.sock", "host"],
   ["OrbStack context", "darwin", colima, "orbstack", orb, "ingress"],
   ["Mac Docker Desktop", "darwin", undefined, undefined, "unix:///Users/test/.docker/run/docker.sock", "ingress"],
-  ["Windows Docker Desktop", "win32", undefined, undefined, "npipe:////./pipe/dockerDesktopLinuxEngine", "ingress"],
+  ["Windows Docker Desktop (native Electron, npipe)", "win32", undefined, undefined, "npipe:////./pipe/dockerDesktopLinuxEngine", "ingress"],
+  ["WSL (loopback TCP)", "win32", wsl, undefined, undefined, "ingress"],
 ]) {
-  test(`Desktop publishes a fresh Dokploy in ${expected} mode on ${engine}`, async t => {
-    let publish, modelHosts;
+  test(`Desktop publishes Dokploy in ${expected} mode on ${engine} and keeps it on rerun`, async t => {
+    let publish, modelHosts, extraHosts;
     const { state, up } = desktopSetup(t, {
       dockerHost, dockerContext, accepts: "Fixture-1",
       docker: args => {
@@ -213,14 +241,22 @@ for (const [engine, os, dockerHost, dockerContext, endpoint, expected] of [
         }
         if (args[0] === "run" && args.includes("switchyard")) {
           modelHosts = args.filter(arg => arg.startsWith("SWITCHYARD_MODEL_HOST="));
+          extraHosts = args.filter(arg => arg.startsWith("--add-host"));
         }
         return services(args) ?? network(args);
       },
     }, os);
-    state.context = (dockerContext ?? "desktop-linux") + " " + endpoint;
+    if (endpoint) state.context = (dockerContext ?? "desktop-linux") + " " + endpoint;
     await up({ dokployPort: 3010, httpLogs: false });
     assert.equal(publish, `mode=${expected},published=3010,target=3000`);
     assert.deepEqual(modelHosts, expected === "host" ? ["SWITCHYARD_MODEL_HOST=host.lima.internal"] : []);
+    assert.deepEqual(extraHosts, expected === "host" ? [
+      "--add-host=host.lima.internal:host-gateway",
+      "--add-host=host.docker.internal:host-gateway",
+    ] : []);
+    await up({ httpLogs: false });
+    assert.deepEqual([...new Set(state.targets)], [dockerContext ?? dockerHost ?? "desktop-linux"]);
+    assert.deepEqual(state.ports, [expected === "host" ? host(3010) : ingress(3010)]);
     assert.equal(state.updates, 0);
   });
 }

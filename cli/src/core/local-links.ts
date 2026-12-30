@@ -13,10 +13,9 @@ export interface DeployRouting {
 
 export function deployRouting(cfg: SwitchyardConfig): DeployRouting {
   if (!isLocalDokployEndpoint(cfg)) return { autoDomain: true };
+  // The optional Linux demo proxy does not change system Traefik's routing policy.
+  if (cfg.platform === "linux") return { autoDomain: !cfg.skipTraefik };
   // Desktop never installs system Traefik, even with a stale skipTraefik flag.
-  if (cfg.platform === "linux" && (!cfg.skipTraefik || !cfg.localIngress)) {
-    return { autoDomain: !cfg.skipTraefik };
-  }
   return {
     autoDomain: false,
     localOnly: true,
