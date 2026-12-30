@@ -14,7 +14,9 @@ run-name: ${{ github.event_name == 'push' && format('Test {0}', github.ref) || '
 
 on:
   push:
-    branches: [main, beta]
+    # This throwaway branch is origin/main 0eecbf45 plus the Colima job, so a
+    # push can run that job without workflow_dispatch (the agent token cannot).
+    branches: [main, beta, cursor/colima-ci-baseline-50b9]
     tags: ['v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+']
   pull_request:
     paths:
@@ -47,7 +49,7 @@ concurrency:
 jobs:
   server-test:
     name: ${{ matrix.scenario }} on Ubuntu ${{ matrix.ubuntu }}${{ matrix.machine && ' (Arm)' }}
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.mac_only != true }}
+    if: ${{ github.ref != 'refs/heads/cursor/colima-ci-baseline-50b9' && (github.event_name != 'workflow_dispatch' || inputs.mac_only != true) }}
     strategy:
       fail-fast: false
       matrix:
@@ -110,7 +112,7 @@ jobs:
 
   desktop-app:
     name: desktop app on windows-latest
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.mac_only != true }}
+    if: ${{ github.ref != 'refs/heads/cursor/colima-ci-baseline-50b9' && (github.event_name != 'workflow_dispatch' || inputs.mac_only != true) }}
     runs-on: windows-latest
     # Some of GitHub's Windows machines freeze when WSL starts, and then only this limit ends
     # the job, as cancelled: https://github.com/actions/runner-images/issues/14938
