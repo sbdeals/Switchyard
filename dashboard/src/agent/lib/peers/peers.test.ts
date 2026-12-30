@@ -1,6 +1,6 @@
 import { randomInt } from "node:crypto";
 import { once } from "node:events";
-import type { RequestListener, Server } from "node:http";
+import { createServer, type RequestListener, type Server } from "node:http";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { startPeer } from "../../../../../scripts/compute-peer.mjs";
 import { GET, POST } from "@/app/api/agent/peers/route";
@@ -43,15 +43,20 @@ afterEach(() => {
 });
 
 async function worker(name: string, slots = 1) {
+  const model = createServer().listen(0, "127.0.0.1");
+  servers.push(model);
+  await once(model, "listening");
+  const address = model.address();
+  if (!address || typeof address === "string") throw new Error("Test listener missing");
   // Linux's automatically assigned ports can fall outside the invite range.
   for (let attempt = 0; ; attempt++) {
     const port = randomInt(49152, 65536);
     try {
       const { server, code } = await startPeer(["--name", name, "--port", String(port), "--slots", String(slots),
-        "--model", "local:small", "--model-port", "32123"]);
+        "--model", "local:small", "--model-port", String(address.port)]);
       servers.push(server);
       const invite = `${port}.${code}`;
-      return { server, invite, port, code, link: () => read(post({ action: "link", invite })) };
+      return { server, model, invite, port, code, link: () => read(post({ action: "link", invite })) };
     } catch (error) {
       if (attempt >= 10 || !["EADDRINUSE", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
     }
@@ -88,6 +93,16 @@ it("accepts only high loopback port invites and never follows redirects", async 
   }
   expect((await post({ action: "link", invite: peer.invite })).status).toBe(409);
   expect(saw).not.toHaveBeenCalled();
+});
+
+it("shares compute while a model is unavailable and rechecks the port before use", async () => {
+  const peer = await worker("Mac");
+  const [{ id, modelListening }] = (await peer.link()).peers;
+  expect(modelListening).toBe(true);
+  await once(peer.model.close(), "close");
+  expect((await read(get())).peers[0]).toMatchObject({ online: true, modelListening: false, slots: 1 });
+  await expect(peerUpstream(id)).rejects.toThrow(/finish loading/);
+  expect((await read(post({ action: "check" }))).check?.count).toBe(4096);
 });
 
 it("keeps tokens encrypted, blocks paused or revoked models, and revokes on unlink", async () => {

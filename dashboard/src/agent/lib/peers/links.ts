@@ -19,6 +19,7 @@ const paired = z.object({ name, token: z.string().regex(/^[\w-]{43}$/) });
 const capacity = z.object({
   name, cpus: z.int().min(1).max(65535), memoryBytes: z.int().positive(), freeBytes: z.int().nonnegative(),
   diskFreeBytes: z.int().nonnegative(), slots: z.int().min(1).max(32), busy: z.int().nonnegative(),
+  modelListening: z.boolean().optional(),
   model: z.string().max(160).regex(/^[\w][\w.-]*(?:\/[\w][\w.-]*)?(?::[\w.-]+)?$/).refine(value => !value.includes("..")).nullable(),
 }).refine(s => s.busy <= s.slots && s.freeBytes <= s.memoryBytes);
 
@@ -80,8 +81,9 @@ export async function peers(): Promise<Peer[]> {
 
 /** Server use only. Recheck permission after waiting for the worker. */
 export async function peerUpstream(id: string) {
-  const { model, name } = await status(id);
+  const { model, name, modelListening } = await status(id);
   const { port, token } = active(id);
+  if (model && modelListening === false) throw new Refusal("The computer is online. Start its model server or wait for it to finish loading.", 503);
   return { url: origin(port) + "/v1", headers: headers(token), model, name };
 }
 

@@ -1,5 +1,6 @@
 /** Opt in only with two disposable invitations. Both workers are revoked at the end. */
 import { randomBytes } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { it, expect, vi } from "vitest";
 import { changePeer, checkPeers, peers } from "./index";
 import { choosePeer, setPrivate } from "../models/choose";
@@ -28,6 +29,11 @@ it.skipIf(invites?.length !== 2 || process.env.SWITCHYARD_DB !== ":memory:")(
       expect(check.workers.map(w => w.shards)).toEqual(linked.map(p => p.slots));
       const id = ids[1];
       if (linked[1].model) {
+        if (linked[1].modelListening === false) {
+          console.info("Computer online while its model starts. Waiting for the model port.");
+          const until = Date.now() + 60_000;
+          while (Date.now() < until && (await peers())[1]?.modelListening === false) await delay(500);
+        }
         const upstream = await pairedModel(id);
         const result = await say(upstream, { model: upstream.model, max_tokens: 32,
           messages: [{ role: "user", content: "What is 12 plus 19? Reply with only the decimal number." }] }, AbortSignal.timeout(60_000));

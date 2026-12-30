@@ -170,10 +170,13 @@ test("a cold model can begin listening during the startup window and receives on
   const auth = await pair();
   const pending = auth(CHAT, post(question));
   await delay(400);
-  assert.equal((await (await auth("/status")).json()).busy, 1);
+  const starting = await (await auth("/status")).json();
+  assert.equal(starting.busy, 1);
+  assert.equal(starting.modelListening, false);
   host.listen(port, "127.0.0.1");
   await once(host, "listening");
   assert.equal((await pending).status, 200);
+  assert.equal((await (await auth("/status")).json()).modelListening, true);
   assert.equal(count, 1);
 });
 

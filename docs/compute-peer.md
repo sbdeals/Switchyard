@@ -26,7 +26,9 @@ Omit `--homebrew` if Node is on the remote PATH. Use the exact model ID accepted
 
 ### Startup and limits
 
-If the model server refuses a connection while starting, the worker tries again every 250 ms for up to five seconds. A server that remains unavailable returns HTTP 503 through the worker. Wait for it to finish loading before trying again. Once a connection succeeds, the worker sends the chat request only once, even after an HTTP error or a dropped connection. Cancellation stops pending attempts.
+While the model port is closed, Settings shows **Waiting for model**. Other compute stays available. The worker checks only its configured loopback port without sending a prompt. **Use model** appears after the server starts listening and runs a separate tool selection test before saving your choice.
+
+If the model server refuses a connection after the check, the worker tries again every 250 ms for up to five seconds. A server that remains unavailable returns HTTP 503 through the worker. Wait for it to finish loading before trying again. Once a connection succeeds, the worker sends the chat request only once, even after an HTTP error or a dropped connection. Cancellation stops pending attempts.
 
 Chat accepts up to 1 MiB of JSON with text and function tools. Images and files are unsupported. Requested output limits must be between 1 and 32,768 tokens. Each chat has a 15-minute timeout. A full worker returns HTTP 429.
 

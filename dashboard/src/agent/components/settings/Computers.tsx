@@ -81,7 +81,8 @@ export function Computers() {
         <div className="flex items-center gap-2">
           <div className="min-w-0 flex-1">
             <p className="wrap-anywhere text-sm font-medium">{peer.name}{active && " · Selected brain"}</p>
-            <p className="text-[var(--color-fg-muted)]">{problem ? "Status unavailable" : status(peer)}</p>
+            <p className="text-[var(--color-fg-muted)]">{problem ? "Status unavailable" : status(peer)}
+              {!problem && peer.online && model && peer.modelListening === false && " · Waiting for model"}</p>
           </div>
           <Switch on={!peer.paused} disabled={busy} label={`Allow work on ${peer.name}`}
             onChange={on => void send(on ? "resume" : "pause", id)} />
@@ -89,11 +90,11 @@ export function Computers() {
         {editing === id ?
           <div className="flex flex-wrap items-center gap-2">
             <p className="basis-full wrap-anywhere">Send conversations, saved notes and tool results to {model} on {peer.name}?</p>
-            <button type="button" className={button.strong} disabled={busy || !peer.online || !model} onClick={() => void send("use", id)}>Use model</button>
+            <button type="button" className={button.strong} disabled={busy || !peer.online || !model || peer.modelListening === false} onClick={() => void send("use", id)}>Use model</button>
             <button type="button" className={button.quiet} disabled={busy} onClick={() => edit("")}>Cancel</button>
           </div> :
           <div className="flex flex-wrap gap-1">
-            {peer.online && model && !active && <button type="button" disabled={busy} className={button.plain} onClick={() => edit(id)}>Use model</button>}
+            {peer.online && model && peer.modelListening !== false && !active && <button type="button" disabled={busy} className={button.plain} onClick={() => edit(id)}>Use model</button>}
             <button type="button" disabled={busy} className={button.quiet} aria-label={`Unlink ${peer.name}`} onClick={() => void send("unlink", id)}>Unlink</button>
           </div>}
       </div>;

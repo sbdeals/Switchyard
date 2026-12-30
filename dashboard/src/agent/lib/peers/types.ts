@@ -11,6 +11,7 @@ export interface Peer {
   slots: number;
   busy: number;
   model: string | null;
+  modelListening?: boolean;
 }
 
 export interface PeerCheck {

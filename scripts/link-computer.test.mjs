@@ -18,7 +18,8 @@ async function unusedPort() {
   for (let i = 0; i < 10; i++) {
     const server = createServer().listen(randomInt(49152, 65536), "127.0.0.1");
     try { await once(server, "listening"); } catch (error) {
-      if (error.code === "EADDRINUSE") continue;
+      // Windows can reserve an otherwise unused high port for virtualization.
+      if (error.code === "EADDRINUSE" || error.code === "EACCES") continue;
       throw error;
     }
     const { port } = server.address();
@@ -30,6 +31,9 @@ async function unusedPort() {
 }
 
 test("the real stdin program pairs, reports launch settings, and exits on EOF without installing files", { timeout: 10_000 }, async (t) => {
+  const model = createServer(socket => socket.end()).listen(0, "127.0.0.1");
+  t.after(() => model.close());
+  await once(model, "listening");
   const port = await unusedPort();
   const name = "Mac mini's test $(example)";
   const hello = Promise.withResolvers();
@@ -52,7 +56,7 @@ test("the real stdin program pairs, reports launch settings, and exits on EOF wi
   };
   const active = linkComputer([
     "macmini", "--homebrew", "--name", name, "--port", String(port), "--slots", "2",
-    "--model-port", "1234", "--model", "default",
+    "--model-port", String(model.address().port), "--model", "default",
   ], localNode, hello.resolve);
   const code = await Promise.race([hello.promise, active]);
   assert.match(code, new RegExp(`^${port}\\.[a-zA-Z0-9_-]{32}$`));
@@ -64,6 +68,7 @@ test("the real stdin program pairs, reports launch settings, and exits on EOF wi
   const status = await (await fetch(base + "/status", { headers: { authorization: `Bearer ${token}` } })).json();
   assert.equal(status.name, name);
   assert.equal(status.model, "default");
+  assert.equal(status.modelListening, true);
   assert.equal(status.slots, 2);
   child.stdin.end();
   await active;

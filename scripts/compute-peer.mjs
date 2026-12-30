@@ -4,6 +4,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import { once } from "node:events";
 import { statfs } from "node:fs/promises";
 import { createServer, request } from "node:http";
+import { createConnection } from "node:net";
 import { availableParallelism, freemem, totalmem } from "node:os";
 import { pipeline } from "node:stream/promises";
 import { setTimeout as delay } from "node:timers/promises";
@@ -129,6 +130,18 @@ function validateChat(body, model) {
   return !("stop" in body) || text(body.stop) || (Array.isArray(body.stop) && body.stop.every(text));
 }
 
+// Probe only the operator's fixed loopback port. No prompts or HTTP requests.
+// A listener can still reject the model, so selection also tests a tool call.
+function listening(port) {
+  return new Promise((resolve) => {
+    const socket = createConnection({ host: LOOPBACK, port });
+    const finish = (ready) => { socket.destroy(); resolve(ready); };
+    socket.once("connect", () => finish(true));
+    socket.once("error", () => finish(false));
+    socket.setTimeout(500, () => finish(false));
+  });
+}
+
 // A cold model server may still be starting. Only retry a refused TCP connect.
 // Once connected, never replay a request, even if no answer makes it back.
 async function openChat(payload, port, signal) {
@@ -196,10 +209,10 @@ export async function startPeer(args, now = Date.now) {
       return json(res, 200, { revoked: true });
     }
     if (route === "GET /status") {
-      const disk = await statfs(".");
+      const [disk, modelListening] = await Promise.all([statfs("."), modelPort ? listening(modelPort) : undefined]);
       return json(res, 200, {
         name, cpus: availableParallelism(), memoryBytes: totalmem(), freeBytes: freemem(),
-        diskFreeBytes: disk.bavail * disk.bsize, slots, busy: jobs.size, model,
+        diskFreeBytes: disk.bavail * disk.bsize, slots, busy: jobs.size, model, modelListening,
       });
     }
     // Advertise only the operator's alias, even if the model host has others.
