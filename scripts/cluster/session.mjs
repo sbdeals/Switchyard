@@ -10,7 +10,7 @@ import { captureSources, unpackProject } from "./export.mjs";
 import { createBackup } from "./backup.mjs";
 import { createJobs } from "./jobs.mjs";
 import { createWorkspace } from "./workspace.mjs";
-import { createModels } from "./models.mjs";
+import { createWorkloads } from "./workloads.mjs";
 import { createTakeover } from "./takeover.mjs";
 
 const run=promisify(execFile);
@@ -43,7 +43,8 @@ export function createSession({parent,pair,device,link,picker=chooseDirectory,op
   const common={root,selfId:device.id,peerId:pair.device.id,remote};
   const workspace=createWorkspace(common);
   const jobs=createJobs({...common,slots:device.slots,peerSlots:pair.device.slots});
-  const models=createModels({...common,local:device.model || null});
+  const workloads=createWorkloads({parent,pair,device,link,common});
+  const {models,apps}=workloads;
   const sources=async()=>{
     const list=await captureSources({...prefs,root,tolerant:true});
     excluded=Number.isSafeInteger(list.excluded)?list.excluded:0;
@@ -52,8 +53,9 @@ export function createSession({parent,pair,device,link,picker=chooseDirectory,op
   const backup=createBackup({root,sources,remote,intervalMs});
   const takeover=createTakeover({root,backup,expandProject,graceMs});
   const engines={jobs,workspace,backup,models};
+  if (apps) engines.apps=apps;
   const tasks=new Map(), alerts=new Map(), streams=new Set();
-  let stopped=false, wasOnline=false, bootId, nextModelCheck=0, dirty=true, picking=false, lastChange=0, full=false;
+  let stopped=false, wasOnline=false, bootId, nextAppCheck=0, dirty=true, picking=false, lastChange=0, full=false;
   const access=()=>{
     const current=link.current();
     ensure(!stopped && current?.epoch===pair.epoch,"The link changed. Reopen Linked computers.",409);
@@ -72,13 +74,13 @@ export function createSession({parent,pair,device,link,picker=chooseDirectory,op
   function status() {
     const view=access(), info=backup.status();
     return {...view, backup:{...info,alerts:[...new Set([...(info.alerts||[]),...alerts.values()])]},
-      takeover:takeover.status(), models:models.status(), jobs:jobs.status(),
+      takeover:takeover.status(), ...workloads.status(), jobs:jobs.status(),
       projects:prefs.projects.map(({id,label,kind})=>({id,label,kind})), excluded, includeDashboard:prefs.includeDashboard, notes:workspace.notes()};
   }
   function tick() {
     const view=access(), online=!!view.peer.online, paused=view.paused || view.peer.paused;
     task("recovery",()=>takeover.tick({online,paused:Boolean(paused)}));
-    if (paused) {wasOnline=false;return;}
+    if (paused) {wasOnline=false;workloads.interrupt();return;}
     task("jobs",()=>jobs.tick());
     if (online) {
       task("workspace",async()=>{
@@ -87,9 +89,9 @@ export function createSession({parent,pair,device,link,picker=chooseDirectory,op
         if (workspace.notes().length!==before) dirty=true;
       });
     }
-    if (Date.now()>=nextModelCheck) {
-      nextModelCheck=Date.now()+15000;
-      task("models",()=>models.tick());
+    if (Date.now()>=nextAppCheck || wasOnline!==online) {
+      nextAppCheck=Date.now()+3000;
+      task("models",()=>workloads.tick(online));
     }
     // A brief service restart can fit between two heartbeats. Recheck any
     // pending receipts immediately even when the offline grace never elapsed.
@@ -136,6 +138,7 @@ export function createSession({parent,pair,device,link,picker=chooseDirectory,op
       savePrefs({...prefs,includeDashboard:input.includeDashboard});return {};
     }
     ensure(!view.paused && !view.peer.paused,"Resume sharing first.",423);
+    if (action==="accessKey") return workloads.accessKey(input.id);
     if (action==="addProject") {
       ensure(!picking && prefs.projects.length<64,"A folder picker is open or the project limit was reached.",409);
       picking=true;
@@ -170,10 +173,10 @@ export function createSession({parent,pair,device,link,picker=chooseDirectory,op
       if (!stopped && service==="workspace" && workspace.notes().length!==before) dirty=true;
     } finally {streams.delete(req);}
   }
-  function interrupt() { for (const req of streams) req.destroy(); }
+  function interrupt() { workloads.interrupt(); for (const req of streams) req.destroy(); }
   async function close() {
     stopped=true;interrupt();
-    await Promise.allSettled([jobs.close(),models.close(),...tasks.values()]);
+    await Promise.allSettled([jobs.close(),workloads.close(),...tasks.values()]);
     workspace.close();
   }
   return {status,tick,local,handle,close,interrupt,epoch:pair.epoch};

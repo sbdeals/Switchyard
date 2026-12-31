@@ -179,6 +179,39 @@ async function pair(a, b) {
   return code;
 }
 
+test("endpoint access belongs to one approved pair, never status or a replacement peer", {timeout:45000},async t=>{
+  const {laptop:a,desktop:b}=await computers(t);
+  await pair(a,b);
+  const epoch=(await a.status()).revision;
+  const key="z".repeat(43);
+  const location=join(a.root,"pairs",epoch,"workloads.json");
+  await a.stop();
+  const socket=createServer().listen(0,host);
+  await once(socket,"listening");
+  const port=socket.address().port;
+  await new Promise(resolve=>socket.close(resolve));
+  save(location,{epoch,peer:b.device.id,apps:[{id:"sample",port,backendPort:port===49807?49808:49807,token:key}]});
+  await a.start();
+  await together(a,b);
+  const view=await a.status();
+  assert.equal(view.apps.length,1);
+  assert.equal(view.apps[0].enabled,true);
+  assert.ok(!JSON.stringify(view).includes(key));
+  assert.deepEqual(await a.api("accessKey",{id:"sample"}),{token:key});
+  await b.api("accessKey",{id:"sample"},404);
+  await a.api("pause",{paused:true});
+  await a.api("accessKey",{id:"sample"},423);
+  await a.api("pause",{paused:false});
+  await a.stop();
+  save(location,{...read(location),epoch:b.device.id});
+  await a.start();
+  await together(a,b);
+  const refused=await a.status();
+  assert.equal(refused.apps.length,0);
+  assert.equal(refused.serviceWarnings.length,1);
+  await a.api("accessKey",{id:"sample"},404);
+});
+
 function notesAt(directory) {
   const file = join(directory, "workspace.sqlite");
   const db = new DatabaseSync(pathToFileURL(file).href + "?mode=ro&immutable=1", { readOnly: true });

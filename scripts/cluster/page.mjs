@@ -53,7 +53,8 @@ textarea{resize:vertical}::placeholder{color:var(--color-fg-subtle)}:focus-visib
 output{display:block;user-select:all;font:600 22px/1.4 ui-monospace,monospace;letter-spacing:.04em}
 #messages{position:sticky;top:8px;z-index:1}#messages p{margin-top:12px;padding:8px 12px;border-radius:8px;background:var(--color-surface);color:var(--color-fg);border:1px solid var(--color-border-strong)}
 #messages [role=alert]{color:var(--color-danger);border-color:#ff5c5c66}
-#notes p,.warn{white-space:pre-wrap}
+#notes p,.warn,#services p{white-space:pre-wrap}
+.list:empty{display:none}
 dialog{margin:auto;padding:24px;border-radius:16px;border:1px solid var(--color-border-strong);width:min(26rem,92%);color:inherit;overflow-wrap:anywhere}
 dialog::backdrop{background:#0009}dialog .buttons{justify-content:end;margin-top:20px}
 @media(max-width:1023px){main{padding-top:32px}section{grid-template-columns:minmax(0,1fr);gap:16px}}
@@ -91,6 +92,7 @@ dialog::backdrop{background:#0009}dialog .buttons{justify-content:end;margin-top
           <div class="buttons"><button class="danger" id="unlink">Unlink computer</button></div></div>
       </details>
       <details id="work"><summary>Work and models</summary><div>
+        <div id="services" class="list"></div><p id="serviceWarnings" class="warn"></p>
         <div class="line"><div><h3 id="running"></h3><p>If a computer disconnects, the other finishes replicated checks.</p></div><button id="check">Test connection</button></div>
         <div class="line"><div><h3>File check</h3><p>Both computers verify the files you choose. Up to 1 MB total.</p></div><button id="verify">Choose files</button><input id="files" type="file" multiple hidden></div>
         <div id="jobs" class="list"></div><div id="models" class="list"></div>
@@ -191,6 +193,12 @@ function client() {
     $(id).replaceChildren(...lines);
   }
 
+  function canCopy(s, service) {
+    return s.peer && !s.paused && !s.peer.paused && service?.enabled === true;
+  }
+  function serviceFor(s, id) {
+    return id === "inference" ? s.inference : s.apps?.find(app => app.id === id);
+  }
   function render(s) {
     const { self, peer, invite, pending, requesting, jobs, models, backup, paused } = s;
     const online = !!peer && (peer.online ?? s.connected), sharing = online && !paused && !peer.paused;
@@ -224,7 +232,7 @@ function client() {
         : invite ? "Enter this code on the other computer before " + time(invite.expiresAt) + "." : "");
       text("pairingCode", String(pending?.code ?? invite?.code ?? ""));
     }
-    show("work", peer || jobs?.jobs?.length || models?.local?.model);
+    show("work", peer || jobs?.jobs?.length || models?.local?.model || s.apps?.length || s.inference || s.serviceWarnings?.length);
     $("check").dataset.blocked = !sharing;
     $("verify").dataset.blocked = !sharing;
     text("running", jobs ? count(jobs.running, "job") + " running" : "Shared work");
@@ -234,11 +242,26 @@ function client() {
       words(...Object.entries(job.byDevice || {}).map(([id,n]) => device(id) + " × " + n),
         job.takeovers && count(job.takeovers, "takeover"), job.replicated && "Replicated"),
     ]));
-    list("models", ["local", "remote"].flatMap(side => {
-      const model = models?.[side];
-      if (!model?.model) return [];
-      return [[model.model, words(side === "local" ? self.name : peer?.name, model.online ? "Online" : "Offline", models.selected === side && "Selected")]];
+    const computer = side => side === "local" ? self.name : side === "remote" ? peer?.name : null;
+    const sides = ["local", "remote"];
+    const names = new Set(sides.map(side => models?.[side]?.model).filter(Boolean));
+    names.delete(s.inference?.model);
+    list("models", Array.from(names, name => [name, words(...sides.map(side => {
+      const model = models[side];
+      return model?.model === name && computer(side) + (model.online ? models.selected === side ? " (selected)" : " (online)" : " (offline)");
+    }))]));
+    const services = (s.apps || []).map(app => [app.id, app.label || app.id, app]);
+    if (s.inference) services.unshift(["inference", s.inference.model, s.inference]);
+    list("services", services.map(([id, name, service]) => {
+      const selected = computer(service.selected);
+      const route = paused || peer?.paused ? "Sharing paused" : !service.enabled ? "Disabled"
+        : selected ? "Serving on " + selected : "Unavailable";
+      const url = service.port ? "http://127.0.0.1:" + service.port + (id === "inference" ? "/v1" : "") : "";
+      const writes=service.writer && service.writer!==service.selected && computer(service.writer);
+      return [name, words(route, service.readOnly && "Read-only", writes && "Writes on " + writes) + (url ? "\n" + url : ""),
+        canCopy(s, service) && "accessKey", "Copy API key", id];
     }));
+    text("serviceWarnings", s.serviceWarnings?.join("\n"));
 
     const recovery = s.takeover;
     const copies = recovery?.copies || [];
@@ -330,15 +353,22 @@ function client() {
     text("error");
     text("notice", action === "addProject" ? "Choose a folder on this computer." : "Working…");
     try {
+      if (action === "accessKey" && (!canCopy(state, serviceFor(state, body.id)) || !navigator.clipboard?.writeText)) {
+        throw new Error();
+      }
       const response = await api(action, body);
+      if (action === "accessKey") {
+        if (typeof response.token !== "string" || !response.token) throw new Error();
+        await navigator.clipboard.writeText(response.token);
+      }
       if (action === "pair") $("code").value = "";
       if (action === "note" && body.text === $("noteText").value.trim()) $("noteText").value = "";
-      const done = { backup: "Backup requested.", check: "Connection test started.", verify: "File check started.", note: "Note saved." };
+      const done = { backup: "Backup requested.", check: "Connection test started.", verify: "File check started.", note: "Note saved.", accessKey: "API key copied." };
       text("notice", action === "restore" ? "Recovered to " + response.directory : done[action]);
       if (action !== "restore") timer = setTimeout(() => text("notice"), 5000);
     } catch (error) {
       text("notice");
-      text("error", error.message);
+      text("error", action === "accessKey" ? "Couldn’t copy the API key. Check sharing and clipboard access." : error.message);
     } finally {
       busy = false;
       await refresh();
@@ -350,7 +380,7 @@ function client() {
     const revision = state.revision;
     text("questionText", question);
     text("confirm", label);
-    $("confirm").className = action === "restore" || action === "verify" ? "strong" : "danger";
+    $("confirm").className = ["restore", "verify", "accessKey"].includes(action) ? "strong" : "danger";
     $("confirm").onclick = () => {
       $("question").close();
       if (state.revision !== revision) return text("error", "The linked computer changed. Check the connection and try again.");
@@ -398,7 +428,13 @@ function client() {
   $("unlink").onclick = () => confirmAction("Unlink " + state.peer.name + " and stop sharing work and backups?", "Unlink", "unlink");
   $("settings").addEventListener("click", event => {
     const { action, id } = event.target.dataset;
-    if (action === "openCopy") {
+    if (action === "accessKey") {
+      const service = serviceFor(state, id);
+      if (canCopy(state, service)) {
+        const name = id === "inference" ? service.model : service.label || id;
+        confirmAction("Copy the API key for " + name + " to your clipboard? Only paste it into a trusted app.", "Copy API key", action, { id });
+      }
+    } else if (action === "openCopy") {
       if (state.takeover.copies.some(row => row.id === id)) send(action, { id });
     } else if (action === "restore") {
       const copy = state.backup.incoming.find(row => row.id === id && row.healthy);

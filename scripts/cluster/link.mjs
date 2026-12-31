@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { rpc } from "./transport.mjs";
 import { checkDevice, reading, same, save, read, body, json, ensure, isId, bad } from "./core.mjs";
 
-export function tunnel({ alias, port, forward, spawnSsh = spawn }) {
+export function tunnel({ alias, port, forward, spawnSsh = spawn, announce = false }) {
   let child, attempts=0, restart=0, closing=false, trouble="";
   const local = "127.0.0.1:" + forward + ":127.0.0.1:" + port;
   function start() {
@@ -14,10 +14,15 @@ export function tunnel({ alias, port, forward, spawnSsh = spawn }) {
     const args = ["-T","-x","-a","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",
       "-o","UpdateHostKeys=no","-o","ControlPath=none","-o","ExitOnForwardFailure=yes",
       "-o","ServerAliveInterval=4","-o","ServerAliveCountMax=2","-o","ConnectTimeout=6",
-      "-o","PermitLocalCommand=no","-L",local,"-R",local,alias,"cat >/dev/null"];
+      "-o","PermitLocalCommand=no","-L",local,"-R",local,alias,announce?"echo ready && cat >/dev/null":"cat >/dev/null"];
     const exe=process.platform==="win32" ? join(process.env.SystemRoot,"System32","OpenSSH","ssh.exe") : "/usr/bin/ssh";
-    const connection = spawnSsh(exe,args,{windowsHide:true,stdio:["pipe","ignore","pipe"]});
+    const connection = spawnSsh(exe,args,{windowsHide:true,stdio:["pipe",announce?"pipe":"ignore","pipe"]});
     child = connection;
+    // Separate replication channels have no application heartbeat. OpenSSH
+    // runs the fixed command after setting up both requested forwards.
+    if (announce) connection.stdout.on("data",data=>{
+      if (connection===child && data.toString().trim()==="ready") { attempts=0; trouble=""; }
+    });
     let info = "";
     connection.stdin.on("error",()=>{});
     connection.stderr.on("data",data=>{if (info.length<4096) info+=data.toString()});

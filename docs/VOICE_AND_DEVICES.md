@@ -1,6 +1,6 @@
 # Voice and linked computers
 
-[Linked computers](linked-computers.md) now runs independently on Windows and macOS. Its signed-in user services persist pairing, distribute checks, synchronize project notes, transfer approved snapshots and recover read-only project copies after a disconnect. The temporary dashboard worker below is still used for the MLX model pilot.
+[Linked computers](linked-computers.md) runs independently on Windows and macOS. Its signed-in user services persist pairing, distribute checks, synchronize project notes, transfer approved snapshots and recover read-only project copies after a disconnect. The [Docker and model drill](../scripts/ha/README.md) adds HTTP routing, synchronous PostgreSQL standby reads and failover for an explicitly enrolled text model. The temporary dashboard worker below is still used for the MLX model pilot.
 
 The first target is a Windows laptop using a Mac for inference. A user should be able to interrupt a spoken request, change the target computer and see one result. If a machine drops, continue work that is safe to repeat. Keep an independently recoverable project copy for everything else.
 
