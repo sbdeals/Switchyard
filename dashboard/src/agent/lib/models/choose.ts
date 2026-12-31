@@ -20,11 +20,13 @@ import { follow, forgetWords, tryOut } from "./local";
 import { forgetOffer, headersFor, offered, ownModels, rememberOffer, tooSmall, type Outside } from "./offered";
 import { plain } from "./ollama";
 import { EFFORTS, WITH_BUDGET } from "./options";
+import { pairedModel } from "./peer";
 import { cancelSignIn, planModels, planWay, signOut, startSignIn, whyPlanNot } from "./plan";
 import { knock, Refused, say, usesTool } from "./say";
 import { clearProblem, noteProblem, stopOutside, tellState, timeLeft } from "./state";
 import type { BrainId, Chosen, ModelOption, SignIn } from "./types";
 import { ask } from "./web";
+import { cloudVoice } from "../voice/providers";
 
 /** What the owner wanted last: a model of this computer by its id, or one of the other ways. A download can take an hour, and they may think of something else. */
 const g = globalThis as unknown as { __switchyardBrainWish?: { last: string | null } };
@@ -51,8 +53,8 @@ async function changed(): Promise<void> {
 
 async function answerWith(owner: Actor, id: BrainId, chosen: Chosen, more: Partial<Settings["brain"]> = {}): Promise<void> {
   const before = getSettings("brain");
-  changeSettings("brain", { ...more, id, model: chosen.model, choices: { ...before.choices, [id]: chosen } });
-  if (before.id !== id || before.model !== chosen.model) written(owner, "brain.choose", `Chose ${asBrain(id, chosen).label}`);
+  changeSettings("brain", { ...more, id, model: chosen.model, choices: { ...before.choices, [id]: chosen }, ...(id === "local" ? { privatePeer: null } : {}) });
+  if (before.id !== id || before.model !== chosen.model || before.choices[id]?.peerId !== chosen.peerId) written(owner, "brain.choose", `Chose ${asBrain(id, chosen).label}`);
   await changed();
 }
 
@@ -102,7 +104,7 @@ async function bring(owner: Actor, engine: Engine, id: string, model: Model | un
   await tryOut(chosen, { signal, step: (share, note) => progress(from + (1 - from) * share, note) }, (local) => {
     const { id: now, choices } = getSettings("brain");
     const answers = wish.last === id || !now;
-    changeSettings("brain", { choices: { ...choices, local }, ...(answers ? { id: "local" as const, model: local.model } : {}) });
+    changeSettings("brain", { choices: { ...choices, local }, ...(answers ? { id: "local" as const, model: local.model, privatePeer: null } : {}) });
     if (answers) written(owner, "brain.choose", `Chose ${asBrain("local", local).label}`);
   });
   await changed();
@@ -252,6 +254,36 @@ export async function enterKey(owner: Actor, id: Company, typed: unknown): Promi
   await answerWith(owner, id, chosen);
 }
 
+/** Only the owner can opt in to sending conversations to a particular pairing. */
+export async function choosePeer(owner: Actor, value: unknown): Promise<void> {
+  openToOutside();
+  const choice = z.strictObject({ id: z.string().regex(/^peer_[a-z0-9]+_[a-f0-9]{10}$/), model: z.string().min(1).max(160), consent: z.literal(true) }).safeParse(value);
+  if (!choice.success) throw new Refusal("Confirm that this paired computer may receive your conversations and tool results.");
+  const peerId = choice.data.id;
+  const before = chosenBrain();
+  const { url, headers, model, name } = await pairedModel(peerId, choice.data.model);
+  const listing = await ask<{ data?: { id: string; context_length?: number }[] }>(`${url}/models`, { headers, timeoutMs: 10_000 }).catch(() => null);
+  const models = listing?.json?.data;
+  if (listing?.status !== 200 || !Array.isArray(models) || models.length !== 1 || models[0]?.id !== model) {
+    throw new Refusal("The paired computer didn't offer the expected model.", 502);
+  }
+  const room = models[0].context_length ?? CONTEXT;
+  if (!Number.isSafeInteger(room) || room < LEAST_CONTEXT) throw new Refusal("This model needs a context length of at least 64,000 tokens.");
+  const said = await usesTool(await switchyardTools(), TRY_MOST, async (body) => {
+    const way = await pairedModel(peerId, model);
+    return say(way, { model, ...body }, AbortSignal.timeout(5 * 60_000)).catch(() => {
+      throw new Refusal("The paired computer couldn't answer the test question. Check its model and try again.", 502);
+    });
+  });
+  if (!said) throw new Refusal("The paired model couldn't use a Switchyard tool. Choose another model.");
+  // A slow test must not override a newer choice or authorize a replacement model.
+  await pairedModel(peerId, model);
+  const now = chosenBrain();
+  if ((before && modelKey(before)) !== (now && modelKey(now))) throw new Refusal("The active model changed during the test. Choose again.", 409);
+  wish.last = "peer";
+  await answerWith(owner, "peer", { peerId, model, name: `${model} (${name})`, contextLength: room, maxOutput: 32_768, vision: false, price: null });
+}
+
 /** A brain at an address of the owner's. Returns what there is to choose from, if it isn't clear which one is meant. */
 export async function enterAddress(owner: Actor, { url, key: typed, model }: { url: unknown; key?: unknown; model?: unknown }): Promise<{ models: ModelOption[] } | null> {
   openToOutside();
@@ -344,12 +376,17 @@ export async function setModelOptions(owner: Actor, value: unknown): Promise<voi
   await changed();
 }
 
-/** While it is on, only a model on this computer answers. What was chosen before is kept for later. */
-export async function setPrivate(owner: Actor, on: boolean): Promise<void> {
-  if (getSettings("brain").private === on) return;
-  changeSettings("brain", { private: on });
+/** The ordinary private switch is strictly local. Only an explicit, current pairing can be pinned instead. */
+export async function setPrivate(owner: Actor, on: boolean, privatePeer: string | null = null): Promise<void> {
+  const before = getSettings("brain");
+  if (privatePeer !== null && (!on || !privatePeer || before.private || chosenBrain()?.peerId !== privatePeer)) {
+    throw new Refusal("The selected computer changed. Check your model and try again.", 409);
+  }
+  if (before.private === on && before.privatePeer === privatePeer) return;
+  changeSettings("brain", { private: on, privatePeer });
+  if (on && cloudVoice(getSettings("voice").provider)) changeSettings("voice", { provider: "agent" });
   if (on) { stopOutside(); cancelSignIn(); }
-  written(owner, "brain.private", `Switched private mode ${on ? "on" : "off"}`);
+  written(owner, "brain.private", privatePeer ? "Restricted models to the selected paired computer" : `Switched private mode ${on ? "on" : "off"}`);
   await changed();
 }
 
@@ -360,6 +397,7 @@ export async function setLimit(owner: Actor, dollars: unknown): Promise<void> {
   const limit = dollars === null ? null : Math.round((dollars as number) * 100) / 100;
   if (getSettings("brain").monthlyLimit === limit) return;
   changeSettings("brain", { monthlyLimit: limit });
+  if (limit !== null && cloudVoice(getSettings("voice").provider)) changeSettings("voice", { provider: "agent" });
   written(owner, "brain.limit", limit === null ? "Took the limit for paid brains away" : `Set a limit of $${limit} a month for paid brains`);
   clearProblem();
 }

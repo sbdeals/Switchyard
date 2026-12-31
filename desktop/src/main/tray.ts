@@ -1,7 +1,9 @@
 import { join } from "node:path";
 
-import { clipboard, dialog, Menu, nativeImage, Tray } from "electron";
+import { clipboard, dialog, Menu, nativeImage, shell, Tray } from "electron";
 
+import { linkedComputersLauncher } from "./linked-computers.js";
+import { log } from "./logging.js";
 import type { Phase } from "./orchestrator.js";
 import type { UpdateChannel } from "./settings.js";
 
@@ -130,6 +132,16 @@ export function createTray(deps: TrayDeps): void {
   refreshTray(deps);
 }
 
+async function openLinkedComputers(deps: TrayDeps): Promise<void> {
+  // A menu can outlive an installation. Check again at the moment of use.
+  const launcher = linkedComputersLauncher();
+  if (!launcher) return refreshTray(deps);
+  try {
+    if (!(await shell.openPath(launcher))) return;
+  } catch { /* Native errors can contain paths. */ }
+  log("Could not open Linked computers. Check the companion installation.");
+}
+
 /** Rebuild the context menu to match the current phase. */
 export function refreshTray(deps: TrayDeps): void {
   if (!tray || tray.isDestroyed()) return;
@@ -144,6 +156,10 @@ export function refreshTray(deps: TrayDeps): void {
       label: phase === "ready" ? "Open dashboard" : "Show Switchyard",
       click: () => deps.showWindow(),
     },
+    ...(linkedComputersLauncher() ? [{
+      label: "Linked computers",
+      click: () => void openLinkedComputers(deps),
+    }] : []),
     {
       label: "Open Dokploy in browser",
       enabled: phase === "ready",

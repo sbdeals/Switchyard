@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useLayoutEffect, useRef } from "react";
-import { ArrowUp, AudioLines, Mic, Square, VolumeX, X } from "lucide-react";
+import { ArrowUp, AudioLines, Mic, MicOff, Square, VolumeX, X } from "lucide-react";
 import { cn } from "@/agent/lib/utils";
 import type { VoiceControls } from "./use-voice";
 
@@ -25,7 +25,11 @@ export function Composer({ name, text, onText, onSend, onStop, answering, disabl
   start?: React.ReactNode;
 }) {
   const { state } = voice;
-  const talking = state === "opening" || state === "listening" || state === "understanding";
+  const sendText = () => {
+    if (voice.inCall) voice.stop();
+    onSend();
+  };
+  const talking = !voice.inCall && (state === "opening" || state === "listening" || state === "understanding");
   // What was typed before stays, and comes back when the person has said something else.
   const shown = talking ? voice.heard : text;
   const field = useRef<HTMLTextAreaElement>(null);
@@ -41,7 +45,8 @@ export function Composer({ name, text, onText, onSend, onStop, answering, disabl
     <div
       className={cn(
         "flex flex-wrap items-end gap-1.5 rounded-[20px] border bg-[var(--color-bg-elevated)] py-2 pl-4 pr-2 shadow-[0_18px_60px_-24px_#7c3aed66] transition-colors",
-        state === "listening" ? "border-[var(--color-brand)]" : "border-[var(--color-border-control)] focus-within:border-[var(--color-brand)]",
+        voice.callName && "@container justify-end",
+        state === "listening" && !voice.muted ? "border-[var(--color-brand)]" : "border-[var(--color-border-control)] focus-within:border-[var(--color-brand)]",
       )}
     >
       {start}
@@ -52,15 +57,19 @@ export function Composer({ name, text, onText, onSend, onStop, answering, disabl
         value={shown}
         readOnly={talking}
         aria-label={`Message to ${name}`}
-        placeholder={state === "listening" ? (voice.held ? "Let go when you're done" : "Listening…") : voice.asks ? "Allow the microphone…" : talking ? "One moment…" : `Ask ${name} anything…`}
-        onChange={(event) => onText(event.target.value)}
+        placeholder={voice.inCall ? "Type to end the call" : state === "listening" ? (voice.held ? "Let go when you're done" : "Listening…") : voice.asks ? "Allow the microphone…" : talking ? "One moment…" : `Ask ${name} anything…`}
+        onChange={(event) => { if (voice.inCall) voice.stop(); onText(event.target.value); }}
         onKeyDown={(event) => {
           // Enter that finishes a word in a Japanese or Chinese keyboard is not "send".
           if (talking || event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
           event.preventDefault();
-          if (!answering && !disabled && text.trim()) onSend();
+          if (!answering && !disabled && text.trim()) sendText();
         }}
-        className="max-h-[200px] min-w-0 flex-1 resize-none self-center bg-transparent py-2 text-[15px] leading-relaxed outline-none placeholder:text-[var(--color-fg-subtle)]"
+        className={cn(
+          "max-h-[200px] min-w-0 flex-1 resize-none self-center bg-transparent py-2 text-[15px] leading-relaxed outline-none placeholder:text-[var(--color-fg-subtle)]",
+          // Keep the attachment button beside the text and put the named call controls below on narrow screens.
+          voice.callName && "@max-[25rem]:basis-[calc(100%-2.5rem)]",
+        )}
       />
       <p role="status" className="sr-only">{voice.said && `You said: ${voice.said}`}</p>
       {voice.on && <VoiceButtons name={name} voice={voice} talking={talking} />}
@@ -76,7 +85,7 @@ export function Composer({ name, text, onText, onSend, onStop, answering, disabl
       ) : (
         <button
           type="button"
-          onClick={() => (talking ? voice.done() : onSend())}
+          onClick={() => (talking ? voice.done() : sendText())}
           disabled={talking ? state !== "listening" : disabled || !text.trim()}
           title="Send"
           className={cn(round, "bg-[var(--color-brand-strong)] text-white hover:bg-[var(--color-brand-deep)]")}
@@ -93,6 +102,17 @@ function VoiceButtons({ name, voice, talking }: { name: string; voice: VoiceCont
   const { state, handsFree } = voice;
   /** The finger or the mouse was there already when the click comes. A keyboard or a screen reader only clicks. */
   const touched = useRef(false);
+  if (voice.inCall) {
+    const mute = voice.muted ? "Unmute microphone" : "Mute microphone";
+    return <>
+      <button type="button" onClick={voice.toggleMute} aria-pressed={voice.muted} disabled={state === "opening"}
+        className={cn(round, quiet)} title={mute} aria-label={mute}>
+        {voice.muted ? <MicOff className="size-[18px]" /> : <Mic className="size-[18px]" />}
+      </button>
+      <button type="button" onClick={voice.stop} className={cn(round, "bg-[var(--color-brand-soft)] text-[var(--color-brand)]")}
+        aria-label="End call" title="End call (Esc)"><X className="size-[18px]" /></button>
+    </>;
+  }
   const end = handsFree ? "End the conversation by voice" : talking ? "Don't send it" : "Be quiet";
   return (
     <>
@@ -101,10 +121,10 @@ function VoiceButtons({ name, voice, talking }: { name: string; voice: VoiceCont
           type="button"
           aria-pressed={handsFree}
           onClick={() => voice.setHandsFree(!handsFree)}
-          title={handsFree ? end : "Talk back and forth, without clicking again"}
-          className={cn(round, handsFree ? "bg-[var(--color-brand-soft)] text-[var(--color-brand)]" : quiet)}
+          title={handsFree ? end : voice.callName ? `Send microphone audio to ${voice.callName}` : "Talk back and forth, without clicking again"}
+          className={cn(round, handsFree ? "bg-[var(--color-brand-soft)] text-[var(--color-brand)]" : quiet, voice.callName && "flex w-auto gap-1.5 px-2 text-[13px]")}
         >
-          <AudioLines className="size-[18px]" aria-hidden="true" /><span className="sr-only">Talk back and forth</span>
+          <AudioLines className="size-[18px]" aria-hidden="true" />{voice.callName ?? <span className="sr-only">Talk back and forth</span>}
         </button>
       ) : (
         <button type="button" onClick={voice.stop} title={`${end} (Esc)`} className={cn(round, handsFree ? "bg-[var(--color-brand-soft)] text-[var(--color-brand)]" : quiet)}>

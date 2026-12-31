@@ -7,6 +7,7 @@ import { CODERS } from "./coder-list";
 import { getConversation } from "./conversations";
 import { getPresence } from "./presence";
 import type { AssistantInfo } from "./types";
+import { CALLS, cloudVoice } from "../voice/providers";
 
 /**
  * "Private" is said only when it is true: the model is on this computer, and
@@ -24,7 +25,9 @@ export function privacyOf(brain: AssistantInfo["brain"], { internet, coders }: P
 export function assistantInfo(brain: AssistantInfo["brain"] = null): AssistantInfo {
   const settings = getSettings("assistant");
   const voice = getSettings("voice");
-  const closed = getSettings("brain").private;
+  const { private: closed, monthlyLimit } = getSettings("brain");
+  const provider = cloudVoice(voice.provider) && (closed || monthlyLimit !== null) ? "agent" : voice.provider;
+  const privacy = closed ? privacyOf(brain, { ...settings, coders: [] }, true) : privacyOf(brain, settings);
   const { presence, note } = getPresence();
   return {
     on: settings.on,
@@ -36,10 +39,12 @@ export function assistantInfo(brain: AssistantInfo["brain"] = null): AssistantIn
     note,
     brain,
     // In private mode the helpers rest, and their door is closed.
-    privacy: closed ? privacyOf(brain, { ...settings, coders: [] }, true) : privacyOf(brain, settings),
+    privacy: voice.on && provider !== "agent"
+      ? { private: false, text: `Hands-free audio goes to ${CALLS[provider]}. ${brain ? `Messages use ${brain.label}.` : ""}` }
+      : privacy,
     care: settings.care,
     waiting: listApprovals("waiting").length,
     wrong: listIncidents({ open: true }).filter(({ mended }) => !mended).length,
-    voice: { on: voice.on, speak: voice.speak },
+    voice: { on: voice.on, speak: voice.speak, provider },
   };
 }

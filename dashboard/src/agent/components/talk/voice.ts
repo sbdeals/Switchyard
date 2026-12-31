@@ -4,7 +4,7 @@ import { openEar, PIECE_MS, type Ear, type Sound } from "./ear";
 import { Mouth, pause } from "./mouth";
 import { nextSentences } from "./spoken";
 import { Interruption, isDecision, isForIt, Turn, wantsQuiet } from "./turn";
-import { voiceCall } from "./voice-call";
+import { voiceCall, voiceProblem } from "./voice-call";
 
 /** Shorter than this, the button was clicked and not held. */
 const HELD_MS = 400;
@@ -25,6 +25,23 @@ const GIVES_UP_MS = 30_000;
 
 const NOBODY = "I didn't hear anything. Check that the microphone is switched on, and that your browser uses the right one.";
 const ONLY_A_CLICK = "I take an OK only by a click, so that nobody else can give it. It's on your screen.";
+
+/** Local User Timing entries for the last eight turns. No content or conversation IDs. */
+let turnNumber = 0;
+const turnMarks: string[][] = [];
+type Stage = "speech-end-estimate" | "turn-ended" | "final-transcript" | "first-text" | "synthesis-request"
+  | "audio-scheduled" | "output-estimate" | "listening-again" | "interrupted" | "recognition-failed" | "synthesis-failed" | "playback-failed";
+function timeTurn() {
+  const number = ++turnNumber, names: string[] = [];
+  turnMarks.push(names);
+  if (turnMarks.length > 8) for (const name of turnMarks.shift()!) performance.clearMarks(name);
+  return (stage: Stage, at = performance.now()) => {
+    const name = `switchyard.voice.${number}.${stage}`;
+    if (!performance.mark || !turnMarks.includes(names) || names.includes(name)) return;
+    names.push(name);
+    performance.mark(name, { startTime: Math.max(0, at) });
+  };
+}
 
 export interface VoiceView {
   /** "opening": the microphone isn't there yet. "understanding": the person is done, and it finds out what was said. */
@@ -83,7 +100,8 @@ interface Answer {
   reply: boolean;
 }
 /** While it speaks: whether somebody talks to it. */
-interface Guard { clock: Interruption; sound: Sound[]; looking: Promise<void> | null }
+interface Guard { clock: Interruption; sound: Sound[]; looking: Promise<void> | null; over: AbortController }
+const checking = (guard: Guard) => !guard.over.signal.aborted && (guard.clock.noticed || guard.looking !== null);
 const NO_ANSWER: Answer = { id: "", used: 0, steps: 0, open: false, aloud: false, reply: false };
 
 /** `quiet`: seconds since the last word. */
@@ -91,7 +109,9 @@ interface Heard { text: string; quiet: number }
 async function understand(sound: readonly Sound[], over?: AbortSignal): Promise<Heard> {
   const patience = AbortSignal.timeout(GIVES_UP_MS);
   const answer = await voiceCall("hear", new Blob(sound.map(({ samples }) => samples)), over ? AbortSignal.any([over, patience]) : patience);
-  return (await answer.json()) as Heard;
+  const heard = await answer.json().catch(() => null);
+  if (typeof heard?.text !== "string" || !Number.isFinite(heard.quiet) || heard.quiet < 0) throw voiceProblem("hear");
+  return heard;
 }
 /** The browser doesn't ask again. Where nobody knows, it might. */
 const isAllowed = async (): Promise<boolean> =>
@@ -109,6 +129,7 @@ export class Voice {
   /** Since when the button or the key is held down. */
   private held: number | null = null;
   private guard: Guard | null = null;
+  private mark: ReturnType<typeof timeTurn> | null = null;
   private answer = NO_ANSWER;
   private speak: Speak = "spoken";
   private conversation: string | null = null;
@@ -116,8 +137,16 @@ export class Voice {
   private question: string | null = null;
   private readonly mouth = new Mouth({
     soon: () => void this.watchOut(),
-    begins: () => this.show({ state: "speaking" }),
-    ends: (problem) => void this.wasSaid(problem),
+    requested: () => this.mark?.("synthesis-request"),
+    begins: (delayMs = 0) => {
+      this.mark?.("audio-scheduled");
+      this.mark?.("output-estimate", performance.now() + delayMs);
+      this.show({ state: "speaking" });
+    },
+    ends: (problem, failure) => {
+      if (failure) this.mark?.(`${failure}-failed`);
+      void this.wasSaid(problem);
+    },
   });
 
   constructor(private readonly page: Page) {}
@@ -166,9 +195,10 @@ export class Voice {
   }
 
   private async listen(by: Talk["by"]): Promise<void> {
+    if (by && this.mouth.busy) this.mark?.("interrupted");
     this.forget();
     this.takeWord();
-    this.show({ ...SILENT, state: "opening", handsFree: this.view.handsFree });
+    this.show({ ...SILENT, state: "opening", handsFree: this.view.handsFree, problem: by ? "" : this.view.problem });
     if (by) this.mouth.unlock();
     void understand([]).catch(() => {});                            // it sleeps when nobody needs it
     const { round } = this;
@@ -184,6 +214,8 @@ export class Voice {
 
   private begin(by: Talk["by"]): Talk {
     const held = this.held !== null;
+    if (!by) this.mark?.("listening-again");
+    this.mark = timeTurn();
     this.show({ state: "listening", held, asks: false, heard: "" });
     return { by, clock: new Turn(held), sound: [], settled: "", words: "", looking: null, over: new AbortController(), loudest: 0 };
   }
@@ -215,7 +247,11 @@ export class Voice {
     return (talk.looking = understand(talk.sound, talk.over.signal).then((heard) => {
       talk.looking = null;
       if (talk === this.talk) this.found(talk, heard, pieces);
-    }).catch((error) => { if (talk === this.talk) this.fail(problemText(error)); }));
+    }).catch((error) => {
+      if (talk !== this.talk) return;
+      this.mark?.("recognition-failed");
+      this.fail(problemText(error));
+    }));
   }
 
   private found(talk: Talk, { text, quiet }: Heard, pieces: number): void {
@@ -227,13 +263,15 @@ export class Voice {
       talk.words = "";
       talk.sound.splice(0, Math.max(0, pieces - Math.ceil(rest / PIECE_MS)));
     }
-    this.show({ heard: wordsOf(talk) });
+    this.show({ heard: wordsOf(talk), ...(text ? { problem: "" } : {}) });
   }
 
   /** That was all. */
   async done(): Promise<void> {
     const { talk } = this;
     if (!talk || this.view.state !== "listening") return;
+    const ended = performance.now();
+    this.mark?.("turn-ended", ended);
     this.closeEar();
     this.show({ state: "understanding", held: false });
     await talk.looking;
@@ -241,6 +279,8 @@ export class Voice {
     if (talk !== this.talk) return;
     const text = wordsOf(talk);
     if (!text) return this.nobody(talk);
+    this.mark?.("speech-end-estimate", ended - talk.clock.trailingQuiet);
+    this.mark?.("final-transcript");
     this.talk = null;
     this.show({ state: "off", heard: "" });
     if (wantsQuiet(text, this.page.name())) {
@@ -252,7 +292,8 @@ export class Voice {
       if (this.speak !== "never") this.mouth.say([ONLY_A_CLICK]);
     } else {
       this.show({ waits: true, said: text });
-      if (!(await this.page.heard(text))) this.stop();
+      const { round } = this;
+      if (!(await this.page.heard(text)) && round === this.round) this.stop();
     }
   }
 
@@ -283,9 +324,11 @@ export class Voice {
       const reply = this.view.waits;
       const aloud = reply ? speak !== "never" : speak === "always" && !finished && !document.hidden && navigator.userActivation?.hasBeenActive !== false;
       this.answer = { id, used: 0, steps: 0, open: reply || !finished, aloud, reply };
+      if (!reply && aloud) this.mark = timeTurn();
       if (aloud) void understand([]).catch(() => {});
     }
     if (!this.answer.open) return;
+    if (this.answer.reply && content.trim()) this.mark?.("first-text");
     const { said, used } = nextSentences(content, this.answer.used, finished || steps > this.answer.steps);
     this.answer = { ...this.answer, used, steps, open: !finished };
     if (this.answer.aloud) this.mouth.say(said);
@@ -304,6 +347,7 @@ export class Voice {
   say(text: string): void {
     this.forget();
     this.takeWord();
+    this.mark = timeTurn();
     this.show({ ...SILENT, handsFree: this.view.handsFree });
     this.mouth.say(nextSentences(text, 0, true).said);
   }
@@ -313,14 +357,20 @@ export class Voice {
     if (!this.answer.reply || this.guard) return;
     const { round } = this;
     if (!this.view.handsFree && !(await isAllowed())) return;
-    if (round !== this.round || !this.mouth.busy) return;
-    const guard: Guard = (this.guard = { clock: new Interruption(), sound: [], looking: null });
-    await this.open((sound) => this.overhear(guard, sound), () => {}).catch(() => {});     // then only a click stops it
+    if (round !== this.round || this.guard || !this.mouth.busy) return;
+    const guard: Guard = (this.guard = { clock: new Interruption(), sound: [], looking: null, over: new AbortController() });
+    await this.open((sound) => this.overhear(guard, sound), (problem) => {
+      if (this.talk) return this.fail(problem);                    // the same mic now listens for a follow-up
+      guard.over.abort();
+      this.mouth.soften(1);
+      this.ear?.close();
+      this.ear = null;
+    }).catch(() => {});                                           // then only a click stops it
   }
 
   private overhear(guard: Guard, sound: Sound): void {
     if (this.talk) return this.take(this.talk, sound);
-    if (guard !== this.guard) return;
+    if (guard !== this.guard || guard.over.signal.aborted) return;
     guard.sound.push(sound);
     const next = guard.clock.hears(sound.loud, PIECE_MS);
     if (guard.looking) return;
@@ -337,13 +387,26 @@ export class Voice {
       if (guard.clock.goesOn) await pause(GONE_MS);
       let sound: Sound[], heard: Heard, goesOn: boolean;
       do {
-        if (guard !== this.guard) return;
+        if (guard !== this.guard || guard.over.signal.aborted) return;
         // On a busy computer the sound comes late, and is still its own voice.
         goesOn = guard.clock.goesOn && (guard.sound.length - length) * PIECE_MS > GONE_MS * 0.7;
         sound = guard.sound.slice(from);
-        heard = await understand(sound).catch(() => ({ text: "", quiet: 0 }));
+        try {
+          heard = await understand(sound, guard.over.signal);
+        } catch (error) {
+          if (guard !== this.guard || guard.over.signal.aborted) return;
+          // A service failure isn't silence. Let the reply finish without retrying the same sound.
+          guard.over.abort();
+          this.mark?.("recognition-failed");
+          this.show({ problem: problemText(error) });
+          return this.mouth.soften(1);
+        }
+        if (!heard.text && guard.clock.goesOn && sound.length === guard.sound.length - from) {
+          await pause(PIECE_MS);
+          if (sound.length === guard.sound.length - from) break;
+        }
       } while (!heard.text && guard.clock.goesOn && sound.length * PIECE_MS < NOISE_MS);
-      if (guard !== this.guard) return;
+      if (guard !== this.guard || guard.over.signal.aborted) return;
       guard.looking = null;
       const { text } = heard;
       if (goesOn ? !text : !isForIt(text, this.mouth.lately(), this.page.name())) {
@@ -352,6 +415,7 @@ export class Voice {
       }
       // They have the word, from the beginning of what they said.
       this.guard = null;
+      this.mark?.("interrupted");
       this.takeWord();
       this.mouth.hush();
       const talk = (this.talk = this.begin("interruption"));
@@ -363,17 +427,24 @@ export class Voice {
   }
 
   private async wasSaid(problem: string | null): Promise<void> {
-    if (problem) return this.fail(problem);
+    if (problem) {
+      // Keep the written answer. Skip its remaining speech and listen again when the answer is complete.
+      this.answer = { ...this.answer, aloud: false };
+      this.show({ problem });
+    }
     const { guard } = this;
     const wentOn = () => guard !== this.guard || this.mouth.busy;
-    if (guard?.clock.noticed || guard?.looking) {
+    if (guard && checking(guard)) {
       // Somebody began to talk in its last words.
       await this.whoIsIt(guard);
       if (wentOn()) return;
     }
     this.show({ state: "off" });
     this.next();
-    if (guard && this.answer.open) await pause(GAP_MS);
+    if (guard && this.answer.open) {
+      await pause(GAP_MS);
+      if (!wentOn() && checking(guard)) await this.whoIsIt(guard);
+    }
     if (guard && !wentOn()) this.closeEar();
   }
 
@@ -385,6 +456,12 @@ export class Voice {
     this.show({ waits: false });
     if (!handsFree) return;
     if (!this.ear) return void this.listen(null);
+    // The final text update may arrive after playback, in the middle of an interruption.
+    const { guard } = this;
+    if (guard && checking(guard)) {
+      void this.whoIsIt(guard).then(() => { if (guard === this.guard) this.next(); });
+      return;
+    }
     this.guard = null;
     this.takeWord();
     this.talk = this.begin(null);
@@ -400,6 +477,7 @@ export class Voice {
 
   private closeEar(): void {
     this.round++;
+    this.guard?.over.abort();
     this.guard = null;
     this.ear?.close();
     this.ear = null;

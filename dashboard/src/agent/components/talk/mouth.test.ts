@@ -1,15 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** Milliseconds that this computer needs for half a second of speech. */
-const computer = vi.hoisted(() => ({ needs: 100 }));
-vi.mock("./voice-call", () => ({
+const computer = vi.hoisted(() => ({ needs: 100, requests: [] as string[], fails: "" }));
+vi.mock("./voice-call", async (original) => ({
+  ...(await original<object>()),
   voiceCall: async (_: string, body: string, signal: AbortSignal) => {
+    computer.requests.push(JSON.parse(body).text);
     let left = JSON.parse(body).text.length;                         // one letter lasts half a second
     const read = async () => {
-      if (!left--) return { done: true };
+      if (computer.fails === "stream") throw new Error("private transport details");
+      if (!left-- || computer.fails === "empty") return { done: true };
       await new Promise((next) => setTimeout(next, computer.needs));
       signal.throwIfAborted();
-      return { done: false, value: new Uint8Array(24_000) };
+      return { done: false, value: new Uint8Array(computer.fails === "partial" ? 1 : 24_000) };
     };
     return { body: { getReader: () => ({ read }) } };
   },
@@ -19,12 +22,14 @@ import { Mouth } from "./mouth";
 
 /** When each piece of sound begins and ends, in seconds. */
 let plan: [number, number][] = [];
+let stops: number[] = [];
 class Node {
   gain = { setTargetAtTime() {}, cancelScheduledValues() {} };
   constructor(_: unknown, private readonly options?: { buffer?: { duration: number } }) {}
   connect() {}
   disconnect() {}
   start(at: number) { plan.push([at, at + this.options!.buffer!.duration]); }
+  stop(at: number) { stops.push(at); }
 }
 class Loudspeaker {
   state = "running";
@@ -39,7 +44,10 @@ const mouth = () => new Mouth({ soon() {}, begins() {}, ends() {} });
 
 beforeEach(() => {
   plan = [];
+  stops = [];
   computer.needs = 100;
+  computer.requests = [];
+  computer.fails = "";
   vi.useFakeTimers({ now: 0 });
   for (const name of ["GainNode", "AnalyserNode", "AudioBufferSourceNode"]) vi.stubGlobal(name, Node);
   vi.stubGlobal("AudioContext", Loudspeaker);
@@ -47,6 +55,54 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 describe("saying it", () => {
+  it("groups a short pair already available, without waiting for or joining a later turn", async () => {
+    const speaker = mouth();
+    speaker.say(["Yes.", "It's on."]);
+    speaker.say(["Now what?"]);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(computer.requests).toEqual(["Yes. It's on.", "Now what?"]);
+    expect(plan[0][0]).toBeLessThan(0.2);
+    expect(breaks()).toEqual([]);
+  });
+
+  it.each(["empty", "partial", "stream"])("doesn't report playback for a failed synthesis stream (%s)", async (failure) => {
+    computer.fails = failure;
+    const begins = vi.fn(), ends = vi.fn();
+    const speaker = new Mouth({ soon() {}, begins, ends });
+    speaker.say(["A"]);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(begins).not.toHaveBeenCalled();
+    expect(ends).toHaveBeenCalledWith(expect.stringContaining("Speech synthesis failed."), "synthesis");
+    expect(speaker.busy).toBe(false);
+  });
+
+  it("names a browser playback failure even if it can't open an audio context", async () => {
+    vi.stubGlobal("AudioContext", class { constructor() { throw new Error("device error"); } });
+    const ends = vi.fn();
+    const speaker = new Mouth({ soon() {}, begins() {}, ends });
+    speaker.unlock();
+    speaker.say(["Hello."]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(ends).toHaveBeenCalledWith(expect.stringContaining("Audio playback failed."), "playback");
+    expect(speaker.busy).toBe(false);
+    expect(computer.requests).toHaveLength(0);
+  });
+
+  it("stops scheduled buffers as well as the request when interrupted", async () => {
+    const ends = vi.fn();
+    const speaker = new Mouth({ soon() {}, begins() {}, ends });
+    speaker.say(["abcdefgh", "unwanted"]);
+    await vi.advanceTimersByTimeAsync(450);
+    speaker.hush();
+    expect(stops).toHaveLength(4);
+    expect(Math.max(...stops)).toBeLessThanOrEqual(0.471);
+    speaker.say(["a"]);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(computer.requests).toEqual(["abcdefgh", "a"]);
+    expect(plan).toHaveLength(5);
+    expect(ends).toHaveBeenCalledTimes(1);
+  });
+
   it("begins with the first sound, long before the sentence is made", async () => {
     mouth().say(["abcdefgh"]);
     await vi.advanceTimersByTimeAsync(10_000);

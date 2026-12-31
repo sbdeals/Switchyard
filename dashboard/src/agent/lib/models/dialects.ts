@@ -57,9 +57,9 @@ export function fit(brain: Brain, asked: Body, most: number | null): Body {
 function chat({ id, local, maxOutput, options }: Brain, body: Body, most: number | null): Body {
   if (body.stream === true) body.stream_options = { include_usage: true };
   // An omitted choice is already automatic. Some local servers reject this redundant field.
-  if (local && body.tool_choice === "auto") delete body.tool_choice;
+  if ((local || id === "peer") && body.tool_choice === "auto") delete body.tool_choice;
   if (options.reasoning !== "auto") body.reasoning_effort = options.reasoning;
-  else if (local || id === "custom") delete body.reasoning_effort;
+  else if (local || id === "custom" || id === "peer") delete body.reasoning_effort;
   const field = body.max_completion_tokens === undefined ? "max_tokens" : "max_completion_tokens";
   const longest = least(body[field], most);
   if (longest) body[field] = least(longest, maxOutput);

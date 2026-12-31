@@ -68,6 +68,7 @@ function Now({ brain: { state, leaves, private: closed, otherwise, active, ways 
 }
 
 function privacy(closed: boolean, otherwise: string | null, active: BrainInfo["active"]): string {
+  if (closed && active?.peerId) return `Only ${active.label} may answer. Cloud calls are off.`;
   const rule = "Only a model on this computer may answer.";
   if (closed) return otherwise && otherwise !== active?.label ? `${rule} When you switch this off, ${otherwise} answers again.` : rule;
   if (!active || active.local) return `${rule} The way out stays closed until you switch this off.`;
@@ -96,7 +97,7 @@ function Month({ brain: { month: { cost, unpriced, by }, monthlyLimit, active },
           </>
         )}
       </Row>
-      <div id="limit" className="scroll-mt-8"><Limit key={monthlyLimit} {...{ monthlyLimit, own: active?.id === "custom", change, busy: busy !== "", problem: failed("limit") }} /></div>
+      <div id="limit" className="scroll-mt-8"><Limit key={monthlyLimit} {...{ monthlyLimit, own: active?.id === "custom" || active?.id === "peer", change, busy: busy !== "", problem: failed("limit") }} /></div>
       <p className="px-1 text-[13px] leading-relaxed text-[var(--color-fg-subtle)]">
         Counted from what the companies say about each question, and from their price lists of December 2026. The bill can differ a little.
         {by.some(({ brain, cost: one }) => one === null && brain !== "custom") && " Where nobody told us the price, the dearest one of that company counts for the limit."} What your own server costs can’t be seen from here.

@@ -87,6 +87,7 @@ export function whoReads(brain: Brain | null): string {
   if (!brain) return "Nothing answers yet, so no question leaves this computer.";
   if (brain.local) return brain.engine === "lmstudio" ? "Your questions stay on your own computers." : "Your questions never leave this computer.";
   const what = "Your questions, and what is read to answer them, go to";
+  if (brain.id === "peer") return "The paired computer receives your questions, conversation history, saved notes and tool results.";
   if (brain.id === "custom") return `${what} ${hostOf(getSettings("brain").url!)}. Whether they go on from there can't be seen from here.`;
   if (brain.id === "openrouter") return `${what} OpenRouter, and from there to the company of the model.`;
   return `${what} ${isCompany(brain.id) ? COMPANIES[brain.id].name : "OpenAI"}.`;
@@ -112,6 +113,7 @@ export async function brainInfo(): Promise<BrainInfo> {
   return {
     state: brainState(), active: brain && {
       id: brain.id, label: brain.label, local: brain.local, key: modelKey(brain),
+      ...(brain.peerId ? { peerId: brain.peerId } : {}),
       model: brain.model, speaks: brain.speaks, options: brain.options, maxOutput: brain.maxOutput,
       instructions: [characterOf(assistant, brain).trim(), screen(assistant)].join("\n\n"),
     }, leaves: whoReads(brain) + andHelpers(), private: homeOnly, monthlyLimit,

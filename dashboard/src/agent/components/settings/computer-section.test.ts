@@ -11,12 +11,13 @@ afterEach(() => vi.resetAllMocks());
 function render(data: unknown[], editing: string | null = null) {
   mocks.state.mockImplementation((initial) => [initial, vi.fn()]);
   mocks.state.mockReturnValueOnce([editing, vi.fn()]);
-  mocks.load.mockReturnValue({ data, problem: "" });
+  mocks.load.mockImplementation((path: string) => ({ data: path === "/api/agent/peers" ? { peers: [] } : data, problem: "" }));
   return renderToStaticMarkup(createElement(ComputerSection));
 }
 
 it("offers independent access types without opening a form or allowing anything by default", () => {
   const html = render([]);
+  expect(html).toContain("Link computer");
   expect(html).toContain("An owner or admin must approve each action");
   for (const label of ["Desktop", "Browser", "Terminal"]) expect(html).toContain(label);
   expect(html).not.toContain("<form");

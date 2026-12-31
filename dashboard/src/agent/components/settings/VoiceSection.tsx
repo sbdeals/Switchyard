@@ -11,7 +11,8 @@ import { microphoneProblem } from "@/agent/components/talk/ear";
 import { SILENT, Voice } from "@/agent/components/talk/voice";
 import type { VoiceInfo } from "@/agent/lib/voice/types";
 import { VOICES } from "@/agent/lib/voice/voices";
-import { Choice, Row, Section } from "./Section";
+import { Choice, More, Row, Section } from "./Section";
+import { CallSettingsRow } from "./CallSettingsRow";
 
 const PATH = "/api/agent/voice";
 const SPEAKS: readonly { value: VoiceInfo["speak"]; title: string; line: string }[] = [
@@ -42,13 +43,13 @@ export function VoiceSection() {
 
   const isOn = data?.state === "on" || data?.state === "problem";
   return (
-    <Section title="Voice" line="Talk to it and hear the answers. This computer turns what you say into text, and the sound never leaves it. The text goes to the brain you chose, just like what you type.">
+    <Section title="Voice" line="The microphone button uses local dictation. Hands-free calls use the provider you choose.">
       <Problem text={failed || problem} />
       {!data ? !problem && <Waiting lines={2} /> : (
         <Row
           title={`Talk to ${name}`}
-          line={isOn ? "Click the microphone beside the message box, or hold it or the space bar while you talk. While it answers you, the microphone stays on, so that you can interrupt it. It understands English."
-            : "It understands English. This needs a download of 250 MB, once. After that it works without internet."}
+          line={isOn ? "Hold the space bar to dictate in English, or start a call in Talk."
+            : "English dictation and read-aloud work offline after a 250 MB download."}
           action={<Switch on={data.state !== "off"} label={`Talk to ${name}`} onChange={(on) => void change({ on })} />}
         >
           {data.state === "getting" || (data.state === "off" && job?.state === "failed") ? <JobLine job={job} />
@@ -60,7 +61,10 @@ export function VoiceSection() {
             ) : null}
         </Row>
       )}
-      {data && isOn && <Chosen data={data} name={name} onChange={change} />}
+      <CallSettingsRow />
+      {data && isOn && <More title="Local dictation and read-aloud settings">
+        <div className="grid gap-3"><Chosen data={data} name={name} onChange={change} /></div>
+      </More>}
     </Section>
   );
 }
@@ -85,7 +89,7 @@ function Chosen({ data, name, onChange }: { data: VoiceInfo; name: string; onCha
   return (
     <>
       <Row
-        title="Try it"
+        title="Try local dictation"
         line={microphone ?? "Say something. It writes down what it heard, and says it back to you."}
         action={!microphone && (
           <button type="button" className={talking ? button.strong : button.plain} onClick={() => { voice.press(); voice.release(); }}>

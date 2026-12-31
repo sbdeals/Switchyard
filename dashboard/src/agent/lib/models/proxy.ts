@@ -19,6 +19,8 @@ import { ENGINES } from "./engines";
 import { known, type ToolText } from "./first-words";
 import { hasRead, localReady, newLetters, readingMs, readsHere, whyItFailed, wordsReadAhead, type Part } from "./local";
 import { hintsFor, wordsAfterNo } from "./hints";
+import { pairedModel } from "./peer";
+import { PEER_PREFIX, relayName } from "./relay-name";
 import { planWay, whyPlanNot } from "./plan";
 import { errorIn } from "./say";
 import { brainState, clearProblem, noteProblem, question, type Asked } from "./state";
@@ -72,7 +74,7 @@ function refuse(status: number, code: string, text: string, headers: Record<stri
 export async function think(request: Request, path: string, assistant = false): Promise<Response> {
   if (request.method === "GET" && path === "v1/models") {
     const brain = chosenBrain();
-    return Response.json({ object: "list", data: brain ? [{ id: brain.model, object: "model", owned_by: "switchyard", context_length: brain.contextLength }] : [] });
+    return Response.json({ object: "list", data: brain ? [{ id: relayName(brain), object: "model", owned_by: "switchyard", context_length: brain.contextLength }] : [] });
   }
   const way = request.method !== "POST" ? undefined
     : !assistant && /^v1\/custom\/[a-f0-9]{64}\/responses$/.test(path) ? { speaks: "responses" as const, at: "/responses", customPath: path }
@@ -100,7 +102,7 @@ export async function think(request: Request, path: string, assistant = false): 
 
 // ---- who answers --------------------------------------------------------------------------------------------------
 
-const same = (a: Brain | null, b: Brain | null) => a?.id === b?.id && a?.model === b?.model;
+const same = (a: Brain | null, b: Brain | null) => a?.id === b?.id && a?.model === b?.model && a?.peerId === b?.peerId;
 
 /** Who may still have an answer to finish. */
 function formersOf(active: Brain | null): Brain[] {
@@ -118,9 +120,15 @@ function formersOf(active: Brain | null): Brain[] {
  */
 function whoAnswers(speaks: Speaks, model: unknown): Brain {
   const active = chosenBrain();
-  const former = formersOf(active).findLast((one) => one.speaks === speaks && one.model === model);
+  const former = formersOf(active).findLast((one) => one.speaks === speaks && relayName(one) === model);
+  if (typeof model === "string" && model.startsWith(PEER_PREFIX)) {
+    if (active?.id !== "peer" || active.speaks !== speaks || relayName(active) !== model) throw changed(active);
+    return active;
+  }
+  if (active?.id === "peer" && model !== undefined && speaks === "chat") throw changed(active);
   if (former) {
     if (!active || former.local !== active.local) throw changed(active);
+    if (former.id === "peer" || active?.id === "peer") throw changed(active);
     return former.local ? active : former;
   }
   if (active?.speaks === speaks) return named(active, model);
@@ -210,9 +218,10 @@ async function pass(request: Request, { speaks, at, counts, customPath }: { spea
     if (status >= 300) { try { return await refused(brain, answer, status, isActive, key); } finally { end(); } }
     if (counts) answer.once("close", end);
     else readAlong(brain, answer, { asked, letters, began, parts, isActive, signal, end });
-    const type = answer.headers["content-type"] ?? "application/json";
+    const content = answer.headers["content-type"] ?? "application/json";
+    const type = brain.id !== "peer" ? content : content.includes("event-stream") ? "text/event-stream" : "application/json";
     // Whoever asked for pieces gets them as they come. Not every server at home says that it sends some.
-    const heard = (Readable.toWeb(answer) as ReadableStream<Uint8Array>).pipeThrough(withoutKey(key, question.stream === true || type.includes("event-stream")));
+    const heard = (Readable.toWeb(answer) as ReadableStream<Uint8Array>).pipeThrough(withoutKey(key, question.stream === true || type.includes("event-stream"), brain.id === "peer"));
     return new Response(speaks === "chat" ? heard.pipeThrough(longNames(body.tools)) : heard, { status, headers: { "Content-Type": type, "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no" } });
   } catch (error) {
     end();
@@ -222,6 +231,7 @@ async function pass(request: Request, { speaks, at, counts, customPath }: { spea
     if (stop.signal.aborted) { whoAnswers(speaks, body.model); throw new No(503, "changed", "The question was stopped."); }
     if (error instanceof Refusal) throw new No(error.status, error.status === 401 ? "auth" : "failed", error.message, isActive ? (error.status === 401 ? Infinity : 0) : null);
     if (brain.local) return noLuck(await whyItFailed(""), isActive);
+    if (brain.id === "peer") throw new No(503, "unreachable", "Check the paired computer and its connection in Settings.", isActive ? 0 : null);
     console.error("[brain]", redactErrorMessage(error, "failed"));
     throw new No(503, "unreachable", `${nameOf(brain)} can't be reached right now. ${brain.id === "custom" ? "Is it switched on, and can this computer reach it?" : "Is this computer connected to the internet?"}`, isActive ? 0 : null);
   }
@@ -236,7 +246,7 @@ function said(content: string, { model }: Brain, inPieces: boolean): Response {
   return new Response([...pieces, "[DONE]"].map((piece) => `data: ${piece}\n\n`).join(""), { headers: { ...headers, "Content-Type": "text/event-stream" } });
 }
 
-const nameOf = ({ id }: Brain): string => (isCompany(id) ? COMPANIES[id].name : id === "chatgpt" ? "ChatGPT" : "Your own server");
+const nameOf = ({ id }: Brain): string => (isCompany(id) ? COMPANIES[id].name : id === "chatgpt" ? "ChatGPT" : id === "peer" ? "The paired computer" : "Your own server");
 
 /** `key`: what it was shown, because some brains say it again when something is wrong. */
 async function send(brain: Brain, at: string, question: Body, from: Headers, signal: AbortSignal): Promise<{ answer: IncomingMessage; key: string }> {
@@ -246,6 +256,13 @@ async function send(brain: Brain, at: string, question: Body, from: Headers, sig
     key: (more["x-api-key"] ?? more.authorization ?? "").replace(/^Bearer /, ""),
   });
   if (brain.local) return go({ url: await ENGINES[brain.engine ?? "own"].chat(brain.model), headers: {} });
+  if (brain.id === "peer") {
+    if (!brain.peerId || at !== "/chat/completions") throw changed(chosenBrain());
+    const way = await pairedModel(brain.peerId, brain.model);
+    const active = chosenBrain();
+    if (!same(brain, active)) throw changed(active);
+    return go(way);
+  }
   if (brain.id === "chatgpt") {
     const way = await planWay();
     const first = await go(way);
@@ -262,10 +279,10 @@ async function send(brain: Brain, at: string, question: Body, from: Headers, sig
 const coverKey = (key: string) => { const cover = coverVariables([{ name: "API_KEY", value: key, origin: "secret" }], new Set()); return (said: string) => cover(said, "program"); };
 
 /** Nobody behind the door may read the key, also not in the middle of an answer. */
-function withoutKey(key: string, stream: boolean): TransformStream<Uint8Array, Uint8Array> {
+function withoutKey(key: string, stream: boolean, alwaysCover = false): TransformStream<Uint8Array, Uint8Array> {
   const forms = [...new Set([key, JSON.stringify(key).slice(1, -1), encodeURIComponent(key)])].filter(Boolean);
   // A server at home that wants no key gets any word, such as "ollama". Outside of errors, the model may say that.
-  const isWord = !/^(?=.*[a-z])(?=.*\d).{8}/i.test(key);
+  const isWord = !alwaysCover && !/^(?=.*[a-z])(?=.*\d).{8}/i.test(key);
   const cover = coverKey(key);
   const line = (text: string): string => {
     if (!forms.some((form) => text.includes(form))) return text;
@@ -371,6 +388,14 @@ function noLuck({ text, again }: { text: string; again: boolean }, isActive: boo
 const STATUS: Record<string, number> = { auth: 401, billing: 402, region: 403, model_not_found: 404, rate_limit: 429, overloaded: 503 };
 
 async function refused(brain: Brain, answer: IncomingMessage, status: number, isActive: boolean, key: string): Promise<Response> {
+  if (brain.id === "peer") {
+    answer.destroy();
+    const text = status === 429 ? "The paired computer is busy. Try again in a moment."
+      : status === 413 ? "This conversation is too long for the paired computer. Start a new one."
+      : "The paired computer couldn't answer. Check its connection and model in Settings.";
+    if (isActive) noteProblem(text, 0);
+    return refuse(status >= 400 && status < 600 ? status : 502, "failed", text);
+  }
   let said = "";
   answer.setEncoding("utf8");
   for await (const piece of answer) if ((said += piece).length > LONGEST_REFUSAL) break;

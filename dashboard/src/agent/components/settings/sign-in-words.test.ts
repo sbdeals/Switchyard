@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { NEW_PASSWORD, SHOW_PASSWORD, spareCodesFile, spareWords, WAY_BACK } from "./sign-in-words";
 
 it("tells people to type what the guide tells them, too", () => {
-  const guide = readFileSync(new URL("../../../../../docs/agent/safety.md", import.meta.url), "utf8").split("\n");
+  const guide = readFileSync(new URL("../../../../../docs/agent/safety.md", import.meta.url), "utf8").split(/\r?\n/);
   for (const line of [WAY_BACK, NEW_PASSWORD, SHOW_PASSWORD]) expect(guide).toContain(line);
 });
 

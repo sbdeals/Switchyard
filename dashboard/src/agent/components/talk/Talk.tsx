@@ -119,7 +119,10 @@ function Conversation({ initial, workspace: initialWorkspace, yard: initialYard 
   const waitingFor = useMemo(() => waiting.flatMap((approval) => (approval.plan.target ? [approval.plan.target.id] : [])), [waiting]);
 
   // Something is said right now, whatever the engine is doing.
+  const connecting = voice.inCall && voice.state === "opening";
+  const quiet = voice.muted && voice.state === "listening";
   const presence: Presence = !info ? "off"
+    : connecting ? "starting" : quiet ? "ready"
     : voice.state === "listening" || voice.state === "speaking" ? voice.state
       : voice.state === "understanding" || talk.sending !== null ? "thinking"
         : waiting.length > 0 && !answering ? "waiting"
@@ -183,7 +186,9 @@ function Conversation({ initial, workspace: initialWorkspace, yard: initialYard 
         {files.over && <DropHere name={name} />}
         <header className="z-[2] flex items-center gap-2 px-4 pt-3.5 sm:px-6">
           <h1 className="display text-[19px]">{name}</h1>
-          <p role="status" className="min-w-0 flex-1 truncate text-[13px] text-[var(--color-fg-muted)]">{presenceText(presence, presence === info?.presence && presence !== "problem" && !note ? info.note : "")}</p>
+          <p role="status" className="min-w-0 flex-1 truncate text-[13px] text-[var(--color-fg-muted)]">
+            {connecting ? "connecting…" : quiet ? "microphone muted" : presenceText(presence, presence === info?.presence && presence !== "problem" && !note ? info.note : "")}
+          </p>
           {info && <Privacy info={info} />}
           <button type="button" onClick={() => setHistory(true)} title="Earlier conversations" className={button.quiet}><MessagesSquare className="size-[18px]" aria-hidden="true" /><span className="sr-only">Earlier conversations</span></button>
           {!empty && <button type="button" onClick={() => pick(null)} title="Start a new conversation" className={button.quiet}><SquarePen className="size-[18px]" aria-hidden="true" /><span className="sr-only">Start a new conversation</span></button>}

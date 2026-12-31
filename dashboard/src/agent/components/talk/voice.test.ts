@@ -7,6 +7,8 @@ const world = vi.hoisted(() => ({
   words: [""],
   /** How many pieces of sound were sent at once. */
   sent: [] as number[],
+  lastRecognition: null as AbortSignal | null,
+  malformed: false,
   problem: { ear: "", server: "" },
   /** How long the server needs to understand something. */
   takes: 120,
@@ -28,8 +30,8 @@ vi.mock("./mouth", () => ({
   pause: (ms: number) => new Promise((next) => setTimeout(next, ms)),
   Mouth: class {
     queue: string[] = []; said: string[] = []; volume = 1; busy = false;
-    constructor(private readonly on: { soon(): void; begins(): void; ends(problem: string | null): void }) { world.mouth = this; }
-    say(sentences: string[]) { this.queue.push(...sentences); this.said.push(...sentences); if (sentences.length && !this.busy) { this.busy = true; this.on.soon(); } }
+    constructor(private readonly on: { soon(): void; requested(): void; begins(): void; ends(problem: string | null): void }) { world.mouth = this; }
+    say(sentences: string[]) { this.queue.push(...sentences); this.said.push(...sentences); if (sentences.length && !this.busy) { this.busy = true; this.on.soon(); this.on.requested(); } }
     begins() { this.on.begins(); }
     ends(problem = "") { this.busy = false; this.queue = []; this.on.ends(problem || null); }
     hush() { this.busy = false; this.queue = []; this.volume = 1; }
@@ -39,12 +41,14 @@ vi.mock("./mouth", () => ({
     unlock() {}
   },
 }));
-vi.mock("./voice-call", () => ({
+vi.mock("./voice-call", async (original) => ({
+  ...(await original<object>()),
   voiceCall: async (_: string, body: { parts: Int16Array[] }, signal: AbortSignal) => {
     signal.throwIfAborted();
-    if (body.parts.length) world.sent.push(body.parts.length);
+    if (body.parts.length) { world.sent.push(body.parts.length); world.lastRecognition = signal; }
     await new Promise((next) => setTimeout(next, world.takes));
     if (world.problem.server) throw new Error(world.problem.server);
+    if (world.malformed) return { json: async () => ({ text: "unusable" }) };
     const numbers = body.parts.map(([first]) => first), last = numbers.findLastIndex((word) => word > 0);
     const text = numbers.filter((word, i) => word > 0 && word !== numbers[i - 1]).map((word) => world.words[word]).join(" ");
     return { json: async () => ({ text, quiet: (numbers.length - 1 - last) * 0.04 }) };
@@ -82,7 +86,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal("document", { hidden: false });
   vi.stubGlobal("navigator", { permissions: { query: async () => ({ state: world.allowed }) } });
-  Object.assign(world, { ears: [], words: [""], sent: [], problem: { ear: "", server: "" }, takes: 120, opens: Promise.resolve(), allowed: "granted" });
+  Object.assign(world, { ears: [], words: [""], sent: [], lastRecognition: null, malformed: false, problem: { ear: "", server: "" }, takes: 120, opens: Promise.resolve(), allowed: "granted" });
   sent.length = stopped = 0;
   arrives = true;
   voice = new Voice({ name: () => "Friday", heard: async (text) => { sent.push(text); return arrives; }, stop: () => { stopped++; } });
@@ -190,6 +194,17 @@ describe("the person has the word", () => {
     await ask("Is Jellyfin running?");
     expect(now().waits).toBe(false);
   });
+
+  it("doesn't send a malformed recognition result and can listen again", async () => {
+    world.malformed = true;
+    await ask("Check my backup.");
+    expect(now()).toMatchObject({ state: "off", problem: expect.stringContaining("Speech recognition failed.") });
+    expect(sent).toEqual([]);
+    world.malformed = false;
+    await ask("Check my photos.");
+    expect(sent).toEqual(["Check my photos."]);
+    expect(now().problem).toBe("");
+  });
 });
 
 describe("the assistant has the word", () => {
@@ -272,6 +287,34 @@ describe("somebody talks while it speaks", () => {
       for (let i = 0; i < 10; i++) await hears(world.mouth.volume ? number : 0, world.mouth.volume ? loud * world.mouth.volume : 0.001, 40);
     }
   };
+
+  it("aborts recognition of an interruption when the owner clicks and starts a fresh turn", async () => {
+    await speaking();
+    world.takes = 2_000;
+    await person("I meant");
+    const pending = world.lastRecognition!;
+    expect(pending.aborted).toBe(false);
+    await click();
+    expect(pending.aborted).toBe(true);
+    world.takes = 120;
+    await quiet(200);
+    await person("The films.");
+    await quiet(2_000);
+    expect(sent).toEqual(["How are my photos?", "The films."]);
+    expect(now().problem).toBe("");
+  });
+
+  it("resumes the answer once when checking an interruption fails", async () => {
+    await speaking();
+    const calls = world.sent.length;
+    world.problem.server = "Speech recognition failed.";
+    await person("Tell me something new.");
+    await quiet(800);
+    expect(world.sent.length).toBe(calls + 1);
+    expect(world.mouth).toMatchObject({ busy: true, volume: 1 });
+    expect(now().problem).toBe("Speech recognition failed.");
+    expect(sent).toEqual(["How are my photos?"]);
+  });
 
   it("gets quieter almost at once, is silent before half a second is over, and takes down every word", async () => {
     await speaking();
@@ -402,6 +445,81 @@ describe("somebody talks while it speaks", () => {
 });
 
 describe("back and forth, hands-free", () => {
+  it("keeps a follow-up that starts between the last sound and the final text update", async () => {
+    voice.setHandsFree(true);
+    await quiet(200);
+    await person("Check my photos.");
+    await quiet(1_200);
+    writes("new", "Done. ");
+    world.mouth.begins();
+    await quiet(200);
+    world.mouth.ends();
+    await person("And");
+    writes("new", "Done. ", { finished: true });
+    await person("my films?");
+    await quiet(1_200);
+    expect(sent).toEqual(["Check my photos.", "And my films?"]);
+  });
+
+  it("returns to listening after synthesis fails and retries only audio via Read aloud", async () => {
+    voice.setHandsFree(true);
+    await quiet(200);
+    await person("Check the backup.");
+    await quiet(1_200);
+    writes("new", "It finished. ");
+    world.mouth.ends("Speech synthesis failed. Choose Read aloud.");
+    writes("new", "It finished. Everything is safe.", { finished: true });
+    await quiet(400);
+    expect(world.mouth.said).toEqual(["It finished."]);
+    expect(now()).toMatchObject({ state: "listening", handsFree: true, waits: false, problem: expect.stringContaining("Read aloud") });
+    voice.say("It finished. Everything is safe.");
+    world.mouth.begins();
+    world.mouth.ends();
+    await quiet(400);
+    expect(now()).toMatchObject({ state: "listening", handsFree: true, problem: "" });
+    expect(sent).toEqual(["Check the backup."]);
+    await person("When?");
+    await quiet(1_200);
+    expect(sent).toEqual(["Check the backup.", "When?"]);
+  });
+
+  it("notices when the mic used for interruptions is lost during a follow-up", async () => {
+    voice.setHandsFree(true);
+    await person("Hello.");
+    await quiet(1_200);
+    writes("new", "Hello.", { finished: true });
+    world.mouth.begins();
+    await quiet(200);
+    world.mouth.ends();
+    expect(now().state).toBe("listening");
+    world.ears.at(-1)!.lost("Microphone unplugged.");
+    expect(now()).toMatchObject({ state: "off", handsFree: false, problem: "Microphone unplugged." });
+    expect(openEars()).toBe(0);
+  });
+
+  it("keeps only timing and stage names in a local turn trace", async () => {
+    const mark = vi.spyOn(performance, "mark");
+    try {
+      voice.setHandsFree(true);
+      await quiet(200);
+      await person("Private words.");
+      await quiet(1_200);
+      writes("secret", "Private answer.", { finished: true });
+      world.mouth.begins();
+      await quiet(200);
+      world.mouth.ends();
+      const names = mark.mock.calls.map(([name]) => name);
+      expect(names.map((name) => name.split(".").at(-1))).toEqual([
+        "turn-ended", "speech-end-estimate", "final-transcript", "first-text", "synthesis-request",
+        "audio-scheduled", "output-estimate", "listening-again",
+      ]);
+      expect(new Set(names.map((name) => name.split(".")[2])).size).toBe(1);
+      expect(JSON.stringify(mark.mock.calls)).not.toMatch(/private|secret/i);
+      const [ended, speech] = mark.mock.calls.map(([, options]) => options!.startTime!);
+      expect(ended - speech).toBe(800);
+    } finally { mark.mockRestore(); }
+  });
+
   it("listens again after each answer, until nobody says anything", async () => {
     voice.setHandsFree(true);
     await quiet(200);
