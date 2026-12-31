@@ -49,6 +49,42 @@ The single remaining voter must lose its leader and return a server error for th
 
 ## Full three-host trial
 
+### Managed SSH connections
+
+Use `raft-mesh.mjs` from Windows when each desktop has its own temporary SSH key and a file containing the previously verified Linux host key. Close any manual forwards for the drill first. Run the script printed by `node scripts/ha/raft-stage.mjs linux` on the authorized Linux host. Keep the staged archive, manifest and executable together. Leave the Linux voter stopped.
+
+Save a JSON file outside the repository with the actual staging directories and key paths. Each path is local to the computer named in that section. The Mac alias must be configured as `macmini`. If the Linux SSH port differs from 22, set `linux.port` and pin the host at that port.
+
+```json
+{
+  "windows": {
+    "stage": "C:/Users/example/AppData/Local/Temp/switchyard-raft-0123456789abcdef0123456789abcdef",
+    "key": "C:/Users/example/.ssh/trial",
+    "knownHosts": "C:/Users/example/.ssh/trial_hosts"
+  },
+  "mac": {
+    "stage": "/tmp/switchyard-raft.ABC12345",
+    "key": "/Users/example/.ssh/trial",
+    "knownHosts": "/Users/example/.ssh/trial_hosts"
+  },
+  "linux": {
+    "stage": "/tmp/switchyard-raft.DEF67890",
+    "host": "voter.example.invalid",
+    "user": "trial"
+  },
+  "macAlias": "macmini"
+}
+```
+
+```powershell
+node --test scripts/ha/raft-drill.test.mjs scripts/ha/raft-mesh.test.mjs
+node scripts/ha/raft-mesh.mjs "C:/private/mesh.json"
+```
+
+The launcher checks for unused ports on every host, starts the private links and all three voters, then runs the two leader failures. On exit it stops its voters, closes its SSH sessions and checks the ports again. Look for both the `verified` result and the final `cleanup` field. The launcher leaves the staging directories, reports, logs and SSH authorization in place. The operator who issued temporary access should revoke it after the trial.
+
+### Manual SSH connections
+
 Keep the Windows–Mac forwards. Have the authorized Linux operator prepare independent SSH forwards so each host can reach both other peer ports at the same numbered loopback address. Windows also needs both remote HTTP ports forwarded to its loopback. Do not route both surviving peers through the machine whose connectivity you plan to interrupt.
 
 Generate a fresh trial token. Use the printed Linux staging script on a disposable x86-64 Linux host, then run the printed voter command from that fresh Linux directory. Keep the Linux voter running throughout the drill.

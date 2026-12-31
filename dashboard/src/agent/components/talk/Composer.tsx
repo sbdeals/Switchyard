@@ -45,7 +45,8 @@ export function Composer({ name, text, onText, onSend, onStop, answering, disabl
     <div
       className={cn(
         "flex flex-wrap items-end gap-1.5 rounded-[20px] border bg-[var(--color-bg-elevated)] py-2 pl-4 pr-2 shadow-[0_18px_60px_-24px_#7c3aed66] transition-colors",
-        state === "listening" ? "border-[var(--color-brand)]" : "border-[var(--color-border-control)] focus-within:border-[var(--color-brand)]",
+        voice.callName && "@container justify-end",
+        state === "listening" && !voice.muted ? "border-[var(--color-brand)]" : "border-[var(--color-border-control)] focus-within:border-[var(--color-brand)]",
       )}
     >
       {start}
@@ -64,7 +65,11 @@ export function Composer({ name, text, onText, onSend, onStop, answering, disabl
           event.preventDefault();
           if (!answering && !disabled && text.trim()) sendText();
         }}
-        className="max-h-[200px] min-w-0 flex-1 resize-none self-center bg-transparent py-2 text-[15px] leading-relaxed outline-none placeholder:text-[var(--color-fg-subtle)]"
+        className={cn(
+          "max-h-[200px] min-w-0 flex-1 resize-none self-center bg-transparent py-2 text-[15px] leading-relaxed outline-none placeholder:text-[var(--color-fg-subtle)]",
+          // Keep the attachment button beside the text and put the named call controls below on narrow screens.
+          voice.callName && "@max-[25rem]:basis-[calc(100%-2.5rem)]",
+        )}
       />
       <p role="status" className="sr-only">{voice.said && `You said: ${voice.said}`}</p>
       {voice.on && <VoiceButtons name={name} voice={voice} talking={talking} />}

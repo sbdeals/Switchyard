@@ -141,6 +141,21 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: shellcheck scripts/*.sh scripts/ci/*.sh install.sh
 
+  peer-tests:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      # Keep fixture listeners on isolated loopback. No host credentials, Docker socket or live drills.
+      - name: Test peers, clustering and recovery with Node 24
+        run: |
+          docker run --rm --network none --user node -w /work \
+            -v "$PWD/scripts:/work/scripts:ro" node:24-bookworm \
+            node --test --test-concurrency=2 scripts/*.test.mjs scripts/cluster/*.test.mjs scripts/ha/*.test.mjs
+
   release-guard:
     runs-on: ubuntu-latest
     steps:

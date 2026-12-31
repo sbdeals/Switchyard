@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { after, before, test } from "node:test";
+import { setTimeout as wait } from "node:timers/promises";
 import { checkDevice, json, problem } from "./core.mjs";
-import { createLink } from "./link.mjs";
+import { createLink, tunnel } from "./link.mjs";
 import { createSession } from "./session.mjs";
 import { identity, rpc, serveRpc } from "./transport.mjs";
 
@@ -48,6 +51,7 @@ async function fixture(t) {
         node.connection = {
           wanted: false, verified: 0, trouble: "",
           tick(wanted) { this.wanted = wanted; },
+          ready: signal => signal,
           connected() { this.verified++; },
           close() { this.wanted = false; },
         };
@@ -86,6 +90,100 @@ async function fixture(t) {
   };
   return { left, right, pair, restart, advance: ms => { clock += ms; } };
 }
+
+// Keep the real TLS listener on the forward port. A simulated ssh process
+// either owns that forward after setup or fails because it is already busy.
+function withTunnel(left, right) {
+  const children = [];
+  const connection = tunnel({
+    alias: right.device.connectTo, forward: left.port, port: right.port, announce: true,
+    spawnSsh(_exe, args, { stdio }) {
+      assert.ok(args.includes("ExitOnForwardFailure=yes"));
+      assert.ok(args.includes("ClearAllForwardings=no"));
+      assert.equal(stdio[1], "pipe");
+      const marker = /^echo (switchyard-ready-[\da-f-]+) && cat >\/dev\/null$/.exec(args.at(-1))?.[1];
+      assert.ok(marker);
+      const child = Object.assign(new EventEmitter(), {
+        marker, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), exitCode: null,
+        exit(code) {
+          if (child.exitCode !== null) return;
+          child.exitCode = code;
+          child.emit("exit", code);
+          setImmediate(() => child.emit("close", code));
+        },
+      });
+      child.stdin.once("finish", () => child.exit(0));
+      children.push(child);
+      return child;
+    },
+  });
+  right.link.close();
+  right.link = createLink({ root: right.root, device: right.device, identity: right.key, forward: left.port, connection });
+  return { children, connection };
+}
+
+test("blocked SSH forwarding sends no pairing request to a listener already on the port", { timeout: 4000 }, async t => {
+  const { left, right } = await fixture(t);
+  const { children } = withTunnel(left, right);
+  let connections = 0;
+  left.server.on("connection", () => connections++);
+  const failed = rejected(right.link.pair(left.link.begin().code), 503);
+  const [child] = children;
+  child.stderr.write("Could not request local forwarding. Cannot listen to port.\n");
+  await wait(60);
+  child.exit(255);
+  await failed;
+  assert.equal(connections, 0);
+  assert.deepEqual(left.requests, []);
+  assert.equal(left.link.status().pending, undefined);
+  assert.equal(right.link.status().requesting, undefined);
+});
+
+test("only the current child can signal readiness, even across split stdout lines", { timeout: 4000 }, async t => {
+  const { left, right } = await fixture(t);
+  const { children, connection } = withTunnel(left, right);
+  connection.tick(true);
+  connection.tick(false);
+  const attempt = right.link.pair(left.link.begin().code);
+  const [old, current] = children;
+  old.stdout.write(old.marker + "\n");
+  current.stdout.write("ready\n" + old.marker + "\n" + current.marker.slice(0, 12));
+  await wait(60);
+  assert.deepEqual(left.requests, []);
+  current.stdout.write(current.marker.slice(12) + "\r\n");
+  await attempt;
+  assert.deepEqual(left.requests, ["/pair/request"]);
+  assert.equal(left.link.status().pending.name, "Laptop");
+});
+
+test("exit revokes an acknowledgement before dispatch, without waiting for stdio close", { timeout: 4000 }, async t => {
+  const { left, right } = await fixture(t);
+  const { children } = withTunnel(left, right);
+  const failed = rejected(right.link.pair(left.link.begin().code), 503);
+  const [child] = children;
+  child.stdout.write(child.marker + "\n");
+  child.exit(255);
+  await failed;
+  assert.deepEqual(left.requests, []);
+});
+
+test("a dropped tunnel cannot retry the pairing code through a replacement listener", { timeout: 4000 }, async t => {
+  const { left, right } = await fixture(t);
+  const { children } = withTunnel(left, right);
+  left.online = false;
+  const connected = Promise.withResolvers();
+  left.server.once("secureConnection", () => connected.resolve());
+  const failed = rejected(right.link.pair(left.link.begin().code), 503);
+  const [child] = children;
+  child.stdout.write(child.marker + "\n");
+  await connected.promise;
+  await wait(60);
+  child.exit(255);
+  left.online = true;
+  await failed;
+  assert.deepEqual(left.requests, []);
+  assert.equal(right.link.status().requesting, undefined);
+});
 
 test("one request, explicit approval and polling establish a durable two-way link", async t => {
   const { left, right, restart, advance } = await fixture(t);

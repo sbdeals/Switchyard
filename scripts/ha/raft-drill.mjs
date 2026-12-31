@@ -39,10 +39,11 @@ function call(name, method, body = {}, timeout = 5000) {
   });
 }
 
-async function eventually(check, description, timeout = 45000) {
+async function eventually(check, description, timeout = 45000, signal) {
   const end = Date.now() + timeout;
   let failure;
   do {
+    signal?.throwIfAborted();
     try { return await check(); }
     catch (e) { failure = e; }
     await wait(150);
@@ -57,18 +58,20 @@ function transaction(key, value) {
   };
 }
 
-export async function drill({ mode, stage, mac, token }) {
+export async function drill({ mode, stage, mac, token, signal }) {
   assert(["local", "local-two", "mesh", "mesh-two"].includes(mode));
   const local = mode === "local" || mode === "local-two";
   const absent = mode.endsWith("-two");
   const participants = absent ? names.slice(0, 2) : names;
+  signal?.throwIfAborted();
   const members = voters({ stage, mac, token, local });
+  const until = (check, description, timeout) => eventually(check, description, timeout, signal);
   const expected = [], rounds = [];
   const prefix = token + "/";
   let cluster, ids;
   const stat = name => call(name, "maintenance/status", {}, 1200);
   async function elected(online, target) {
-    return eventually(async () => {
+    return until(async () => {
       const statuses = await Promise.all(online.map(stat));
       const first = statuses[0];
       const leader = online.find((_, i) => statuses[i].header.member_id === first.leader);
@@ -87,7 +90,7 @@ export async function drill({ mode, stage, mac, token }) {
     const { statuses } = await elected(participants);
     cluster = statuses[0].header.cluster_id;
     ids = Object.fromEntries(participants.map((name, i) => [name, statuses[i].header.member_id]));
-    await eventually(async () => {
+    await until(async () => {
       const result = await call("windows", "cluster/member/list");
       assert.equal(result.header.cluster_id, cluster);
       assert.equal(result.members.length, 3);
@@ -113,6 +116,7 @@ export async function drill({ mode, stage, mac, token }) {
     assert.equal(response.header.member_id, ids[name]);
   }
   async function write(name, label) {
+    signal?.throwIfAborted();
     const key = prefix + String(expected.length).padStart(4, "0");
     const value = label + ":" + randomBytes(12).toString("hex");
     const body = transaction(base64(key), base64(value));
@@ -130,7 +134,7 @@ export async function drill({ mode, stage, mac, token }) {
     assert.equal(row.create_revision, out.header.revision);
   }
   async function compare(online) {
-    return eventually(async () => {
+    return until(async () => {
       const views = await Promise.all(online.map(async name => {
         const query = { key: base64(prefix), range_end: base64(token + "0") };
         // First make a linearizable read, then inspect this member's local copy.
@@ -151,6 +155,7 @@ export async function drill({ mode, stage, mac, token }) {
     }, "exactly-once acknowledged records on " + online.join(","));
   }
   async function round(target) {
+    signal?.throwIfAborted();
     const current = await elected(participants);
     if (current.leader !== target) {
       await call(current.leader, "maintenance/transfer-leadership", { targetID: ids[target] }, 12000);
@@ -167,7 +172,7 @@ export async function drill({ mode, stage, mac, token }) {
     let during;
     if (absent) {
       const survivor = live[0];
-      await eventually(async () => {
+      await until(async () => {
         const result = await stat(survivor);
         verifyHeader(survivor, result);
         assert(!result.leader || result.leader === "0");
@@ -194,6 +199,7 @@ export async function drill({ mode, stage, mac, token }) {
       during = { leader: winner.leader, term: winner.term, electedMs, writeMs, ...await compare(live) };
     }
     print({ event: "leader-offline", target, during });
+    signal?.throwIfAborted();
     await members.start(target);
     await elected(participants);
     await compare(participants);
@@ -203,11 +209,17 @@ export async function drill({ mode, stage, mac, token }) {
     print({ event: "rejoined", target, after });
   }
   const onStop = () => { void members.close().finally(() => process.exit(130)); };
-  process.once("SIGINT", onStop);
-  process.once("SIGTERM", onStop);
+  // A mesh supervisor owns signal handling until its SSH forwards also close.
+  if (!signal) {
+    process.once("SIGINT", onStop);
+    process.once("SIGTERM", onStop);
+  }
   try {
     print({ event: "starting", mode, release, run: members.run, token, participants });
-    for (const name of participants) if (local || name !== "vps") await members.start(name);
+    for (const name of participants) if (local || name !== "vps") {
+      signal?.throwIfAborted();
+      await members.start(name);
+    }
     await initialize();
     await compare(participants);
     for (const target of ["windows", "mac"]) await round(target);
@@ -216,6 +228,7 @@ export async function drill({ mode, stage, mac, token }) {
     process.off("SIGTERM", onStop);
     await members.close();
   }
+  signal?.throwIfAborted();
   const report = { event: "verified", release, mode, token, cluster, ids, rounds, count: expected.length, sha256: hash(expected) };
   writeFileSync(join(members.run, "verified.json"), JSON.stringify({ ...report, expected }, null, 2) + "\n",
     { mode: 0o600, flag: "wx", flush: true });

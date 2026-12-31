@@ -24,8 +24,21 @@ const stat = file => lstatSync(file, { throwIfNoEntry: false });
 const directory = () => join(host === "windows" ? process.env.LOCALAPPDATA :
   join(homedir(), "Library", "Application Support"), "Switchyard", "Cluster", "ha-trial");
 
+// The Mac receives this file alone over stdin. Share this guard with the
+// Windows PostgreSQL controller without requiring a checkout on the Mac.
+export function desktopArgs(args) {
+  return ["--context", "desktop-linux", ...args];
+}
+
+export function requireDesktop(machine, run, home) {
+  const endpoint = run("context", "inspect", "desktop-linux", "--format", "{{.Endpoints.docker.Host}}");
+  const local = machine === "windows" ? endpoint === "npipe:////./pipe/dockerDesktopLinuxEngine" :
+    machine === "mac" && home?.startsWith("/") && endpoint === "unix://" + home + "/.docker/run/docker.sock";
+  check(local, "Expected the local Docker Desktop endpoint on " + machine + ".");
+}
+
 function docker(...args) {
-  const result = spawnSync(dockerBin, ["--context", "desktop-linux", ...args],
+  const result = spawnSync(dockerBin, desktopArgs(args),
     { encoding: "utf8", windowsHide: true, timeout: 45000, maxBuffer: 256 * 1024 });
   // Docker diagnostics must not disclose private paths or connection strings.
   check(result.status === 0, host + " Docker " + args[0] + " failed. Check the trial resources.");
@@ -96,6 +109,11 @@ function inspect(name, owner) {
     "Missing, stopped or unowned trial container: " + name);
   return id;
 }
+export function hasCredentialMount(entry, mounts) {
+  const mount = mounts?.[0];
+  return mounts?.length === 1 && mount?.Type === "bind" && mount.RW === false &&
+    mount.Source === entry.uri && mount.Destination === "/switchyard-uri";
+}
 function verify(entry, owner) {
   const id = inspect(entry.name, owner);
   const fields = [".Config.Image", ".HostConfig.PortBindings", ".Mounts", ".Config.Env"];
@@ -104,7 +122,7 @@ function verify(entry, owner) {
   const bind = ports["3000/tcp"];
   check(pinned === image && Object.keys(ports).length === 1 && bind?.length === 1 &&
     bind[0].HostIp === "127.0.0.1" && bind[0].HostPort === String(entry.port) &&
-    mounts.length === 1 && mounts[0].Type === "bind" && !mounts[0].RW && mounts[0].Destination === "/switchyard-uri" &&
+    hasCredentialMount(entry, mounts) &&
     settings.every(value => vars.includes(value)), "Unexpected API configuration: " + entry.name);
   return id;
 }
@@ -142,6 +160,7 @@ function probe(port, mode = "entries") {
 }
 
 async function local(command, owner) {
+  requireDesktop(host, docker, homedir());
   const writers = command.startsWith("writers-");
   const action = command.replace(/^writers-/, "");
   const root = directory();

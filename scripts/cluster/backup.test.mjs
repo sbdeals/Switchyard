@@ -205,6 +205,107 @@ test("source failures retry independently, removed approvals stop sending and ea
   assert.equal((await state.peer.restore(older.id)).files, 1);
 });
 
+test("revoking a project while capture is pending discards its stale inventory but keeps the workspace", async t => {
+  const { state, a, file } = pair(t);
+  const approved = new Set(["workspace", "project", "dashboard"]);
+  const started = Promise.withResolvers(), finish = Promise.withResolvers();
+  const sources = async () => {
+    const list = [...approved].map(id => ({ id, label: id, path: file, kind: "file" }));
+    list.cleanup = () => state.cleaned++;
+    started.resolve();
+    await finish.promise;
+    return list;
+  };
+  const remote = (path, options) => {
+    if (path === "/backup/check") state.calls.push(JSON.parse(options.body).sourceId);
+    return dispatch(state.peer, path, options);
+  };
+  const sender = createBackup({ root: a, sources, remote, isApproved: id => approved.has(id) });
+  const running = sender.tick();
+  await started.promise;
+  for (const id of ["project", "dashboard"]) {
+    approved.delete(id);
+    sender.revoke(id);
+  }
+  approved.add("dashboard"); // Re-enabling applies to a fresh capture, never to this one.
+  finish.resolve();
+  const status = await running;
+  assert.equal(state.cleaned, 1);
+  assert.equal(status.sourceCount, 1);
+  assert.deepEqual(status.outgoing.map(row => row.sourceId), ["workspace"]);
+  assert.deepEqual(state.calls, ["workspace"]);
+  assert.deepEqual(state.peer.status().incoming.map(row => row.sourceId), ["workspace"]);
+  const next = await sender.tick({ force: true });
+  assert.equal(next.sourceCount, 2);
+  assert.deepEqual(new Set(state.peer.status().incoming.map(row => row.sourceId)), new Set(["workspace", "dashboard"]));
+});
+
+for (const stage of ["check", "key", "upload"]) {
+  test("revocation aborts an in-flight " + stage + " and suppresses late responses and retries", async t => {
+    const { state, a, file } = pair(t);
+    const reached = Promise.withResolvers(), release = Promise.withResolvers();
+    const id = stage === "key" ? "dashboard" : "project";
+    let approved = true;
+    // Simulate a transport whose response arrives even after it observes the abort.
+    const remote = async (path, options) => {
+      state.calls.push(path);
+      if (path === "/backup/" + stage) {
+        reached.resolve(options);
+        await release.promise;
+        if (stage === "upload") {
+          const meta = JSON.parse(Buffer.from(options.headers["x-backup"], "base64url"));
+          return Response.json({ verified: true, id: meta.id });
+        }
+      }
+      return Response.json({ verified: false, needsKey: true });
+    };
+    const sources = async () => [{ id, label: "Selected", path: file, kind: "file" }];
+    const sender = createBackup({ root: a, sources, remote, isApproved: () => approved });
+    const running = sender.tick();
+    const request = await reached.promise;
+    approved = false;
+    sender.revoke(id);
+    release.resolve();
+    assert.equal(request.signal.aborted, true);
+    if (stage === "upload") assert.equal(request.body.destroyed, true);
+    const status = await running;
+    assert.equal(status.pending, 0);
+    assert.equal(status.sourceCount, 0);
+    assert.equal(status.outgoing[0].retired, true);
+    assert.equal(status.outgoing[0].verifiedAt, null);
+    assert.deepEqual(status.alerts, []);
+    const calls = ["/backup/check", "/backup/key", "/backup/upload"];
+    const expected = calls.slice(0, calls.indexOf("/backup/" + stage) + 1);
+    assert.deepEqual(state.calls, expected);
+    await sender.tick({ full: true });
+    assert.deepEqual(state.calls, expected);
+  });
+}
+
+test("a revoked older version is omitted from a batched probe after another source is sent", async t => {
+  const { state, a, file } = pair(t);
+  const approved = new Set(["project"]);
+  const sources = async () => [...approved].map(id => ({ id, label: id, path: file, kind: "file" }));
+  const remote = (path, options) => {
+    if (path === "/backup/check") {
+      const { sourceId, probe } = JSON.parse(options.body);
+      state.calls.push(probe ?? sourceId);
+      if (sourceId === "workspace") {
+        approved.delete("project");
+        sender.revoke("project");
+      }
+    }
+    return dispatch(state.peer, path, options);
+  };
+  const sender = createBackup({ root: a, sources, remote, isApproved: id => approved.has(id) });
+  const old = await sender.tick();
+  approved.add("workspace");
+  await sender.tick({ force: true });
+  assert.deepEqual(state.calls, ["project", "workspace"]);
+  assert.equal(sender.status().outgoing.find(row => row.sourceId === "project").retired, true);
+  assert.equal((await state.peer.restore(old.outgoing[0].id)).files, 1);
+});
+
 test("damaged copies alert on both sides, block restore and never overwrite", async t => {
   const { state, b, sender } = pair(t);
   const engine = sender();

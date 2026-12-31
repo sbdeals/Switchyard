@@ -59,6 +59,10 @@ node scripts/cluster/install.mjs install --name Windows --slots 2 --connect-to o
 
 The setup options apply only on first installation. For an update, run `node scripts/cluster/install.mjs install` without options on both machines. The installer checks previously managed files before replacing them. The `restart` and `stop` actions target only this companion. The `uninstall` action removes managed launchers and software and retains the pairing data and backups.
 
+**Upgrade both companions together.** The updated TLS handshake is incompatible with older companions. Sharing pauses until both sides run the updated version. Keep the existing pairing and identity files in place. No key export or new pairing code is required for an existing pair.
+
+The companions exchange only public certificates over the SSH tunnel before starting mutual TLS 1.3 on the same connection. Each uses the other's self-signed certificate as its sole trust anchor for that connection. An existing pairing also requires the saved certificate fingerprint. The first pairing uses the verified SSH connection, a single-use code and approval on both computers. Requests, including the pairing code, travel only after the TLS handshake. Private keys stay on their original computers.
+
 Local storage lives in `%LOCALAPPDATA%\Switchyard\Cluster` and `~/Library/Application Support/Switchyard/Cluster`. The local interface uses loopback port 49560. The authenticated service uses loopback 49561 and the bidirectional tunnel uses loopback 49562. The local page requires a launcher-issued session. Opening the bare port or a bookmark does not grant access. Both accounts must be signed in and awake to exchange new changes.
 
 ## Verification

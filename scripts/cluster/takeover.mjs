@@ -36,7 +36,7 @@ function database(file) {
 }
 
 // Check each entry before changing permissions. Recheck the content digest
-// when loading a receipt, without writing to any recovered files.
+// when loading a receipt or opening a copy, without writing to recovered files.
 function inspect(directory, seal) {
   let files = 0, bytes = 0, databases = 0, items = 0;
   const hash = createHash("sha256"), buffer = Buffer.allocUnsafe(256 * 1024);
@@ -247,6 +247,28 @@ export function createTakeover({ root, backup, expandProject = unpack, now = Dat
     return { state, offlineSince, graceMs, copies, alerts: [...alerts] };
   }
 
+  // Status is polled frequently. Only an explicit open needs a fresh content
+  // check of an already published copy. Never trust a path from the caller.
+  async function forOpen(id) {
+    let copy = status().copies.find(item => item.id === id);
+    while (copy) {
+      const record = ready.get(copy.id);
+      const verified = await verifyTree(copy.directory, false);
+      if (ready.get(copy.id) !== record) return;
+      if (verified?.sha256 === record.sha256) {
+        // The backup may have become unhealthy or been superseded mid-scan.
+        return status().copies.find(item => item.id === copy.id && item.directory === copy.directory);
+      }
+      ready.delete(copy.id);
+      rejected.add(copy.id);
+      // Reuse normal recovery, including its pause, grace and retry rules.
+      // Online, only an already recovered older copy can be offered.
+      const view = mode === "offline" ? await tick({ online: false }) : status();
+      copy = view.copies.find(item => item.sourceId === copy.sourceId &&
+        item.createdAt <= copy.createdAt && item.fallback);
+    }
+  }
+
   async function tick({ online, paused = false }) {
     if (paused || online !== false) {
       epoch++;
@@ -266,5 +288,5 @@ export function createTakeover({ root, backup, expandProject = unpack, now = Dat
     }
     return status();
   }
-  return { tick, status };
+  return { tick, status, forOpen };
 }

@@ -116,7 +116,7 @@ async function computers(t) {
     n.start = async (uiPort=0) => {
       n.app = await serve({
         root: n.root, uiPort, rpcPort: 0, forward: n.forward.port,
-        connection: { tick() {}, connected() {}, close() {} },
+        connection: { tick() {}, ready: signal=>signal, connected() {}, close() {} },
         picker: async () => n.selected, opener: async path => n.opened.push(path),
         period: 200, intervalMs: 60000, graceMs: 500,
       });
@@ -376,7 +376,19 @@ test("local browser boundaries, paired services and offline recovery", { timeout
       assert.deepEqual(view.notes.map(n => n.text).sort(), [note, reply, pending]);
     }
     assert.equal(views[0].projects[0].id, projectId);
-    assert.equal(views[1].takeover.copies.length, 2);
+    // The heartbeat can return while the desktop is still checking recovery
+    // receipts in workers. Wait for verification to finish before counting.
+    const recovery = await until("desktop recovery checks after restart", async () => {
+      const view = await b.status();
+      return view.peer?.online && view.takeover.state === "online" && view.takeover;
+    });
+    assert.equal(recovery.copies.length, 2);
+    assert.deepEqual(recovery.copies.map(c => c.sourceId).sort(), [projectId, "workspace"].sort());
+    assert.ok(recovery.copies.every(c => c.readOnly));
+    const workspace = recovery.copies.find(c => c.sourceId === "workspace");
+    const recovered = recovery.copies.find(c => c.sourceId === projectId);
+    assert.deepEqual(notesAt(workspace.directory), [note, reply]);
+    assert.equal(readFileSync(join(recovered.directory, "readme.txt"), "utf8"), "later project bytes");
   });
 
   await t.test("unlink fences the old session and fresh approval cannot reuse prior state", async () => {

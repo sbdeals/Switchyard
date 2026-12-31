@@ -67,7 +67,8 @@ export function useVoice({ info, conversation, answer, waiting, onHeard, onStop 
     return () => { window.clearTimeout(timer); made.stop(); setVoice(null); };
   }, [on, provider]);
   const local = useSyncExternalStore(voice?.subscribe ?? (() => () => {}), voice?.look ?? silent, silent);
-  const view = call.handsFree || call.problem ? call : local;
+  // A previous call error must not hide the controls for a new local read-aloud.
+  const view = call.handsFree || (call.problem && local.state === "off" && !local.problem) ? call : local;
   // Who waits for an answer by voice may look at something else meanwhile.
   useKeepLive(view.waits || view.handsFree || view.state !== "off");
 
@@ -134,6 +135,6 @@ export function useVoice({ info, conversation, answer, waiting, onHeard, onStop 
     say: (text: string) => { live.stop(); voice?.say(text); },
   }), [voice, live, provider]);
   const callName = provider === "agent" ? undefined : CALLS[provider];
-  const hint = call.handsFree ? `${callName} · ${call.muted ? "Muted" : "Conversation only"}` : view.hint;
+  const hint = call.handsFree ? `${callName} · Conversation only${call.asks ? " · Allow microphone access in your browser." : call.muted ? " · Muted" : ""}` : view.hint;
   return { ...view, on, ...controls, callName, hint, inCall: call.handsFree, muted: call.muted, toggleMute: live.toggleMute };
 }

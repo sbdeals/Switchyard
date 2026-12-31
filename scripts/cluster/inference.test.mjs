@@ -70,7 +70,7 @@ async function fixture(t, { preferred = "local", otherModel = model } = {}) {
     });
     host.connect = other => {
       host.link = createLink({ root: dir, device, identity: keys[index], forward: other.rpc.address().port,
-        connection: { tick() {}, connected() {}, close() {} } });
+        connection: { tick() {}, ready: signal=>signal, connected() {}, close() {} } });
     };
     host.enroll = other => {
       host.models = createModels({

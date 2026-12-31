@@ -3,8 +3,9 @@ import { createHash, X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import { createReadStream } from "node:fs";
 import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
-import { get } from "node:https";
-import { createServer } from "node:net";
+import { request } from "node:https";
+import { createServer, connect } from "node:net";
+import { connect as secure, createServer as tlsServer } from "node:tls";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -28,6 +29,38 @@ async function listen(t, handle) {
   return listener.address().port;
 }
 
+function frame(identity) {
+  const der = new X509Certificate(identity.cert).raw;
+  const head = Buffer.from("SY2\0\0");
+  head.writeUInt16BE(der.length, 3);
+  return Buffer.concat([head, der]);
+}
+
+async function receive(socket, expected) {
+  let data = Buffer.alloc(0);
+  for await (const chunk of socket.iterator({ destroyOnReturn: false })) {
+    data = Buffer.concat([data, chunk]);
+    if (data.length >= expected.length) break;
+  }
+  assert.deepEqual(data, expected);
+}
+
+// Complete the public exchange normally. Authentication must still fail if
+// the TLS client omits its certificate or presents a different identity.
+async function untrustedClient(port, credentials) {
+  const host = "127.0.0.1", raw = connect({ host, port });
+  try {
+    const offer = frame(client);
+    raw.write(offer.subarray(0, 4));
+    raw.write(offer.subarray(4));
+    await receive(raw, frame(server));
+    const socket = secure({ host, socket: raw, ca: server.cert, rejectUnauthorized: true, ...credentials });
+    const req = request({ host, port, path: "/pair/request", createConnection: () => socket });
+    req.end();
+    await once(req, "response");
+  } finally { raw.destroy(); }
+}
+
 test("per-machine localhost identity survives restart and refuses a damaged private key", async () => {
   const dir = join(root, "client");
   assert.deepEqual(await identity(dir), client);
@@ -48,6 +81,8 @@ test("per-machine localhost identity survives restart and refuses a damaged priv
 test("first pairing and all subsequent requests carry both fingerprints", async (t) => {
   const seen = [];
   const port = await listen(t, async (req, res, fingerprint) => {
+    assert.equal(req.socket.authorized, true);
+    assert.equal(req.socket.getProtocol(), "TLSv1.3");
     let text = "";
     for await (const part of req) text += part;
     seen.push([fingerprint, req.method, req.url, text]);
@@ -75,13 +110,12 @@ test("first pairing and all subsequent requests carry both fingerprints", async 
   ]);
 });
 
-test("no certificate, invalid first contact, wrong server or stale pin cannot reach the handler", async (t) => {
+test("no certificate, invalid first contact, wrong server or stale pin cannot reach the handler", { timeout: 10000 }, async (t) => {
   let requests = 0, reads = 0;
   const port = await listen(t, (req, res) => { requests++; res.end(); });
-  await assert.rejects(new Promise((resolve, reject) => {
-    get({ host: "127.0.0.1", port, path: "/pair/request", agent: false, rejectUnauthorized: false }, resolve)
-      .on("error", reject);
-  }));
+  const refused = { code: /^(ERR_SSL_|ECONNRESET|EPIPE)/ };
+  await assert.rejects(untrustedClient(port, {}), refused);
+  await assert.rejects(untrustedClient(port, { cert: server.cert, key: server.key }), refused);
   for (const path of ["/status", "/pair/request?x=1", "/pair/request/", "//localhost", "/pair/request\r\n"]) {
     await assert.rejects(rpc(client, port, null, path));
   }
@@ -95,6 +129,41 @@ test("no certificate, invalid first contact, wrong server or stale pin cannot re
   await assert.rejects(rpc({}, port, server.fingerprint, "/upload"), /certificate/);
   assert.deepEqual({ requests, reads }, { requests: 0, reads: 0 });
   body.destroy();
+});
+
+test("a matching public offer cannot substitute for a CA-verified server handshake", { timeout: 10000 }, async t => {
+  let reads = 0, accepted = 0;
+  const wrong = tlsServer({ cert: client.cert, key: client.key, requestCert: true,
+    ca: client.cert, rejectUnauthorized: true }, socket => { accepted++; socket.end(); });
+  const listener = createServer(async raw => {
+    await receive(raw, frame(client));
+    const offer = frame(server);
+    raw.write(offer.subarray(0, 3));
+    raw.write(offer.subarray(3));
+    wrong.emit("connection", raw);
+  }).listen(0, "127.0.0.1");
+  t.after(() => listener.close());
+  await once(listener, "listening");
+  const body = new Readable({ read() { reads++; this.push(null); } });
+  await assert.rejects(rpc(client, listener.address().port, server.fingerprint, "/upload", { body }),
+    { code: /^(DEPTH_ZERO_SELF_SIGNED_CERT|CERT_UNTRUSTED|UNABLE_TO_VERIFY_LEAF_SIGNATURE)$/ });
+  assert.deepEqual({ reads, accepted }, { reads: 0, accepted: 0 });
+  body.destroy();
+});
+
+test("malformed certificates and incompatible protocol versions stop before TLS", { timeout: 5000 }, async t => {
+  let requests = 0;
+  const port = await listen(t, (req, res) => { requests++; res.end(); });
+  for (const offer of [Buffer.from("SY1\0\x01x"), Buffer.from("SY2\0\0"), Buffer.from("SY2\x10\x01"),
+    Buffer.from("SY2\0\x01x"), frame(client).subarray(0, 64)]) {
+    const raw = connect({ host: "127.0.0.1", port });
+    const closed = once(raw, "close");
+    raw.end(offer);
+    raw.resume();
+    await closed;
+    assert.equal(raw.bytesRead, 0);
+  }
+  assert.equal(requests, 0);
 });
 
 test("streams a large upload before EOF, passes binary data and never follows redirects", { timeout: 20_000 }, async (t) => {

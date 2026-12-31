@@ -50,7 +50,9 @@ export function createSession({parent,pair,device,link,picker=chooseDirectory,op
     excluded=Number.isSafeInteger(list.excluded)?list.excluded:0;
     return list;
   };
-  const backup=createBackup({root,sources,remote,intervalMs});
+  const isApproved=id=>id==="workspace" || (id==="dashboard"
+    ? prefs.includeDashboard===true : prefs.projects.some(project=>project.id===id));
+  const backup=createBackup({root,sources,remote,intervalMs,isApproved});
   const takeover=createTakeover({root,backup,expandProject,graceMs});
   const engines={jobs,workspace,backup,models};
   if (apps) engines.apps=apps;
@@ -109,12 +111,16 @@ export function createSession({parent,pair,device,link,picker=chooseDirectory,op
   }
   function savePrefs(data) {
     access();
+    const before=prefs;
     save(config,data); prefs=data; dirty=true;
+    if (before.includeDashboard && !isApproved("dashboard")) backup.revoke("dashboard");
+    for (const {id} of before.projects) if (!isApproved(id)) backup.revoke(id);
   }
   async function local(action,input,signal) {
     const view=access();
     if (action==="openCopy") {
-      const copy=takeover.status().copies.find(item=>item.id===input.id);
+      const copy=await takeover.forOpen(input.id);
+      access();
       ensure(copy,"The recovered folder isn’t available.",404);
       await opener(copy.directory); return {};
     }

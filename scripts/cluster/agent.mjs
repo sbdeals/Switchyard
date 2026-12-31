@@ -91,7 +91,7 @@ function boot(){
 export async function serve({root,uiPort=UI_PORT,rpcPort=RPC_PORT,forward=FORWARD_PORT,connection,
   picker,opener,intervalMs,graceMs,period=1000}) {
   const device=profile(root), credentials=await identity(root);
-  const ssh=connection ?? tunnel({alias:device.connectTo,port:rpcPort,forward});
+  const ssh=connection ?? tunnel({alias:device.connectTo,port:rpcPort,forward,announce:true});
   const link=createLink({root,device,forward,identity:credentials,connection:ssh});
   let session, stopped=false, task, lastProblem, timer;
   const shuttingDown=new Set();

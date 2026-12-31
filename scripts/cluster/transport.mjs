@@ -5,6 +5,7 @@ import { createPrivateKey, X509Certificate } from "node:crypto";
 import { once } from "node:events";
 import { chmod, lstat, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createServer, request } from "node:https";
+import { connect as dial, createServer as listen } from "node:net";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -87,31 +88,109 @@ function checkPort(port, allowZero = false) {
 
 function credentials(cert, key) {
   if (!cert || !key) throw new Error("A companion certificate and private key are required.");
-  // Self-signed certificates use the pairing fingerprint instead of a CA chain.
-  return { cert, key, minVersion, rejectUnauthorized: false };
+  return { cert, key, minVersion, rejectUnauthorized: true };
 }
 
-/** TLS proves possession of each self-signed key. The handler must authorize the fingerprint on every route. */
+// Only a public certificate crosses the SSH socket before TLS. Serialize the
+// single leaf as DER, never the contents of a caller-supplied PEM file.
+const prefix = Buffer.from("SY2");
+const header = prefix.length + 2;
+const limit = 4096;
+function announcement(cert) {
+  const { raw } = new X509Certificate(cert);
+  if (raw.length > limit) throw new Error("Companion certificate too large.");
+  const frame = Buffer.alloc(header);
+  prefix.copy(frame);
+  frame.writeUInt16BE(raw.length, prefix.length);
+  return Buffer.concat([frame, raw]);
+}
+
+// This is a candidate trust anchor for one handshake, never an authorization
+// decision. The application still checks the paired pin on every request.
+async function candidate(socket, signal) {
+  const bytes = await new Promise((resolve, reject) => {
+    let size;
+    function finish(error, value) {
+      socket.off("readable", read).off("end", closed).off("close", closed).off("error", finish);
+      signal.removeEventListener("abort", abort);
+      if (error) reject(error);
+      else resolve(value);
+    }
+    function closed() { finish(new Error("Companion closed during certificate exchange.")); }
+    function abort() { finish(signal.reason); }
+    function read() {
+      if (!size) {
+        const frame = socket.read(header);
+        if (!frame) return;
+        if (frame.length !== header || !frame.subarray(0, prefix.length).equals(prefix)) {
+          return finish(new Error("Invalid companion certificate frame."));
+        }
+        size = frame.readUInt16BE(prefix.length);
+        if (!size || size > limit) return finish(new Error("Invalid companion certificate size."));
+      }
+      const data = socket.read(size);
+      if (data) finish(data.length === size ? null : new Error("Truncated certificate."), data);
+    }
+    socket.on("readable", read).once("end", closed).once("close", closed).once("error", finish);
+    signal.addEventListener("abort", abort, { once: true });
+    if (signal.aborted) abort();
+  });
+  const peer = new X509Certificate(bytes);
+  if (!peer.raw.equals(bytes) || peer.ca || !peer.checkIP(host) ||
+      peer.issuer !== peer.subject || !peer.verify(peer.publicKey)) {
+    throw new Error("Expected a self-signed companion certificate.");
+  }
+  return peer;
+}
+
+/** Each connection uses an isolated CA list. No peer can change another connection's trust. */
 export async function serveRpc({ cert, key }, port, handler) {
   checkPort(port, true);
-  const server = createServer({
-    ...credentials(cert, key), requestCert: true, handshakeTimeout: 10_000,
-    headersTimeout: 30_000, requestTimeout: 12 * 60 * 60_000,
-  }, async (req, res) => {
+  const local = credentials(cert, key), frame = announcement(cert);
+  const sockets = new Set();
+  async function handle(req, res) {
     const fingerprint = req.socket.getPeerX509Certificate()?.fingerprint256;
-    if (!fingerprint) return req.socket.destroy();
+    if (!req.socket.authorized || !fingerprint) return req.socket.destroy();
     res.shouldKeepAlive = false;
     try { await handler(req, res, fingerprint); }
     catch {
       if (!res.headersSent && !res.destroyed) res.writeHead(500).end("Companion request failed.");
       else res.destroy();
     }
+  }
+  const server = listen(async raw => {
+    sockets.add(raw);
+    raw.once("close", () => sockets.delete(raw));
+    try {
+      const peer = await candidate(raw, AbortSignal.timeout(10_000));
+      // This HTTPS server handles one accepted socket without a separate
+      // listening port. Enforce the HTTP deadlines here because Node starts
+      // its connection tracking on the server's own listening event.
+      let headersTimer;
+      const https = createServer({
+        ...local, ca: peer.toString(), requestCert: true, handshakeTimeout: 10_000,
+      }, (req, res) => {
+        clearTimeout(headersTimer);
+        const deadline = setTimeout(() => req.destroy(), 12 * 60 * 60_000).unref();
+        req.once("close", () => clearTimeout(deadline));
+        return handle(req, res);
+      });
+      https.maxRequestsPerSocket = 1;
+      https.prependListener("secureConnection", socket => {
+        if (!socket.authorized || socket.getPeerX509Certificate()?.fingerprint256 !== peer.fingerprint256) {
+          return socket.destroy();
+        }
+        sockets.delete(raw);
+        sockets.add(socket);
+        headersTimer = setTimeout(() => socket.destroy(), 30_000).unref();
+        socket.once("close", () => { clearTimeout(headersTimer); sockets.delete(socket); });
+        server.emit("secureConnection", socket);
+      });
+      raw.write(frame);
+      https.emit("connection", raw);
+    } catch { raw.destroy(); }
   });
-  // Node's CA-based rejection cannot admit a new self-signed client. Drop
-  // clients without a certificate before attaching the HTTP request parser.
-  server.prependListener("secureConnection", socket => {
-    if (!socket.getPeerX509Certificate()) socket.destroy();
-  });
+  server.closeAllConnections = () => { for (const socket of sockets) socket.destroy(); };
   server.listen({ host, port });
   await once(server, "listening");
   return server;
@@ -136,16 +215,24 @@ export async function rpc({ cert, key }, port, expectedFingerprint, path, option
   signal?.throwIfAborted();
   // Pin the exact TLS socket before creating the HTTP request. No payload,
   // headers, pooled socket, redirect, DNS lookup or ambient proxy before trust.
-  const socket = connect({ host, port, ...credentials(cert, key) });
+  const local = credentials(cert, key), frame = announcement(cert);
+  let socket = dial({ host, port });
   // createReadStream opens its file immediately and can fail while waiting
   // for TLS, before pipeline takes ownership of the readable.
   const failed = error => socket.destroy(error);
   if (body instanceof Readable) body.once("error", failed);
   try {
     const handshake = AbortSignal.any([AbortSignal.timeout(10_000), ...(signal ? [signal] : [])]);
+    socket.write(frame);
+    const anchor = await candidate(socket, handshake);
+    if (expectedFingerprint !== null && anchor.fingerprint256 !== expectedFingerprint) {
+      throw new Error("Companion certificate fingerprint mismatch.");
+    }
+    handshake.throwIfAborted();
+    socket = connect({ host, socket, ...local, ca: anchor.toString() });
     await once(socket, "secureConnect", { signal: handshake });
     const peer = socket.getPeerX509Certificate()?.fingerprint256;
-    if (!peer || (expectedFingerprint !== null && peer !== expectedFingerprint)) {
+    if (!socket.authorized || peer !== anchor.fingerprint256) {
       throw new Error("Companion certificate fingerprint mismatch.");
     }
     signal?.throwIfAborted();

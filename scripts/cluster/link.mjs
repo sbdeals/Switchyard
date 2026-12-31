@@ -2,7 +2,9 @@
 // No command, network address or SSH option is ever taken from a pairing request.
 import { spawn } from "node:child_process";
 import { randomInt, randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { join } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
 import { rpc } from "./transport.mjs";
 import { checkDevice, reading, same, save, read, body, json, ensure, isId, bad } from "./core.mjs";
 
@@ -11,24 +13,35 @@ export function tunnel({ alias, port, forward, spawnSsh = spawn, announce = fals
   const local = "127.0.0.1:" + forward + ":127.0.0.1:" + port;
   function start() {
     if (!alias || closing || child || restart>Date.now()) return;
+    const marker="switchyard-ready-"+randomUUID();
     const args = ["-T","-x","-a","-o","BatchMode=yes","-o","StrictHostKeyChecking=yes",
-      "-o","UpdateHostKeys=no","-o","ControlPath=none","-o","ExitOnForwardFailure=yes",
+      "-o","UpdateHostKeys=no","-o","ControlPath=none","-o","ClearAllForwardings=no","-o","ExitOnForwardFailure=yes",
       "-o","ServerAliveInterval=4","-o","ServerAliveCountMax=2","-o","ConnectTimeout=6",
-      "-o","PermitLocalCommand=no","-L",local,"-R",local,alias,announce?"echo ready && cat >/dev/null":"cat >/dev/null"];
+      "-o","PermitLocalCommand=no","-L",local,"-R",local,alias,announce?"echo "+marker+" && cat >/dev/null":"cat >/dev/null"];
     const exe=process.platform==="win32" ? join(process.env.SystemRoot,"System32","OpenSSH","ssh.exe") : "/usr/bin/ssh";
     const connection = spawnSsh(exe,args,{windowsHide:true,stdio:["pipe",announce?"pipe":"ignore","pipe"]});
-    child = connection;
-    // Separate replication channels have no application heartbeat. OpenSSH
-    // runs the fixed command after setting up both requested forwards.
+    const current=child={connection,life:new AbortController(),ready:false};
+    const expired=()=>current.life.abort();
+    // An occupied port must never receive a pairing code. Wait for the remote
+    // command on this specific SSH process, not a listener or a login banner.
+    let partial="";
     if (announce) connection.stdout.on("data",data=>{
-      if (connection===child && data.toString().trim()==="ready") { attempts=0; trouble=""; }
+      if (current!==child || current.life.signal.aborted || current.ready) return;
+      const lines=(partial+data.toString()).split("\n");
+      partial=lines.pop().slice(-128);
+      if (!lines.some(line=>line.trim()===marker)) return;
+      current.ready=true;
+      attempts=0; trouble="";
+      connection.emit("forwardReady");
     });
     let info = "";
     connection.stdin.on("error",()=>{});
     connection.stderr.on("data",data=>{if (info.length<4096) info+=data.toString()});
-    connection.once("error",()=>{trouble="OpenSSH is unavailable."});
+    connection.once("error",()=>{expired();if (child===current) trouble="OpenSSH is unavailable."});
+    connection.once("exit",expired);
     connection.once("close",()=>{
-      if (child!==connection) return;
+      expired();
+      if (child!==current) return;
       child=undefined;
       restart=Date.now()+Math.min(15,2**Math.min(4,attempts++))*1000;
       trouble=/host key|identification has changed/i.test(info) ? "The saved SSH identity changed. Recheck the other computer."
@@ -38,15 +51,24 @@ export function tunnel({ alias, port, forward, spawnSsh = spawn, announce = fals
     });
   }
   function stop() {
-    const c=child;
-    if (!c) return;
+    if (!child) return;
+    const {connection:c,life}=child;
     child=undefined;
+    life.abort();
     c.stdin.end();
     const timer=setTimeout(()=>{if (c.exitCode===null) c.kill()},1500);
     c.once("close",()=>clearTimeout(timer));
   }
   return {
     tick(wanted) { if (wanted) start(); else stop(); },
+    async ready(until) {
+      const current=child;
+      ensure(announce && current,"The SSH connection is unavailable.",503);
+      const signal=AbortSignal.any([until,current.life.signal]);
+      if (!current.ready) await once(current.connection,"forwardReady",{signal});
+      signal.throwIfAborted();
+      return signal;
+    },
     connected() { attempts=0; trouble=""; },
     get trouble() { return trouble; },
     close() { closing=true; stop(); },
@@ -102,17 +124,23 @@ export function createLink({root, device, identity, forward, connection, now=Dat
     ensure(typeof code==="string" && /^\d{8}$/.test(code),"Enter the eight digits shown on the other computer.");
     busy=true;
     try {
-      const id=randomUUID(), deadline=Date.now()+12500;
+      const id=randomUUID(), until=AbortSignal.any([fence.signal,AbortSignal.timeout(12500)]);
+      const unavailable=()=>bad(503,connection.trouble || "Couldn’t reach the other computer. Check that Linked computers is open there.");
       connection.tick(true);
+      let signal;
+      try { signal=await connection.ready(until); }
+      catch { throw unavailable(); }
       while (true) {
+        if (stopped || signal.aborted) throw unavailable();
         let response;
-        try { response=await post(null,"/pair/request",{code,id,device:self}); }
+        try { response=await rpc(identity,forward,null,"/pair/request",options({code,id,device:self},signal)); }
         catch {
-          if (stopped || Date.now()>=deadline) throw bad(503,connection.trouble || "Couldn’t reach the other computer. Check that Linked computers is open there.");
-          await new Promise(r=>setTimeout(r,350)); continue;
+          await wait(350,undefined,{signal}).catch(()=>{});
+          continue;
         }
         ensure(response.ok, "Use a fresh code from the other computer.",409);
         const other=checkDevice((await response.json()).device);
+        if (stopped || signal.aborted) throw unavailable();
         ensure(other.id!==device.id && response.peerFingerprint && !current() && !state.request && !invite);
         persist({request:{id,device:other,pin:response.peerFingerprint,expiresAt:now()+300000}});
         connection.connected(); return;

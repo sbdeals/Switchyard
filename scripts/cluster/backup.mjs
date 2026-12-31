@@ -94,7 +94,7 @@ async function fingerprint(source, home, limit) {
   return { value, bytes, path };
 }
 
-export function createBackup({ root, sources, remote, now = Date.now, intervalMs = 3600000,
+export function createBackup({ root, sources, remote, isApproved = () => true, now = Date.now, intervalMs = 3600000,
   quotaBytes = 10 * 1024 ** 3, maxVersions = 256 }) {
   mkdirSync(root, { recursive: true, mode: 0o700 });
   check(lstatSync(root).isDirectory());
@@ -109,7 +109,10 @@ export function createBackup({ root, sources, remote, now = Date.now, intervalMs
   const all = () => [...outgoing, ...incoming];
   const used = () => all().reduce((sum, r) => sum + r.size, 0);
   const space = size => check(all().length < maxVersions && used() + size <= quotaBytes, 507);
-  let active, uploading = false, lastAttemptAt = null, nextRunAt = null, sourceCount = 0;
+  let active, transfer, uploading = false, lastAttemptAt = null, nextRunAt = null;
+  const inventory = new Set(), revoked = new Set();
+  const allowed = id => !revoked.has(id) && isApproved(id) === true;
+  const permitted = row => !row.retired && allowed(row.sourceId);
   let errors = new Set(), receiveError = null;
   // Never reuse a persisted filesystem fingerprint as evidence. A restart
   // requires authenticating the catalog again on the first tick or access.
@@ -186,7 +189,7 @@ export function createBackup({ root, sources, remote, now = Date.now, intervalMs
       state: active ? "running" : alerts.size ? "error" : pending ? "pending" :
         checking || !enabled.length ? "idle" : "ready",
       lastAttemptAt, lastVerifiedAt, lastRestoredAt, lastPeerRestoreAt, nextRunAt, intervalMs, checking, stale: stale.length,
-      alerts: [...alerts], pending, sourceCount, incoming: view(incoming), outgoing: view(outgoing),
+      alerts: [...alerts], pending, sourceCount: inventory.size, incoming: view(incoming), outgoing: view(outgoing),
       usedBytes: used(), quotaBytes, maxVersions,
     };
   }
@@ -224,15 +227,36 @@ export function createBackup({ root, sources, remote, now = Date.now, intervalMs
     save(rows, row);
   }
 
+  function retire(row, retired) {
+    if (retired === !!row.retired) return;
+    row.retired = retired;
+    recheck.delete(row);
+    save(outgoing, row);
+  }
+  // Invalidate the snapshot already being captured, even if the owner immediately
+  // opts back in. Only a new inventory may authorize that source again.
+  function revoke(id) {
+    revoked.add(id);
+    inventory.delete(id);
+    const current = transfer;
+    if (current?.rows.some(row => row.sourceId === id)) {
+      current.controller.abort();
+      current.body?.destroy?.();
+    }
+    for (const row of outgoing) if (row.sourceId === id) retire(row, true);
+  }
+
   async function capture(source) {
     const info = identity({ sourceId: source.id, label: source.label });
     const { value, bytes, path } = await fingerprint(source, home, quotaBytes);
+    if (!allowed(source.id)) return;
     const latest = outgoing.findLast(row => row.sourceId === source.id);
     if (latest?.healthy && latest.fingerprint === value) return;
     space(bytes);
     await staging(async dir => {
       const args = source.kind === "file" ? ["--sha256", value] : [];
       const result = await archive("create", outbound, "--approved-snapshot", path, "--out", dir, ...args);
+      if (!allowed(source.id)) return;
       const size = lstatSync(result.archive).size;
       space(size);
       save(outgoing, { ...info, id: result.sha256, name: basename(result.archive), createdAt: now(), size,
@@ -240,13 +264,22 @@ export function createBackup({ root, sources, remote, now = Date.now, intervalMs
     });
   }
 
-  async function call(path, options) {
-    const response = await remote("/backup/" + path, { ...options, redirect: "error" });
-    if (!response.ok) {
-      await response.body?.cancel();
-      check(false, response.status);
-    }
-    return json(response.body);
+  // The cycle serializes outbound calls. Check the live approval immediately
+  // before each request, including the key exchange and batched receipt probes.
+  async function call(rows, path, options) {
+    check(rows.every(permitted));
+    const controller = new AbortController(), { signal } = controller;
+    transfer = { rows, controller, body: options.body };
+    try {
+      const response = await remote("/backup/" + path, { ...options, redirect: "error", signal });
+      if (!response.ok || signal.aborted || !rows.every(permitted)) {
+        await response.body?.cancel();
+        check(false, response.status);
+      }
+      const result = await json(response.body);
+      signal.throwIfAborted();
+      return result;
+    } finally { transfer = null; }
   }
   function receiptFor(row, remoteTime, restoredAt, fresh) {
     recheck.delete(row);
@@ -274,12 +307,12 @@ export function createBackup({ root, sources, remote, now = Date.now, intervalMs
     const body = JSON.stringify(metadata(row));
     const file = pathOf(outgoing, row), before = lstatSync(file);
     check(before.isFile() && before.nlink === 1 && before.size === row.size, 409);
-    let receipt = await call("check", { method: "POST", body });
+    let receipt = await call([row], "check", { method: "POST", body });
     if (!receipt.verified) {
       if (receipt.needsKey) {
         const key = read(outbound, 64);
         check(digest.test(key));
-        await call("key", { method: "PUT", body: JSON.stringify({ key }) });
+        await call([row], "key", { method: "PUT", body: JSON.stringify({ key }) });
       }
       // The peer may be slow to reply. Reject a local path or file swap during
       // the handshake and stream from the checked descriptor.
@@ -288,11 +321,13 @@ export function createBackup({ root, sources, remote, now = Date.now, intervalMs
         const after = await handle.stat();
         check(after.isFile() && after.dev === before.dev && after.ino === before.ino &&
           after.size === before.size && after.ctimeMs === before.ctimeMs, 409);
+        if (!permitted(row)) return;
         const stream = handle.createReadStream({ autoClose: false, end: row.size - 1 });
-        receipt = await call("upload", { method: "PUT", body: stream, duplex: "half",
+        receipt = await call([row], "upload", { method: "PUT", body: stream, duplex: "half",
           headers: { "content-length": String(row.size), "x-backup": Buffer.from(body).toString("base64url") } });
       } finally { await handle.close(); }
     }
+    if (!permitted(row)) return;
     check(receipt.verified === true && receipt.id === row.id, 409);
     receiptFor(row, validTime(receipt.checkedAt) ? receipt.checkedAt : null, receipt.lastRestoredAt ?? null, true);
   }
@@ -300,9 +335,10 @@ export function createBackup({ root, sources, remote, now = Date.now, intervalMs
   // It must not move the receipt time forward without a new verification.
   async function probe(rows) {
     const body = JSON.stringify({ probe: rows.map(row => row.id) });
-    const { checks } = await call("check", { method: "POST", body });
+    const { checks } = await call(rows, "check", { method: "POST", body });
     check(Array.isArray(checks) && checks.length === rows.length, 409);
     for (const [index, row] of rows.entries()) {
+      if (!permitted(row)) continue;
       check(Array.isArray(checks[index]), 409);
       const [id, checkedAt, restoredAt] = checks[index];
       check(id === row.id && (restoredAt == null || validTime(restoredAt)), 409);
@@ -325,6 +361,7 @@ export function createBackup({ root, sources, remote, now = Date.now, intervalMs
     }
   }
   async function cycle(full) {
+    revoked.clear();
     lastAttemptAt = now();
     errors = new Set();
     const due = full ? null : scrub(all());
@@ -340,22 +377,16 @@ export function createBackup({ root, sources, remote, now = Date.now, intervalMs
       nextRunAt = now() + Math.min(60000, intervalMs);
       return;
     }
-    sourceCount = list.length;
     try {
       if (list.warnings?.length) errors.add("Switchyard dashboard backup unavailable or failed its restore test.");
       if (Array.isArray(list.sourceErrors)) {
         for (const message of list.sourceErrors) if (typeof message === "string" && message.trim()) errors.add(message);
       }
-      const approved = new Set(list.map(source => source?.id));
-      for (const row of outgoing) {
-        const retired = !approved.has(row.sourceId);
-        if (retired !== !!row.retired) {
-          row.retired = retired;
-          recheck.delete(row);
-          save(outgoing, row);
-        }
-      }
+      inventory.clear();
+      for (const source of list) if (allowed(source?.id)) inventory.add(source?.id);
+      for (const row of outgoing) retire(row, !inventory.has(row.sourceId));
       for (const source of list) {
+        if (!allowed(source?.id)) continue;
         let label = "An approved snapshot";
         try {
           label = identity({ sourceId: source.id, label: source.label }).label;
@@ -365,28 +396,30 @@ export function createBackup({ root, sources, remote, now = Date.now, intervalMs
         }
       }
     } finally { await list.cleanup?.(); }
-    const enabled = outgoing.filter(row => !row.retired && row.healthy);
+    const enabled = outgoing.filter(row => permitted(row) && row.healthy);
     const previous = enabled.filter(row => !row.pending);
     const blocked = new Set();
     for (const row of [...enabled].reverse()) {
-      if ((!row.pending && !full) || blocked.has(row.sourceId)) continue;
+      if (!permitted(row) || (!row.pending && !full) || blocked.has(row.sourceId)) continue;
       try { await send(row); }
       catch (error) {
+        if (!permitted(row)) continue;
         failed(row, error.status);
         if (!error.status) blocked.add(row.sourceId);
       }
     }
     if (!full) {
       for (let i = 0; i < previous.length; i += batchSize) {
-        const batch = previous.slice(i, i + batchSize);
+        const batch = previous.slice(i, i + batchSize).filter(permitted);
+        if (!batch.length) continue;
         try { await probe(batch); }
         catch (error) {
-          for (const row of batch) recheck.add(row);
-          if (error.status || error instanceof SyntaxError) errors.add("Peer backup receipt check failed.");
+          for (const row of batch) if (permitted(row)) recheck.add(row);
+          if (batch.every(permitted) && (error.status || error instanceof SyntaxError)) errors.add("Peer backup receipt check failed.");
         }
       }
     }
-    const retry = enabled.some(row => row.pending || recheck.has(row));
+    const retry = enabled.some(row => permitted(row) && (row.pending || recheck.has(row)));
     nextRunAt = now() + (retry ? Math.min(60000, intervalMs) : intervalMs);
   }
   async function tick({ force = false, full = false } = {}) {
@@ -497,5 +530,5 @@ export function createBackup({ root, sources, remote, now = Date.now, intervalMs
       return { id, directory: destination, files: result.files, bytes: result.bytes, paths };
     } catch { throw new Error("Could not restore a verified copy."); }
   }
-  return { tick, status, handle, restore };
+  return { tick, status, handle, restore, revoke };
 }

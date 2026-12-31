@@ -1,8 +1,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { endpoints, runArgs, writerEndpoint } from "./postgrest-provision.mjs";
+import { endpoints, hasCredentialMount, runArgs, writerEndpoint } from "./postgrest-provision.mjs";
 
 for (const [machine, names] of [["windows", ["syha-pg-w", "syha-pg-b-w"]], ["mac", ["syha-pg-m", "syha-pg-b-m"]]]) {
+  test(machine + " rejects an API with a substituted credential or an extra mount", () => {
+    const other = writerEndpoint(machine, "trial root");
+    const api = endpoints(machine, "trial root").find(entry => entry.id === other.id);
+    for (const entry of [api, other]) {
+      const mount = { Type: "bind", Source: entry.uri, Destination: "/switchyard-uri", RW: false };
+      assert.equal(hasCredentialMount(entry, [mount]), true);
+      assert.equal(hasCredentialMount(entry, []), false);
+      assert.equal(hasCredentialMount(entry, [mount, mount]), false);
+      for (const override of [{ Source: entry === api ? other.uri : api.uri }, { Source: entry.auth },
+        { Source: undefined }, { Type: "volume" }, { Destination: "/other" }, { RW: true }, { RW: undefined }]) {
+        assert.equal(hasCredentialMount(entry, [{ ...mount, ...override }]), false);
+      }
+    }
+  });
   test(machine + " adds only the opposite primary writer with an independent private URI", () => {
     const index = machine === "windows" ? 1 : 0;
     const api = endpoints(machine, "trial root")[index];

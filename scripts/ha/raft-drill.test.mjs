@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { argsFor, macSHA, names, sums, url, winSHA } from "./raft-voters.mjs";
+import { argsFor, macSHA, names, release, sums, url, winSHA } from "./raft-voters.mjs";
 import { stageScript } from "./raft-stage.mjs";
 import { drill } from "./raft-drill.mjs";
 
@@ -24,9 +24,20 @@ test("release archives are pinned before extraction and scripts never start a se
   for (const sha of [...Object.values(sums), winSHA, macSHA]) assert.match(sha, /^[a-f0-9]{64}$/);
   for (const platform of ["mac", "linux"]) {
     const script = stageScript(platform);
-    const archive = Object.keys(sums).find(name => name.includes(platform === "mac" ? "darwin" : "linux"));
+    const archive = "etcd-" + release + (platform === "mac" ? "-darwin-arm64.zip" : "-linux-amd64.tar.gz");
     const extract = script.indexOf(platform === "mac" ? "unzip " : "tar -xzf ");
-    assert(script.includes("https://github.com/etcd-io/etcd/releases/download/"));
+    const downloads = script.split("\n").filter(line => line.startsWith("curl "));
+    assert.equal(downloads.length, 2);
+    for (const [i, file] of ["SHA256SUMS", archive].entries()) {
+      const args = downloads[i].split(/\s+/);
+      assert.deepEqual(args.slice(-3, -1), ["-o", file]);
+      const target = new URL(args.at(-1));
+      const path = "/etcd-io/etcd/releases/download/" + release + "/" + file;
+      assert.equal(target.protocol, "https:");
+      assert.equal(target.hostname, "github.com");
+      assert.equal(target.pathname, path);
+      assert.equal(args.at(-1), "https://github.com" + path);
+    }
     assert(script.includes(sums.SHA256SUMS));
     assert(script.includes(sums[archive]) && script.indexOf(sums[archive]) < extract);
     assert.doesNotMatch(script, /sudo|systemctl|--listen-|ssh /);

@@ -6,7 +6,7 @@
 // migrate refreshes the two fixed guard functions on an enrolled synchronous pair.
 // When PostgREST notifications are disabled, reload its schema cache separately.
 // No promotion, asynchronous fallback, volume cleanup or use of existing applications.
-// Both hosts must have the pinned image below (docker pull --platform linux/amd64 <image>).
+// Both hosts must have the pinned image below (docker --context desktop-linux pull --platform linux/amd64 <image>).
 // Each host's 127.0.0.1:49621 and :49623 must forward securely to the other
 // host's 127.0.0.1:49620 and :49622, respectively. Never expose these ports.
 import { spawnSync } from "node:child_process";
@@ -14,6 +14,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync, lstatSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
+import { desktopArgs, requireDesktop } from "./postgrest-provision.mjs";
 
 const macDocker = "/Applications/Docker.app/Contents/Resources/bin/docker";
 const ssh = ["-T", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes", "-oForwardAgent=no",
@@ -37,7 +38,7 @@ const other = host => host === "mac" ? "windows" : "mac";
 const slot = p => "syha_" + p.id;
 const app = p => p.names[other(p.primary)].replaceAll("-", "_");
 const file = (p, kind) => "pg-" + p.id + "-" + kind + ".txt";
-let owner;
+let owner, docker;
 
 // Never pass secrets on argv, in inspectable Docker environment variables or in errors.
 function execute(program, args, input = "", quiet = false) {
@@ -50,9 +51,19 @@ function execute(program, args, input = "", quiet = false) {
   return result.stdout.trim();
 }
 const mac = (command, input, quiet) => execute("ssh", [...ssh, command], input, quiet);
-const docker = (host, args, input, quiet) => host === "mac"
-  ? mac([macDocker, ...args].map(quote).join(" "), input, quiet)
-  : execute("docker", args.map(String), input, quiet);
+// Check both endpoints before the first write, including when prepare is skipped.
+export function trialDocker(run) {
+  const command = (host, args, input, quiet) => {
+    const scoped = desktopArgs(args);
+    return host === "mac"
+      ? run("ssh", [...ssh, [macDocker, ...scoped].map(quote).join(" ")], input, quiet)
+      : run("docker.exe", scoped.map(String), input, quiet);
+  };
+  requireDesktop("windows", (...args) => command("windows", args));
+  const home = run("ssh", [...ssh, 'printf %s "$HOME"']);
+  requireDesktop("mac", (...args) => command("mac", args), home);
+  return command;
+}
 const labels = () => ["--label", "dev.switchyard.trial=syha", "--label", "dev.switchyard.pg-owner=" + owner];
 function owned(host, type, name) {
   const prefix = type === "container" ? ".Config.Labels" : ".Labels";
@@ -79,7 +90,6 @@ function secret(p, kind) {
 }
 function prepare() {
   for (const host of ["windows", "mac"]) {
-    check(docker(host, ["context", "show"]) === "desktop-linux", "Expected Docker Desktop.");
     const arch = docker(host, ["image", "inspect", "--platform", "linux/amd64", image,
       "--format", "{{.Id}} {{.Os}}/{{.Architecture}}"]);
     check(arch === manifest + " linux/amd64", "Load the pinned linux/amd64 postgres:16 digest on " + host + ".");
@@ -394,6 +404,7 @@ async function main() {
     ["prepare","primary","standby","status","migrate","verify","all"].includes(action),
     "Run on Windows with prepare, primary, standby, status, migrate, verify or all and an optional windows or mac group.");
   check(exists(join(directory, ".."))?.isDirectory(), "Private Switchyard Cluster root required.");
+  docker = trialDocker(execute);
   if (preparing && !exists(directory)) mkdirSync(directory, 0o700);
   check(exists(directory)?.isDirectory(), "Expected a private trial folder.");
   owner = localFile("pg-owner.txt", randomUUID);
@@ -404,4 +415,4 @@ async function main() {
   for (const p of groups) if (action === "standby" || action === "all") await standby(p);
   for (const p of groups) if (["verify","all","status"].includes(action)) await verify(p, action === "status");
 }
-main().catch(error => { console.error(error.message); process.exitCode = 1; });
+if (import.meta.main) main().catch(error => { console.error(error.message); process.exitCode = 1; });

@@ -202,6 +202,59 @@ test("modified local content is never republished as a verified receipt on resta
   assert.equal(readFileSync(file, "utf8"), "new");
 });
 
+test("opening a changed copy rechecks bytes and recovers an earlier version of that source", async t => {
+  const { start, add, calls } = fixture(t);
+  const older = add("note", "note.txt", "first", 1);
+  const newest = add("note", "note.txt", "later", 2);
+  const other = add("other", "other.txt", "unrelated", 3);
+  const worker = start({ graceMs: 0 });
+  const original = (await worker.tick(offline)).copies.find(copy => copy.id === newest);
+  assert.equal(await worker.forOpen(older), undefined);
+  assert.deepEqual(await worker.forOpen(newest), original);
+  const file = join(original.directory, "note.txt");
+  chmodSync(file, 0o600);
+  writeFileSync(file, "wrong");
+  chmodSync(file, 0o400);
+  const fallback = await worker.forOpen(newest);
+  assert.equal(fallback.id, older);
+  assert.equal(fallback.fallback, true);
+  assert.equal(readFileSync(join(fallback.directory, "note.txt"), "utf8"), "first");
+  assert.equal(readFileSync(file, "utf8"), "wrong");
+  assert.match(worker.status().alerts.join(" "), /earlier verified copy/);
+  assert.equal(await worker.forOpen(newest), undefined);
+  assert.deepEqual(calls, [newest, other, older]);
+});
+
+test("opening a copy checks cached fallback files too and refuses unrelated copies", async t => {
+  const { start, add, calls } = fixture(t);
+  const older = add("note", "note.txt", "first", 1);
+  const other = add("other", "other.txt", "unrelated", 3);
+  const worker = start({ graceMs: 0 });
+  const first = (await worker.tick(offline)).copies.find(copy => copy.id === older);
+  const newest = add("note", "note.txt", "later", 2);
+  const second = (await worker.tick(offline)).copies.find(copy => copy.id === newest);
+  for (const copy of [first, second]) {
+    const file = join(copy.directory, "note.txt");
+    chmodSync(copy.directory, 0o700);
+    chmodSync(file, 0o600);
+    rmSync(file);
+  }
+  assert.equal(await worker.forOpen(newest), undefined);
+  assert.deepEqual(worker.status().copies.map(copy => copy.id), [other]);
+  assert.deepEqual(calls, [older, other, newest]);
+});
+
+test("a copy that becomes unhealthy during an open check is no longer eligible", async t => {
+  const { start, add, backup } = fixture(t);
+  const id = add("note", "note.txt", "original", 1);
+  const worker = start({ graceMs: 0 });
+  await worker.tick(offline);
+  const opening = worker.forOpen(id);
+  backup.status().incoming[0].healthy = false;
+  assert.equal(await opening, undefined);
+  assert.deepEqual(worker.status().copies, []);
+});
+
 test("a pause while restoring stops the next source; resuming reuses completed work", async t => {
   const { add, start, calls, backup } = fixture(t);
   const first = add("one", "one.txt", "first", 1);

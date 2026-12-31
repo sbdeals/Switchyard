@@ -1,5 +1,9 @@
 # Paired Docker and inference drill
 
+For a writable desktop takeover with a third synchronous replica, see the
+[three-machine PostgreSQL exercise](trio.md). The persistent pair below keeps
+its existing two-copy policy when the temporary third host is offline.
+
 The two hosts run independent Docker engines. Each hosts two PostgreSQL instances with separate volumes, two PostgREST endpoints reading those local instances, and an additional PostgREST endpoint connected to the other host's primary. Each host also runs a native, CPU-only model through its own LM Studio runtime. Only the explicitly enrolled routes participate.
 
 ## Using the installed pair

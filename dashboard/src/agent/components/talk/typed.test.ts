@@ -1,9 +1,11 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { SILENT, type VoiceView } from "./voice";
 
 const page = vi.hoisted(() => ({
   drafts: {} as Record<string, unknown>, sent: vi.fn(), again: null as string | null,
+  call: null as (Partial<VoiceView> & { muted?: boolean }) | null,
   composer: {} as { text: string; onText(text: string): void; onSend(): void },
   ask: (() => {}) as (what: string) => void, retry: undefined as (() => void) | undefined, asked: { current: "" },
 }));
@@ -25,7 +27,14 @@ vi.mock("./Composer", () => ({ Composer: (props: typeof page.composer) => { page
 vi.mock("./Messages", () => ({ MessageView: ({ onRetry }: { onRetry?: () => void }) => { page.retry = onRetry; return null; } }));
 vi.mock("./Yard", () => ({ Yard: ({ onAsk }: { onAsk: typeof page.ask }) => { page.ask = onAsk; return null; } }));
 vi.mock("./Rails", () => ({ Rails: () => null }));
-vi.mock("./use-voice", () => ({ useVoice: () => ({ state: "off", level: 0, on: false }) }));
+vi.mock("@/agent/components/shell/assistant", () => ({
+  useAssistant: () => ({ info: page.call && { on: true, privacy: {}, voice: { on: true, provider: "google" } } }),
+}));
+vi.mock("./live-call", () => ({
+  LiveSession: class {
+    look = () => ({ ...SILENT, handsFree: !!page.call, ...page.call });
+  },
+}));
 vi.mock("@/agent/lib/client-actions", () => ({ SessionExpiredBanner: () => null }));
 vi.mock("@/agent/components/use-focus-trap", () => ({ useDialogFocus: () => () => {} }));
 vi.mock("@/agent/components/use-workspace-polling", () => ({ useWorkspacePolling: (first: unknown) => first }));
@@ -38,9 +47,20 @@ const type = (text: string) => { look(); page.composer.onText(text); look(); };
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 beforeEach(() => {
-  Object.assign(page, { drafts: {}, again: null, asked: { current: "" } });
+  Object.assign(page, { drafts: {}, call: null, again: null, asked: { current: "" } });
   page.sent.mockReset();
   vi.stubGlobal("window", { requestAnimationFrame: () => {}, addEventListener() {}, removeEventListener() {} });
+});
+
+it("explains microphone access while connecting and never claims to listen on mute", () => {
+  page.call = { state: "opening", asks: true };
+  const opening = look();
+  expect(opening).toContain("connecting…");
+  expect(opening).toContain("Gemini Live · Conversation only · Allow microphone access in your browser.");
+  page.call = { state: "listening", muted: true };
+  const muted = look();
+  expect(muted).toContain("microphone muted");
+  expect(muted).not.toContain("listening");
 });
 
 describe("what somebody types to the assistant", () => {
