@@ -89,14 +89,6 @@ export function trialIO(profile, id) {
     assert.equal(endpoint("linux"), "unix:///var/run/docker.sock");
     for (const link of links) await open(link);
   }
-  async function withoutLinux(work) {
-    assert.equal(tunnels.length, 3);
-    // Disconnect just these two private WAL forwards. Keep the desktop
-    // link and the administrative path for cleanup intact.
-    while (tunnels.length > 1) await tunnels.pop().close();
-    try { return await work(); }
-    finally { for (const link of links.slice(1)) await open(link); }
-  }
   async function close() {
     const errors = [];
     for (const tunnel of tunnels.reverse()) {
@@ -117,5 +109,5 @@ export function trialIO(profile, id) {
     }
     if (errors.length) throw new AggregateError(errors, "Trial transport cleanup failed.");
   }
-  return { docker, sshMac, secret, connect, withoutLinux, close };
+  return { docker, sshMac, secret, connect, close };
 }

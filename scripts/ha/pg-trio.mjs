@@ -346,6 +346,28 @@ gosu postgres touch "$PGDATA/standby.signal"`, "*:*:*:syha_repl:" + repl + "\n")
     configure(host, receiving(host, source));
     return attached(host, source);
   }
+  // Stop the actual third replica. Closing an SSH control channel alone
+  // can leave established TCP streams carrying replication traffic.
+  async function withoutLinux(work) {
+    const host = "linux", state = owned(host, "container");
+    check(required.length === 2 && state?.id && state.id === ids.get(host) &&
+      state.status === "running" && state.restart === "no" && (await metadata(host)).recovery,
+      "Expected the running trial standby on Linux.");
+    disarm();
+    docker(host, ["container", "stop", "--timeout", "15", state.id]);
+    try {
+      const stopped = owned(host, "container");
+      check(stopped?.status === "exited" && stopped.running === "false" && stopped.restart === "no",
+        "Linux trial standby did not stop.");
+      return await work();
+    } finally {
+      const stopped = owned(host, "container");
+      check(stopped?.status === "exited" && stopped.restart === "no", "Linux trial standby changed.");
+      docker(host, ["container", "start", state.id]);
+      await until(() => sql(host, "SELECT 1;", true) === "1", "Linux restart failed.");
+      await attached(host, writer);
+    }
+  }
   async function remove(host) {
     valid(host);
     const existing = owned(host, "container");
@@ -361,6 +383,6 @@ gosu postgres touch "$PGDATA/standby.signal"`, "*:*:*:syha_repl:" + repl + "\n")
   }
   // Expose the credential to the local web adapter without serializing it
   // alongside the controller in a trial report.
-  const api = { primary, standby, ready, arm, disarm, kill, fenced, promote, follow, rows, metadata, remove, name, network };
+  const api = { primary, standby, ready, arm, disarm, kill, fenced, promote, follow, withoutLinux, rows, metadata, remove, name, network };
   return Object.defineProperty(api, "auth", { value: auth });
 }

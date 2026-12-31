@@ -26,6 +26,12 @@ function lab() {
       if (action === "create") { node[kind] = labels(); return args.at(-1); }
       if (action === "rm") { delete node[kind]; return ""; }
       if (action === "ls") return "";
+      if (action === "stop" || action === "start") {
+        assert.equal(host, "linux");
+        assert.equal(args.at(-1), node.id);
+        node.status = action === "start" ? "running" : "exited";
+        return node.id;
+      }
       if (action === "kill") {
         assert.ok(args.includes("--signal=SIGKILL"));
         assert.equal(args.at(-1), node.id);
@@ -99,6 +105,22 @@ async function boot(trio, leader, peer) {
   assert.equal(ready.synchronousStandbyNames, `FIRST 2 (syha_${peer},syha_linux)`);
   assert.equal(ready.synchronousCommit, "remote_apply");
 }
+
+test("third copy outage stops only the standby and restores it after a failed assertion", async () => {
+  const { trio, nodes } = lab();
+  await boot(trio, "mac", "windows");
+  await trio.arm("mac");
+  await assert.rejects(trio.withoutLinux(async () => {
+    assert.equal(nodes.linux.status, "exited");
+    assert.equal(nodes.mac.status, "running");
+    assert.equal(nodes.windows.status, "running");
+    throw Error("client failure");
+  }), /client failure/);
+  assert.equal(nodes.linux.status, "running");
+  assert.equal(trio.disarm(), false);
+  nodes.linux.recovery = false;
+  await assert.rejects(trio.withoutLinux(() => assert.fail()), /standby/);
+});
 
 for (const leader of ["windows", "mac"]) {
   test(leader + " leads, hands off and returns after reseeding, with Linux following both timelines", async () => {

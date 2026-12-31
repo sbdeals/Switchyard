@@ -24,8 +24,8 @@ records only. The [etcd election exercise](raft-drill.md) is independent.
    base backup. Once both standbys are synchronous, the client writes again
    and compares all copies. Windows then fails and the Mac takes over using
    the same procedure.
-5. With both computers back, the drill disconnects both private Linux WAL
-   forwards. A write must return HTTP 503. It reconnects Linux, verifies that
+5. With both computers back, the drill stops the Linux standby container.
+   A write must return HTTP 503. It restarts the same standby, verifies that
    the rejected row is absent everywhere and writes one final row. A passing
    run includes 15 distinct committed records with identical ordered contents.
 

@@ -57,7 +57,7 @@ export function supervisor(pg, web) {
   return { current, enable, poll, watch, close: () => { active = null; } };
 }
 
-export async function exercise({ pg, web, models, withoutLinux, route = openRoute, record, signal }) {
+export async function exercise({ pg, web, models, route = openRoute, record, signal }) {
   const monitor = supervisor(pg, web);
   const entries = [], rounds = [];
   let client, down;
@@ -149,7 +149,7 @@ export async function exercise({ pg, web, models, withoutLinux, route = openRout
     }
     const [writer, standby] = desktops;
     await monitor.enable(writer);
-    await withoutLinux(async () => {
+    await pg.withoutLinux(async () => {
       const limit = Date.now() + 30000;
       while ((await pg.metadata(writer)).replicas.some(replica => replica.application === "syha_linux")) {
         assert(Date.now() < limit, "The Linux standby is still connected.");
@@ -181,7 +181,7 @@ export async function run(profile, record, signal) {
   await attempt(async () => {
     await io.connect();
     connected = true;
-    result = await exercise({ pg, web, models, withoutLinux: io.withoutLinux, record, signal });
+    result = await exercise({ pg, web, models, record, signal });
   });
   if (connected) {
     for (const host of desktops) await attempt(() => web.remove(host));
