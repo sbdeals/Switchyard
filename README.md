@@ -48,6 +48,7 @@ system's reduced-motion setting.
 - In **Stacks & AI**, compare 17 [Local AI models and companion tools](docs/ai-nodes.md#plan-hardware-and-privacy)
   by hardware and privacy goal, or choose a business or home stack.
 - In **Health & Backups**, investigate issues or schedule [backups](docs/BACKUP_STORAGE.md).
+- The optional [Linked computers companion](docs/linked-computers.md) connects Windows and macOS for shared checks, project backups and offline recovery.
   Each schedule copies one database or volume. **Back up Everything** needs
   extra setup for settings, workflows and logs outside those sources.
 - Try the [document tracker and home automation kits](kits/README.md) as standalone apps

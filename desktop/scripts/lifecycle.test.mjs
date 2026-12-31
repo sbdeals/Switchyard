@@ -10,7 +10,7 @@ import ts from "typescript";
 
 // Use the real log -> Orchestrator -> Electron listeners. Substitute only the
 // native surfaces and the startup work, with no engine, installer or file writes.
-const scripts = ["logging", "settings", "tray", "url-policy", "orchestrator", "local-client", "index"].map((name) => {
+const scripts = ["logging", "settings", "linked-computers", "tray", "url-policy", "orchestrator", "local-client", "index"].map((name) => {
   const source = readFileSync(new URL(`../src/main/${name}.ts`, import.meta.url), "utf8");
   const { outputText } = ts.transpileModule(source, {
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },

@@ -1,5 +1,7 @@
 # Link a computer for compute
 
+For persistent pairing, automatic backup and recovery, open [Linked computers](linked-computers.md). This guide covers the temporary model worker in dashboard settings.
+
 Use two trusted computers with Node.js 22 or newer. Run this from the Switchyard checkout on the dashboard host. Replace `macmini` with an existing OpenSSH alias that already works without prompts and has a verified host key.
 
 ```sh
